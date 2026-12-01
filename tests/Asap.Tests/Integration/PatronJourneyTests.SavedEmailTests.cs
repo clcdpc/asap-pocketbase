@@ -1,3 +1,4 @@
+using System.Data.Common;
 using System.Globalization;
 using System.Net;
 using System.Net.Http.Json;
@@ -9,6 +10,7 @@ using Asap.Web.Infrastructure.Data;
 using Asap.Web.Infrastructure.Security;
 using Microsoft.AspNetCore.Mvc.Testing;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.EntityFrameworkCore.Diagnostics;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.DependencyInjection.Extensions;
 using Microsoft.Extensions.Logging.Abstractions;
@@ -548,6 +550,7 @@ public sealed partial class PatronJourneyTests
     [DataRow("final_http_failure")]
     [DataRow("final_malformed")]
     [DataRow("final_timeout")]
+    [DataRow("final_settings_read_failure")]
     public async Task SavedEmailTestUsesRecordingProductionPostmarkAndFinalDispatchEvidence(string outcome)
     {
         const int scope = 382933;
@@ -575,15 +578,19 @@ public sealed partial class PatronJourneyTests
         using var caller = new CancellationTokenSource();
         var clock = timeProvider!.GetUtcNow();
         var dispatchObserved = false;
+        var settingsFault = new SavedEmailSettingsReadFault();
         await using var application = factory.WithWebHostBuilder(builder => builder.ConfigureServices(services =>
         {
             services.RemoveAll<IEmailSender>();
             services.AddSingleton<IEmailSender>(provider =>
             {
-                IEmailSender actual = new PostmarkEmailSender(provider.GetRequiredService<IDbContextFactory<AsapDbContext>>(),
+                var senderContexts = outcome == "final_settings_read_failure"
+                    ? new EmailHistoryContextFactory(databaseConnectionString, settingsFault)
+                    : provider.GetRequiredService<IDbContextFactory<AsapDbContext>>();
+                IEmailSender actual = new PostmarkEmailSender(senderContexts,
                     provider.GetRequiredService<IntegrationCredentialProtector>(), new SingleClientFactory(new HttpClient(handler)),
                     NullLogger<PostmarkEmailSender>.Instance);
-                if (outcome is not ("configuration_at_dispatch" or "token_at_dispatch" or "cancel_at_dispatch" or "deadline_at_dispatch"))
+                if (outcome is not ("configuration_at_dispatch" or "token_at_dispatch" or "cancel_at_dispatch" or "deadline_at_dispatch" or "final_settings_read_failure"))
                 {
                     return actual;
                 }
@@ -594,6 +601,12 @@ public sealed partial class PatronJourneyTests
                     Assert.AreEqual("sending", row.Status);
                     Assert.IsNull(row.LastErrorCode);
                     Assert.AreEqual("postmark", row.AttemptDeliveryMode);
+                    if (outcome == "final_settings_read_failure")
+                    {
+                        settingsFault.FailNextRead = !dispatchObserved;
+                        dispatchObserved = true;
+                        return;
+                    }
                     dispatchObserved = true;
                     if (outcome == "cancel_at_dispatch")
                     {
@@ -681,6 +694,11 @@ public sealed partial class PatronJourneyTests
             }
             else if (outcome.StartsWith("final_", StringComparison.Ordinal))
             {
+                if (outcome == "final_settings_read_failure")
+                {
+                    Assert.IsTrue(dispatchObserved);
+                    Assert.IsFalse(settingsFault.FailNextRead);
+                }
                 var now = timeProvider!.GetUtcNow();
                 Assert.AreEqual(4, handler.ReadinessCalls);
                 Assert.HasCount(0, handler.Sends);
@@ -697,6 +715,7 @@ public sealed partial class PatronJourneyTests
                 try
                 {
                     timeProvider.SetUtcNow(now.AddMinutes(1));
+                    await jobs.DeliverAsync(id, CancellationToken.None);
                     await jobs.DeliverAsync(id, CancellationToken.None);
                     var retried = await context.EmailOutbox.AsNoTracking().SingleAsync(item => item.Id == id);
                     Assert.AreEqual("sent", retried.Status);
@@ -830,6 +849,24 @@ public sealed partial class PatronJourneyTests
         {
             cancellationToken.ThrowIfCancellationRequested(); Envelopes.Add(envelope);
             return Task.FromResult(new EmailSendResult("controlled-send") { DeliveryMode = Readiness.DeliveryMode });
+        }
+    }
+
+    private sealed class SavedEmailSettingsReadFault : DbCommandInterceptor
+    {
+        public bool FailNextRead { get; set; }
+
+        public override ValueTask<InterceptionResult<DbDataReader>> ReaderExecutingAsync(DbCommand command,
+            CommandEventData eventData, InterceptionResult<DbDataReader> result, CancellationToken cancellationToken = default)
+        {
+            if (FailNextRead)
+            {
+                StringAssert.Contains(command.CommandText, "EmailSettings");
+                // SQL Server's default EF execution strategy wraps this transient error.
+                command.CommandText = "RAISERROR (41302, 16, 1)";
+                FailNextRead = false;
+            }
+            return base.ReaderExecutingAsync(command, eventData, result, cancellationToken);
         }
     }
 

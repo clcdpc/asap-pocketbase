@@ -57,6 +57,14 @@ const response = (rows = [row('9007199254740995')], extra = {}) => ({ code: 'ok'
         process.env.TZ = 'America/Toronto';
         assert.equal(bounds('1919-03-31', '').fromUtc, '1919-03-31T04:30:00.000Z');
         assert.equal(bounds('', '1919-03-30').beforeUtc, '1919-03-31T04:30:00.000Z');
+        process.env.TZ = 'America/St_Johns';
+        for (const [from, through] of [['2009-11-01', ''], ['', '2009-10-31'], ['2009-11-01', '2009-11-01']]) {
+          history.setRoute({ from, through });
+          assert.equal(await history.refresh(), false);
+          assert.ok(get(status).textContent.includes('continuous time range'));
+        }
+        assert.equal(reads, 0);
+        assert.deepEqual(bounds('2009-10-31', '2009-11-01'), { fromUtc: '2009-10-31T02:30:00.000Z', beforeUtc: '2009-11-02T03:30:00.000Z' });
         history.dispose();
       }
     });

@@ -28,6 +28,7 @@ export function createEmailHistory({ root, sessionIdentity, request = authorized
   const reads = createLatestLoad(), events = new window.AbortController();
   let owner = null, active = false, disposed = false, searchTimer = null, page = 1, blocked = false, projection = null, failure = null;
   let invalidFilters = false;
+  let revision = 0;
   const pageSize = 25;
   const defaults = () => ({ search: '', scope: sessionIdentity.preferences()?.role === 'super_admin' ? 'all'
     : String(sessionIdentity.preferences()?.organizationId || ''), status: '', type: '', from: '', through: '', sort: 'newest', reference: '' });
@@ -49,6 +50,7 @@ export function createEmailHistory({ root, sessionIdentity, request = authorized
     dom.scope.disabled = sessionIdentity.preferences()?.role !== 'super_admin';
   }
   function clearProjection(message = 'Email history has not been loaded for this context.') {
+    revision++;
     reads.begin('history').abort(); projection = null; failure = null; invalidFilters = false;
     dom.results.replaceChildren(element('p', { className: 'operations-empty', text: message }));
     dom.results.removeAttribute('aria-busy'); dom.count.textContent = ''; dom.page.textContent = '';
@@ -204,7 +206,7 @@ export function createEmailHistory({ root, sessionIdentity, request = authorized
   listen(dom['reference-clear'], 'click', () => { filters.reference = ''; page = 1; clearProjection(); syncReference(); changed(); void refresh(); dom.search.focus(); });
   listen(dom.prev, 'click', () => { if (!dom.prev.disabled) { page--; changed(); void refresh({ focusButton: dom.prev }); } });
   listen(dom.next, 'click', () => { if (!dom.next.disabled) { page++; changed(); void refresh({ focusButton: dom.next }); } });
-  return { route, setRoute, refresh, render, failure: () => failure, hasInvalidFilters: () => invalidFilters,
+  return { route, setRoute, refresh, render, revision: () => revision, failure: () => failure, hasInvalidFilters: () => invalidFilters,
     setBlocked(value) { if (blocked !== value) { blocked = value; render(); } },
     setStaff(staff) { owner = staff; setRoute(); },
     activate() { active = true; },

@@ -153,7 +153,8 @@ public sealed class PostmarkEmailSender(
                 }
                 cancellationToken.ThrowIfCancellationRequested();
             }
-            catch (Exception exception) when (exception is DbException or OperationCanceledException)
+            catch (Exception exception) when (exception is DbException or OperationCanceledException
+                or InvalidOperationException { InnerException: DbException })
             {
                 // Only this local check can attest that submission hasn't started.
                 return new(EmailSendOutcome.PreSendCheckUnavailable, null);

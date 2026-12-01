@@ -401,6 +401,7 @@ export function createOperationsController({ root, sessionIdentity, announce, on
         return snapshot;
       });
       const emailRead = emailHistory.refresh({ waitFor: testRead });
+      const historyRevision = emailHistory.revision();
       // Consume available email evidence before unrelated queue/catalog/audit
       // waits, including failures. Send remains guarded until this pair settles.
       const emailPair = Promise.allSettled([emailRead, testRead]).then(([listed, test]) => {
@@ -437,7 +438,8 @@ export function createOperationsController({ root, sessionIdentity, announce, on
       }
       // Visible scope is only presentation. Retry requires reads under the
       // retained command's exact authority, including a currently active library.
-      if (!emailHistory.hasInvalidFilters() && retained?.uncertain && state.operationMutation === retained && sessionIdentity.isCurrent(retained.owner) &&
+      if (listed.status === 'fulfilled' && listed.value && emailHistory.revision() === historyRevision &&
+          retained?.uncertain && state.operationMutation === retained && sessionIdentity.isCurrent(retained.owner) &&
           retained.actorKey === sessionIdentity.actor().key &&
           (owner.role === 'super_admin' ? retained.scope === 'all' || libraries.some(item => String(item.id) === retained.scope)
             : retained.scope === String(owner.organizationId))) {
@@ -448,7 +450,7 @@ export function createOperationsController({ root, sessionIdentity, announce, on
             request(`/api/asap/staff/email-operations${exactQuery}`, { signal: load.signal })
           ]);
         }
-        if (!load.isCurrent() || !sessionIdentity.isCurrent(owner) || state.operationMutation !== retained) return false;
+        if (!currentLoad() || state.operationMutation !== retained || emailHistory.revision() !== historyRevision) return false;
         retained.reviewEvidence = Object.freeze({ operation: retained, owner, scope: retained.scope, actorKey: retained.actorKey });
         retained.reviewed = true;
         if (retained.path === '/api/asap/staff/email-operations/test') await reviewLegacyEmailTest(retained);

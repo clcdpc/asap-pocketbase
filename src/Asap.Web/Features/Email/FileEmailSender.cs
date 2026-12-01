@@ -35,6 +35,11 @@ public sealed class FileEmailSender : IEmailSender
             return EmailSendResult.ConfigurationChanged;
         }
 
+        if (envelope.ProviderStartDeadlineExceeded?.Invoke() == true)
+        {
+            return new(EmailSendOutcome.StartDeadlineExceeded, null);
+        }
+
         Directory.CreateDirectory(outputDirectory);
 
         var fileId = $"{timeProvider.GetUtcNow():yyyyMMddTHHmmssfffffffZ}-{envelope.OutboxId}-{Guid.NewGuid():N}";

@@ -60,6 +60,55 @@ async function loadOperationsController(load) {
   } };
 }
 (async () => {
+  for (const initiallyInvalid of [true, false]) {
+    await fixture(async ({ load, get, dom }) => {
+      const { createSessionIdentity } = await load('session-identity');
+      const { createOperationsController } = await loadOperationsController(load);
+      const identity = createSessionIdentity(), owner = identity.accept(actor('retry-history'));
+      let holdQueue = false, holdHistory = false, releaseQueue, releaseHistory, posts = 0;
+      const controller = createOperationsController({ root: get('#operations-view'), sessionIdentity: identity,
+        announce() {}, onScopeChange() {}, onReceipt() {}, clearReceipt() {},
+        request: async (path, init = {}) => {
+          if (init.method === 'POST') { posts++; throw new Error('Acknowledgement lost'); }
+          if (holdQueue && path.includes('/workflow/queues')) await new Promise(resolve => { releaseQueue = resolve; });
+          if (holdHistory && path.includes('/email-operations?')) await new Promise(resolve => { releaseHistory = resolve; });
+          return path.endsWith('/organizations') ? { data: organizationCatalog } : { items: [] };
+        } });
+      controller.setStaff(owner);
+      controller.activate({ section: 'workflow', email: { scope: 'all', from: '2026-11-01' } });
+      await controller.refresh();
+      await controller.run('/api/asap/staff/workflow/weekly-summary/run-now?force=true', 'Weekly summary');
+      get('[data-operations-section="email"]').click();
+      const input = get('#email-from'), retry = () => get('#operations-outcome button');
+      let badInput = initiallyInvalid;
+      Object.defineProperty(input, 'validity', { get: () => ({ badInput }) });
+      if (badInput) {
+        input.value = '';
+        input.dispatchEvent(new dom.window.Event('change'));
+      }
+      holdQueue = true;
+      const review = controller.refresh();
+      await settle();
+      holdHistory = true;
+      badInput = false;
+      input.value = '2026-11-01';
+      input.dispatchEvent(new dom.window.Event('change'));
+      await settle();
+      assert.equal(typeof releaseHistory, 'function');
+      releaseQueue();
+      await review;
+      assert.equal(retry(), null, 'a pending replacement history read cannot authorize retry');
+      releaseHistory();
+      await settle();
+      assert.equal(retry(), null, 'editing the filter cannot finish the explicit review');
+      holdHistory = holdQueue = false;
+      assert.equal(await controller.refresh(), true);
+      assert.equal(retry()?.textContent, 'Retry same operation');
+      assert.equal(posts, 1);
+      controller.dispose();
+    });
+  }
+
   for (const scope of ['all', '3']) {
     await fixture(async ({ load, get, dom }) => {
       const { createSessionIdentity } = await load('session-identity');

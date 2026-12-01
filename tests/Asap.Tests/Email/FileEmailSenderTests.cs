@@ -34,6 +34,26 @@ public sealed class FileEmailSenderTests
     }
 
     [TestMethod]
+    public async Task DeadlineExpiringAfterPreparationPreventsFileCapture()
+    {
+        IEmailSender sender = new FileEmailSender(temporaryDirectory, TimeProvider.System);
+        var expired = false;
+        var envelope = new EmailEnvelope(1, 1, null, "to@example.test", "from@example.test", null, "subject", null, "<p>body</p>")
+        {
+            IntendedDeliveryMode = "file",
+            ProviderStartDeadlineExceeded = () => expired
+        };
+        var attempt = await sender.PrepareDeliveryAsync(envelope, CancellationToken.None);
+
+        expired = true;
+        var result = await attempt.SendAsync(CancellationToken.None);
+
+        Assert.AreEqual(EmailSendOutcome.StartDeadlineExceeded, result.Outcome);
+        Assert.IsNull(result.ProviderMessageId);
+        Assert.IsFalse(Directory.Exists(temporaryDirectory));
+    }
+
+    [TestMethod]
     public async Task SendWritesOneUniqueInspectableHtmlFilePerInvocation()
     {
         var sender = new FileEmailSender(temporaryDirectory, TimeProvider.System);

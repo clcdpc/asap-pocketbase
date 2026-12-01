@@ -33,6 +33,17 @@ export function historyDateBounds(from, through, dateLabel, fromLabel, controls)
       }
       local.setTime(high);
     }
+    // In St. John's the clock once went from 00:01 back into yesterday.
+    // Project midnight using the following noon's offset to find a second
+    // crossing of this date boundary, including historical sub-minute offsets.
+    const followingNoon = new Date(local);
+    followingNoon.setHours(12, 0, 0, 0);
+    followingNoon.setDate(followingNoon.getDate() + 1);
+    const midnightAtLaterOffset = followingNoon.getTime() - 36 * 60 * 60 * 1000;
+    if (midnightAtLaterOffset > local.getTime() && new Date(midnightAtLaterOffset).getDate() === local.getDate() &&
+        new Date(midnightAtLaterOffset - 1).getDate() !== local.getDate()) {
+      throw new Error(`Choose ${dateLabel} dates that form a continuous time range in this timezone.`);
+    }
     if (local.getUTCFullYear() < 1 || local.getUTCFullYear() > 9999) throw new Error(`Choose ${dateLabel} dates within the supported range.`);
     return local.toISOString();
   }
