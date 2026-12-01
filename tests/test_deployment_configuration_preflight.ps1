@@ -19,6 +19,7 @@ $functionNames = @(
     'Get-RequiredText',
     'Get-ManifestText',
     'Assert-CommitDeploymentLabel',
+    'Test-StableReleaseLabel',
     'Get-FullPath',
     'Test-PathWithin',
     'Get-WebPayloadIdentity',

@@ -215,6 +215,13 @@ try {
             [Security.AccessControl.FileSystemRights]::Read, [Security.AccessControl.AccessControlType]::Allow))
         Set-FixtureAcl $configPath $configAcl
         $aclPath = Join-Path $aclRoot 'deployment-state.json'
+        $marker = "$aclPath.in-progress"
+        $candidate = @{ Manifest = $manifest; ZipHash = 'b' * 64 }
+        New-ProductionDeploymentMarker -Path $marker -Archive $candidate
+        $markerText = [IO.File]::ReadAllText($marker)
+        $null = Get-Failure { New-ProductionDeploymentMarker -Path $marker -Archive $candidate }
+        Assert-True ([IO.File]::ReadAllText($marker) -ceq $markerText) 'Exclusive creation must preserve an existing marker under the runner ACL.'
+        Remove-Item -LiteralPath $marker -ErrorAction Stop
         $aclArguments = @{ Path = $aclPath; Manifest = $manifest; ZipHash = 'b' * 64 }
         Write-DeploymentState @aclArguments
         $receiptAcl = Get-Acl -LiteralPath $aclPath

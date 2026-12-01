@@ -34,6 +34,11 @@ childProcess.execFileSync(
 );
 childProcess.execFileSync(
   'pwsh',
+  ['-NoLogo', '-NoProfile', '-File', path.join(__dirname, 'test_deployment_production.ps1')],
+  { stdio: 'inherit' }
+);
+childProcess.execFileSync(
+  'pwsh',
   ['-NoLogo', '-NoProfile', '-File', path.join(__dirname, 'test_deployment_receipts.ps1')],
   { stdio: 'inherit' }
 );

@@ -109,11 +109,17 @@ function Assert-CommitDeploymentLabel {
     }
 }
 
+function Test-StableReleaseLabel {
+    param($Label)
+
+    return $Label -is [string] -and $Label -cmatch '^v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\z'
+}
+
 function Get-DeploymentSource {
     param([string] $Label, [string] $Commit)
 
     if ($DeploymentTarget -eq 'Production') {
-        if ($Label -cnotmatch '^v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$' -or
+        if (-not (Test-StableReleaseLabel $Label) -or
             $env:GITHUB_ACTIONS -cne 'true' -or $env:GITHUB_REPOSITORY -cne 'clcdpc/asap-pocketbase' -or
             $env:ASAP_PRODUCTION_DEPLOYMENT_ENABLED -cne 'true' -or $env:GITHUB_EVENT_NAME -cne 'push' -or
             $env:GITHUB_REF -cne "refs/tags/$Label" -or $env:GITHUB_SHA -cne $Commit) {
@@ -480,7 +486,7 @@ function Test-DeploymentArchive {
 
     $manifestLabel = Get-ManifestText -Manifest $manifest -Name 'versionOrLabel'
     if ($DeploymentTarget -eq 'Production' -and
-        ($manifestLabel -cnotmatch '^v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$' -or
+        (-not (Test-StableReleaseLabel $manifestLabel) -or
         -not (Test-Path -LiteralPath (Join-Path $StagingPath 'deployment/ProductionDatabase.sql') -PathType Leaf))) {
         throw 'Production package requires a stable version and the SQL verification script.'
     }
@@ -574,18 +580,29 @@ function Test-PublishedApplicationConfigPath {
     }
 }
 
+function Test-ProductionStatePath {
+    param([string] $Path)
+
+    # Only an absent file means clean state. Surface ACL, directory and I/O errors.
+    try { $null = [IO.File]::GetAttributes($Path); return $true }
+    catch [IO.FileNotFoundException] { return $false }
+}
+
 function Read-DeploymentState {
     param(
         [Parameter(Mandatory = $true)]
         [string] $StatePath
     )
 
-    if (-not (Test-Path -LiteralPath $StatePath -PathType Leaf)) {
+    if ($DeploymentTarget -eq 'Production') {
+        if (-not (Test-ProductionStatePath -Path $StatePath)) { return $null }
+    }
+    elseif (-not (Test-Path -LiteralPath $StatePath -PathType Leaf)) {
         return $null
     }
 
     try {
-        $state = Get-Content -LiteralPath $StatePath -Raw | ConvertFrom-Json
+        $state = Get-Content -LiteralPath $StatePath -Raw | ConvertFrom-Json -NoEnumerate
     }
     catch {
         throw 'The previous deployment state file is not valid JSON.'
@@ -605,7 +622,53 @@ function Read-DeploymentState {
         [void] (Get-ManifestText -Manifest $state -Name $name)
     }
 
+    if ($DeploymentTarget -eq 'Production' -and (
+        $state -isnot [pscustomobject] -or $state.targetEnvironment -isnot [string] -or
+        $state.outcome -isnot [string] -or $state.outcome -cne 'success' -or
+        -not (Test-StableReleaseLabel $state.versionOrLabel) -or
+        $state.commitSha -isnot [string] -or $state.commitSha -notmatch '^[0-9a-f]{40}\z' -or
+        $state.deploymentZipSha256 -isnot [string] -or $state.deploymentZipSha256 -notmatch '^[0-9a-f]{64}\z' -or
+        $state.dacpacSha256 -isnot [string] -or $state.dacpacSha256 -notmatch '^[0-9a-f]{64}\z')) {
+        throw 'Previous production receipt has an invalid release identity or outcome.'
+    }
+
     return $state
+}
+
+function Assert-ProductionReleaseOrder {
+    param($State, [string] $Label, [string] $Commit)
+
+    if ($null -eq $State) { return }
+    # Both labels have passed stable-tag validation. Compare all three numeric components.
+    $requested = $Label.Substring(1).Split('.')
+    $recorded = $State.versionOrLabel.Substring(1).Split('.')
+    for ($i = 0; $i -lt 3; $i++) {
+        $order = ([bigint] $requested[$i]).CompareTo([bigint] $recorded[$i])
+        if ($order -gt 0) { return }
+        if ($order -lt 0) { throw "Production release $Label is older than recorded release $($State.versionOrLabel)." }
+    }
+    if ($State.commitSha -ne $Commit) { throw "Production release $Label is already recorded for a different commit." }
+}
+
+function New-ProductionDeploymentMarker {
+    param([string] $Path, $Archive)
+
+    $json = [ordered]@{
+        versionOrLabel = $Archive.Manifest.versionOrLabel
+        commitSha = $Archive.Manifest.commitSha
+        deploymentZipSha256 = $Archive.ZipHash
+        githubRunId = $env:GITHUB_RUN_ID
+        githubRunAttempt = $env:GITHUB_RUN_ATTEMPT
+    } | ConvertTo-Json
+    # Reserve the final name exclusively. Even a partial write blocks later deployments.
+    $stream = [IO.File]::Open($Path, [IO.FileMode]::CreateNew, [IO.FileAccess]::Write, [IO.FileShare]::None)
+    try {
+        $bytes = [Text.Encoding]::UTF8.GetBytes($json)
+        $stream.Write($bytes, 0, $bytes.Length)
+        $stream.Flush($true)
+    }
+    finally { $stream.Dispose() }
+    if ([IO.File]::ReadAllText($Path) -cne $json) { throw "Could not verify production deployment marker at '$Path'." }
 }
 
 function Read-ExternalConfiguration {
@@ -1543,6 +1606,10 @@ function Invoke-AsapDeployment {
     # Failure to retain recovery material must leave IIS and the database alone.
     $backupPath = Backup-WebPayload -DeploymentPath $Config.DeploymentPath -BackupRoot $Config.BackupRoot
     Write-Host "Retained previous web payload at $backupPath."
+    if ($DeploymentTarget -eq 'Production') {
+        $markerPath = "$($Config.StatePath).in-progress"
+        New-ProductionDeploymentMarker -Path $markerPath -Archive $Archive
+    }
     $mutationStarted = $false
     try {
         Stop-AsapAppPool -AppPoolName $Config.IisAppPoolName
@@ -1576,6 +1643,9 @@ function Invoke-AsapDeployment {
             throw 'IIS /health/ready did not return HTTP 200 with status healthy within the bounded timeout.'
         }
         Write-DeploymentState -Path $Config.StatePath -Manifest $Archive.Manifest -ZipHash $Archive.ZipHash -Source $Source
+        if ($DeploymentTarget -eq 'Production') {
+            Remove-Item -LiteralPath $markerPath -ErrorAction Stop
+        }
     }
     catch {
         $failure = $_
@@ -1684,7 +1754,13 @@ try {
         -WebRoot $archive.WebRoot `
         -ExternalApplicationConfigPath $hostConfig.ExternalApplicationConfigPath
     $null = Test-IisConfiguration -Config $hostConfig
+    if ($DeploymentTarget -eq 'Production' -and (Test-ProductionStatePath -Path "$($hostConfig.StatePath).in-progress")) {
+        throw "Unresolved production deployment at '$($hostConfig.StatePath).in-progress'. Reconcile the host before another attempt."
+    }
     $state = if (-not $SqlPlanOnly) { Read-DeploymentState -StatePath $hostConfig.StatePath } else { $null }
+    if ($DeploymentTarget -eq 'Production') {
+        Assert-ProductionReleaseOrder -State $state -Label $ExpectedDeploymentLabel -Commit $ExpectedCommitSha
+    }
     if ($deploymentSource -ceq 'automatic') {
         Assert-AutomaticDeploymentEligible -Commit $ExpectedCommitSha -State $state
     }
@@ -1762,10 +1838,17 @@ try {
             -ConnectionString $hostConfig.AsapDatabaseConnectionString
     }
 
-    if (($DeploymentTarget -eq 'Dev' -or -not $needsHangfire) -and $null -ne $state -and
+    $matchesReceipt = $null -ne $state -and
         (Get-ManifestText -Manifest $state -Name 'deploymentZipSha256').Equals($archive.ZipHash, [StringComparison]::OrdinalIgnoreCase) -and
         (Get-ManifestText -Manifest $state -Name 'commitSha').Equals($ExpectedCommitSha, [StringComparison]::OrdinalIgnoreCase) -and
-        (Get-ManifestText -Manifest $state -Name 'versionOrLabel').Equals($ExpectedDeploymentLabel, [StringComparison]::Ordinal) -and
+        (Get-ManifestText -Manifest $state -Name 'versionOrLabel').Equals($ExpectedDeploymentLabel, [StringComparison]::Ordinal)
+    if ($DeploymentTarget -eq 'Production' -and $matchesReceipt) {
+        $installed = Get-WebPayloadIdentity -WebRoot $hostConfig.DeploymentPath
+        if ($installed.Hash -ne $archive.Manifest.webPayloadSha256 -or $needsDacpac) {
+            throw 'The recorded production release does not match the installed payload or qualified package. Reconcile before retrying.'
+        }
+    }
+    if ($matchesReceipt -and ($DeploymentTarget -eq 'Dev' -or -not $needsHangfire) -and
         (Test-Ready -Uri $hostConfig.ReadinessUrl -TimeoutSeconds $ReadinessTimeoutSeconds -PollSeconds $ReadinessPollSeconds)) {
         Write-Host 'The exact IIS artifact is already recorded and ready; deployment is idempotently complete.'
         Write-DeploymentResult -Status 'already-deployed' -Reason 'Exact artifact is already recorded and healthy; no new activation.'
