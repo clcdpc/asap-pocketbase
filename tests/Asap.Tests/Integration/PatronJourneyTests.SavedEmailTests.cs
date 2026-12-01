@@ -551,6 +551,7 @@ public sealed partial class PatronJourneyTests
     [DataRow("final_malformed")]
     [DataRow("final_timeout")]
     [DataRow("final_settings_read_failure")]
+    [DataRow("preparation_settings_read_failure")]
     public async Task SavedEmailTestUsesRecordingProductionPostmarkAndFinalDispatchEvidence(string outcome)
     {
         const int scope = 382933;
@@ -584,7 +585,7 @@ public sealed partial class PatronJourneyTests
             services.RemoveAll<IEmailSender>();
             services.AddSingleton<IEmailSender>(provider =>
             {
-                var senderContexts = outcome == "final_settings_read_failure"
+                var senderContexts = outcome is "final_settings_read_failure" or "preparation_settings_read_failure"
                     ? new EmailHistoryContextFactory(databaseConnectionString, settingsFault)
                     : provider.GetRequiredService<IDbContextFactory<AsapDbContext>>();
                 IEmailSender actual = new PostmarkEmailSender(senderContexts,
@@ -662,6 +663,7 @@ public sealed partial class PatronJourneyTests
             }
             else
             {
+                settingsFault.FailNextRead = outcome == "preparation_settings_read_failure";
                 await jobs.DeliverAsync(id, caller.Token);
             }
             await jobs.DeliverAsync(id, CancellationToken.None);
@@ -692,15 +694,15 @@ public sealed partial class PatronJourneyTests
                 Assert.IsNull(row.AttemptDeliveryMode);
                 Assert.IsNull(row.ProviderMessageId);
             }
-            else if (outcome.StartsWith("final_", StringComparison.Ordinal))
+            else if (outcome.StartsWith("final_", StringComparison.Ordinal) || outcome == "preparation_settings_read_failure")
             {
-                if (outcome == "final_settings_read_failure")
+                if (outcome is "final_settings_read_failure" or "preparation_settings_read_failure")
                 {
-                    Assert.IsTrue(dispatchObserved);
+                    Assert.AreEqual(outcome == "final_settings_read_failure", dispatchObserved);
                     Assert.IsFalse(settingsFault.FailNextRead);
                 }
                 var now = timeProvider!.GetUtcNow();
-                Assert.AreEqual(4, handler.ReadinessCalls);
+                Assert.AreEqual(outcome == "preparation_settings_read_failure" ? 2 : 4, handler.ReadinessCalls);
                 Assert.HasCount(0, handler.Sends);
                 Assert.AreEqual("pending", row.Status);
                 Assert.AreEqual(0, row.AttemptCount);

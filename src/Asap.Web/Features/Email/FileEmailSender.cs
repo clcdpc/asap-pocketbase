@@ -24,6 +24,23 @@ public sealed class FileEmailSender : IEmailSender
         return Task.FromResult(EmailTransportReadiness.LocalCapture);
     }
 
+    public async Task<EmailDeliveryAttempt> PrepareDeliveryAsync(EmailEnvelope envelope, CancellationToken cancellationToken)
+    {
+        var readiness = await CheckReadinessAsync(envelope.OrganizationId, cancellationToken);
+        return new(readiness, async ct =>
+        {
+            try
+            {
+                return await SendAsync(envelope, ct);
+            }
+            catch (OperationCanceledException) when (ct.IsCancellationRequested)
+            {
+                // All cancellable work precedes the move that publishes the capture.
+                return new(EmailSendOutcome.PreSendCancelled, null);
+            }
+        });
+    }
+
     public async Task<EmailSendResult> SendAsync(
         EmailEnvelope envelope,
         CancellationToken cancellationToken)

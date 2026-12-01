@@ -104,7 +104,8 @@ public sealed class EmailOutboxJobs(
             await SuppressAsync(claim, exception.Reason, cancellationToken);
             return;
         }
-        catch (Exception exception) when (exception is System.Data.Common.DbException or EmailOperationalException ||
+        catch (Exception exception) when (exception is System.Data.Common.DbException or EmailOperationalException
+            or InvalidOperationException { InnerException: System.Data.Common.DbException } ||
             exception is OperationCanceledException && !cancellationToken.IsCancellationRequested)
         {
             logger.LogWarning("Email outbox {OutboxId} readiness check failed ({FailureType}).",
@@ -173,9 +174,9 @@ public sealed class EmailOutboxJobs(
             throw;
         }
 
-        if (result.Outcome is EmailSendOutcome.PreSendCheckUnavailable or EmailSendOutcome.StartDeadlineExceeded)
+        if (result.Outcome is EmailSendOutcome.PreSendCheckUnavailable or EmailSendOutcome.StartDeadlineExceeded or EmailSendOutcome.PreSendCancelled)
         {
-            var reason = cancellationToken.IsCancellationRequested ? "pre_send_cancelled" :
+            var reason = cancellationToken.IsCancellationRequested || result.Outcome == EmailSendOutcome.PreSendCancelled ? "pre_send_cancelled" :
                 result.Outcome == EmailSendOutcome.StartDeadlineExceeded ? "provider_start_deadline_exceeded" : "mail_readiness_unavailable";
             using var bookkeeping = new CancellationTokenSource(SqlBookkeepingTimeout);
             await ReleasePreSendFailureAsync(claim, reason, bookkeeping.Token, afterIntent: true);

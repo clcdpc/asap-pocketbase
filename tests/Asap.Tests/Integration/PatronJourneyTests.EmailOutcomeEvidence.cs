@@ -18,6 +18,54 @@ public sealed partial class PatronJourneyTests
     private const string AcceptedCleanupMessageId = "9cb60d5b-ff51-4bb2-8ee5-2becf4132c48";
 
     [TestMethod]
+    public async Task FileCaptureCancelledAfterIntentReleasesClaimAndRetriesOnce()
+    {
+        var seeded = await SeedSensitiveOutboxAsync("file-cancel-before-capture");
+        var output = Path.Combine(temporaryDirectory, $"capture-{Guid.NewGuid():N}");
+        using var caller = new CancellationTokenSource();
+        await using var context = await ActivityContexts().CreateDbContextAsync();
+        var clock = timeProvider!.GetUtcNow();
+        var file = new FileEmailSender(output, timeProvider);
+        var sender = new SavedEmailDispatchChangeSender(file, async () =>
+        {
+            var intent = await context.EmailOutbox.AsNoTracking().SingleAsync(item => item.Id == seeded.OutboxId);
+            Assert.AreEqual("sending", intent.Status);
+            Assert.AreEqual("file", intent.AttemptDeliveryMode);
+            Assert.IsNull(intent.LastErrorCode);
+            caller.Cancel();
+        });
+        var jobs = CreateEmailOutboxJobs(sender, EmailOutboxRuntimeOptions.Default);
+        await Assert.ThrowsExactlyAsync<OperationCanceledException>(() => jobs.DeliverAsync(seeded.OutboxId, caller.Token));
+        var row = await context.EmailOutbox.SingleAsync(item => item.Id == seeded.OutboxId);
+        Assert.IsFalse(Directory.Exists(output));
+        Assert.AreEqual("pending", row.Status);
+        Assert.AreEqual("pre_send_cancelled", row.LastErrorCode);
+        Assert.AreEqual(0, row.AttemptCount);
+        Assert.AreEqual(clock.UtcDateTime.AddMinutes(1), row.NextAttemptUtc);
+        Assert.IsNull(row.LeaseId);
+        Assert.IsNull(row.AttemptDeliveryMode);
+        Assert.IsNull(row.ProviderMessageId);
+
+        var retry = CreateEmailOutboxJobs(file, EmailOutboxRuntimeOptions.Default);
+        try
+        {
+            timeProvider.SetUtcNow(clock.AddMinutes(1));
+            await retry.DeliverAsync(row.Id, CancellationToken.None);
+            await retry.DeliverAsync(row.Id, CancellationToken.None);
+            await context.Entry(row).ReloadAsync();
+            Assert.AreEqual("sent", row.Status);
+            Assert.AreEqual(1, row.AttemptCount);
+            Assert.AreEqual("file", row.AttemptDeliveryMode);
+            StringAssert.StartsWith(row.ProviderMessageId, "file:");
+            Assert.HasCount(1, Directory.GetFiles(output));
+        }
+        finally
+        {
+            timeProvider.SetUtcNow(clock);
+        }
+    }
+
+    [TestMethod]
     public async Task PostmarkInvalidSenderIsSuppressedBeforeSendIntent()
     {
         var contexts = ActivityContexts();

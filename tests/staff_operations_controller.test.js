@@ -60,6 +60,62 @@ async function loadOperationsController(load) {
   } };
 }
 (async () => {
+  for (const scenario of ['captured history unavailable', 'date edit during captured review']) {
+    await fixture(async ({ load, get, dom }) => {
+      const { createSessionIdentity } = await load('session-identity');
+      const { createOperationsController } = await loadOperationsController(load);
+      const identity = createSessionIdentity(), owner = identity.accept(actor('captured-review'));
+      const paths = [];
+      let posts = 0, exactHistory, queueName = 'Previous queue';
+      const controller = createOperationsController({ root: get('#operations-view'), sessionIdentity: identity,
+        announce() {}, onScopeChange() {}, onReceipt() {}, clearReceipt() {},
+        request: async (path, init = {}) => {
+          if (init.method === 'POST') { posts++; throw new Error('Acknowledgement lost'); }
+          paths.push(path);
+          if (path.endsWith('/organizations')) return { data: organizationCatalog };
+          if (path.includes('/workflow/queues')) return { items: [{ queueName, cycleMaxId: null }] };
+          if (path.endsWith('/email-operations?organizationId=3')) await exactHistory();
+          return { items: [] };
+        } });
+      controller.setStaff(owner);
+      controller.activate({ section: 'workflow', runScope: '3', email: { scope: '2' } });
+      await controller.refresh();
+      await controller.run('/api/asap/staff/workflow/weekly-summary/run-now?force=true', 'Weekly summary');
+      const retry = () => get('#operations-outcome button');
+      if (scenario === 'captured history unavailable') {
+        paths.length = 0;
+        exactHistory = async () => { throw new Error('Library 3 history unavailable'); };
+        assert.equal(await controller.refresh(), false);
+        assert.equal(retry(), null);
+        assert.ok(paths.some(path => path.includes('/email-operations?scope=2')));
+        assert.ok(paths.includes('/api/asap/staff/email-operations?organizationId=3'));
+        assert.equal(paths.filter(path => path.includes('/workflow/queues')).length, 1);
+        exactHistory = async () => {};
+        assert.equal(await controller.refresh(), true);
+        assert.equal(retry()?.textContent, 'Retry same operation');
+      } else {
+        controller.activate({ section: 'email', runScope: 'all', email: { scope: '2' } });
+        let release;
+        exactHistory = () => new Promise(resolve => { release = resolve; });
+        queueName = 'Current queue';
+        const review = controller.refresh();
+        await settle();
+        assert.equal(typeof release, 'function');
+        const input = get('#email-from');
+        Object.defineProperty(input, 'validity', { get: () => ({ badInput: true }) });
+        input.dispatchEvent(new dom.window.Event('change'));
+        get('#operations-workflow-tab').click();
+        release();
+        assert.equal(await review, false);
+        assert.equal(retry(), null);
+        assert.match(get('#queue-progress-table').textContent, /Current queue/);
+        assert.match(get('#email-history-status').textContent, /Choose valid Created dates/);
+      }
+      assert.equal(posts, 1);
+      controller.dispose();
+    });
+  }
+
   for (const initiallyInvalid of [true, false]) {
     await fixture(async ({ load, get, dom }) => {
       const { createSessionIdentity } = await load('session-identity');

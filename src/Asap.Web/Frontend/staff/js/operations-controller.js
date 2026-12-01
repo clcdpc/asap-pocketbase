@@ -436,20 +436,19 @@ export function createOperationsController({ root, sessionIdentity, announce, on
         setLibraries(activeLibraries);
         if (requestedScope !== state.operationsScope) return loadOperations(options);
       }
-      // Visible scope is only presentation. Retry requires reads under the
-      // retained command's exact authority, including a currently active library.
+      renderOperations({ queue });
+      // Workflow and Email have independent scopes. Each missing read must
+      // succeed under the retained command's authority before retry is enabled.
       if (listed.status === 'fulfilled' && listed.value && emailHistory.revision() === historyRevision &&
           retained?.uncertain && state.operationMutation === retained && sessionIdentity.isCurrent(retained.owner) &&
           retained.actorKey === sessionIdentity.actor().key &&
           (owner.role === 'super_admin' ? retained.scope === 'all' || libraries.some(item => String(item.id) === retained.scope)
             : retained.scope === String(owner.organizationId))) {
-        if (retained.scope !== requestedScope) {
-          const exactQuery = operationsQuery(retained.scope);
-          await Promise.all([
-            request(`/api/asap/staff/workflow/queues${exactQuery}`, { signal: load.signal }),
-            request(`/api/asap/staff/email-operations${exactQuery}`, { signal: load.signal })
-          ]);
-        }
+        const exactQuery = operationsQuery(retained.scope);
+        await Promise.all([
+          retained.scope !== requestedScope && request(`/api/asap/staff/workflow/queues${exactQuery}`, { signal: load.signal }),
+          retained.scope !== emailHistory.route().scope && request(`/api/asap/staff/email-operations${exactQuery}`, { signal: load.signal })
+        ]);
         if (!currentLoad() || state.operationMutation !== retained || emailHistory.revision() !== historyRevision) return false;
         retained.reviewEvidence = Object.freeze({ operation: retained, owner, scope: retained.scope, actorKey: retained.actorKey });
         retained.reviewed = true;
@@ -458,7 +457,7 @@ export function createOperationsController({ root, sessionIdentity, announce, on
       if (!currentLoad()) return false;
       // Resolve the operation-bound latest observation after every asynchronous
       // read, including audit and retained-command review. A newer poll wins.
-      renderOperations({ queue }); emailHistory.render();
+      emailHistory.render();
       updateOperationControls();
       return listed.status === 'fulfilled' && (listed.value || requestedHistory !== JSON.stringify(emailHistory.route()) ||
         state.section !== 'email' && emailHistory.hasInvalidFilters() && !retained?.uncertain);

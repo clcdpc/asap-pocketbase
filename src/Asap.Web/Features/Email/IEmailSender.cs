@@ -60,7 +60,8 @@ public enum EmailSendOutcome
     NotConfigured,
     ConfigurationChanged,
     PreSendCheckUnavailable,
-    StartDeadlineExceeded
+    StartDeadlineExceeded,
+    PreSendCancelled
 }
 
 public sealed record EmailSendResult(EmailSendOutcome Outcome, string? ProviderMessageId)
