@@ -1,7 +1,8 @@
 $ErrorActionPreference = 'Stop'
 Set-StrictMode -Version Latest
+$DeploymentTarget = 'Dev'
 
-$scriptPath = Join-Path (Split-Path -Parent $PSScriptRoot) 'scripts/deployment/Deploy-AsapTest.ps1'
+$scriptPath = Join-Path (Split-Path -Parent $PSScriptRoot) 'scripts/deployment/Deploy-Asap.ps1'
 $tokens = $null
 $errors = $null
 $ast = [Management.Automation.Language.Parser]::ParseFile($scriptPath, [ref] $tokens, [ref] $errors)
@@ -113,8 +114,8 @@ try {
     $script:apiCompareStatus = 'ahead'
     Assert-Failure { Assert-AutomaticDeploymentEligible -Commit $commit -State ([pscustomobject]@{ commitSha = 'invalid' }) } '*Recorded deployment commit is invalid*'
     $script:apiFailure = $true
-    Assert-Failure { Get-GitHubDeploymentData -Path 'git/ref/heads/main' } 'Could not verify automatic deployment freshness with GitHub; no activation is authorized.'
-    Assert-Failure { Get-AutomaticDeploymentEligibility -Commit $commit -State $null } 'Could not verify automatic deployment freshness with GitHub; no activation is authorized.'
+    Assert-Failure { Get-GitHubDeploymentData -Path 'git/ref/heads/main' } 'Could not verify deployment source with GitHub; no activation is authorized.'
+    Assert-Failure { Get-AutomaticDeploymentEligibility -Commit $commit -State $null } 'Could not verify deployment source with GitHub; no activation is authorized.'
     $script:apiFailure = $false
     $script:apiCancellation = $true
     try { $null = Get-GitHubDeploymentData -Path 'git/ref/heads/main'; throw 'Expected GitHub cancellation to propagate.' }
@@ -135,7 +136,7 @@ try {
     foreach ($directory in @('web/Database', 'deployment', 'hangfire/1.8.25')) {
         New-Item -ItemType Directory -Path (Join-Path $package $directory) -Force | Out-Null
     }
-    foreach ($file in @('web/Asap.Web.dll', 'web/Database/Asap.Database.dacpac', 'deployment/Deploy-AsapTest.ps1', 'hangfire/1.8.25/install.sql')) {
+    foreach ($file in @('web/Asap.Web.dll', 'web/Database/Asap.Database.dacpac', 'deployment/Deploy-Asap.ps1', 'hangfire/1.8.25/install.sql')) {
         [IO.File]::WriteAllText((Join-Path $package $file), $file)
     }
     $identity = Get-WebPayloadIdentity -WebRoot (Join-Path $package 'web')
@@ -176,6 +177,7 @@ try {
     $harness = Join-Path $fixture 'entrypoint.ps1'
     $preamble = @'
 param([string] $Mode, [string] $ScriptPath, [string] $EventsPath)
+$DeploymentTarget = 'Dev'
 $tokens = $null; $errors = $null
 $ast = [Management.Automation.Language.Parser]::ParseFile($ScriptPath, [ref] $tokens, [ref] $errors)
 foreach ($definition in $ast.FindAll({ param($node) $node -is [Management.Automation.Language.FunctionDefinitionAst] }, $false)) { Invoke-Expression $definition.Extent.Text }
@@ -213,6 +215,16 @@ switch ($Mode) {
     'preflight-tagged' { $ExpectedDeploymentLabel = 'v1.2.0-test.28'; $env:GITHUB_REF = "refs/tags/$ExpectedDeploymentLabel" }
     'manual-branch' { $ExpectedDeploymentLabel = 'manual-other'; $env:GITHUB_REF = 'refs/heads/other'; $env:GITHUB_EVENT_NAME = 'workflow_dispatch' }
 }
+if ($Mode -like 'production-*') {
+    $DeploymentTarget = 'Production'
+    $ExpectedDeploymentLabel = 'v1.2.0'
+    $env:GITHUB_REF = "refs/tags/$ExpectedDeploymentLabel"
+    $env:ASAP_PRODUCTION_DEPLOYMENT_ENABLED = 'true'
+    $receipt.ref = $env:GITHUB_REF
+    $receipt.created = $true
+    if ($Mode -eq 'production-disabled') { $env:ASAP_PRODUCTION_DEPLOYMENT_ENABLED = 'TRUE' }
+    if ($Mode -eq 'production-dispatch') { $env:GITHUB_EVENT_NAME = 'workflow_dispatch' }
+}
 [IO.File]::WriteAllText($env:GITHUB_EVENT_PATH, ($receipt | ConvertTo-Json -Depth 5))
 if ($Mode -eq 'bad-receipt') { [IO.File]::WriteAllText($env:GITHUB_EVENT_PATH, '{broken') }
 $script:statePath = "$EventsPath.state.json"
@@ -231,6 +243,11 @@ $script:stateReads = 0
 function Get-GitHubDeploymentData {
     param($Path)
     Event "github:$Path"
+    if ($Path -ceq 'commits/v1.2.0') { return @{ sha = $ExpectedCommitSha } }
+    if ($Path -ceq "compare/$ExpectedCommitSha...main") {
+        $base = if ($Mode -eq 'production-unreachable') { 'c' * 40 } else { $ExpectedCommitSha }
+        return @{ status = 'ahead'; merge_base_commit = @{ sha = $base } }
+    }
     if ($Mode -eq 'preflight-cancelled') { throw [System.OperationCanceledException]::new('fixture cancellation') }
     if ($Mode -in @('api-failure', 'preflight-api-failure')) { throw 'fixture API unavailable' }
     if ($Path -eq 'git/ref/heads/main') {
@@ -248,6 +265,7 @@ function Read-HostConfiguration {
     return [pscustomobject]@{
         AllowSqlDataLoss = $Mode -in @('automatic', 'automatic-again', 'manual-main', 'tagged')
         SqlDataLossTarget = [pscustomobject]@{ machineName = 'DEVWEB' }
+        ProductionSqlTargets = @{ AsapDatabase = @{ ServerName = 'SQL'; DatabaseName = 'App' }; HangfireDatabase = @{ ServerName = 'SQL'; DatabaseName = 'Jobs' } }
         StagingRoot = Split-Path -Parent $EventsPath; StatePath = $script:statePath
         ExternalApplicationConfigPath = 'fixture'; IisAppPoolName = 'ASAP'; ReadinessUrl = 'https://devasap.clcohio.org/health/ready'
         ExternalConfiguration = 'fixture'; SqlCmdPath = 'fixture'; SqlPackagePath = 'fixture'
@@ -273,13 +291,19 @@ function New-DacpacPlan {
     param($Config, $Archive, $Target, $OutputDirectory, [switch] $AllowSqlDataLoss)
     Event "plan:$([bool] $AllowSqlDataLoss)"
     if ($Mode -eq 'state-changed') { $script:state.commitSha = 'c' * 40 }
-    return 'fixture'
+    return @{ ReportPath = 'fixture' }
+}
+function Read-DacpacPlanReport { param($Path) Event 'protected-report' }
+function Invoke-ProductionDatabaseCheck {
+    param($Config, $Role, $Operation, $AllowFresh)
+    Event "$Operation/$Role"
+    if ($Mode -eq 'production-backup-failure' -and $Operation -eq 'Backup') { throw 'Backup failed' }
 }
 function Assert-DevSqlPlan { param($Plan) Event 'plan-checked' }
 function Get-HangfireSchemaVersion { param($SqlCmdPath, $ConnectionString) Event 'hangfire'; return 9 }
 function Set-NonProductionDatabaseRecovery { param($ExternalConfiguration, $SqlCmdPath, $ConnectionString) Event 'recovery-write' }
 function Test-Ready { param($Uri, $TimeoutSeconds, $PollSeconds) Event 'ready'; return $Mode -ne 'unhealthy' }
-function Invoke-TestDeployment {
+function Invoke-AsapDeployment {
     param($Config, $Archive, $NeedsDacpac, $NeedsHangfire, [switch] $AllowSqlDataLoss, $SqlPlan, $Source, $TimeoutSeconds, $PollSeconds)
     Event "activation:$Source/$([bool] $AllowSqlDataLoss)"
     Write-DeploymentState -Path $Config.StatePath -Manifest $Archive.Manifest -ZipHash $Archive.ZipHash -Source $Source
@@ -288,7 +312,8 @@ function Invoke-TestDeployment {
     [IO.File]::WriteAllText($harness, $preamble + "`n" + $main)
     $denied = @('pr', 'branch', 'wrong-repository', 'disabled', 'outside-actions', 'wrong-sha', 'wrong-event-sha', 'wrong-event-type', 'wrong-receipt-ref', 'deleted', 'mismatched-label', 'malformed-label', 'bad-receipt', 'manual-not-requested', 'plan-main')
     $preflightModes = @('preflight-eligible', 'preflight-stale', 'preflight-newer-state', 'preflight-diverged-state', 'preflight-invalid-state', 'preflight-api-failure', 'preflight-cancelled', 'preflight-manual-main', 'preflight-tagged')
-    foreach ($mode in @('automatic', 'automatic-again', 'automatic-default', 'manual-main', 'tagged', 'manual-branch', 'stale', 'newer-state', 'diverged-state', 'ancestor-state', 'head-changed', 'state-changed', 'api-failure', 'already-deployed', 'unhealthy') + $preflightModes + $denied) {
+    $productionModes = @('production-success', 'production-backup-failure', 'production-disabled', 'production-dispatch', 'production-unreachable')
+    foreach ($mode in @('automatic', 'automatic-again', 'automatic-default', 'manual-main', 'tagged', 'manual-branch', 'stale', 'newer-state', 'diverged-state', 'ancestor-state', 'head-changed', 'state-changed', 'api-failure', 'already-deployed', 'unhealthy') + $preflightModes + $denied + $productionModes) {
         $eventsPath = Join-Path $fixture "$mode.events"
         $output = & (Get-Process -Id $PID).Path -NoLogo -NoProfile -File $harness -Mode $mode -ScriptPath $scriptPath -EventsPath $eventsPath 2>&1
         $exitCode = $LASTEXITCODE
@@ -299,6 +324,18 @@ function Invoke-TestDeployment {
         if ($archiveEvent.Count -gt 0) {
             $stagingPath = $archiveEvent[0].Substring('archive:'.Length)
             Assert-True (-not (Test-Path -LiteralPath $stagingPath)) "$mode must remove temporary package staging on every exit path."
+        }
+        if ($mode -in $productionModes) {
+            Assert-True ($events -notcontains 'recovery-write' -and $events -notcontains 'plan:True') 'Production must preserve SQL recovery and data-loss protection.'
+            if ($mode -eq 'production-success') {
+                Assert-True ($exitCode -eq 0 -and ($events -join ',') -like '*plan:False,protected-report,Preflight/AsapDatabase,Preflight/HangfireDatabase,Backup/AsapDatabase,activation:tagged/False*') "Production sequencing failed: $output"
+                Assert-True ((Get-Content "$eventsPath.state.json" -Raw | ConvertFrom-Json).targetEnvironment -ceq 'Production') 'Success must record the correct target.'
+            }
+            else {
+                Assert-True ($exitCode -ne 0 -and -not ($events -like 'activation:*')) "$mode must fail before activation."
+                if ($mode -ne 'production-backup-failure') { Assert-True ($events -notcontains 'host') "$mode must fail before host access." }
+            }
+            continue
         }
         if ($mode -in $denied) {
             Assert-True ($exitCode -ne 0 -and $events.Count -eq 0) "Untrusted $mode must fail before host/archive/SQL access: $output"

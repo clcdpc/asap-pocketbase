@@ -47,6 +47,7 @@ jobs:
     outputs:
       mode: ${{ steps.policy.outputs.mode }}
       test_tag: ${{ steps.policy.outputs.test_tag }}
+      production_tag: ${{ steps.policy.outputs.production_tag }}
     steps:
       # Read current server state: synchronize/ready events can arrive out of order.
       # No checkout or PR code runs before this trust and current-head check.
@@ -58,6 +59,10 @@ jobs:
             const testTag = context.eventName === 'push' &&
               /^refs\/tags\/v[^/]*\.[^/]*\.[^/]*-test\.[^/]*$/.test(context.ref || '');
             core.setOutput('test_tag', testTag ? 'true' : 'false');
+            const productionTag = context.eventName === 'push' && context.payload.created === true &&
+              context.payload.deleted === false &&
+              /^refs\/tags\/v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$/.test(context.ref);
+            core.setOutput('production_tag', String(productionTag));
             if (context.eventName !== 'pull_request') {
               core.setOutput('mode', 'full');
               return;
@@ -90,6 +95,7 @@ jobs:
     env:
       ASAP_FORCE_FULL_CI: ${{ inputs.force_full_ci || false }}
       ASAP_DEPLOY_TEST_IIS: ${{ inputs.deploy_test_iis || false }}
+      DEPLOYMENT_TARGET: ${{ needs.validation-policy.outputs.production_tag == 'true' && 'Production' || 'Dev' }}
     outputs:
       verified_frontend: ${{ steps.verify.outputs.verified_frontend }}
       package_validated: ${{ steps.validate-package.outcome == 'success' && steps.deployment-artifact.outcome == 'success' }}
@@ -272,12 +278,12 @@ jobs:
           else {
             $label = "manual-$($env:GITHUB_REF_NAME)"
           }
-          $artifactName = "asap-test-deployment-$commit"
+          $artifactName = "asap-deployment-$commit"
           "commit=$commit" >> $env:GITHUB_OUTPUT
           "deployment_label=$label" >> $env:GITHUB_OUTPUT
           "artifact_name=$artifactName" >> $env:GITHUB_OUTPUT
 
-      - name: Create exact test-IIS deployment ZIP
+      - name: Create exact IIS deployment ZIP
         id: package
         shell: pwsh
         env:
@@ -291,7 +297,7 @@ jobs:
           $packageWeb = Join-Path $packageRoot 'web'
           $packageDeployment = Join-Path $packageRoot 'deployment'
           $packageHangfire = Join-Path $packageRoot 'hangfire\1.8.25'
-          $zipPath = Join-Path (Resolve-Path .artifacts).Path 'asap-test-deployment.zip'
+          $zipPath = Join-Path (Resolve-Path .artifacts).Path 'asap-deployment.zip'
           $digestPath = "$zipPath.sha256"
 
           Remove-Item -LiteralPath $packageRoot -Recurse -Force -ErrorAction SilentlyContinue
@@ -310,7 +316,8 @@ jobs:
           }
 
           & scripts/build/Test-FrontendPublish.ps1 -PublishRoot $packageWeb
-          Copy-Item -LiteralPath scripts/deployment/Deploy-AsapTest.ps1 -Destination (Join-Path $packageDeployment 'Deploy-AsapTest.ps1') -Force
+          Copy-Item -LiteralPath scripts/deployment/Deploy-Asap.ps1 -Destination (Join-Path $packageDeployment 'Deploy-Asap.ps1') -Force
+          Copy-Item -LiteralPath scripts/deployment/ProductionDatabase.sql -Destination $packageDeployment
           Copy-Item -LiteralPath scripts/hangfire/1.8.25/install.sql -Destination (Join-Path $packageHangfire 'install.sql') -Force
 
           $webEntries = @(
@@ -335,7 +342,7 @@ jobs:
 
           $manifest = [ordered]@{
             schemaVersion = 1
-            deploymentKind = 'asap-test-iis'
+            deploymentKind = if ($env:DEPLOYMENT_TARGET -ceq 'Production') { 'asap-production' } else { 'asap-test-iis' }
             versionOrLabel = $env:DEPLOYMENT_LABEL
             commitSha = $env:TESTED_COMMIT
             buildUtc = $buildUtc
@@ -355,7 +362,7 @@ jobs:
           "zip_sha256=$zipHash" >> $env:GITHUB_OUTPUT
           Write-Host "Created $zipPath ($zipHash)"
 
-      - name: Validate test-IIS package without host mutation
+      - name: Validate IIS package without host mutation
         id: validate-package
         shell: pwsh
         env:
@@ -363,31 +370,35 @@ jobs:
         run: |
           Set-StrictMode -Version Latest
           $ErrorActionPreference = 'Stop'
-          $zipPath = (Resolve-Path .artifacts/asap-test-deployment.zip).Path
+          $zipPath = (Resolve-Path .artifacts/asap-deployment.zip).Path
           $expectedHash = (Get-Content -LiteralPath "$zipPath.sha256" -Raw).Trim()
+          if ((Get-FileHash -LiteralPath $zipPath -Algorithm SHA256).Hash -ne $expectedHash) {
+            throw 'Hosted package digest mismatch.'
+          }
           $bootstrapRoot = Join-Path $env:RUNNER_TEMP ("asap-test-package-validation-" + [guid]::NewGuid().ToString('N'))
           try {
             Expand-Archive -LiteralPath $zipPath -DestinationPath $bootstrapRoot -Force
             & scripts/build/Test-FrontendPublish.ps1 -PublishRoot (Join-Path $bootstrapRoot 'web')
-            & (Join-Path $bootstrapRoot 'deployment/Deploy-AsapTest.ps1') `
+            & (Join-Path $bootstrapRoot 'deployment/Deploy-Asap.ps1') `
               -DeploymentZip $zipPath `
               -ExpectedZipSha256 $expectedHash `
               -ExpectedCommitSha $env:GITHUB_SHA `
               -ExpectedDeploymentLabel $env:EXPECTED_DEPLOYMENT_LABEL `
+              -DeploymentTarget $env:DEPLOYMENT_TARGET `
               -ValidateOnly
           }
           finally {
             Remove-Item -LiteralPath $bootstrapRoot -Recurse -Force -ErrorAction SilentlyContinue
           }
 
-      - name: Upload exact test-IIS deployment artifact
+      - name: Upload exact IIS deployment artifact
         id: deployment-artifact
         uses: actions/upload-artifact@v4
         with:
           name: ${{ steps.identity.outputs.artifact_name }}
           path: |
-            .artifacts/asap-test-deployment.zip
-            .artifacts/asap-test-deployment.zip.sha256
+            .artifacts/asap-deployment.zip
+            .artifacts/asap-deployment.zip.sha256
           if-no-files-found: error
           retention-days: 14
 
@@ -508,6 +519,10 @@ jobs:
             sleep 2
           done
           exit 1
+
+      - name: Exercise production backup and schema checks on disposable SQL
+        if: ${{ steps.reuse.outputs.dotnet != 'true' }}
+        run: bash scripts/ci/test-production-database.sh
 
       - name: Run .NET and real SQL tests (non-browser partition)
         id: dotnet
@@ -852,6 +867,7 @@ jobs:
     timeout-minutes: 5
     outputs:
       automatic_current: ${{ steps.current.outputs.automatic_current }}
+      production_authorized: ${{ steps.release.outputs.authorized }}
     steps:
       # No checkout or PR code executes in this reporting-only hosted job.
       - name: Require successful selected validation
@@ -892,6 +908,25 @@ jobs:
               exit 1
               ;;
           esac
+
+      - name: Authorize exact production release before allocating the runner
+        id: release
+        if: ${{ needs.validation-policy.outputs.production_tag == 'true' && vars.ASAP_PRODUCTION_DEPLOYMENT_ENABLED == 'true' }}
+        uses: actions/github-script@v8
+        env:
+          RELEASE_ENABLED: ${{ vars.ASAP_PRODUCTION_DEPLOYMENT_ENABLED }}
+        with:
+          script: |
+            if (process.env.RELEASE_ENABLED !== 'true') return;
+            const { data: tag } = await github.rest.repos.getCommit({ ...context.repo, ref: context.ref.slice(10) });
+            const { data: comparison } = await github.rest.repos.compareCommitsWithBasehead({
+              ...context.repo, basehead: context.sha + '...main'
+            });
+            if (tag.sha !== context.sha || comparison.merge_base_commit.sha !== context.sha ||
+                !['ahead', 'identical'].includes(comparison.status)) {
+              throw new Error('Stable release tag must identify the qualified commit reachable from main.');
+            }
+            core.setOutput('authorized', 'true');
 
       # Avoid allocating IIS for an already superseded merge. The installer
       # checks again under deployment concurrency, after downloading the ZIP.
@@ -973,7 +1008,7 @@ jobs:
         run: |
           Set-StrictMode -Version Latest
           $ErrorActionPreference = 'Stop'
-          $zipPath = (Resolve-Path .artifacts/incoming/asap-test-deployment.zip).Path
+          $zipPath = (Resolve-Path .artifacts/incoming/asap-deployment.zip).Path
           $expectedHash = $env:EXPECTED_ZIP_SHA256
           if ($expectedHash -cnotmatch '^[0-9a-fA-F]{64}$') {
             throw 'Hosted build did not provide a valid deployment ZIP SHA-256.'
@@ -986,11 +1021,12 @@ jobs:
           $bootstrapRoot = Join-Path $env:RUNNER_TEMP ("asap-test-eligibility-bootstrap-" + [guid]::NewGuid().ToString('N'))
           try {
             Expand-Archive -LiteralPath $zipPath -DestinationPath $bootstrapRoot -Force
-            & (Join-Path $bootstrapRoot 'deployment/Deploy-AsapTest.ps1') `
+            & (Join-Path $bootstrapRoot 'deployment/Deploy-Asap.ps1') `
               -DeploymentZip $zipPath `
               -ExpectedZipSha256 $expectedHash `
               -ExpectedCommitSha $env:EXPECTED_COMMIT_SHA `
               -ExpectedDeploymentLabel $env:EXPECTED_DEPLOYMENT_LABEL `
+              -DeploymentTarget Dev `
               -CheckDeploymentEligibility
           }
           finally {
@@ -1074,7 +1110,7 @@ jobs:
             SqlPlanOnly = $planOnly
             SqlPlanOutputDirectory = Join-Path $env:RUNNER_TEMP "asap-sql-plan-$($env:GITHUB_RUN_ID)-$($env:GITHUB_RUN_ATTEMPT)"
           }
-          $zipPath = (Resolve-Path .artifacts/incoming/asap-test-deployment.zip).Path
+          $zipPath = (Resolve-Path .artifacts/incoming/asap-deployment.zip).Path
           $expectedHash = $env:EXPECTED_ZIP_SHA256
           if ([string]::IsNullOrWhiteSpace($expectedHash)) {
             throw 'Hosted build did not provide the expected deployment ZIP SHA-256.'
@@ -1084,14 +1120,14 @@ jobs:
           if (-not $actualHash.Equals($expectedHash, [StringComparison]::OrdinalIgnoreCase)) {
             throw "Deployment ZIP SHA-256 mismatch: expected $expectedHash, got $actualHash."
           }
-          $bootstrapRoot = Join-Path $env:RUNNER_TEMP ("asap-test-deployment-bootstrap-" + [guid]::NewGuid().ToString('N'))
+          $bootstrapRoot = Join-Path $env:RUNNER_TEMP ("asap-deployment-bootstrap-" + [guid]::NewGuid().ToString('N'))
           try {
             Expand-Archive -LiteralPath $zipPath -DestinationPath $bootstrapRoot -Force
-            & (Join-Path $bootstrapRoot 'deployment/Deploy-AsapTest.ps1') `
+            & (Join-Path $bootstrapRoot 'deployment/Deploy-Asap.ps1') `
               -DeploymentZip $zipPath `
               -ExpectedZipSha256 $expectedHash `
               -ExpectedCommitSha $env:EXPECTED_COMMIT_SHA `
-              -ExpectedDeploymentLabel $env:EXPECTED_DEPLOYMENT_LABEL @sqlOptions
+              -ExpectedDeploymentLabel $env:EXPECTED_DEPLOYMENT_LABEL -DeploymentTarget Dev @sqlOptions
           }
           finally {
             Remove-Item -LiteralPath $bootstrapRoot -Recurse -Force -ErrorAction SilentlyContinue
@@ -1249,3 +1285,61 @@ jobs:
           if ($summaryError) {
             throw 'Deployment summary found missing or inconsistent eligibility/deployment outputs.'
           }
+
+  deploy-production:
+    name: Deploy qualified stable release to production
+    needs: [validation-policy, build-test-package, validation]
+    if: >-
+      ${{ !cancelled() && github.repository == 'clcdpc/asap-pocketbase' && github.event_name == 'push' &&
+          needs.validation-policy.result == 'success' && needs.validation-policy.outputs.mode == 'full' &&
+          needs.validation-policy.outputs.production_tag == 'true' && vars.ASAP_PRODUCTION_DEPLOYMENT_ENABLED == 'true' &&
+          needs.build-test-package.result == 'success' && needs.validation.result == 'success' &&
+          needs.validation.outputs.production_authorized == 'true' }}
+    runs-on: [self-hosted, windows, x64, asap-production]
+    environment: asap-production
+    concurrency:
+      group: asap-production
+      cancel-in-progress: false
+      queue: max
+    timeout-minutes: 120
+    steps:
+      - name: Download qualified production package
+        uses: actions/download-artifact@v4
+        with:
+          name: ${{ needs.build-test-package.outputs.artifact_name }}
+          path: .artifacts/incoming
+
+      - name: Verify and install the release
+        id: install
+        shell: pwsh
+        env:
+          EXPECTED_ZIP_SHA256: ${{ needs.build-test-package.outputs.zip_sha256 }}
+          EXPECTED_COMMIT_SHA: ${{ needs.build-test-package.outputs.commit }}
+          EXPECTED_DEPLOYMENT_LABEL: ${{ needs.build-test-package.outputs.deployment_label }}
+          ASAP_PRODUCTION_DEPLOYMENT_ENABLED: ${{ vars.ASAP_PRODUCTION_DEPLOYMENT_ENABLED }}
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $zip = (Resolve-Path .artifacts/incoming/asap-deployment.zip).Path
+          if ($env:EXPECTED_COMMIT_SHA -cne $env:GITHUB_SHA -or $env:EXPECTED_DEPLOYMENT_LABEL -cne $env:GITHUB_REF_NAME -or
+              $env:EXPECTED_ZIP_SHA256 -cnotmatch '^[0-9a-f]{64}$' -or
+              (Get-FileHash -LiteralPath $zip -Algorithm SHA256).Hash -ne $env:EXPECTED_ZIP_SHA256) {
+            throw 'Production package does not match the qualified source, release and hosted digest.'
+          }
+          $bootstrap = Join-Path $env:RUNNER_TEMP ("asap-production-" + [guid]::NewGuid().ToString('N'))
+          try {
+            Expand-Archive -LiteralPath $zip -DestinationPath $bootstrap
+            & (Join-Path $bootstrap 'deployment/Deploy-Asap.ps1') -DeploymentTarget Production `
+              -DeploymentZip $zip -ExpectedZipSha256 $env:EXPECTED_ZIP_SHA256 `
+              -ExpectedCommitSha $env:GITHUB_SHA -ExpectedDeploymentLabel $env:GITHUB_REF_NAME -ReadinessTimeoutSeconds 600
+          }
+          finally {
+            Remove-Item -LiteralPath $bootstrap -Recurse -Force -ErrorAction SilentlyContinue
+          }
+      - name: Confirm production receipt
+        shell: pwsh
+        env:
+          OUTCOME: ${{ steps.install.outputs.deployment_status }}
+        run: |
+          if ($env:OUTCOME -cnotin @('deployed', 'already-deployed')) { throw 'Missing successful installer outcome.' }
+          "Production $env:GITHUB_REF_NAME ($env:GITHUB_SHA) — $env:OUTCOME" >> $env:GITHUB_STEP_SUMMARY

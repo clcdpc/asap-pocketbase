@@ -25,8 +25,7 @@ Automatic snapshots and manual dispatches from `main` use
 `commitSha`. Explicit `vX.Y.Z-test.N` tag deployments retain the exact tag as
 `versionOrLabel`. Formal `vX.Y.Z` release numbering remains Git-tag-authoritative:
 these test snapshot labels are not SemVer application/assembly versions, and
-ordinary merges never create tags or change release versions. Production
-release/deployment behavior is unchanged.
+ordinary merges never create tags or change release versions. Stable production releases follow the [production setup guide](production-iis.md).
 
 The responsibility boundary is deliberate:
 
@@ -36,7 +35,7 @@ The responsibility boundary is deliberate:
 - Deployment operates against the already-provisioned host and verifies the
   running application.
 
-`Deploy-AsapTest.ps1` requires the external application configuration to contain
+`Deploy-Asap.ps1` requires the external application configuration to contain
 `Environment.IsNonProduction=true` (a JSON boolean). After non-mutating host
 preflight, it checks the configured ASAP application database and enforces
 SIMPLE recovery, including when the exact artifact is already installed and
@@ -52,7 +51,7 @@ configuration or enforcing recovery.
 
 ## Step 1 - Copy The Provisioning Scripts
 
-Copy `Initialize-AsapTestHost.ps1` and
+Copy `Initialize-AsapHost.ps1` and
 `New-AsapDataProtectionCertificate.ps1` from the reviewed repository to the
 host. A repository clone and the repository directory structure are not
 required on the IIS server.
@@ -63,7 +62,7 @@ From an elevated PowerShell 7 session in the directory containing the copied
 script, run:
 
 ```powershell
-pwsh -File .\Initialize-AsapTestHost.ps1 -Initialize
+pwsh -File .\Initialize-AsapHost.ps1 -DeploymentTarget Dev -Initialize
 ```
 
 The script creates the ASAP-owned structure and safe configuration templates:
@@ -195,7 +194,7 @@ are operator tasks; the bootstrap only validates their presence.
    signed ID token only and issues its own staff cookie. No Entra client secret
    or client certificate is required by ASAP.
 
-The deployment script does not create SQL databases or take SQL backups.
+DEV uses operator-provisioned SQL databases and its existing backup policy. Legacy DEV deployment.json files without DeploymentTarget remain usable only for Dev.
 
 ### Complete application.json
 
@@ -254,6 +253,7 @@ Its final shape is:
 
 ```json
 {
+  "DeploymentTarget": "Dev",
   "IisSiteName": "ASAP",
   "IisAppPoolName": "ASAP",
   "AllowSqlDataLoss": false,
@@ -329,10 +329,10 @@ protection before enabling unattended CD.
 
 ## Step 4 - Validate
 
-Run the bootstrap with no flags:
+Validate the selected DEV host:
 
 ```powershell
-pwsh -File .\Initialize-AsapTestHost.ps1
+pwsh -File .\Initialize-AsapHost.ps1 -DeploymentTarget Dev
 ```
 
 Validation checks the ProgramData layout and JSON, unchanged placeholders,
@@ -341,7 +341,7 @@ canonical path and pointer contracts, the Data Protection certificate in
 site/app pool/path, and HTTPS binding. Application domain validation remains
 owned by `ExternalConfigurationValidator` at startup. Validation does not
 repair or create anything and exits nonzero for blocking failures.
-Running with no flags is always safe and read-only. A failed validation never
+Validation is read-only. A failed validation never
 triggers initialization or any other mutating setup.
 
 The provisioning helper verifies the certificate, machine-key file, explicit

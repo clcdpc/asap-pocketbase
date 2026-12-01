@@ -1,8 +1,9 @@
 $ErrorActionPreference = 'Stop'
 Set-StrictMode -Version Latest
+$DeploymentTarget = 'Dev'
 
 $repositoryRoot = Split-Path -Parent $PSScriptRoot
-$deploymentScriptPath = Join-Path $repositoryRoot 'scripts/deployment/Deploy-AsapTest.ps1'
+$deploymentScriptPath = Join-Path $repositoryRoot 'scripts/deployment/Deploy-Asap.ps1'
 $tokens = $null
 $parseErrors = $null
 $scriptAst = [System.Management.Automation.Language.Parser]::ParseFile(
@@ -10,7 +11,7 @@ $scriptAst = [System.Management.Automation.Language.Parser]::ParseFile(
     [ref] $tokens,
     [ref] $parseErrors)
 if ($parseErrors.Count -ne 0) {
-    throw 'Deploy-AsapTest.ps1 has PowerShell parse errors.'
+    throw 'Deploy-Asap.ps1 has PowerShell parse errors.'
 }
 
 $functionNames = @(
@@ -26,12 +27,15 @@ $functionNames = @(
     'Get-SqlConnectionDetails',
     'Get-SqlCmdArguments',
     'Read-ExternalConfiguration',
+    'Read-HostConfiguration',
+    'Get-DevSqlOverrideSettings',
+    'Resolve-ToolPath',
     'Assert-NonProductionConfiguration',
     'Get-DatabaseRecoveryModel',
     'Set-NonProductionDatabaseRecovery',
     'Wait-AppPoolState',
-    'Stop-TestAppPool',
-    'Start-TestAppPool'
+    'Stop-AsapAppPool',
+    'Start-AsapAppPool'
 )
 foreach ($functionName in $functionNames) {
     $functionAst = $scriptAst.Find(
@@ -106,12 +110,12 @@ function Stop-WebAppPool {
     $script:stopWebAppPoolCalls++
 }
 
-Stop-TestAppPool -AppPoolName 'ASAP'
+Stop-AsapAppPool -AppPoolName 'ASAP'
 if ($script:stopWebAppPoolCalls -ne 0) {
-    throw 'Stop-TestAppPool must not stop an application pool that is already stopped.'
+    throw 'Stop-AsapAppPool must not stop an application pool that is already stopped.'
 }
 if ($script:appPoolStateReads -ne 2) {
-    throw 'Stop-TestAppPool must read the current state and verify the final stopped state.'
+    throw 'Stop-AsapAppPool must read the current state and verify the final stopped state.'
 }
 
 $script:appPoolState = 'Started'
@@ -124,12 +128,12 @@ function Start-WebAppPool {
     $script:startWebAppPoolCalls++
 }
 
-Start-TestAppPool -AppPoolName 'ASAP'
+Start-AsapAppPool -AppPoolName 'ASAP'
 if ($script:startWebAppPoolCalls -ne 0) {
-    throw 'Start-TestAppPool must not start an application pool that is already started.'
+    throw 'Start-AsapAppPool must not start an application pool that is already started.'
 }
 if ($script:appPoolStateReads -ne 2) {
-    throw 'Start-TestAppPool must read the current state and verify the final started state.'
+    throw 'Start-AsapAppPool must read the current state and verify the final started state.'
 }
 
 $fixtureRoot = Join-Path ([IO.Path]::GetTempPath()) ("asap-deployment-config-test-" + [guid]::NewGuid().ToString('N'))
@@ -168,6 +172,33 @@ try {
         -WebRoot $webRoot `
         -ExternalApplicationConfigPath $externalPath
 
+    $DeploymentTarget = 'Production'
+    $connection = 'Server=fixture;Database=fixture;Integrated Security=True'
+    $config = @{
+        DeploymentTarget = 'Production'; DeploymentPath = $webRoot; StagingRoot = $externalRoot; BackupRoot = $externalRoot
+        ExternalApplicationConfigPath = $externalPath; ReadinessUrl = 'https://fixture.invalid/health/ready'
+        AsapDatabaseConnectionString = $connection; HangfireDatabaseConnectionString = $connection
+        SqlPackagePath = (Get-Process -Id $PID).Path; SqlCmdPath = (Get-Process -Id $PID).Path
+        ProductionSqlTargets = @{}; IisSiteName = 'fixture'; IisAppPoolName = 'fixture'
+    }
+    $configFile = Join-Path $externalRoot 'deployment.json'
+    $config | ConvertTo-Json | Set-Content $configFile
+    $external.Environment.Name = 'Production'
+    $external.ConnectionStrings = @{ AsapDatabase = $connection; HangfireDatabase = $connection }
+    $external | ConvertTo-Json | Set-Content $externalPath
+    Assert-ThrowsLike { Read-HostConfiguration $configFile } '*IsNonProduction=false*'
+    $external.Environment.IsNonProduction = $false
+    $external | ConvertTo-Json | Set-Content $externalPath
+    $null = Read-HostConfiguration $configFile
+    foreach ($role in @('AsapDatabase', 'HangfireDatabase')) {
+        $external.ConnectionStrings[$role] = $connection.Replace('Server=fixture', 'Server=other')
+        $external | ConvertTo-Json | Set-Content $externalPath
+        Assert-ThrowsLike { Read-HostConfiguration $configFile } '*same user database*'
+        $external.ConnectionStrings[$role] = $connection
+    }
+    $DeploymentTarget = 'Dev'
+    Assert-ThrowsLike { Read-HostConfiguration $configFile } '*Host deployment target*'
+
     Assert-ThrowsLike `
         -Action {
             Test-PublishedApplicationConfigPath `
@@ -194,7 +225,7 @@ try {
     New-Item -ItemType Directory -Force -Path $databaseRoot, $deploymentRoot, $hangfireRoot | Out-Null
     [IO.File]::WriteAllText((Join-Path $webRoot 'Asap.Web.dll'), 'web', [Text.UTF8Encoding]::new($false))
     [IO.File]::WriteAllText((Join-Path $databaseRoot 'Asap.Database.dacpac'), 'dacpac', [Text.UTF8Encoding]::new($false))
-    [IO.File]::WriteAllText((Join-Path $deploymentRoot 'Deploy-AsapTest.ps1'), 'deployment', [Text.UTF8Encoding]::new($false))
+    [IO.File]::WriteAllText((Join-Path $deploymentRoot 'Deploy-Asap.ps1'), 'deployment', [Text.UTF8Encoding]::new($false))
     [IO.File]::WriteAllText((Join-Path $hangfireRoot 'install.sql'), 'hangfire', [Text.UTF8Encoding]::new($false))
 
     $webIdentity = Get-WebPayloadIdentity -WebRoot $webRoot
@@ -227,12 +258,12 @@ try {
         throw 'Schema 13 deployment manifest was not accepted.'
     }
 
-    $validationArguments = @('-NoLogo', '-NoProfile', '-File', $deploymentScriptPath,
+    $validationArguments = @('-NoLogo', '-NoProfile', '-File', $deploymentScriptPath, '-DeploymentTarget', 'Dev',
         '-DeploymentZip', $validZip, '-ExpectedZipSha256', (Get-FileHash -LiteralPath $validZip).Hash,
         '-ExpectedCommitSha', $manifest.commitSha, '-ExpectedDeploymentLabel', $manifest.versionOrLabel,
         '-ConfigPath', (Join-Path $archiveFixtureRoot 'must-not-read-host.json'), '-ValidateOnly')
     $validationOutput = & (Get-Process -Id $PID).Path @validationArguments 2>&1
-    if ($LASTEXITCODE -ne 0 -or "$validationOutput" -notlike '*Validated test-IIS artifact*') {
+    if ($LASTEXITCODE -ne 0 -or "$validationOutput" -notlike '*Validated Dev IIS artifact*') {
         throw "ValidateOnly must validate the real ZIP without reading host configuration: $validationOutput"
     }
     foreach ($invalidControl in @('-SqlPlanOnly')) {

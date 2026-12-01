@@ -50,7 +50,7 @@ class PolicyTests(unittest.TestCase):
     def test_selection_and_enforcement_changes_allow_matching_full_evidence(self):
         for path in (".github/workflows/dotnet.yml", "scripts/ci/selection.py", "scripts/ci/reviewed-test-categories.json",
                      "scripts/ci/fingerprints.py", "scripts/ci/reuse.py", "scripts/ci/test_selection.py",
-                     "scripts/deployment/Deploy-AsapTest.ps1", "tests/Asap.Tests/TestCategories.cs",
+                     "scripts/deployment/Deploy-Asap.ps1", "tests/Asap.Tests/TestCategories.cs",
                      "tests/ci_workflow_contract.test.js", "tests/test_iis_deployment_contract.test.js",
                      "tests/run_all.js", "tests/browser/run.cjs", "src/Asap.Web/Asap.Web.csproj",
                      "docs/implementation/ci.md", "README.md"):

@@ -43,6 +43,7 @@ and reviews are historical evidence in Git; they are not current test inventory.
 2026 at approximately 7:23 p.m. Eastern. See the
 [exact deployment receipt and its limits](test-iis-activation.md).
 Current installed source and host health have not been verified by this work.
+The shared installer also supports [qualified stable-tag releases to production](production-iis.md). Production commissioning and the first release remain pending.
 
 Repository qualification does not activate IIS, provision runners, create
 production tags, deploy production or merge implementation PRs. Live Polaris/Postmark,

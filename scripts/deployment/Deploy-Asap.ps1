@@ -1,5 +1,9 @@
 [CmdletBinding()]
 param(
+    [Parameter(Mandatory)]
+    [ValidateSet('Dev', 'Production')]
+    [string] $DeploymentTarget,
+
     [Parameter(Mandatory = $true)]
     [ValidateScript({ Test-Path -LiteralPath $_ -PathType Leaf })]
     [string] $DeploymentZip,
@@ -108,6 +112,26 @@ function Assert-CommitDeploymentLabel {
 function Get-DeploymentSource {
     param([string] $Label, [string] $Commit)
 
+    if ($DeploymentTarget -eq 'Production') {
+        if ($Label -cnotmatch '^v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$' -or
+            $env:GITHUB_ACTIONS -cne 'true' -or $env:GITHUB_REPOSITORY -cne 'clcdpc/asap-pocketbase' -or
+            $env:ASAP_PRODUCTION_DEPLOYMENT_ENABLED -cne 'true' -or $env:GITHUB_EVENT_NAME -cne 'push' -or
+            $env:GITHUB_REF -cne "refs/tags/$Label" -or $env:GITHUB_SHA -cne $Commit) {
+            throw 'Production requires an enabled stable release tag push for this exact commit.'
+        }
+        $event = Get-Content -LiteralPath $env:GITHUB_EVENT_PATH -Raw | ConvertFrom-Json
+        if ($event.repository.full_name -cne $env:GITHUB_REPOSITORY -or $event.ref -cne $env:GITHUB_REF -or
+            $event.deleted -isnot [bool] -or $event.deleted -or $event.created -isnot [bool] -or -not $event.created) {
+            throw 'Invalid production release event receipt.'
+        }
+        $tag = Get-GitHubDeploymentData -Path "commits/$Label"
+        $ancestry = Get-GitHubDeploymentData -Path "compare/$Commit...main"
+        if ($tag.sha -cne $Commit -or $ancestry.merge_base_commit.sha -cne $Commit -or
+            $ancestry.status -cnotin @('ahead', 'identical')) {
+            throw 'Production tag must still identify the qualified commit on main.'
+        }
+        return 'tagged'
+    }
     Assert-CommitDeploymentLabel -Label $Label -Commit $Commit
     if ($Label -cmatch '^test-') {
         # A matching string is an identity, not permission. Only the gated
@@ -155,7 +179,7 @@ function Get-GitHubDeploymentData {
     param([Parameter(Mandatory = $true)] [string] $Path)
 
     if ([string]::IsNullOrWhiteSpace($env:GH_TOKEN)) {
-        throw 'Automatic deployment freshness requires a read-only GitHub token.'
+        throw 'Deployment authorization requires a read-only GitHub token.'
     }
     try {
         return Invoke-RestMethod -Uri "https://api.github.com/repos/clcdpc/asap-pocketbase/$Path" -Method Get `
@@ -170,7 +194,7 @@ function Get-GitHubDeploymentData {
     }
     catch {
         # Do not include request headers or operational configuration in errors.
-        throw 'Could not verify automatic deployment freshness with GitHub; no activation is authorized.'
+        throw 'Could not verify deployment source with GitHub; no activation is authorized.'
     }
 }
 
@@ -244,7 +268,7 @@ function Assert-AutomaticDeploymentEligible {
 function Write-DeploymentResult {
     param([string] $Status, [string] $Reason)
 
-    Write-Host "Test-IIS status: $Status. $Reason"
+    Write-Host "$DeploymentTarget IIS status: $Status. $Reason"
     if (-not [string]::IsNullOrWhiteSpace($env:GITHUB_OUTPUT)) {
         Add-Content -LiteralPath $env:GITHUB_OUTPUT -Value "deployment_status=$Status"
         Add-Content -LiteralPath $env:GITHUB_OUTPUT -Value "deployment_reason=$Reason"
@@ -283,7 +307,7 @@ function Write-DeploymentEligibilityResult {
         throw 'Deployment eligibility decision, reason code and source do not agree.'
     }
 
-    Write-Host "Test-IIS eligibility: $Decision. $Reason"
+    Write-Host "$DeploymentTarget IIS eligibility: $Decision. $Reason"
     if (-not [string]::IsNullOrWhiteSpace($env:GITHUB_OUTPUT)) {
         Add-Content -LiteralPath $env:GITHUB_OUTPUT -Value "decision=$Decision"
         Add-Content -LiteralPath $env:GITHUB_OUTPUT -Value "reason_code=$ReasonCode"
@@ -429,7 +453,7 @@ function Test-DeploymentArchive {
 
     $manifestPath = Join-Path $StagingPath 'manifest.json'
     $webRoot = Join-Path $StagingPath 'web'
-    $deploymentScriptPath = Join-Path $StagingPath 'deployment\Deploy-AsapTest.ps1'
+    $deploymentScriptPath = Join-Path $StagingPath 'deployment\Deploy-Asap.ps1'
     $hangfireScriptPath = Join-Path $StagingPath 'hangfire\1.8.25\install.sql'
     $dacpacPath = Join-Path $webRoot 'Database\Asap.Database.dacpac'
     if (-not (Test-Path -LiteralPath $manifestPath -PathType Leaf) -or
@@ -448,12 +472,18 @@ function Test-DeploymentArchive {
         throw 'Deployment manifest is not valid JSON.'
     }
 
+    $expectedKind = if ($DeploymentTarget -eq 'Production') { 'asap-production' } else { 'asap-test-iis' }
     if ([int] $manifest.schemaVersion -ne 1 -or
-        -not (Get-ManifestText -Manifest $manifest -Name 'deploymentKind').Equals('asap-test-iis', [StringComparison]::Ordinal)) {
+        -not (Get-ManifestText -Manifest $manifest -Name 'deploymentKind').Equals($expectedKind, [StringComparison]::Ordinal)) {
         throw 'Deployment manifest schema or kind is unsupported.'
     }
 
     $manifestLabel = Get-ManifestText -Manifest $manifest -Name 'versionOrLabel'
+    if ($DeploymentTarget -eq 'Production' -and
+        ($manifestLabel -cnotmatch '^v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$' -or
+        -not (Test-Path -LiteralPath (Join-Path $StagingPath 'deployment/ProductionDatabase.sql') -PathType Leaf))) {
+        throw 'Production package requires a stable version and the SQL verification script.'
+    }
     $manifestCommit = Get-ManifestText -Manifest $manifest -Name 'commitSha'
     if (-not $manifestLabel.Equals($ExpectedLabel, [StringComparison]::Ordinal) -or
         -not $manifestCommit.Equals($ExpectedCommit, [StringComparison]::OrdinalIgnoreCase)) {
@@ -558,11 +588,11 @@ function Read-DeploymentState {
         $state = Get-Content -LiteralPath $StatePath -Raw | ConvertFrom-Json
     }
     catch {
-        throw 'The previous test deployment state file is not valid JSON.'
+        throw 'The previous deployment state file is not valid JSON.'
     }
 
     if ([int] $state.schemaVersion -ne 1) {
-        throw 'The previous test deployment state file has an unsupported schema.'
+        throw 'The previous deployment state file has an unsupported schema.'
     }
 
     foreach ($name in @('versionOrLabel', 'commitSha', 'deploymentZipSha256', 'dacpacSha256', 'deployedUtc')) {
@@ -590,7 +620,15 @@ function Read-ExternalConfiguration {
         throw 'The external application configuration is missing or invalid.'
     }
 
-    Assert-NonProductionConfiguration -Configuration $configuration
+    if ($DeploymentTarget -eq 'Production') {
+        if ($configuration.Environment.Name -cne 'Production' -or
+            $configuration.Environment.IsNonProduction -isnot [bool] -or $configuration.Environment.IsNonProduction) {
+            throw 'Production requires Environment.Name=Production and Environment.IsNonProduction=false.'
+        }
+    }
+    else {
+        Assert-NonProductionConfiguration -Configuration $configuration
+    }
 
     if (-not (Test-Path -LiteralPath $keysPath -PathType Container)) {
         throw 'The external Data Protection key directory is unavailable.'
@@ -630,6 +668,16 @@ function Get-SqlConnectionDetails {
         throw 'SQL deployment connection string is not valid.'
     }
 
+    if ($DeploymentTarget -eq 'Production') {
+        # sqlcmd and SqlPackage must route identically. In particular neither
+        # connection may redirect reads, attach a file or use failover routing.
+        foreach ($key in $builder.Keys) {
+            if ($key -notin @('Server','Data Source','Database','Initial Catalog','Integrated Security',
+                'Trusted_Connection','Encrypt','TrustServerCertificate','MultipleActiveResultSets','Application Name')) {
+                throw 'Unsupported production SQL connection option.'
+            }
+        }
+    }
     foreach ($aliases in @(
         @('Data Source', 'Server', 'Address', 'Addr', 'Network Address'),
         @('Initial Catalog', 'Database'),
@@ -685,6 +733,9 @@ function Get-DevSqlOverrideSettings {
         throw 'Host AllowSqlDataLoss must be a JSON boolean; missing defaults to false.'
     }
     $enabled = $null -ne $property -and $property.Value -eq $true
+    if ($DeploymentTarget -eq 'Production' -and $enabled) {
+        throw 'Production forbids AllowSqlDataLoss.'
+    }
     $target = $Configuration.PSObject.Properties['SqlDataLossTarget']
     if ($enabled -and ($null -eq $target -or $null -eq $target.Value)) {
         throw 'Host AllowSqlDataLoss requires an operator-verified SqlDataLossTarget.'
@@ -711,6 +762,12 @@ function Read-HostConfiguration {
     }
     catch {
         throw 'Host deployment configuration is not valid JSON.'
+    }
+    # Existing DEVWEB configuration predates DeploymentTarget and is DEV-only.
+    $targetProperty = $config.PSObject.Properties['DeploymentTarget']
+    $configuredTarget = if ($null -eq $targetProperty) { 'Dev' } else { $targetProperty.Value }
+    if ($configuredTarget -cne $DeploymentTarget) {
+        throw 'Host deployment target does not match the selected deployment target.'
     }
     $override = Get-DevSqlOverrideSettings -Configuration $config
 
@@ -766,6 +823,13 @@ function Read-HostConfiguration {
         if (-not $connection.IntegratedSecurity) {
             throw "$connectionName must use Windows Integrated Security."
         }
+        $runtimeName = $connectionName.Replace('ConnectionString', '')
+        $runtimeText = Get-RequiredText -Object $externalConfiguration.ConnectionStrings -Name $runtimeName
+        $runtime = Get-SqlConnectionDetails -ConnectionString $runtimeText
+        if (-not $runtime.IntegratedSecurity -or $runtime.DataSource -ne $connection.DataSource -or
+            $runtime.Database -cne $connection.Database -or $connection.Database -in @('master','model','msdb','tempdb')) {
+            throw "$runtimeName runtime and deployment targets must identify the same user database."
+        }
     }
 
     $sqlPackagePath = Resolve-ToolPath -ConfiguredPath (Get-RequiredText -Object $config -Name 'SqlPackagePath') -Name 'SqlPackage'
@@ -787,6 +851,7 @@ function Read-HostConfiguration {
         SqlPackagePath = $sqlPackagePath
         SqlCmdPath = $sqlCmdPath
         AllowSqlDataLoss = $override.Enabled
+        ProductionSqlTargets = if ($DeploymentTarget -eq 'Production') { $config.ProductionSqlTargets }
         SqlDataLossTarget = $override.Target
     }
 }
@@ -816,6 +881,29 @@ function Get-SqlCmdArguments {
     }
 
     return $arguments
+}
+
+function Invoke-ProductionDatabaseCheck {
+    param(
+        [object] $Config,
+        [ValidateSet('AsapDatabase', 'HangfireDatabase')] [string] $Role,
+        [ValidateSet('Preflight', 'Backup', 'Verify')] [string] $Operation,
+        [bool] $AllowFresh
+    )
+    $pin = $Config.ProductionSqlTargets.$Role
+    $server = Get-RequiredText -Object $pin -Name 'ServerName'
+    $database = Get-RequiredText -Object $pin -Name 'DatabaseName'
+    $connection = $Config."${Role}ConnectionString"
+    $arguments = @(Get-SqlCmdArguments -ConnectionString $connection)
+    # Pass identities as UTF-16 hex, never as interpolated SQL identifiers.
+    $serverHex = [Convert]::ToHexString([Text.Encoding]::Unicode.GetBytes($server))
+    $databaseHex = [Convert]::ToHexString([Text.Encoding]::Unicode.GetBytes($database))
+    $fresh = if ($AllowFresh) { 'yes' } else { 'no' }
+    & $Config.SqlCmdPath @arguments '-v' "Role=$Role" "Operation=$Operation" "AllowFresh=$fresh" `
+        "ServerHex=$serverHex" "DatabaseHex=$databaseHex" '-i' (Join-Path $PSScriptRoot 'ProductionDatabase.sql')
+    if ($LASTEXITCODE -ne 0) {
+        throw "Production SQL $Operation failed for $Role."
+    }
 }
 
 function Get-DatabaseRecoveryModel {
@@ -945,7 +1033,7 @@ function Invoke-DacpacPublish {
         $reader = [IO.StreamReader]::new($entry.Open())
         try {
             $preflight = $reader.ReadToEnd()
-            if (-not $AllowSqlDataLoss) {
+            if (-not $AllowSqlDataLoss -and $DeploymentTarget -eq 'Dev') {
                 $preflight = "EXEC sys.sp_set_session_context N'AsapBeforeProtectedPlan', 1;`n" + $preflight
             }
             [IO.File]::WriteAllText($preflightPath, $preflight, [Text.UTF8Encoding]::new($false))
@@ -1150,13 +1238,16 @@ function Assert-DevSqlPlan {
         throw 'DEV SQL plan is invalid or changed after preflight.'
     }
 
-    # The verified DEV host setting authorizes the complete tested DACPAC plan,
-    # including its pre/post SQL. Keep integrity and report visibility rather
-    # than a second, per-object schema policy.
+    Read-DacpacPlanReport -Path $Plan.ReportPath
+    Write-Host 'The verified DEV override authorizes this complete DACPAC plan, including possible data loss.'
+}
+
+function Read-DacpacPlanReport {
+    param([string] $Path)
     $settings = [Xml.XmlReaderSettings]::new()
     $settings.DtdProcessing = [Xml.DtdProcessing]::Prohibit
     $settings.XmlResolver = $null
-    $reader = [Xml.XmlReader]::Create($Plan.ReportPath, $settings)
+    $reader = [Xml.XmlReader]::Create($Path, $settings)
     $report = [Xml.XmlDocument]::new()
     $report.XmlResolver = $null
     try { $report.Load($reader) }
@@ -1166,20 +1257,22 @@ function Assert-DevSqlPlan {
     $root = $report.DocumentElement
     if ($root.LocalName -cne 'DeploymentReport' -or $root.NamespaceURI -cne $ns.LookupNamespace('r') -or
         $root.SelectNodes('r:Alerts', $ns).Count -ne 1 -or $root.SelectNodes('r:Operations', $ns).Count -ne 1) {
-        throw 'DEV SQL plan has an unrecognized deployment report format.'
+        throw 'SQL plan has an unrecognized deployment report format.'
     }
     foreach ($child in $root.ChildNodes | Where-Object NodeType -eq Element) {
         if ($child.NamespaceURI -cne $root.NamespaceURI -or $child.LocalName -cnotin @('Alerts', 'Operations')) {
-            throw 'DEV SQL plan has an unrecognized report section.'
+            throw 'SQL plan has an unrecognized report section.'
         }
     }
+    if ($DeploymentTarget -eq 'Production' -and $root.SelectNodes("r:Alerts/r:Alert[@Name='DataIssue']", $ns).Count) {
+        throw 'Protected production SQL plan reports possible data loss.'
+    }
     foreach ($issue in $root.SelectNodes('r:Alerts/r:Alert/r:Issue', $ns)) {
-        Write-Warning "DEV SQL plan alert: $($issue.GetAttribute('Value'))"
+        Write-Warning "SQL plan alert: $($issue.GetAttribute('Value'))"
     }
     foreach ($operation in $root.SelectNodes('r:Operations/r:Operation', $ns)) {
-        Write-Host "DEV SQL plan $($operation.GetAttribute('Name')): $($operation.SelectNodes('r:Item', $ns).Count) item(s)."
+        Write-Host "SQL plan $($operation.GetAttribute('Name')): $($operation.SelectNodes('r:Item', $ns).Count) item(s)."
     }
-    Write-Host 'The verified DEV override authorizes this complete DACPAC plan, including possible data loss.'
 }
 
 function Test-IisConfiguration {
@@ -1199,6 +1292,15 @@ function Test-IisConfiguration {
         }
         if (-not ([string] $site.ApplicationPool).Equals($Config.IisAppPoolName, [StringComparison]::OrdinalIgnoreCase)) {
             throw 'Configured IisAppPoolName does not match the IIS site application pool.'
+        }
+        if ($DeploymentTarget -eq 'Production') {
+            $uri = [Uri] $Config.ReadinessUrl
+            $bindings = @(Get-WebBinding -Name $Config.IisSiteName -Protocol 'https' -ErrorAction Stop)
+            if (-not @($bindings | Where-Object {
+                ([string] $_.bindingInformation).EndsWith(":$($uri.Port):$($uri.DnsSafeHost)", [StringComparison]::OrdinalIgnoreCase)
+            }).Count) {
+                throw 'Production readiness host must match the HTTPS site binding.'
+            }
         }
 
         $poolState = Get-WebAppPoolState -Name $Config.IisAppPoolName -ErrorAction Stop
@@ -1231,7 +1333,7 @@ function Wait-AppPoolState {
     throw "IIS application pool did not reach state $ExpectedState."
 }
 
-function Stop-TestAppPool {
+function Stop-AsapAppPool {
     param(
         [Parameter(Mandatory = $true)]
         [string] $AppPoolName
@@ -1244,7 +1346,7 @@ function Stop-TestAppPool {
     Wait-AppPoolState -AppPoolName $AppPoolName -ExpectedState 'Stopped'
 }
 
-function Start-TestAppPool {
+function Start-AsapAppPool {
     param(
         [Parameter(Mandatory = $true)]
         [string] $AppPoolName
@@ -1309,7 +1411,7 @@ function Test-Ready {
     do {
         try {
             $remaining = [math]::Max(1, [int] (($deadline - (Get-Date)).TotalSeconds))
-            $response = Invoke-WebRequest -Uri $Uri -Method Get -TimeoutSec ([math]::Min(10, $remaining)) -UseBasicParsing
+            $response = Invoke-WebRequest -Uri $Uri -Method Get -TimeoutSec ([math]::Min(10, $remaining)) -UseBasicParsing -MaximumRedirection 0
             if ($response.StatusCode -eq 200) {
                 $payload = $response.Content | ConvertFrom-Json
                 if ([string] $payload.status -eq 'healthy') {
@@ -1366,7 +1468,7 @@ function Write-DeploymentState {
         deployedUtc = (Get-Date).ToUniversalTime().ToString('yyyy-MM-ddTHH:mm:ss.fffZ')
         source = $Source
         outcome = 'success'
-        targetEnvironment = 'DEVWEB'
+        targetEnvironment = if ($DeploymentTarget -eq 'Production') { 'Production' } else { 'DEVWEB' }
         githubRunId = $env:GITHUB_RUN_ID
         githubRunAttempt = $env:GITHUB_RUN_ATTEMPT
         githubRunUrl = if ($env:GITHUB_REPOSITORY -ceq 'clcdpc/asap-pocketbase' -and $env:GITHUB_RUN_ID -match '^[0-9]+$') {
@@ -1401,7 +1503,7 @@ function Write-DeploymentState {
     }
 }
 
-function Invoke-TestDeployment {
+function Invoke-AsapDeployment {
     param(
         [Parameter(Mandatory = $true)] [object] $Config,
         [Parameter(Mandatory = $true)] [object] $Archive,
@@ -1426,7 +1528,7 @@ function Invoke-TestDeployment {
     Write-Host "Retained previous web payload at $backupPath."
     $mutationStarted = $false
     try {
-        Stop-TestAppPool -AppPoolName $Config.IisAppPoolName
+        Stop-AsapAppPool -AppPoolName $Config.IisAppPoolName
         if ($NeedsDacpac) {
             # A failed native process can have partially committed. Never infer
             # rollback or old-web compatibility from its exit code/message.
@@ -1445,11 +1547,16 @@ function Invoke-TestDeployment {
                 throw "Hangfire schema preparation completed without expected version 9 (actual $installedVersion)."
             }
         }
+        if ($DeploymentTarget -eq 'Production') {
+            foreach ($role in @('AsapDatabase', 'HangfireDatabase')) {
+                Invoke-ProductionDatabaseCheck -Config $Config -Role $role -Operation Verify
+            }
+        }
         $mutationStarted = $true
         Replace-WebPayload -StagedWebRoot $Archive.WebRoot -DeploymentPath $Config.DeploymentPath
-        Start-TestAppPool -AppPoolName $Config.IisAppPoolName
+        Start-AsapAppPool -AppPoolName $Config.IisAppPoolName
         if (-not (Test-Ready -Uri $Config.ReadinessUrl -TimeoutSeconds $TimeoutSeconds -PollSeconds $PollSeconds)) {
-            throw 'Test-IIS /health/ready did not return HTTP 200 with status healthy within the bounded timeout.'
+            throw 'IIS /health/ready did not return HTTP 200 with status healthy within the bounded timeout.'
         }
         Write-DeploymentState -Path $Config.StatePath -Manifest $Archive.Manifest -ZipHash $Archive.ZipHash -Source $Source
     }
@@ -1457,11 +1564,11 @@ function Invoke-TestDeployment {
         $failure = $_
         try {
             if (-not $mutationStarted -and $priorState -eq 'Started') {
-                Start-TestAppPool -AppPoolName $Config.IisAppPoolName
+                Start-AsapAppPool -AppPoolName $Config.IisAppPoolName
                 Write-Warning 'Restored the previously running pool: no database or web mutation was attempted.'
             }
             else {
-                Stop-TestAppPool -AppPoolName $Config.IisAppPoolName
+                Stop-AsapAppPool -AppPoolName $Config.IisAppPoolName
                 Write-Warning "Pool retained Stopped. Database/web compatibility requires operator review; backup: $backupPath. No automatic database rollback or web restore."
             }
         }
@@ -1481,7 +1588,7 @@ if ($ValidateOnly) {
             -ExpectedCommit $ExpectedCommitSha `
             -ExpectedLabel $ExpectedDeploymentLabel `
             -StagingPath $validationStagingPath
-        Write-Host "Validated test-IIS artifact $($archive.Manifest.versionOrLabel) for commit $($archive.Manifest.commitSha)."
+        Write-Host "Validated $DeploymentTarget IIS artifact $($archive.Manifest.versionOrLabel) for commit $($archive.Manifest.commitSha)."
         exit 0
     }
     finally {
@@ -1598,12 +1705,18 @@ try {
     $needsHangfire = $hangfireVersion -lt 9
     if ($needsDacpac -and -not $allowSqlDataLoss) {
         # Detect planning failures before stopping the existing application.
+        if ($DeploymentTarget -eq 'Production' -and [string]::IsNullOrWhiteSpace($SqlPlanOutputDirectory)) {
+            $SqlPlanOutputDirectory = Join-Path $hostConfig.StagingRoot "sql-plan-$env:GITHUB_RUN_ID-$env:GITHUB_RUN_ATTEMPT"
+        }
         $protectedPlanDirectory = if ([string]::IsNullOrWhiteSpace($SqlPlanOutputDirectory)) {
             Join-Path ([IO.Path]::GetTempPath()) ("asap-protected-sql-plan-" + [guid]::NewGuid().ToString('N'))
         }
         else { $SqlPlanOutputDirectory }
         try {
-            $null = New-DacpacPlan -Config $hostConfig -Archive $archive -OutputDirectory $protectedPlanDirectory
+            $protectedPlan = New-DacpacPlan -Config $hostConfig -Archive $archive -OutputDirectory $protectedPlanDirectory
+            if ($DeploymentTarget -eq 'Production') {
+                Read-DacpacPlanReport -Path $protectedPlan.ReportPath
+            }
         }
         finally {
             if ([string]::IsNullOrWhiteSpace($SqlPlanOutputDirectory)) {
@@ -1620,26 +1733,47 @@ try {
         $state = Read-DeploymentState -StatePath $hostConfig.StatePath
         Assert-AutomaticDeploymentEligible -Commit $ExpectedCommitSha -State $state
     }
-    Set-NonProductionDatabaseRecovery `
-        -ExternalConfiguration $hostConfig.ExternalConfiguration `
-        -SqlCmdPath $hostConfig.SqlCmdPath `
-        -ConnectionString $hostConfig.AsapDatabaseConnectionString
+    if ($DeploymentTarget -eq 'Production') {
+        if ($null -ne $state -and $state.targetEnvironment -cne 'Production') {
+            throw 'Previous deployment receipt does not belong to production.'
+        }
+        foreach ($role in @('AsapDatabase', 'HangfireDatabase')) {
+            Invoke-ProductionDatabaseCheck -Config $hostConfig -Role $role -Operation Preflight -AllowFresh ($null -eq $state)
+        }
+    }
+    else {
+        Set-NonProductionDatabaseRecovery `
+            -ExternalConfiguration $hostConfig.ExternalConfiguration `
+            -SqlCmdPath $hostConfig.SqlCmdPath `
+            -ConnectionString $hostConfig.AsapDatabaseConnectionString
+    }
 
-    if ($null -ne $state -and
+    if (-not $needsHangfire -and $null -ne $state -and
         (Get-ManifestText -Manifest $state -Name 'deploymentZipSha256').Equals($archive.ZipHash, [StringComparison]::OrdinalIgnoreCase) -and
         (Get-ManifestText -Manifest $state -Name 'commitSha').Equals($ExpectedCommitSha, [StringComparison]::OrdinalIgnoreCase) -and
         (Get-ManifestText -Manifest $state -Name 'versionOrLabel').Equals($ExpectedDeploymentLabel, [StringComparison]::Ordinal) -and
         (Test-Ready -Uri $hostConfig.ReadinessUrl -TimeoutSeconds $ReadinessTimeoutSeconds -PollSeconds $ReadinessPollSeconds)) {
-        Write-Host 'The exact test-IIS artifact is already recorded and ready; deployment is idempotently complete.'
+        Write-Host 'The exact IIS artifact is already recorded and ready; deployment is idempotently complete.'
         Write-DeploymentResult -Status 'already-deployed' -Reason 'Exact artifact is already recorded and healthy; no new activation.'
         exit 0
     }
 
-    Invoke-TestDeployment -Config $hostConfig -Archive $archive -NeedsDacpac $needsDacpac -NeedsHangfire $needsHangfire `
+    if ($DeploymentTarget -eq 'Production') {
+        if ($needsDacpac) {
+            Invoke-ProductionDatabaseCheck -Config $hostConfig -Role AsapDatabase -Operation Backup -AllowFresh ($null -eq $state)
+        }
+        $pins = $hostConfig.ProductionSqlTargets
+        $sameDatabase = $pins.AsapDatabase.ServerName -ceq $pins.HangfireDatabase.ServerName -and
+            $pins.AsapDatabase.DatabaseName -ceq $pins.HangfireDatabase.DatabaseName
+        if ($needsHangfire -and (-not $needsDacpac -or -not $sameDatabase)) {
+            Invoke-ProductionDatabaseCheck -Config $hostConfig -Role HangfireDatabase -Operation Backup -AllowFresh ($null -eq $state)
+        }
+    }
+    Invoke-AsapDeployment -Config $hostConfig -Archive $archive -NeedsDacpac $needsDacpac -NeedsHangfire $needsHangfire `
         -AllowSqlDataLoss:$allowSqlDataLoss -SqlPlan $sqlPlan `
         -Source $deploymentSource `
         -TimeoutSeconds $ReadinessTimeoutSeconds -PollSeconds $ReadinessPollSeconds
-    Write-Host "Test-IIS deployment succeeded for $($archive.Manifest.versionOrLabel) at $($archive.Manifest.commitSha)."
+    Write-Host "$DeploymentTarget IIS deployment succeeded for $($archive.Manifest.versionOrLabel) at $($archive.Manifest.commitSha)."
     Write-DeploymentResult -Status 'deployed' -Reason 'Activation and HTTPS readiness succeeded; deployment state recorded.'
 }
 finally {

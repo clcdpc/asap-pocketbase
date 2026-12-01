@@ -95,10 +95,10 @@ schema 13. Older and newer schemas fail explicitly. Existing data and data-loss
 guards remain protected; any reset of a pre-production database requires a
 separate explicit decision. Current hold/pickup journals remain authoritative.
 
-## Test-IIS package
+## IIS deployment
 
 The repository workflow builds and validates the Web publish, DACPAC,
-and the test-IIS ZIP. The package uses the
+and a target-specific IIS ZIP. The package uses the
 exact tested commit and a digest-before-extract gate. The deployment script's
 `-ValidateOnly` mode checks extraction and manifest integrity without mutating
 an IIS host. See [test-IIS activation](docs/implementation/test-iis-activation.md)
@@ -115,6 +115,8 @@ the `main` branch and permit unattended jobs before automatic CD can run.
 readiness and state recording then; it does not identify today's installed
 commit or establish current host health. Further deployment/infrastructure work
 requires separate authorization.
+
+Production uses the same qualification and installer. A new stable version tag on a commit reachable from main, the production enablement variable, and the production environment authorize activation. See the [production setup and recovery guide](docs/implementation/production-iis.md).
 
 ## Scope and release boundary
 

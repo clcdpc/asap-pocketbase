@@ -1,2 +1,2 @@
 self-hosted-runner:
-  labels: [clc-linux, asap-test-iis]
+  labels: [clc-linux, asap-test-iis, asap-production]
