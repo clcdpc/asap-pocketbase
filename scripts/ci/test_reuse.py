@@ -78,8 +78,8 @@ class Fixture:
                 job["steps"].append(success(name=name, started_at=reuse.iso(self.now - timedelta(minutes=120)),
                                              completed_at=reuse.iso(self.now - timedelta(minutes=95))))
             self.jobs[suite] = job
-        for name in ("Verify publish artifacts", "Create exact test-IIS deployment ZIP",
-                     "Validate test-IIS package without host mutation", "Upload exact test-IIS deployment artifact"):
+        for name in ("Verify publish artifacts", "Create exact IIS deployment ZIP",
+                     "Validate IIS package without host mutation", "Upload exact IIS deployment artifact"):
             self.jobs["frontend"]["steps"].append(success(name=name))
         self.source = {"sha": self.current["commit"], "tree": {"sha": self.current["tree"]}, "parents": []}
         self.logs = (f"2026-10-29T10:00:00.000Z [command]/usr/bin/git log -1 --format=%H\n"
@@ -709,8 +709,8 @@ class ProvenanceTests(unittest.TestCase):
                     self.assertFalse(any(d["reuse"] for d in fixture.lookup().values()))
 
     def test_each_package_step_is_required_even_when_all_jobs_claim_success(self):
-        for name in ("Verify publish artifacts", "Create exact test-IIS deployment ZIP",
-                     "Validate test-IIS package without host mutation", "Upload exact test-IIS deployment artifact"):
+        for name in ("Verify publish artifacts", "Create exact IIS deployment ZIP",
+                     "Validate IIS package without host mutation", "Upload exact IIS deployment artifact"):
             for outcome in ("failure", "cancelled", "skipped", "missing"):
                 fixture = Fixture()
                 steps = fixture.jobs["frontend"]["steps"]

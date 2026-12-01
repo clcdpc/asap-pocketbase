@@ -124,8 +124,8 @@ function Get-DeploymentSource {
             $event.deleted -isnot [bool] -or $event.deleted -or $event.created -isnot [bool] -or -not $event.created) {
             throw 'Invalid production release event receipt.'
         }
-        $tag = Get-GitHubDeploymentData -Path "commits/$Label"
-        $ancestry = Get-GitHubDeploymentData -Path "compare/$Commit...main"
+        $tag = Get-GitHubDeploymentData -Path "commits/refs%2Ftags%2F$Label"
+        $ancestry = Get-GitHubDeploymentData -Path "compare/$Commit...refs%2Fheads%2Fmain?per_page=1"
         if ($tag.sha -cne $Commit -or $ancestry.merge_base_commit.sha -cne $Commit -or
             $ancestry.status -cnotin @('ahead', 'identical')) {
             throw 'Production tag must still identify the qualified commit on main.'
@@ -594,6 +594,12 @@ function Read-DeploymentState {
     if ([int] $state.schemaVersion -ne 1) {
         throw 'The previous deployment state file has an unsupported schema.'
     }
+    $recordedTarget = $state.PSObject.Properties['targetEnvironment']
+    $expectedTarget = if ($DeploymentTarget -eq 'Production') { 'Production' } else { 'DEVWEB' }
+    if (($null -eq $recordedTarget -and $DeploymentTarget -eq 'Production') -or
+        ($null -ne $recordedTarget -and $recordedTarget.Value -cne $expectedTarget)) {
+        throw 'Previous deployment receipt does not belong to the selected target.'
+    }
 
     foreach ($name in @('versionOrLabel', 'commitSha', 'deploymentZipSha256', 'dacpacSha256', 'deployedUtc')) {
         [void] (Get-ManifestText -Manifest $state -Name $name)
@@ -628,6 +634,9 @@ function Read-ExternalConfiguration {
     }
     else {
         Assert-NonProductionConfiguration -Configuration $configuration
+        if ($configuration.Environment.PSObject.Properties['Name'] -and $configuration.Environment.Name -eq 'Production') {
+            throw 'DEV application configuration cannot identify itself as Production.'
+        }
     }
 
     if (-not (Test-Path -LiteralPath $keysPath -PathType Container)) {
@@ -829,6 +838,13 @@ function Read-HostConfiguration {
         if (-not $runtime.IntegratedSecurity -or $runtime.DataSource -ne $connection.DataSource -or
             $runtime.Database -cne $connection.Database -or $connection.Database -in @('master','model','msdb','tempdb')) {
             throw "$runtimeName runtime and deployment targets must identify the same user database."
+        }
+        if ($DeploymentTarget -eq 'Production') {
+            $pin = $config.ProductionSqlTargets.$runtimeName
+            [void] (Get-RequiredText -Object $pin -Name 'ServerName')
+            if ((Get-RequiredText -Object $pin -Name 'DatabaseName') -cne $connection.Database) {
+                throw "$runtimeName does not match the pinned production catalog."
+            }
         }
     }
 
@@ -1411,7 +1427,8 @@ function Test-Ready {
     do {
         try {
             $remaining = [math]::Max(1, [int] (($deadline - (Get-Date)).TotalSeconds))
-            $response = Invoke-WebRequest -Uri $Uri -Method Get -TimeoutSec ([math]::Min(10, $remaining)) -UseBasicParsing -MaximumRedirection 0
+            $redirectPolicy = if ($DeploymentTarget -eq 'Production') { @{ MaximumRedirection = 0 } } else { @{} }
+            $response = Invoke-WebRequest -Uri $Uri -Method Get -TimeoutSec ([math]::Min(10, $remaining)) -UseBasicParsing @redirectPolicy
             if ($response.StatusCode -eq 200) {
                 $payload = $response.Content | ConvertFrom-Json
                 if ([string] $payload.status -eq 'healthy') {
@@ -1734,9 +1751,6 @@ try {
         Assert-AutomaticDeploymentEligible -Commit $ExpectedCommitSha -State $state
     }
     if ($DeploymentTarget -eq 'Production') {
-        if ($null -ne $state -and $state.targetEnvironment -cne 'Production') {
-            throw 'Previous deployment receipt does not belong to production.'
-        }
         foreach ($role in @('AsapDatabase', 'HangfireDatabase')) {
             Invoke-ProductionDatabaseCheck -Config $hostConfig -Role $role -Operation Preflight -AllowFresh ($null -eq $state)
         }
@@ -1748,7 +1762,7 @@ try {
             -ConnectionString $hostConfig.AsapDatabaseConnectionString
     }
 
-    if (-not $needsHangfire -and $null -ne $state -and
+    if (($DeploymentTarget -eq 'Dev' -or -not $needsHangfire) -and $null -ne $state -and
         (Get-ManifestText -Manifest $state -Name 'deploymentZipSha256').Equals($archive.ZipHash, [StringComparison]::OrdinalIgnoreCase) -and
         (Get-ManifestText -Manifest $state -Name 'commitSha').Equals($ExpectedCommitSha, [StringComparison]::OrdinalIgnoreCase) -and
         (Get-ManifestText -Manifest $state -Name 'versionOrLabel').Equals($ExpectedDeploymentLabel, [StringComparison]::Ordinal) -and

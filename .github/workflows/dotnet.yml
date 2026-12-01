@@ -918,9 +918,9 @@ jobs:
         with:
           script: |
             if (process.env.RELEASE_ENABLED !== 'true') return;
-            const { data: tag } = await github.rest.repos.getCommit({ ...context.repo, ref: context.ref.slice(10) });
+            const { data: tag } = await github.rest.repos.getCommit({ ...context.repo, ref: context.ref });
             const { data: comparison } = await github.rest.repos.compareCommitsWithBasehead({
-              ...context.repo, basehead: context.sha + '...main'
+              ...context.repo, basehead: context.sha + '...refs/heads/main', per_page: 1
             });
             if (tag.sha !== context.sha || comparison.merge_base_commit.sha !== context.sha ||
                 !['ahead', 'identical'].includes(comparison.status)) {

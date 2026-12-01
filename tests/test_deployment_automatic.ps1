@@ -243,8 +243,8 @@ $script:stateReads = 0
 function Get-GitHubDeploymentData {
     param($Path)
     Event "github:$Path"
-    if ($Path -ceq 'commits/v1.2.0') { return @{ sha = $ExpectedCommitSha } }
-    if ($Path -ceq "compare/$ExpectedCommitSha...main") {
+    if ($Path -ceq 'commits/refs%2Ftags%2Fv1.2.0') { return @{ sha = $ExpectedCommitSha } }
+    if ($Path -ceq "compare/$ExpectedCommitSha...refs%2Fheads%2Fmain?per_page=1") {
         $base = if ($Mode -eq 'production-unreachable') { 'c' * 40 } else { $ExpectedCommitSha }
         return @{ status = 'ahead'; merge_base_commit = @{ sha = $base } }
     }

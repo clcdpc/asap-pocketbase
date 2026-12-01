@@ -276,8 +276,8 @@ class Validator:
                     and matching[0]["run_id"] == run["id"] and matching[0]["head_sha"] == run["head_sha"],
                     "Required originating qualification job was missing or unsuccessful")
         package = next(job for job in jobs if job["name"] == self.config["executors"]["frontend"]["name"])
-        for name in ("Verify publish artifacts", "Create exact test-IIS deployment ZIP",
-                     "Validate test-IIS package without host mutation", "Upload exact test-IIS deployment artifact"):
+        for name in ("Verify publish artifacts", "Create exact IIS deployment ZIP",
+                     "Validate IIS package without host mutation", "Upload exact IIS deployment artifact"):
             steps = [step for step in package["steps"] if step["name"] == name]
             require(len(steps) == 1 and successful(steps[0]), "Original package qualification was incomplete")
 

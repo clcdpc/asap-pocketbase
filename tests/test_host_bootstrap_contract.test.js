@@ -176,7 +176,19 @@ try {
   assert.strictEqual(generatedDeployment.BackupRoot, path.join(hostRoot, 'Backups'));
   assert.strictEqual(generatedDeployment.ExternalApplicationConfigPath, applicationPath);
 
-  const operatorApplication = '{\n  "operatorEdited": true\n}\n';
+  const mismatch = childProcess.spawnSync('pwsh', ['-NoProfile', '-File', standaloneBootstrap,
+    '-DeploymentTarget', 'Production', '-Initialize', '-RootPath', hostRoot], { encoding: 'utf8' });
+  assert.notEqual(mismatch.status, 0);
+  assert.match(mismatch.stderr, /existing application environment/i);
+  const productionRoot = path.join(isolatedRoot, 'production');
+  const production = childProcess.spawnSync('pwsh', ['-NoProfile', '-File', standaloneBootstrap,
+    '-DeploymentTarget', 'Production', '-Initialize', '-RootPath', productionRoot], { encoding: 'utf8' });
+  assert.equal(production.status, 0, production.stderr);
+  const prodConfig = JSON.parse(fs.readFileSync(path.join(productionRoot, 'Config', 'deployment.json')));
+  assert.equal(prodConfig.DeploymentTarget, 'Production');
+  assert.equal(prodConfig.AllowSqlDataLoss, false);
+  assert.deepEqual(Object.keys(prodConfig.ProductionSqlTargets).sort(), ['AsapDatabase', 'HangfireDatabase']);
+  const operatorApplication = JSON.stringify({ ...generatedApplication, operatorEdited: true }, null, 2);
   const operatorDeployment = '{\n  "operatorEdited": true\n}\n';
   fs.writeFileSync(applicationPath, operatorApplication);
   fs.writeFileSync(deploymentPath, operatorDeployment);

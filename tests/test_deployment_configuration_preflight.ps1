@@ -179,7 +179,11 @@ try {
         ExternalApplicationConfigPath = $externalPath; ReadinessUrl = 'https://fixture.invalid/health/ready'
         AsapDatabaseConnectionString = $connection; HangfireDatabaseConnectionString = $connection
         SqlPackagePath = (Get-Process -Id $PID).Path; SqlCmdPath = (Get-Process -Id $PID).Path
-        ProductionSqlTargets = @{}; IisSiteName = 'fixture'; IisAppPoolName = 'fixture'
+        ProductionSqlTargets = @{
+            AsapDatabase = @{ ServerName = 'fixture'; DatabaseName = 'fixture' }
+            HangfireDatabase = @{ ServerName = 'fixture'; DatabaseName = 'fixture' }
+        }
+        IisSiteName = 'fixture'; IisAppPoolName = 'fixture'
     }
     $configFile = Join-Path $externalRoot 'deployment.json'
     $config | ConvertTo-Json | Set-Content $configFile
@@ -273,6 +277,27 @@ try {
         }
     }
 
+    $DeploymentTarget = 'Production'
+    $manifest.deploymentKind = 'asap-production'
+    $manifest.versionOrLabel = 'v1.2.3'
+    Copy-Item (Join-Path $repositoryRoot 'scripts/deployment/ProductionDatabase.sql') $deploymentRoot
+    $manifest | ConvertTo-Json | Set-Content $manifestPath
+    $productionZip = Join-Path $archiveFixtureRoot 'release.zip'
+    Compress-Archive -Path (Join-Path $packageRoot '*') -DestinationPath $productionZip
+    $release = @{
+        ZipPath = $productionZip; ExpectedHash = (Get-FileHash $productionZip).Hash
+        ExpectedCommit = $manifest.commitSha; ExpectedLabel = 'v1.2.3'
+        StagingPath = Join-Path $archiveFixtureRoot 'release-staging'
+    }
+    $null = Test-DeploymentArchive @release
+    $release.ExpectedLabel = 'v1.2.4'
+    Assert-ThrowsLike { Test-DeploymentArchive @release } '*expected workflow identity*'
+    $release.ExpectedLabel = 'v1.2.3'
+    $release.ExpectedCommit = '2' * 40
+    Assert-ThrowsLike { Test-DeploymentArchive @release } '*expected workflow identity*'
+    $DeploymentTarget = 'Dev'
+    Assert-ThrowsLike { Test-DeploymentArchive @release } '*schema or kind*'
+    $manifest.deploymentKind = 'asap-test-iis'
     $manifest.applicationSchemaVersion = 6
     [IO.File]::WriteAllText($manifestPath, ($manifest | ConvertTo-Json), [Text.UTF8Encoding]::new($false))
     $invalidZip = Join-Path $archiveFixtureRoot 'invalid.zip'

@@ -668,9 +668,9 @@ async function main() {
     ]) {
       let authorized = false;
       const action = run({ sha, ref: 'refs/tags/v1.0.0', repo: {} }, { rest: { repos: {
-        getCommit: async ({ ref }) => { assert.equal(ref, 'v1.0.0'); return { data: { sha: tag } }; },
+        getCommit: async ({ ref }) => { assert.equal(ref, 'refs/tags/v1.0.0'); return { data: { sha: tag } }; },
         compareCommitsWithBasehead: async ({ basehead }) => {
-          assert.equal(basehead, sha + '...main');
+          assert.equal(basehead, sha + '...refs/heads/main');
           return { data: { status, merge_base_commit: { sha: base } } };
         }
       } } }, { setOutput: (key, value) => { authorized = key === 'authorized' && value === 'true'; } },

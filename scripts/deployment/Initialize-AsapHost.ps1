@@ -257,9 +257,34 @@ function New-DeploymentTemplate {
     return $template
 }
 
+function Test-ApplicationTarget {
+    param([object] $Application)
+    $marker = Get-NestedValue $Application @('Environment', 'IsNonProduction')
+    $name = Get-NestedValue $Application @('Environment', 'Name')
+    if ($marker -isnot [bool]) { return $false }
+    if ($DeploymentTarget -eq 'Production') { return -not $marker -and $name -ceq 'Production' }
+    return $marker -and $name -ne 'Production'
+}
+
+function Test-DeploymentTarget {
+    param([object] $Deployment)
+    $property = $Deployment.PSObject.Properties['DeploymentTarget']
+    if ($null -eq $property) { return $DeploymentTarget -eq 'Dev' }
+    return $property.Value -ceq $DeploymentTarget
+}
+
 function Initialize-HostFiles {
     param([string] $HostRoot)
 
+    $configRoot = Join-Path $HostRoot 'Config'
+    $appPath = Join-Path $configRoot 'application.json'
+    $deployPath = Join-Path $configRoot 'deployment.json'
+    if ((Test-Path -LiteralPath $appPath) -and -not (Test-ApplicationTarget (Get-Content $appPath -Raw | ConvertFrom-Json))) {
+        throw 'Existing application environment does not match the selected deployment target.'
+    }
+    if ((Test-Path -LiteralPath $deployPath) -and -not (Test-DeploymentTarget (Get-Content $deployPath -Raw | ConvertFrom-Json))) {
+        throw 'Existing host deployment target does not match the selected deployment target.'
+    }
     foreach ($name in @('', 'Config', 'DataProtection-Keys', 'Logs', 'Staging', 'Backups')) {
         $directory = if ($name) { Join-Path $HostRoot $name } else { $HostRoot }
 
@@ -269,10 +294,8 @@ function Initialize-HostFiles {
         }
     }
 
-    $configRoot = Join-Path $HostRoot 'Config'
-
-    Write-TemplateIfMissing (Join-Path $configRoot 'application.json') (New-ApplicationTemplate $HostRoot)
-    Write-TemplateIfMissing (Join-Path $configRoot 'deployment.json') (New-DeploymentTemplate $HostRoot)
+    Write-TemplateIfMissing $appPath (New-ApplicationTemplate $HostRoot)
+    Write-TemplateIfMissing $deployPath (New-DeploymentTemplate $HostRoot)
 }
 
 function Read-JsonConfiguration {
@@ -504,9 +527,7 @@ function Test-HostPrerequisites {
     $deployment = Read-JsonConfiguration (Join-Path $configRoot 'deployment.json') 'deployment.json'
 
     if ($application) {
-        $marker = Get-NestedValue $application @('Environment', 'IsNonProduction')
-        if ($marker -isnot [bool] -or $marker -ne ($DeploymentTarget -eq 'Dev') -or
-            ($DeploymentTarget -eq 'Production' -and (Get-NestedValue $application @('Environment', 'Name')) -cne 'Production')) {
+        if (-not (Test-ApplicationTarget $application)) {
             Add-ValidationError 'Application environment does not match the selected deployment target.'
         }
         if ((Get-Content -LiteralPath $applicationPath -Raw) -match 'REPLACE-') {
@@ -525,9 +546,7 @@ function Test-HostPrerequisites {
     }
 
     if ($deployment) {
-        $target = Get-Value $deployment 'DeploymentTarget'
-        if ($null -eq $deployment.PSObject.Properties['DeploymentTarget']) { $target = 'Dev' }
-        if ($target -cne $DeploymentTarget) {
+        if (-not (Test-DeploymentTarget $deployment)) {
             Add-ValidationError 'Host deployment target does not match the selected deployment target.'
         }
         if ($DeploymentTarget -eq 'Production') {
