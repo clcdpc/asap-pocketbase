@@ -31,13 +31,18 @@ internal sealed record EmailTestConfiguration(
         CancellationToken cancellationToken,
         bool lockRows = false)
     {
+        if (!lockRows)
+        {
+            var snapshot = await context.EmailSettings.AsNoTracking()
+                .Where(item => item.OrganizationId == 1 || item.OrganizationId == organizationId)
+                .ToListAsync(cancellationToken);
+            return FromRows(organizationId, snapshot);
+        }
         var rows = new List<EmailSettings>();
         foreach (var id in new[] { 1, organizationId }.Distinct().Order())
         {
-            var query = lockRows
-                ? context.EmailSettings.FromSqlInterpolated(
-                    $"SELECT * FROM [asap].[EmailSettings] WITH (UPDLOCK,HOLDLOCK) WHERE [OrganizationId] = {id}")
-                : context.EmailSettings.Where(item => item.OrganizationId == id);
+            var query = context.EmailSettings.FromSqlInterpolated(
+                $"SELECT * FROM [asap].[EmailSettings] WITH (UPDLOCK,HOLDLOCK) WHERE [OrganizationId] = {id}");
             var row = await query.AsNoTracking().SingleOrDefaultAsync(cancellationToken);
             if (row is not null)
             {

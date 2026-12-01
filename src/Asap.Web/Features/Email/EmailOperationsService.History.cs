@@ -38,6 +38,7 @@ public sealed partial class EmailOperationsService
         ["recipient_domain_not_allowed"] = "Recipient domain not allowed",
         ["recipient_authorization_changed"] = "Recipient authorization changed",
         ["sender_missing"] = "Sender address missing",
+        ["sender_invalid"] = "Sender address invalid",
         ["staff_url_missing"] = "Staff application address missing",
         ["template_missing"] = "Email template missing",
         ["template_hidden"] = "Email template hidden",

@@ -27,6 +27,7 @@ export function createEmailHistory({ root, sessionIdentity, request = authorized
   dom.scope = get('view-scope'); dom.results = get('operations-table');
   const reads = createLatestLoad(), events = new window.AbortController();
   let owner = null, active = false, disposed = false, searchTimer = null, page = 1, blocked = false, projection = null, failure = null;
+  let invalidFilters = false;
   const pageSize = 25;
   const defaults = () => ({ search: '', scope: sessionIdentity.preferences()?.role === 'super_admin' ? 'all'
     : String(sessionIdentity.preferences()?.organizationId || ''), status: '', type: '', from: '', through: '', sort: 'newest', reference: '' });
@@ -48,7 +49,7 @@ export function createEmailHistory({ root, sessionIdentity, request = authorized
     dom.scope.disabled = sessionIdentity.preferences()?.role !== 'super_admin';
   }
   function clearProjection(message = 'Email history has not been loaded for this context.') {
-    reads.begin('history').abort(); projection = null; failure = null;
+    reads.begin('history').abort(); projection = null; failure = null; invalidFilters = false;
     dom.results.replaceChildren(element('p', { className: 'operations-empty', text: message }));
     dom.results.removeAttribute('aria-busy'); dom.count.textContent = ''; dom.page.textContent = '';
     dom['history-status'].textContent = ''; dom['history-status'].classList.remove('error');
@@ -141,11 +142,13 @@ export function createEmailHistory({ root, sessionIdentity, request = authorized
     const load = reads.begin('history'), capturedOwner = owner, captured = JSON.stringify(route());
     const current = () => load.isCurrent() && !disposed && active && sessionIdentity.isCurrent(capturedOwner) && captured === JSON.stringify(route());
     dom['history-status'].textContent = 'Loading email history…'; dom.results.setAttribute('aria-busy', 'true');
+    invalidFilters = true;
     try {
       const query = new URLSearchParams({ scope: filters.scope, sort: filters.sort, page: String(page), pageSize: String(pageSize) });
       if (filters.search.length > 200) throw new Error('Search must contain at most 200 characters.');
       for (const [key, value] of Object.entries({ search: filters.search.trim(), status: filters.status, type: filters.type,
         reference: filters.reference, ...emailHistoryDateBounds(filters.from, filters.through, dom) })) if (value) query.set(key, value);
+      invalidFilters = false;
       const [listed] = await Promise.allSettled([request(`/api/asap/staff/email-operations?${query}`, { signal: load.signal }), waitFor]);
       if (!current()) return false;
       if (listed.status === 'rejected') throw listed.reason;
@@ -168,7 +171,7 @@ export function createEmailHistory({ root, sessionIdentity, request = authorized
       return true;
     } catch (error) {
       if (current() && !isAbortError(error) && error.status !== 401) {
-        failure = error;
+        if (!invalidFilters) failure = error;
         dom.results.replaceChildren(element('p', { className: 'operations-empty', text: 'Email history is unavailable.' }));
         dom['history-status'].textContent = error.message || 'Email history could not be loaded. Refresh operations to try again.';
         dom['history-status'].classList.add('error');
@@ -201,7 +204,7 @@ export function createEmailHistory({ root, sessionIdentity, request = authorized
   listen(dom['reference-clear'], 'click', () => { filters.reference = ''; page = 1; clearProjection(); syncReference(); changed(); void refresh(); dom.search.focus(); });
   listen(dom.prev, 'click', () => { if (!dom.prev.disabled) { page--; changed(); void refresh({ focusButton: dom.prev }); } });
   listen(dom.next, 'click', () => { if (!dom.next.disabled) { page++; changed(); void refresh({ focusButton: dom.next }); } });
-  return { route, setRoute, refresh, render, failure: () => failure,
+  return { route, setRoute, refresh, render, failure: () => failure, hasInvalidFilters: () => invalidFilters,
     setBlocked(value) { if (blocked !== value) { blocked = value; render(); } },
     setStaff(staff) { owner = staff; setRoute(); },
     activate() { active = true; },

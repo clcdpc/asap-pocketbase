@@ -437,7 +437,7 @@ export function createOperationsController({ root, sessionIdentity, announce, on
       }
       // Visible scope is only presentation. Retry requires reads under the
       // retained command's exact authority, including a currently active library.
-      if (retained?.uncertain && state.operationMutation === retained && sessionIdentity.isCurrent(retained.owner) &&
+      if (!emailHistory.hasInvalidFilters() && retained?.uncertain && state.operationMutation === retained && sessionIdentity.isCurrent(retained.owner) &&
           retained.actorKey === sessionIdentity.actor().key &&
           (owner.role === 'super_admin' ? retained.scope === 'all' || libraries.some(item => String(item.id) === retained.scope)
             : retained.scope === String(owner.organizationId))) {
@@ -458,7 +458,8 @@ export function createOperationsController({ root, sessionIdentity, announce, on
       // read, including audit and retained-command review. A newer poll wins.
       renderOperations({ queue }); emailHistory.render();
       updateOperationControls();
-      return listed.status === 'fulfilled' && (listed.value || requestedHistory !== JSON.stringify(emailHistory.route()));
+      return listed.status === 'fulfilled' && (listed.value || requestedHistory !== JSON.stringify(emailHistory.route()) ||
+        state.section !== 'email' && emailHistory.hasInvalidFilters() && !retained?.uncertain);
     } catch (error) {
       if (currentLoad() &&
           !options.silent && !isAbortError(error) && error.status !== 401) {

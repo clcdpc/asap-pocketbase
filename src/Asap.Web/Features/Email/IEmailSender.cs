@@ -21,6 +21,11 @@ public sealed record EmailDeliveryAttempt(
 public sealed class EmailOperationalException(string message, Exception? innerException = null)
     : Exception(message, innerException);
 
+internal sealed class InvalidEmailAddressException(string reason) : FormatException(reason)
+{
+    public string Reason { get; } = reason;
+}
+
 public sealed record EmailTransportReadiness(bool IsConfigured, bool IsLiveDelivery = true)
 {
     public string DeliveryMode { get; init; } = IsLiveDelivery ? "postmark" : "non_delivery";
@@ -46,13 +51,16 @@ public sealed record EmailEnvelope(
 {
     public string? TestConfigurationVersion { get; init; }
     public string? IntendedDeliveryMode { get; init; }
+    internal Func<bool>? ProviderStartDeadlineExceeded { get; init; }
 }
 
 public enum EmailSendOutcome
 {
     Sent,
     NotConfigured,
-    ConfigurationChanged
+    ConfigurationChanged,
+    PreSendCheckUnavailable,
+    StartDeadlineExceeded
 }
 
 public sealed record EmailSendResult(EmailSendOutcome Outcome, string? ProviderMessageId)

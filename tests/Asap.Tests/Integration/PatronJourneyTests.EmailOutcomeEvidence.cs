@@ -18,6 +18,84 @@ public sealed partial class PatronJourneyTests
     private const string AcceptedCleanupMessageId = "9cb60d5b-ff51-4bb2-8ee5-2becf4132c48";
 
     [TestMethod]
+    public async Task PostmarkInvalidSenderIsSuppressedBeforeSendIntent()
+    {
+        var contexts = ActivityContexts();
+        var protector = factory!.Services.GetRequiredService<IntegrationCredentialProtector>();
+        var confirmation = await CreateActivityConfirmationAsync();
+        var settings = await ConfigureEmailOutcomePostmarkAsync(contexts, protector);
+        try
+        {
+            await using var context = await contexts.CreateDbContextAsync();
+            var row = await context.EmailOutbox.SingleAsync(item => item.Id == confirmation.OutboxId);
+            row.FromAddress = "invalid-sender";
+            await context.SaveChangesAsync();
+            var handler = new SavedEmailPostmarkHandler();
+            using var client = new HttpClient(handler);
+            var sender = new PostmarkEmailSender(contexts, protector, new EmailOutcomeHttpClientFactory(client),
+                NullLogger<PostmarkEmailSender>.Instance);
+            await CreateEmailOutboxJobs(sender, EmailOutboxRuntimeOptions.Default).DeliverAsync(row.Id, CancellationToken.None);
+            await context.Entry(row).ReloadAsync();
+            Assert.HasCount(0, handler.Sends);
+            Assert.AreEqual("suppressed", row.Status);
+            Assert.AreEqual("sender_invalid", row.SuppressionReason);
+            Assert.IsNull(row.AttemptDeliveryMode);
+            Assert.IsNull(row.ProviderMessageId);
+            var events = await ActivityEventsAsync(row.Id);
+            CollectionAssert.AreEqual(new[] { "queued", "claimed", "suppressed" }, events.Select(item => item.EventType).ToArray());
+            Assert.AreEqual("sender_invalid", events[^1].ReasonCode);
+        }
+        finally
+        {
+            await RestoreEmailOutcomePostmarkAsync(contexts, settings);
+            await DeletePostCommitSuggestionAsync(confirmation.Title, null);
+        }
+    }
+
+    [TestMethod]
+    public async Task OutboxDeadlineExpiresWhileSendIntentWaitsOnSqlLock()
+    {
+        var confirmation = await CreateActivityConfirmationAsync();
+        var now = timeProvider!.GetUtcNow();
+        try
+        {
+            await using var blocker = new SqlConnection(databaseConnectionString);
+            await blocker.OpenAsync();
+            await using var transaction = (SqlTransaction)await blocker.BeginTransactionAsync();
+            var sender = new ActivityEmailSender { OnReadiness = async ct =>
+            {
+                // A shared lock allows the evidence read but blocks the intent UPDATE.
+                await using var read = new SqlCommand("SELECT [Id] FROM [asap].[EmailOutbox] WITH (HOLDLOCK, ROWLOCK) WHERE [Id] = @id", blocker, transaction);
+                read.Parameters.AddWithValue("@id", confirmation.OutboxId);
+                await read.ExecuteScalarAsync(ct);
+                return EmailTransportReadiness.Configured;
+            } };
+            var jobs = CreateEmailOutboxJobs(sender, EmailOutboxRuntimeOptions.Default);
+            var delivery = jobs.DeliverAsync(confirmation.OutboxId, TestContext.CancellationToken);
+            try
+            {
+                await WaitForCorrectiveSqlBlockAsync(blocker.ServerProcessId, TestContext.CancellationToken);
+                timeProvider.SetUtcNow(now.Add(EmailOutboxRuntimeOptions.Default.ProviderStartDeadline).AddSeconds(1));
+            }
+            finally
+            {
+                await transaction.RollbackAsync();
+                await delivery;
+            }
+            Assert.AreEqual(0, sender.SendCount);
+            var state = await ReadOutboxStateAsync(confirmation.OutboxId);
+            Assert.AreEqual("provider_start_deadline_exceeded", state.LastErrorCode);
+            var events = await ActivityEventsAsync(confirmation.OutboxId);
+            CollectionAssert.AreEqual(new[] { "queued", "claimed", "pre_send_deferred" }, events.Select(item => item.EventType).ToArray());
+        }
+        finally
+        {
+            timeProvider.SetUtcNow(now);
+            await DeletePostCommitSuggestionAsync(confirmation.Title, null);
+        }
+    }
+
+    [TestMethod]
     [DataRow("Live", "Sandbox", "postmark", "provider_accepted")]
     [DataRow("Sandbox", "Live", "postmark_sandbox", "non_delivery")]
     public async Task PostmarkTokenRotationPreservesTheCheckedServerAndDeliveryEvidence(

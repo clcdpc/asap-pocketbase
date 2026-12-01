@@ -21,7 +21,17 @@ async function checkIncompleteDates(page, prefix, status, endpoint, readAfter) {
     assert.equal(await input.evaluate(node => node.validity.badInput), true);
     assert.match(await status.textContent(), /Choose valid .* dates/);
     await sort.selectOption(originalSort === 'oldest' ? 'newest' : 'oldest');
+    const checkWorkflow = prefix === 'email' && field === 'from';
+    if (checkWorkflow) {
+      await page.locator('#operations-workflow-tab').click();
+      await page.locator('#queue-progress-table > :first-child').evaluate(node => node.dataset.previousQueue = 'true');
+    }
     await page.locator('#refresh-operations').click();
+    if (checkWorkflow) {
+      await page.locator('[data-previous-queue]').waitFor({ state: 'detached' });
+      await page.locator('#operations-email-tab').click();
+      assert.match(await status.textContent(), /Choose valid .* dates/);
+    }
     await page.waitForLoadState('networkidle');
     assert.equal(reads.length, readCount, `${prefix} must reject all reads while ${field} is incomplete`);
     assert.equal(new URL(page.url()).searchParams.get(routeKey), original);

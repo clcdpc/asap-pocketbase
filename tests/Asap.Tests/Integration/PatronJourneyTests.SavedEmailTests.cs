@@ -540,6 +540,9 @@ public sealed partial class PatronJourneyTests
     [DataRow("live")]
     [DataRow("sandbox_at_dispatch")]
     [DataRow("configuration_at_dispatch")]
+    [DataRow("token_at_dispatch")]
+    [DataRow("cancel_at_dispatch")]
+    [DataRow("deadline_at_dispatch")]
     [DataRow("system_before_enqueue")]
     [DataRow("system_during_final_readiness")]
     [DataRow("final_http_failure")]
@@ -569,6 +572,9 @@ public sealed partial class PatronJourneyTests
             rotatedDuringReadiness = true;
         } : null;
         var handler = new SavedEmailPostmarkHandler(outcome, finalReadinessMutation);
+        using var caller = new CancellationTokenSource();
+        var clock = timeProvider!.GetUtcNow();
+        var dispatchObserved = false;
         await using var application = factory.WithWebHostBuilder(builder => builder.ConfigureServices(services =>
         {
             services.RemoveAll<IEmailSender>();
@@ -577,9 +583,39 @@ public sealed partial class PatronJourneyTests
                 IEmailSender actual = new PostmarkEmailSender(provider.GetRequiredService<IDbContextFactory<AsapDbContext>>(),
                     provider.GetRequiredService<IntegrationCredentialProtector>(), new SingleClientFactory(new HttpClient(handler)),
                     NullLogger<PostmarkEmailSender>.Instance);
-                return outcome == "configuration_at_dispatch"
-                    ? new SavedEmailDispatchChangeSender(actual, () => ChangeSavedEmailFixtureAsync(scope, staff.Id, "sender", new SavedEmailRecordingSender()))
-                    : actual;
+                if (outcome is not ("configuration_at_dispatch" or "token_at_dispatch" or "cancel_at_dispatch" or "deadline_at_dispatch"))
+                {
+                    return actual;
+                }
+                return new SavedEmailDispatchChangeSender(actual, async () =>
+                {
+                    await using var changed = await contexts.CreateDbContextAsync();
+                    var row = await changed.EmailOutbox.AsNoTracking().SingleAsync(item => item.OrganizationId == scope);
+                    Assert.AreEqual("sending", row.Status);
+                    Assert.IsNull(row.LastErrorCode);
+                    Assert.AreEqual("postmark", row.AttemptDeliveryMode);
+                    dispatchObserved = true;
+                    if (outcome == "cancel_at_dispatch")
+                    {
+                        caller.Cancel();
+                        return;
+                    }
+                    if (outcome == "deadline_at_dispatch")
+                    {
+                        timeProvider.SetUtcNow(clock.Add(EmailOutboxRuntimeOptions.Default.ProviderStartDeadline).AddMinutes(1));
+                        return;
+                    }
+                    if (outcome == "token_at_dispatch")
+                    {
+                        (await changed.EmailSettings.SingleAsync(item => item.OrganizationId == 1)).ProtectedServerToken =
+                            provider.GetRequiredService<IntegrationCredentialProtector>().Protect("rotated-at-dispatch");
+                    }
+                    else
+                    {
+                        (await changed.EmailSettings.SingleAsync(item => item.OrganizationId == scope)).FromName = "Changed sender";
+                    }
+                    await changed.SaveChangesAsync();
+                });
             });
         }));
         using var client = await CreateAuthenticatedStaffClientAsync(application, actor);
@@ -607,7 +643,14 @@ public sealed partial class PatronJourneyTests
             using var body = JsonDocument.Parse(await queued.Content.ReadAsStringAsync());
             var id = long.Parse(body.RootElement.GetProperty("data").GetProperty("id").GetString()!, CultureInfo.InvariantCulture);
             var jobs = application.Services.GetRequiredService<EmailOutboxJobs>();
-            await jobs.DeliverAsync(id, CancellationToken.None);
+            if (outcome == "cancel_at_dispatch")
+            {
+                await Assert.ThrowsExactlyAsync<OperationCanceledException>(() => jobs.DeliverAsync(id, caller.Token));
+            }
+            else
+            {
+                await jobs.DeliverAsync(id, caller.Token);
+            }
             await jobs.DeliverAsync(id, CancellationToken.None);
             await using var context = await contexts.CreateDbContextAsync();
             var row = await context.EmailOutbox.AsNoTracking().SingleAsync(item => item.Id == id);
@@ -622,6 +665,19 @@ public sealed partial class PatronJourneyTests
                 Assert.AreEqual("postmark", row.AttemptDeliveryMode);
                 Assert.AreEqual("controlled-provider-reference", row.ProviderMessageId);
                 Assert.IsFalse(row.BodyText!.Contains("system-controlled-test-token", StringComparison.Ordinal));
+            }
+            else if (outcome is "cancel_at_dispatch" or "deadline_at_dispatch")
+            {
+                Assert.IsTrue(dispatchObserved);
+                Assert.HasCount(0, handler.Sends);
+                Assert.AreEqual(4, handler.ReadinessCalls);
+                Assert.AreEqual("pending", row.Status);
+                Assert.AreEqual(0, row.AttemptCount);
+                Assert.AreEqual(timeProvider.GetUtcNow().UtcDateTime.AddMinutes(1), row.NextAttemptUtc);
+                Assert.AreEqual(outcome == "cancel_at_dispatch" ? "pre_send_cancelled" : "provider_start_deadline_exceeded", row.LastErrorCode);
+                Assert.IsNull(row.LeaseId);
+                Assert.IsNull(row.AttemptDeliveryMode);
+                Assert.IsNull(row.ProviderMessageId);
             }
             else if (outcome.StartsWith("final_", StringComparison.Ordinal))
             {
@@ -660,9 +716,16 @@ public sealed partial class PatronJourneyTests
                 {
                     Assert.IsTrue(rotatedDuringReadiness, "The configuration change occurs inside the final provider readiness read.");
                 }
+                if (outcome is "configuration_at_dispatch" or "token_at_dispatch")
+                {
+                    Assert.IsTrue(dispatchObserved);
+                    Assert.AreEqual(4, handler.ReadinessCalls);
+                }
                 Assert.HasCount(0, handler.Sends, "The final adapter fence must reject changed configuration/mode before any POST.");
                 Assert.AreEqual("suppressed", row.Status);
                 Assert.AreEqual("test_configuration_changed", row.SuppressionReason);
+                Assert.IsNull(row.AttemptDeliveryMode);
+                Assert.IsNull(row.ProviderMessageId);
             }
         }
         finally
@@ -670,6 +733,7 @@ public sealed partial class PatronJourneyTests
             await CleanupSavedEmailScopeAsync(scope);
             await using var context = await contexts.CreateDbContextAsync();
             var system = await context.EmailSettings.SingleAsync(item => item.OrganizationId == 1);
+            timeProvider.SetUtcNow(clock);
             system.ProtectedServerToken = originalToken; await context.SaveChangesAsync();
             await DeactivateCorrectiveStaffAsync(staff.Id);
         }
@@ -773,9 +837,16 @@ public sealed partial class PatronJourneyTests
     {
         public Task<EmailTransportReadiness> CheckReadinessAsync(int organizationId, CancellationToken cancellationToken) =>
             inner.CheckReadinessAsync(organizationId, cancellationToken);
-        public async Task<EmailSendResult> SendAsync(EmailEnvelope envelope, CancellationToken cancellationToken)
+        public Task<EmailSendResult> SendAsync(EmailEnvelope envelope, CancellationToken cancellationToken) =>
+            throw new AssertFailedException("The worker must dispatch the prepared attempt.");
+        public async Task<EmailDeliveryAttempt> PrepareDeliveryAsync(EmailEnvelope envelope, CancellationToken cancellationToken)
         {
-            await change(); return await inner.SendAsync(envelope, cancellationToken);
+            var attempt = await inner.PrepareDeliveryAsync(envelope, cancellationToken);
+            return attempt with { SendAsync = async ct =>
+            {
+                await change();
+                return await attempt.SendAsync(ct);
+            } };
         }
     }
 

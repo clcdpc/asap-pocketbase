@@ -1,3 +1,4 @@
+using System.Data.Common;
 using System.Net;
 using System.Net.Mail;
 using System.Text;
@@ -85,7 +86,12 @@ public sealed class PostmarkEmailSender(
     {
         ArgumentNullException.ThrowIfNull(envelope);
         var attempt = await PrepareDeliveryAsync(envelope, cancellationToken);
-        return await attempt.SendAsync(cancellationToken);
+        var result = await attempt.SendAsync(cancellationToken);
+        if (result.Outcome == EmailSendOutcome.PreSendCheckUnavailable)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+        }
+        return result;
     }
 
     public async Task<EmailDeliveryAttempt> PrepareDeliveryAsync(EmailEnvelope envelope, CancellationToken cancellationToken)
@@ -108,33 +114,55 @@ public sealed class PostmarkEmailSender(
             {
                 return ConfigurationChanged(readiness);
             }
-            var current = await EmailTestConfiguration.ReadAsync(context, envelope.OrganizationId, cancellationToken);
-            if (!string.Equals(current.Version, envelope.TestConfigurationVersion, StringComparison.Ordinal))
-            {
-                return ConfigurationChanged(readiness);
-            }
         }
 
-        return new(readiness, ct => SendPreparedAsync(envelope, token, readiness, ct));
+        if (!MailAddress.TryCreate(envelope.FromAddress, envelope.FromName, out var from))
+        {
+            throw new InvalidEmailAddressException("sender_invalid");
+        }
+        if (!MailAddress.TryCreate(envelope.ToAddress, out var to))
+        {
+            throw new InvalidEmailAddressException("recipient_invalid");
+        }
+        var body = JsonSerializer.Serialize(new
+        {
+            From = string.IsNullOrWhiteSpace(envelope.FromName) ? from.Address : from.ToString(),
+            To = to.Address,
+            envelope.Subject,
+            TextBody = envelope.BodyText,
+            HtmlBody = envelope.BodyHtml
+        });
+        return new(readiness, ct => SendPreparedAsync(envelope, body, token, readiness, ct));
     }
 
     private static EmailDeliveryAttempt ConfigurationChanged(EmailTransportReadiness readiness) =>
         new(readiness, _ => Task.FromResult(EmailSendResult.ConfigurationChanged), TestConfigurationChanged: true);
 
-    private async Task<EmailSendResult> SendPreparedAsync(EmailEnvelope envelope, string token,
+    private async Task<EmailSendResult> SendPreparedAsync(EmailEnvelope envelope, string body, string token,
         EmailTransportReadiness readiness, CancellationToken cancellationToken)
     {
-        var from = string.IsNullOrWhiteSpace(envelope.FromName)
-            ? new MailAddress(envelope.FromAddress).Address
-            : new MailAddress(envelope.FromAddress, envelope.FromName).ToString();
-        var body = JsonSerializer.Serialize(new
+        if (envelope.TestConfigurationVersion is not null)
         {
-            From = from,
-            To = new MailAddress(envelope.ToAddress).Address,
-            envelope.Subject,
-            TextBody = envelope.BodyText,
-            HtmlBody = envelope.BodyHtml
-        });
+            try
+            {
+                await using var context = await contextFactory.CreateDbContextAsync(cancellationToken);
+                var current = await EmailTestConfiguration.ReadAsync(context, envelope.OrganizationId, cancellationToken);
+                if (current.Version != envelope.TestConfigurationVersion)
+                {
+                    return EmailSendResult.ConfigurationChanged;
+                }
+                cancellationToken.ThrowIfCancellationRequested();
+            }
+            catch (Exception exception) when (exception is DbException or OperationCanceledException)
+            {
+                // Only this local check can attest that submission hasn't started.
+                return new(EmailSendOutcome.PreSendCheckUnavailable, null);
+            }
+        }
+        if (envelope.ProviderStartDeadlineExceeded?.Invoke() == true)
+        {
+            return new(EmailSendOutcome.StartDeadlineExceeded, null);
+        }
         using var request = new HttpRequestMessage(HttpMethod.Post, SendUri)
         {
             Content = new StringContent(body, Encoding.UTF8, "application/json")

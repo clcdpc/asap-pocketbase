@@ -21,6 +21,18 @@ export function historyDateBounds(from, through, dateLabel, fromLabel, controls)
       local.setDate(local.getDate() + 1);
       local.setHours(0, 0, 0, 0);
     }
+    // A gap that straddles midnight can normalize 00:00 past the first real
+    // instant of the day (Toronto, 1919-03-31 started at 00:30).
+    if (local.getHours() || local.getMinutes() || local.getSeconds()) {
+      const date = local.getDate();
+      let high = local.getTime(), low = high - 86400000;
+      while (high - low > 1) {
+        const middle = low + Math.floor((high - low) / 2);
+        if (new Date(middle).getDate() === date) high = middle;
+        else low = middle;
+      }
+      local.setTime(high);
+    }
     if (local.getUTCFullYear() < 1 || local.getUTCFullYear() > 9999) throw new Error(`Choose ${dateLabel} dates within the supported range.`);
     return local.toISOString();
   }

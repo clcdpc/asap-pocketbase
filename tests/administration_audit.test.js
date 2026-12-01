@@ -54,6 +54,9 @@ const response = (rows = [row('9007199254740995')], extra = {}) => ({ code: 'ok'
         assert.deepEqual(bounds('2011-12-31', '2011-12-31'), { fromUtc: '2011-12-30T10:00:00.000Z', beforeUtc: '2011-12-31T10:00:00.000Z' });
         process.env.TZ = 'America/Sao_Paulo';
         assert.deepEqual(bounds('2018-11-04', '2018-11-04'), { fromUtc: '2018-11-04T03:00:00.000Z', beforeUtc: '2018-11-05T02:00:00.000Z' });
+        process.env.TZ = 'America/Toronto';
+        assert.equal(bounds('1919-03-31', '').fromUtc, '1919-03-31T04:30:00.000Z');
+        assert.equal(bounds('', '1919-03-30').beforeUtc, '1919-03-31T04:30:00.000Z');
         history.dispose();
       }
     });
