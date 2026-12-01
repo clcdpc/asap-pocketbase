@@ -23,6 +23,7 @@
   </ItemGroup>
   <ItemGroup>
     <Content Remove="Frontend\**\*" />
+    <Content Update="Development.local.json" CopyToOutputDirectory="Never" CopyToPublishDirectory="Never" />
     <Content Include="..\..\scripts\hangfire\1.8.25\**\*"
              Link="Database\Hangfire\1.8.25\%(RecursiveDir)%(Filename)%(Extension)"
              CopyToOutputDirectory="PreserveNewest"
