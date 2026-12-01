@@ -26,10 +26,14 @@ public sealed partial class PatronJourneyTests
     {
         var actor = await ReadConfiguredSuperAdminAsync();
         var target = await CreateCorrectiveStaffAsync(actor, "staff", 2);
-        var signIn = factory!.Services.GetRequiredService<StaffSignInService>();
+        var contexts = factory!.Services.GetRequiredService<IDbContextFactory<AsapDbContext>>();
+        var newer = new DateTimeOffset(2026, 11, 16, 12, 0, 0, TimeSpan.Zero);
+        var laterLogin = new StaffSignInService(contexts, new MutableTimeProvider(newer));
+        var earlierLogin = new StaffSignInService(contexts, new MutableTimeProvider(newer.AddSeconds(-1)));
+        Assert.IsNull(target.LastLoginUtc);
         var firstId = Guid.NewGuid();
         var secondId = Guid.NewGuid();
-        async Task<Guid> SignInAsync(Guid id, string name, CancellationToken cancellationToken)
+        async Task<Guid> SignInAsync(StaffSignInService signIn, Guid id, string name, CancellationToken cancellationToken)
         {
             await signIn.RecordSuccessfulSignInAsync(target.Id, target.NormalizedUserPrincipalName!,
                 actor.EntraTenantId, id, name, cancellationToken);
@@ -45,8 +49,8 @@ public sealed partial class PatronJourneyTests
         edit.Parameters.AddWithValue("@id", target.Id);
         Assert.AreEqual(1, await edit.ExecuteNonQueryAsync());
         await RunObservedStaffRaceAsync(blocker, transaction,
-            ct => SignInAsync(firstId, "  First sign-in  ", ct),
-            ct => SignInAsync(secondId, "  ", ct));
+            ct => SignInAsync(laterLogin, firstId, "  First sign-in  ", ct),
+            ct => SignInAsync(earlierLogin, secondId, "  ", ct));
 
         await using var context = await factory.Services.GetRequiredService<IDbContextFactory<AsapDbContext>>().CreateDbContextAsync();
         var saved = await context.StaffUsers.SingleAsync(item => item.Id == target.Id);
@@ -54,7 +58,14 @@ public sealed partial class PatronJourneyTests
         Assert.AreEqual("First sign-in", saved.DisplayName);
         Assert.AreEqual(secondId, saved.EntraObjectId);
         Assert.AreEqual(actor.EntraTenantId, saved.EntraTenantId);
-        Assert.IsNotNull(saved.LastLoginUtc);
+        Assert.AreEqual(newer.UtcDateTime, saved.LastLoginUtc);
+        await SignInAsync(laterLogin, firstId, "", CancellationToken.None);
+        await context.Entry(saved).ReloadAsync();
+        Assert.AreEqual(newer.UtcDateTime, saved.LastLoginUtc);
+        var latest = newer.AddMinutes(1);
+        await SignInAsync(new StaffSignInService(contexts, new MutableTimeProvider(latest)), secondId, "", CancellationToken.None);
+        await context.Entry(saved).ReloadAsync();
+        Assert.AreEqual(latest.UtcDateTime, saved.LastLoginUtc);
     }
 
     [TestMethod]

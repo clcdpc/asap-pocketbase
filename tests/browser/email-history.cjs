@@ -5,6 +5,7 @@ const assert = require('node:assert/strict');
 const fs = require('node:fs/promises');
 const path = require('node:path');
 const { chromium } = require('playwright');
+const { checkIncompleteDates } = require('./history-date-input.cjs');
 
 async function main() {
   const [origin, artifacts, library, otherLibrary, staffId, tenantId, email, adminId, adminTenantId, adminEmail] = process.argv.slice(2);
@@ -377,6 +378,7 @@ async function main() {
     read = await readAfter(page, () => page.locator('#email-through').fill('2026-11-01'), url =>
       url.searchParams.get('fromUtc') === '2026-11-01T04:00:00.000Z' && url.searchParams.get('beforeUtc') === '2026-11-02T05:00:00.000Z');
     assert.equal(read.data.count, 2, 'The fall DST local day spans 25 hours.');
+    await checkIncompleteDates(page, 'email', page.locator('#email-history-status'), '/api/asap/staff/email-operations', action => readAfter(page, action));
     assert.ok(read.data.items.every(item => item.createdUtc >= '2026-11-01T04:00:00.000Z' && item.createdUtc < '2026-11-02T05:00:00.000Z'));
 
     read = await readAfter(page, () => page.locator('#email-clear').click(), url => url.searchParams.get('scope') === 'all');

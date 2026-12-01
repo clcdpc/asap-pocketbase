@@ -542,6 +542,9 @@ public sealed partial class PatronJourneyTests
     [DataRow("configuration_at_dispatch")]
     [DataRow("system_before_enqueue")]
     [DataRow("system_during_final_readiness")]
+    [DataRow("final_http_failure")]
+    [DataRow("final_malformed")]
+    [DataRow("final_timeout")]
     public async Task SavedEmailTestUsesRecordingProductionPostmarkAndFinalDispatchEvidence(string outcome)
     {
         const int scope = 382933;
@@ -565,7 +568,7 @@ public sealed partial class PatronJourneyTests
             await changed.SaveChangesAsync();
             rotatedDuringReadiness = true;
         } : null;
-        var handler = new SavedEmailPostmarkHandler(outcome == "sandbox_at_dispatch", finalReadinessMutation);
+        var handler = new SavedEmailPostmarkHandler(outcome, finalReadinessMutation);
         await using var application = factory.WithWebHostBuilder(builder => builder.ConfigureServices(services =>
         {
             services.RemoveAll<IEmailSender>();
@@ -619,6 +622,37 @@ public sealed partial class PatronJourneyTests
                 Assert.AreEqual("postmark", row.AttemptDeliveryMode);
                 Assert.AreEqual("controlled-provider-reference", row.ProviderMessageId);
                 Assert.IsFalse(row.BodyText!.Contains("system-controlled-test-token", StringComparison.Ordinal));
+            }
+            else if (outcome.StartsWith("final_", StringComparison.Ordinal))
+            {
+                var now = timeProvider!.GetUtcNow();
+                Assert.AreEqual(4, handler.ReadinessCalls);
+                Assert.HasCount(0, handler.Sends);
+                Assert.AreEqual("pending", row.Status);
+                Assert.AreEqual(0, row.AttemptCount);
+                Assert.AreEqual(now.UtcDateTime.AddMinutes(1), row.NextAttemptUtc);
+                Assert.AreEqual("mail_readiness_unavailable", row.LastErrorCode);
+                Assert.IsNull(row.SendingStartedUtc);
+                Assert.IsNull(row.LeaseId);
+                Assert.IsNull(row.LeaseExpiresUtc);
+                Assert.IsNull(row.AttemptDeliveryMode);
+                Assert.IsNull(row.ProviderMessageId);
+                Assert.IsNull(row.SentUtc);
+                try
+                {
+                    timeProvider.SetUtcNow(now.AddMinutes(1));
+                    await jobs.DeliverAsync(id, CancellationToken.None);
+                    var retried = await context.EmailOutbox.AsNoTracking().SingleAsync(item => item.Id == id);
+                    Assert.AreEqual("sent", retried.Status);
+                    Assert.AreEqual(1, retried.AttemptCount);
+                    Assert.HasCount(1, handler.Sends);
+                    Assert.AreEqual("postmark", retried.AttemptDeliveryMode);
+                    Assert.AreEqual("controlled-provider-reference", retried.ProviderMessageId);
+                }
+                finally
+                {
+                    timeProvider.SetUtcNow(now);
+                }
             }
             else
             {
@@ -745,9 +779,10 @@ public sealed partial class PatronJourneyTests
         }
     }
 
-    private sealed class SavedEmailPostmarkHandler(bool sandboxAtDispatch = false, Func<Task>? finalReadinessMutation = null) : HttpMessageHandler
+    private sealed class SavedEmailPostmarkHandler(string outcome = "live", Func<Task>? finalReadinessMutation = null) : HttpMessageHandler
     {
         private int readinessCalls;
+        public int ReadinessCalls => readinessCalls;
         public List<(string Token, string Body)> Sends { get; } = [];
         protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
         {
@@ -758,7 +793,19 @@ public sealed partial class PatronJourneyTests
                 {
                     await finalReadinessMutation();
                 }
-                var mode = sandboxAtDispatch && count >= 4 ? "Sandbox" : "Live";
+                if (count == 4 && outcome == "final_http_failure")
+                {
+                    return new HttpResponseMessage(HttpStatusCode.ServiceUnavailable);
+                }
+                if (count == 4 && outcome == "final_malformed")
+                {
+                    return new HttpResponseMessage(HttpStatusCode.OK) { Content = new StringContent("{") };
+                }
+                if (count == 4 && outcome == "final_timeout")
+                {
+                    throw new TaskCanceledException("Controlled readiness timeout.");
+                }
+                var mode = outcome == "sandbox_at_dispatch" && count >= 4 ? "Sandbox" : "Live";
                 return new HttpResponseMessage(HttpStatusCode.OK) { Content = new StringContent($$"""{"ID":1,"DeliveryType":"{{mode}}"}""", Encoding.UTF8, "application/json") };
             }
             Sends.Add((request.Headers.GetValues("X-Postmark-Server-Token").Single(), await request.Content!.ReadAsStringAsync(cancellationToken)));

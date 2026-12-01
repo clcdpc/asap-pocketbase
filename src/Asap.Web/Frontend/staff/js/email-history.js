@@ -1,6 +1,6 @@
 import { authorizedJson, isAbortError } from './http.js';
 import { createLatestLoad } from '../../shared/latest-load.js';
-import { historyDateBounds } from './history-date-bounds.js';
+import { historyDateBounds, listenHistoryDate } from './history-date-bounds.js';
 import { element, dateTime } from './ui.js';
 import { emailOperationStatusLabel } from './email-test.js';
 
@@ -14,8 +14,8 @@ const canonicalId = value => typeof value === 'string' && /^[1-9]\d*$/.test(valu
 const validScope = value => ['all', 'system'].includes(value) ||
   /^[1-9]\d{0,9}$/.test(value || '') && Number(value) > 1 && Number(value) <= 2147483647;
 
-export function emailHistoryDateBounds(from, through) {
-  return historyDateBounds(from, through, 'Created', 'Created From');
+export function emailHistoryDateBounds(from, through, controls) {
+  return historyDateBounds(from, through, 'Created', 'Created From', controls);
 }
 
 export function createEmailHistory({ root, sessionIdentity, request = authorizedJson, onRouteChange = () => {},
@@ -58,6 +58,9 @@ export function createEmailHistory({ root, sessionIdentity, request = authorized
   function sync() {
     for (const field of fields.filter(field => field !== 'scope')) dom[field].value = filters[field];
     scopeChoices();
+    syncReference();
+  }
+  function syncReference() {
     dom['reference-context'].hidden = !filters.reference;
     dom['reference-value'].textContent = filters.reference ? `Showing exact email operation ${filters.reference}.` : '';
   }
@@ -142,7 +145,7 @@ export function createEmailHistory({ root, sessionIdentity, request = authorized
       const query = new URLSearchParams({ scope: filters.scope, sort: filters.sort, page: String(page), pageSize: String(pageSize) });
       if (filters.search.length > 200) throw new Error('Search must contain at most 200 characters.');
       for (const [key, value] of Object.entries({ search: filters.search.trim(), status: filters.status, type: filters.type,
-        reference: filters.reference, ...emailHistoryDateBounds(filters.from, filters.through) })) if (value) query.set(key, value);
+        reference: filters.reference, ...emailHistoryDateBounds(filters.from, filters.through, dom) })) if (value) query.set(key, value);
       const [listed] = await Promise.allSettled([request(`/api/asap/staff/email-operations?${query}`, { signal: load.signal }), waitFor]);
       if (!current()) return false;
       if (listed.status === 'rejected') throw listed.reason;
@@ -183,14 +186,19 @@ export function createEmailHistory({ root, sessionIdentity, request = authorized
     }
   }
   const listen = (node, event, handler) => node.addEventListener(event, handler, { signal: events.signal });
-  for (const field of fields) listen(dom[field], field === 'search' ? 'input' : 'change', () => {
+  function filterChanged(field) {
+    if (dom[field].validity.badInput) { void refresh(); return; }
     filters[field] = dom[field].value; page = 1; window.clearTimeout(searchTimer); clearProjection(); changed();
     if (field === 'search') searchTimer = window.setTimeout(() => void refresh(), 250);
     else void refresh();
-  });
+  }
+  for (const field of fields) {
+    if (field === 'from' || field === 'through') listenHistoryDate(dom[field], () => filterChanged(field), events.signal);
+    else listen(dom[field], field === 'search' ? 'input' : 'change', () => filterChanged(field));
+  }
   listen(dom.filters, 'submit', event => { event.preventDefault(); void refresh(); });
   listen(dom.clear, 'click', () => { setRoute(); changed(); void refresh(); });
-  listen(dom['reference-clear'], 'click', () => { filters.reference = ''; page = 1; clearProjection(); sync(); changed(); void refresh(); dom.search.focus(); });
+  listen(dom['reference-clear'], 'click', () => { filters.reference = ''; page = 1; clearProjection(); syncReference(); changed(); void refresh(); dom.search.focus(); });
   listen(dom.prev, 'click', () => { if (!dom.prev.disabled) { page--; changed(); void refresh({ focusButton: dom.prev }); } });
   listen(dom.next, 'click', () => { if (!dom.next.disabled) { page++; changed(); void refresh({ focusButton: dom.next }); } });
   return { route, setRoute, refresh, render, failure: () => failure,

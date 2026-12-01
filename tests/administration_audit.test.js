@@ -43,7 +43,17 @@ const response = (rows = [row('9007199254740995')], extra = {}) => ({ code: 'ok'
           assert.equal(await history.refresh(), false);
           assert.ok(get(status).textContent.includes(error));
         }
+        process.env.TZ = 'Pacific/Apia';
+        for (const [from, through] of [['2011-12-30', ''], ['', '2011-12-30']]) {
+          history.setRoute({ from, through });
+          assert.equal(await history.refresh(), false);
+          assert.ok(get(status).textContent.includes(`Choose valid ${label} dates.`));
+        }
         assert.equal(reads, 0);
+        assert.deepEqual(bounds('2011-12-29', '2011-12-29'), { fromUtc: '2011-12-29T10:00:00.000Z', beforeUtc: '2011-12-30T10:00:00.000Z' });
+        assert.deepEqual(bounds('2011-12-31', '2011-12-31'), { fromUtc: '2011-12-30T10:00:00.000Z', beforeUtc: '2011-12-31T10:00:00.000Z' });
+        process.env.TZ = 'America/Sao_Paulo';
+        assert.deepEqual(bounds('2018-11-04', '2018-11-04'), { fromUtc: '2018-11-04T03:00:00.000Z', beforeUtc: '2018-11-05T02:00:00.000Z' });
         history.dispose();
       }
     });

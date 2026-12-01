@@ -1,6 +1,6 @@
 import { authorizedJson, isAbortError } from './http.js';
 import { createLatestLoad } from '../../shared/latest-load.js';
-import { historyDateBounds } from './history-date-bounds.js';
+import { historyDateBounds, listenHistoryDate } from './history-date-bounds.js';
 import { element, dateTime } from './ui.js';
 
 const categories = { staff: 'Staff access', settings: 'Settings', organizations: 'Library participation',
@@ -9,8 +9,8 @@ const targets = { StaffUser: 'Staff account', Configuration: 'Configuration', Br
   Organization: 'Organization', WeeklyStaffSummary: 'Weekly summary run', hold_placement_operation: 'Hold operation' };
 const fields = ['search', 'scope', 'category', 'from', 'through', 'actor', 'sort'];
 
-export function auditDateBounds(from, through) {
-  return historyDateBounds(from, through, 'audit', 'From');
+export function auditDateBounds(from, through, controls) {
+  return historyDateBounds(from, through, 'audit', 'From', controls);
 }
 
 export function createAdministrationAudit({ root, sessionIdentity, onRouteChange = () => {}, request = authorizedJson }) {
@@ -121,7 +121,7 @@ export function createAdministrationAudit({ root, sessionIdentity, onRouteChange
     dom.status.textContent = 'Loading administration audit…'; dom.results.setAttribute('aria-busy', 'true');
     try {
       const query = new URLSearchParams({ scope: filters.scope, sort: filters.sort, page: String(page), pageSize: String(pageSize) });
-      for (const [key, value] of Object.entries({ search: filters.search, category: filters.category, actorId: filters.actor, ...auditDateBounds(filters.from, filters.through) })) {
+      for (const [key, value] of Object.entries({ search: filters.search, category: filters.category, actorId: filters.actor, ...auditDateBounds(filters.from, filters.through, dom) })) {
         if (value) query.set(key, value);
       }
       const response = await request(`/api/asap/staff/audit?${query}`, { signal: load.signal });
@@ -154,12 +154,16 @@ export function createAdministrationAudit({ root, sessionIdentity, onRouteChange
     }
   }
   function filterChanged(field) {
+    if (dom[field].validity.badInput) { void refresh(); return; }
     filters[field] = dom[field].value; page = 1; clearTimeout(searchTimer); clearProjection(); changed();
     if (field === 'search') searchTimer = setTimeout(() => void refresh(), 250);
     else void refresh();
   }
   const listen = (node, event, handler) => node.addEventListener(event, handler, { signal: events.signal });
-  for (const field of fields) listen(dom[field], field === 'search' ? 'input' : 'change', () => filterChanged(field));
+  for (const field of fields) {
+    if (field === 'from' || field === 'through') listenHistoryDate(dom[field], () => filterChanged(field), events.signal);
+    else listen(dom[field], field === 'search' ? 'input' : 'change', () => filterChanged(field));
+  }
   listen(dom.filters, 'submit', event => { event.preventDefault(); void refresh(); });
   listen(dom.clear, 'click', () => { setRoute(); changed(); void refresh(); });
   listen(dom.prev, 'click', () => { if (page > 1) { page--; changed(); void refresh({ focusButton: dom.prev }); } });

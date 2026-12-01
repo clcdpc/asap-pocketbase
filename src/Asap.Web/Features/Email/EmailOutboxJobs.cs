@@ -75,10 +75,16 @@ public sealed class EmailOutboxJobs(
             return;
         }
 
+        var envelope = new EmailEnvelope(claim.Id, claim.OrganizationId, claim.BusinessKey, claim.ToAddress,
+            claim.FromAddress, claim.FromName, claim.Subject, claim.BodyText, claim.BodyHtml)
+        {
+            TestConfigurationVersion = claim.TestConfigurationVersion,
+            IntendedDeliveryMode = claim.IntendedDeliveryMode
+        };
         EmailDeliveryAttempt attempt;
         try
         {
-            attempt = await emailSender.PrepareDeliveryAsync(claim.OrganizationId, cancellationToken);
+            attempt = await emailSender.PrepareDeliveryAsync(envelope, cancellationToken);
             cancellationToken.ThrowIfCancellationRequested();
         }
         catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
@@ -111,6 +117,11 @@ public sealed class EmailOutboxJobs(
             await SuppressAsync(claim, "test_delivery_mode_changed", cancellationToken);
             return;
         }
+        if (attempt.TestConfigurationChanged)
+        {
+            await SuppressAsync(claim, "test_configuration_changed", cancellationToken);
+            return;
+        }
         claim = claim with { AttemptDeliveryMode = readiness.DeliveryMode };
 
         if (timeProvider.GetUtcNow().UtcDateTime - claim.DeadlineStartedUtc > runtimeOptions.ProviderStartDeadline)
@@ -135,22 +146,7 @@ public sealed class EmailOutboxJobs(
         {
             using var timeout = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
             timeout.CancelAfter(runtimeOptions.ProviderCallTimeout);
-            result = await attempt.SendAsync(
-                new EmailEnvelope(
-                    claim.Id,
-                    claim.OrganizationId,
-                    claim.BusinessKey,
-                    claim.ToAddress,
-                    claim.FromAddress,
-                    claim.FromName,
-                    claim.Subject,
-                    claim.BodyText,
-                    claim.BodyHtml)
-                {
-                    TestConfigurationVersion = claim.TestConfigurationVersion,
-                    IntendedDeliveryMode = claim.IntendedDeliveryMode
-                },
-                timeout.Token);
+            result = await attempt.SendAsync(timeout.Token);
         }
         catch (OperationCanceledException exception) when (!cancellationToken.IsCancellationRequested)
         {

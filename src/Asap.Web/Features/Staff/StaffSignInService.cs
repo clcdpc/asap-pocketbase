@@ -31,7 +31,8 @@ public sealed class StaffSignInService(IDbContextFactory<AsapDbContext> contextF
                 .SetProperty(item => item.EntraTenantId, tenantId)
                 .SetProperty(item => item.EntraObjectId, objectId)
                 .SetProperty(item => item.DisplayName, item => normalizedDisplayName ?? item.DisplayName)
-                .SetProperty(item => item.LastLoginUtc, now), cancellationToken);
+                .SetProperty(item => item.LastLoginUtc,
+                    item => item.LastLoginUtc > now ? item.LastLoginUtc : now), cancellationToken);
     }
 
     private static string? Clean(string? value) =>
