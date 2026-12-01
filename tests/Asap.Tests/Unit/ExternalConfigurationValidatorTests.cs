@@ -27,14 +27,16 @@ public sealed class ExternalConfigurationValidatorTests
     }
 
     [TestMethod]
-    public void GeneratedTestHostTemplateIsValid()
+    [DataRow("Dev")]
+    [DataRow("Production")]
+    public void GeneratedHostTemplateIsValid(string deploymentTarget)
     {
         var repositoryRoot = FindRepositoryRoot();
         var bootstrapPath = Path.Combine(
             repositoryRoot,
             "scripts",
             "deployment",
-            "Initialize-AsapTestHost.ps1");
+            "Initialize-AsapHost.ps1");
         var hostRoot = Path.Combine(
             Path.GetTempPath(),
             $"asap-bootstrap-validator-{Guid.NewGuid():N}");
@@ -54,6 +56,8 @@ public sealed class ExternalConfigurationValidatorTests
                 "-NoProfile",
                 "-File",
                 bootstrapPath,
+                "-DeploymentTarget",
+                deploymentTarget,
                 "-Initialize",
                 "-RootPath",
                 hostRoot
@@ -108,6 +112,7 @@ public sealed class ExternalConfigurationValidatorTests
             var errors = ExternalConfigurationValidator.Validate(configurationValue);
 
             Assert.HasCount(0, errors, string.Join(", ", errors));
+            Assert.AreEqual(deploymentTarget == "Dev", configurationValue.Environment.IsNonProduction);
             Assert.AreEqual(20, configurationValue.PatronLoginRateLimit.PermitLimit);
             Assert.AreEqual(300, configurationValue.PatronLoginRateLimit.WindowSeconds);
         }

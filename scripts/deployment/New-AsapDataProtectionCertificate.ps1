@@ -63,7 +63,7 @@ function Read-ApplicationConfiguration {
     param([string] $Path)
 
     if (-not (Test-Path -LiteralPath $Path -PathType Leaf)) {
-        throw "application.json does not exist at '$Path'. Run Initialize-AsapTestHost.ps1 -Initialize first."
+        throw "application.json does not exist at '$Path'. Run Initialize-AsapHost.ps1 with -DeploymentTarget and -Initialize first."
     }
 
     try {

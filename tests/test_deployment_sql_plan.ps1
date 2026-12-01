@@ -1,7 +1,8 @@
 $ErrorActionPreference = 'Stop'
 Set-StrictMode -Version Latest
+$DeploymentTarget = 'Dev'
 
-$scriptPath = Join-Path (Split-Path -Parent $PSScriptRoot) 'scripts/deployment/Deploy-AsapTest.ps1'
+$scriptPath = Join-Path (Split-Path -Parent $PSScriptRoot) 'scripts/deployment/Deploy-Asap.ps1'
 $tokens = $null
 $errors = $null
 $ast = [Management.Automation.Language.Parser]::ParseFile($scriptPath, [ref] $tokens, [ref] $errors)
@@ -280,6 +281,7 @@ try {
     $harness = Join-Path $fixture 'entrypoint.ps1'
     $preamble = @'
 param([string] $Mode, [string] $ScriptPath, [string] $EncodedData, [string] $EventsPath)
+$DeploymentTarget = 'Dev'
 $tokens = $null; $errors = $null
 $ast = [Management.Automation.Language.Parser]::ParseFile($ScriptPath, [ref] $tokens, [ref] $errors)
 foreach ($definition in $ast.FindAll({ param($node) $node -is [Management.Automation.Language.FunctionDefinitionAst] }, $false)) { Invoke-Expression $definition.Extent.Text }
@@ -300,7 +302,7 @@ function New-DacpacPlan { param($Config, $Archive, $Target, $OutputDirectory, [s
 function Read-DeploymentState { param($StatePath) Event 'state-read'; return $null }
 function Get-HangfireSchemaVersion { param($SqlCmdPath, $ConnectionString) Event 'hangfire-read'; return 9 }
 function Set-NonProductionDatabaseRecovery { param($ExternalConfiguration, $SqlCmdPath, $ConnectionString) Event 'recovery-write' }
-function Invoke-TestDeployment { param($Config, $Archive, $NeedsDacpac, $NeedsHangfire, [switch] $AllowSqlDataLoss, $SqlPlan, $Source, $TimeoutSeconds, $PollSeconds) Event "activation:$([bool] $AllowSqlDataLoss)" }
+function Invoke-AsapDeployment { param($Config, $Archive, $NeedsDacpac, $NeedsHangfire, [switch] $AllowSqlDataLoss, $SqlPlan, $Source, $TimeoutSeconds, $PollSeconds) Event "activation:$([bool] $AllowSqlDataLoss)" }
 $data.Config | Add-Member -NotePropertyName StagingRoot -NotePropertyValue ([IO.Path]::GetDirectoryName($EventsPath))
 $ValidateOnly = $Mode -eq 'validate'
 $CheckDeploymentEligibility = $false
@@ -344,13 +346,13 @@ $ReadinessTimeoutSeconds = 1; $ReadinessPollSeconds = 1
     $script:fault = ''; $script:poolState = 'Started'; $script:stopCalls = 0
     function Get-WebAppPoolState { [CmdletBinding()] param([string] $Name) [pscustomobject]@{ Value = $script:poolState } }
     function Backup-WebPayload { param($DeploymentPath, $BackupRoot) $script:events.Add('backup'); if ($script:fault -eq 'backup') { throw 'fixture backup failure' }; return 'retained-backup' }
-    function Stop-TestAppPool {
+    function Stop-AsapAppPool {
         param($AppPoolName)
         $script:events.Add('stop'); $script:poolState = 'Stopped'; $script:stopCalls++
         if ($script:fault -eq 'stop' -and $script:stopCalls -eq 1) { throw 'fixture stop failure' }
         if ($script:fault -eq 'cleanup' -and $script:stopCalls -gt 1) { throw 'fixture cleanup failure' }
     }
-    function Start-TestAppPool { param($AppPoolName) $script:events.Add('start'); $script:poolState = 'Started' }
+    function Start-AsapAppPool { param($AppPoolName) $script:events.Add('start'); $script:poolState = 'Started' }
     function Invoke-DacpacPublish {
         param($SqlCmdPath, $SqlPackagePath, $ConnectionString, $DacpacPath, [switch] $AllowSqlDataLoss, $Plan)
         $script:events.Add('dacpac'); if ($script:fault -in @('dacpac', 'cleanup')) { throw 'fixture dacpac failure' }
@@ -377,12 +379,12 @@ $ReadinessTimeoutSeconds = 1; $ReadinessPollSeconds = 1
         foreach ($fault in @('', 'backup', 'stop', 'dacpac', 'hangfire', 'version', 'replace', 'ready', 'state')) {
             $script:poolState = $initial; $script:fault = $fault; $script:events.Clear(); $script:stopCalls = 0; $script:receiptFailureMessage = ''
             if ($fault -eq '') {
-                Invoke-TestDeployment @activation
+                Invoke-AsapDeployment @activation
                 Assert-True (($script:events -join ',') -eq 'backup,stop,dacpac,hangfire,replace,start,ready,state') 'Success requires ordered schema/web activation, readiness and durable state.'
                 Assert-True ($script:poolState -eq 'Started') 'Successful deployment must be running and ready.'
             }
             else {
-                Assert-Failure { Invoke-TestDeployment @activation -WarningAction SilentlyContinue } '*'
+                Assert-Failure { Invoke-AsapDeployment @activation -WarningAction SilentlyContinue } '*'
                 $expectedState = if ($fault -in @('backup', 'stop')) { $initial } else { 'Stopped' }
                 Assert-True ($script:poolState -eq $expectedState) "Unsafe recovery for initial=$initial, fault=$fault."
                 if ($fault -in @('backup', 'stop')) { Assert-True (-not $script:events.Contains('dacpac')) 'No SQL mutation may follow a backup/stop failure.' }
@@ -396,18 +398,33 @@ $ReadinessTimeoutSeconds = 1; $ReadinessPollSeconds = 1
         }
     }
     $script:fault = 'cleanup'; $script:poolState = 'Started'; $script:events.Clear(); $script:stopCalls = 0
-    Assert-Failure { Invoke-TestDeployment @activation -WarningAction SilentlyContinue } '*fixture dacpac failure*'
+    Assert-Failure { Invoke-AsapDeployment @activation -WarningAction SilentlyContinue } '*fixture dacpac failure*'
     Assert-True ($script:stopCalls -eq 2 -and -not $script:events.Contains('start')) 'Cleanup failure must preserve the original SQL failure and never restart uncertain web/schema.'
     $script:fault = ''; $script:poolState = 'Starting'; $script:events.Clear()
-    Assert-Failure { Invoke-TestDeployment @activation } '*stably Started or Stopped*'
+    Assert-Failure { Invoke-AsapDeployment @activation } '*stably Started or Stopped*'
     Assert-True ($script:events.Count -eq 0) 'A transitional pool must fail before backup/stop/mutation.'
     $script:poolState = 'Started'
     $plan.Hash = '0' * 64
-    Assert-Failure { Invoke-TestDeployment @activation -AllowSqlDataLoss -SqlPlan $plan } '*invalid or changed*'
+    Assert-Failure { Invoke-AsapDeployment @activation -AllowSqlDataLoss -SqlPlan $plan } '*invalid or changed*'
     $plan.Hash = $originalHash
     Assert-True ($script:events.Count -eq 0) 'Plan integrity must be rechecked before backup or pool mutation.'
-    Invoke-TestDeployment @activation -AllowSqlDataLoss -SqlPlan $plan
+    Invoke-AsapDeployment @activation -AllowSqlDataLoss -SqlPlan $plan
     Assert-True ($script:events.Contains('state')) 'A scoped DEV override must retain the same readiness/state success path.'
+    $DeploymentTarget = 'Production'
+    Assert-Failure { Get-DevSqlOverrideSettings -Configuration ([pscustomobject]@{ AllowSqlDataLoss = $true }) } '*Production forbids*'
+    Assert-Failure { Read-DacpacPlanReport -Path $plan.ReportPath } '*possible data loss*'
+    function Invoke-ProductionDatabaseCheck {
+        param($Config, $Role, $Operation)
+        $script:events.Add("$Operation/$Role")
+        if ($script:fault -eq $Role) { throw 'Production schema verification failed' }
+    }
+    $script:events.Clear()
+    Invoke-AsapDeployment @activation
+    Assert-True (($script:events -join ',') -eq 'backup,stop,dacpac,hangfire,Verify/AsapDatabase,Verify/HangfireDatabase,replace,start,ready,state') 'Both production schemas must verify before activation.'
+    $script:events.Clear()
+    $script:fault = 'AsapDatabase'
+    Assert-Failure { Invoke-AsapDeployment @activation } '*verification failed*'
+    Assert-True ($script:poolState -eq 'Stopped' -and -not $script:events.Contains('state') -and -not $script:events.Contains('start')) 'Failed production verification must retain a stopped pool.'
     Write-Host 'SQL plan identity, opt-in, target guards and activation recovery tests passed (18 activation scenarios).'
 }
 finally {

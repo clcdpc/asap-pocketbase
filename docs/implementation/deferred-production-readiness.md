@@ -9,9 +9,9 @@ production readiness or authorize cutover.
 `46c60a8cdb1218f34622620cbf0b31cc92e6bd07`. The
 [receipt](test-iis-activation.md) verifies activation, readiness and state
 recording then; current-main deployment and current host health are unverified.
-Further deployment/host work remains separately authorized. Production provider validation,
+The [production deployment workflow and host procedure](production-iis.md) are implemented. Commissioning the production host and its release controls requires separate authorization. Production provider validation,
 Polaris/Postmark canaries and external mutations, production credentials and
-accounts, release/provenance promotion, backups/restore, Data Protection recovery,
+accounts, initial release authorization, backup/restore rehearsal, Data Protection recovery,
 host disaster recovery, hostname/certificate/cutover rehearsal, production
 deployment and repository rename remain deferred.
 

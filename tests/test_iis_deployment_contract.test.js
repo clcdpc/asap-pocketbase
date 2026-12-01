@@ -7,7 +7,7 @@ const YAML = require('yaml');
 const root = path.resolve(__dirname, '..');
 const workflow = fs.readFileSync(path.join(root, '.github/workflows/dotnet.yml'), 'utf8').replace(/\r\n/g, '\n');
 const browserRunner = fs.readFileSync(path.join(root, 'tests/browser/run.cjs'), 'utf8').replace(/\r\n/g, '\n');
-const deployment = fs.readFileSync(path.join(root, 'scripts/deployment/Deploy-AsapTest.ps1'), 'utf8');
+const deployment = fs.readFileSync(path.join(root, 'scripts/deployment/Deploy-Asap.ps1'), 'utf8');
 const runtimeSchemaVersion = fs.readFileSync(
   path.join(root, 'src', 'Asap.Web', 'Infrastructure', 'Data', 'SchemaVersion.cs'),
   'utf8'
@@ -30,6 +30,11 @@ childProcess.execFileSync(
 childProcess.execFileSync(
   'pwsh',
   ['-NoLogo', '-NoProfile', '-File', path.join(__dirname, 'test_deployment_automatic.ps1')],
+  { stdio: 'inherit' }
+);
+childProcess.execFileSync(
+  'pwsh',
+  ['-NoLogo', '-NoProfile', '-File', path.join(__dirname, 'test_deployment_production.ps1')],
   { stdio: 'inherit' }
 );
 childProcess.execFileSync(
@@ -214,10 +219,10 @@ assert.ok(deployment.includes("'/p:ScriptDatabaseOptions=False'"), 'DACPAC must 
 assert.match(fs.readFileSync(path.join(root, 'src/Asap.Web/Infrastructure/Development/DacpacDeploymentService.cs'), 'utf8'),
   /ScriptDatabaseOptions = false/, 'development publication must also preserve environment options');
 const recovery = deployment.indexOf('    Set-NonProductionDatabaseRecovery `', deployment.indexOf('$hostConfig = Read-HostConfiguration'));
-const exactSuccess = deployment.indexOf('The exact test-IIS artifact is already recorded and ready');
+const exactSuccess = deployment.indexOf('The exact IIS artifact is already recorded and ready');
 assert.ok(recovery > deployment.indexOf('if ($hangfireVersion -gt 9)') && recovery < exactSuccess,
   'recovery enforcement must follow host/schema preflight and precede exact-artifact success');
-assert.ok(recovery < deployment.indexOf('    Invoke-TestDeployment -Config $hostConfig'), 'recovery must run independently of DACPAC publication');
+assert.ok(recovery < deployment.indexOf('    Invoke-AsapDeployment -Config $hostConfig'), 'recovery must run independently of DACPAC publication');
 assert.match(deployment.slice(recovery, exactSuccess), /-ConnectionString \$hostConfig\.AsapDatabaseConnectionString/);
 assert.strictEqual((deployment.match(/    Set-NonProductionDatabaseRecovery `/g) || []).length, 1, 'Hangfire must not receive a separate recovery command');
 assert.doesNotMatch(deployment, /deployment_status=skipped/,
@@ -227,7 +232,7 @@ const firstEligibilitySource = deployment.indexOf("$deploymentSource = Get-Deplo
 const eligibilityModeEnd = deployment.indexOf("$deploymentSource = Get-DeploymentSource", firstEligibilitySource + 1);
 assert.ok(eligibilityModeStart >= 0 && eligibilityModeEnd > eligibilityModeStart,
   'installer must expose a separate read-only deployment eligibility mode');
-assert.doesNotMatch(deployment.slice(eligibilityModeStart, eligibilityModeEnd), /Set-NonProductionDatabaseRecovery|Invoke-TestDeployment|Write-DeploymentState\s+-Path/,
+assert.doesNotMatch(deployment.slice(eligibilityModeStart, eligibilityModeEnd), /Set-NonProductionDatabaseRecovery|Invoke-AsapDeployment|Write-DeploymentState\s+-Path/,
   'eligibility must not change SQL recovery, installed web files, IIS activation or deployment receipts');
 assert.ok(!/RECOVERY\s+SIMPLE/i.test(postDeployment + fs.readFileSync(path.join(root, 'database/Asap.Database/Scripts/PreDeployment.sql'), 'utf8')),
   'DACPAC scripts must not own recovery policy');
@@ -237,7 +242,7 @@ assert.ok(deployment.includes("(^|/)(application|deployment)\\.json$"), 'host-ow
 const archiveValidation = deployment.indexOf('$archive = Test-DeploymentArchive', deployment.indexOf('$hostConfig = Read-HostConfiguration'));
 const pointerValidation = deployment.indexOf('Test-PublishedApplicationConfigPath', archiveValidation);
 const iisValidation = deployment.indexOf('$null = Test-IisConfiguration', archiveValidation);
-const poolStop = deployment.indexOf('    Invoke-TestDeployment -Config $hostConfig', iisValidation);
+const poolStop = deployment.indexOf('    Invoke-AsapDeployment -Config $hostConfig', iisValidation);
 assert.ok(archiveValidation >= 0 && pointerValidation > archiveValidation, 'the staged web payload must be available before pointer validation');
 assert.ok(pointerValidation < iisValidation && iisValidation < poolStop, 'pointer mismatch must fail before IIS validation or mutation');
 

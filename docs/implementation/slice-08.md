@@ -40,7 +40,7 @@ Preserve existing `/health/live` and `/health/ready`, including Hangfire compati
 
 Runner installation/registration, contacting the IIS host, infrastructure
 provisioning and the first real deployment are explicitly excluded. The
-repository provides `Initialize-AsapTestHost.ps1` to create only the canonical
+repository provides `Initialize-AsapHost.ps1` to create only the canonical
 ASAP-owned ProgramData layout and safe configuration templates when invoked
 with `-Initialize`; its no-flag default is a read-only prerequisite check.
 The bootstrap is self-contained and can be copied to the host without a
@@ -50,8 +50,8 @@ Record `test_cd_activation: pending_runner_setup`; do not claim live deployment.
 Do not merge PR #264 or implement Slices 9, 10 or 11.
 
 The repository implementation lives in `.github/workflows/dotnet.yml`,
-`scripts/deployment/Initialize-AsapTestHost.ps1`, and
-`scripts/deployment/Deploy-AsapTest.ps1`. The workflow keeps the current
+`scripts/deployment/Initialize-AsapHost.ps1`, and
+`scripts/deployment/Deploy-Asap.ps1`. The workflow keeps the current
 Release/real-SQL/frontend/publish gates on `ubuntu-latest`, packages the exact
 tested SHA, validates the ZIP safely, and gates the isolated labels
 `self-hosted`, `windows`, `x64`, `asap-test-iis` on

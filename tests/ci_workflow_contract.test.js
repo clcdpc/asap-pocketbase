@@ -102,7 +102,8 @@ async function main() {
       { group: 'asap-test-iis', 'cancel-in-progress': false, queue: 'max' });
     assert.equal(candidate.concurrency.queue, undefined, 'Native queue is authorized only for IIS activation');
     for (const [name, job] of Object.entries(candidate.jobs)) {
-      if (name !== 'deploy-test-iis') { assert.equal(job.concurrency?.queue, undefined, `Unexpected queue in ${name}`); }
+      if (name === 'deploy-production') { assert.deepEqual(job.concurrency, { group: 'asap-production', 'cancel-in-progress': false, queue: 'max' }); }
+      else if (name !== 'deploy-test-iis') { assert.equal(job.concurrency?.queue, undefined, `Unexpected queue in ${name}`); }
     }
   }
   const bash = process.platform === 'win32'
@@ -416,7 +417,7 @@ async function main() {
       assert.equal(identify('workflow_dispatch', 'refs/heads/other', 'branch').values.deployment_label, 'manual-other');
       assert.notEqual(identify('push', 'refs/heads/main', 'branch', 'c'.repeat(40)).run.status, 0, 'Mismatched checked-out commit must fail');
       assert.equal(full.outputs.commit, '${{ steps.identity.outputs.commit }}');
-      const packaging = step(full, 'Create exact test-IIS deployment ZIP');
+      const packaging = step(full, 'Create exact IIS deployment ZIP');
       assert.equal(packaging.env.TESTED_COMMIT, '${{ steps.identity.outputs.commit }}');
       assert.match(packaging.run, /commitSha = \$env:TESTED_COMMIT/);
       assert.equal(step(deploy, 'Deploy exact tested artifact').env.EXPECTED_COMMIT_SHA, '${{ needs.build-test-package.outputs.commit }}');
@@ -495,7 +496,7 @@ async function main() {
     assert.doesNotMatch(activation.run, /AllowSqlDataLoss|ReviewedSqlPlan|ExpectedSqlDataLossTarget/);
     assert.match(activation.run, /SqlPlanOnly = \$planOnly/);
     assert.match(activation.run, /SqlPlanOutputDirectory = Join-Path/);
-    const installer = fs.readFileSync(path.join(root, 'scripts/deployment/Deploy-AsapTest.ps1'), 'utf8');
+    const installer = fs.readFileSync(path.join(root, 'scripts/deployment/Deploy-Asap.ps1'), 'utf8');
     assert.match(installer, /Get-DevSqlOverrideSettings -Configuration \$config/);
     assert.match(installer, /\$allowSqlDataLoss = \$hostConfig\.AllowSqlDataLoss/);
     assert.match(installer, /remains enabled across authorized test deployments until the environment setting is disabled/);
@@ -615,6 +616,70 @@ async function main() {
       assert.equal(enabled(deploy, context), expected, ref);
     }
   });
+  await check('production requires a new stable tag, exact main ancestry and qualified artifact', async () => {
+    const prod = workflow.jobs['deploy-production'];
+    assert.deepEqual(prod['runs-on'], ['self-hosted', 'windows', 'x64', 'asap-production']);
+    assert.equal(prod.environment, 'asap-production');
+    assert.deepEqual(prod.needs, deploy.needs);
+    assert.ok(!prod.steps.some(s => s.uses?.includes('checkout')));
+    const install = step(prod, 'Verify and install the release');
+    assert.equal(install.env.EXPECTED_ZIP_SHA256, '${{ needs.build-test-package.outputs.zip_sha256 }}');
+    assert.match(install.run, /Get-FileHash[\s\S]*throw [^\n]+[\s\S]*Expand-Archive[\s\S]*-DeploymentTarget Production/);
+    assert.match(install.run, /EXPECTED_COMMIT_SHA -cne \$env:GITHUB_SHA/);
+    assert.match(install.run, /EXPECTED_DEPLOYMENT_LABEL -cne \$env:GITHUB_REF_NAME/);
+    for (const [event, ref, created, deleted, eligible] of [
+      ['push', 'refs/tags/v0.10.2', true, false, true],
+      ['push', 'refs/tags/v01.2.3', true, false, false],
+      ['push', 'refs/tags/v1.0.0-test.1', true, false, false],
+      ['push', 'refs/tags/v1.0.0+build', true, false, false],
+      ['push', 'refs/tags/v1.0.0', false, false, false],
+      ['push', 'refs/tags/v1.0.0', false, true, false],
+      ['push', 'refs/heads/main', true, false, false],
+      ['workflow_dispatch', 'refs/tags/v1.0.0', true, false, false]
+    ]) {
+      const context = nonPr(event, 126, ref, { deploy_test_iis: true });
+      context.github.event = { created, deleted };
+      await routed(context);
+      qualify(context);
+      context.needs.validation = { result: 'success', outputs: { production_authorized: 'true' } };
+      context.vars.ASAP_PRODUCTION_DEPLOYMENT_ENABLED = 'true';
+      assert.equal(enabled(prod, context), eligible, event + '/' + ref);
+      if (!eligible) continue;
+      for (const dependency of prod.needs) {
+        for (const bad of ['skipped', 'failure', 'cancelled']) {
+          context.needs[dependency].result = bad;
+          assert.equal(enabled(prod, context), false);
+        }
+        context.needs[dependency].result = 'success';
+      }
+      context.vars.ASAP_PRODUCTION_DEPLOYMENT_ENABLED = 'false';
+      assert.equal(enabled(prod, context), false);
+      context.vars.ASAP_PRODUCTION_DEPLOYMENT_ENABLED = 'true';
+      context.needs.validation.outputs = {};
+      assert.equal(enabled(prod, context), false);
+    }
+    const release = step(gate, 'Authorize exact production release before allocating the runner');
+    const sha = 'a'.repeat(40);
+    const run = new (Object.getPrototypeOf(async function () {}).constructor)('context', 'github', 'core', 'process', release.with.script);
+    for (const [flag, tag, base, status, expected] of [
+      ['true', sha, sha, 'identical', true], ['true', sha, sha, 'ahead', true],
+      ['TRUE', sha, sha, 'ahead', false], ['true', 'b'.repeat(40), sha, 'ahead', false],
+      ['true', sha, 'b'.repeat(40), 'diverged', false]
+    ]) {
+      let authorized = false;
+      const action = run({ sha, ref: 'refs/tags/v1.0.0', repo: {} }, { rest: { repos: {
+        getCommit: async ({ ref }) => { assert.equal(ref, 'refs/tags/v1.0.0'); return { data: { sha: tag } }; },
+        compareCommitsWithBasehead: async ({ basehead }) => {
+          assert.equal(basehead, sha + '...refs/heads/main');
+          return { data: { status, merge_base_commit: { sha: base } } };
+        }
+      } } }, { setOutput: (key, value) => { authorized = key === 'authorized' && value === 'true'; } },
+      { env: { RELEASE_ENABLED: flag } });
+      if (expected || flag !== 'true') await action;
+      else await assert.rejects(action, /reachable from main/);
+      assert.equal(authorized, expected);
+    }
+  });
   await check('full CI retains safety, evidence checks and current-source packaging', () => {
     const diagnostics = workflow.env.CI_PERFORMANCE_DIAGNOSTICS;
     for (const [value, expected] of [[undefined, 'false'], ['', 'false'], ['false', 'false'], ['1', 'false'], ['true', 'true']]) {
@@ -635,8 +700,8 @@ async function main() {
     assert.equal(step(full, 'Check test reuse safety').run, "python3 -B -m unittest discover -s scripts/ci -p 'test_*.py' -v");
     assert.ok(full.steps.indexOf(safety) < full.steps.indexOf(step(full, 'Find reusable test executions')));
     assert.equal(step(full, 'Run frontend unit tests').run, 'bash scripts/ci/run-with-performance.sh npm test -- --ci-remaining');
-    for (const name of ['Verify publish artifacts', 'Determine exact artifact identity', 'Create exact test-IIS deployment ZIP',
-      'Validate test-IIS package without host mutation', 'Upload exact test-IIS deployment artifact']) {
+    for (const name of ['Verify publish artifacts', 'Determine exact artifact identity', 'Create exact IIS deployment ZIP',
+      'Validate IIS package without host mutation', 'Upload exact IIS deployment artifact']) {
       assert.equal(step(full, name).if, undefined, name + ' must not depend on reuse');
     }
     assert.match(step(full, 'Verify publish artifacts').run, /dotnet publish .* --no-build --no-restore /);
@@ -651,7 +716,7 @@ async function main() {
   });
   await check('exactly three full workers become eligible together with fixed suite ownership and independent builds', async () => {
     assert.deepEqual(Object.keys(workflow.jobs), ['validation-policy', 'build-test-package', 'dotnet-qualification',
-      'browser-qualification', 'draft-validation', 'validation', 'deploy-test-iis']);
+      'browser-qualification', 'draft-validation', 'validation', 'deploy-test-iis', 'deploy-production']);
     const artifacts = [];
     for (const job of [...Object.values(owners), draft]) {
       assert.match(step(job, 'Record runner capacity').run, /nproc[\s\S]*free --mebi[\s\S]*df --block-size=1/);
@@ -742,8 +807,8 @@ async function main() {
       assert.equal(enabled(owners[suite].steps.find((candidate) => candidate.id === suite), context), false);
     }
     assert.equal(step(full, 'Verify required test suites').if, '${{ always() }}');
-    for (const name of ['Verify publish artifacts', 'Create exact test-IIS deployment ZIP',
-      'Validate test-IIS package without host mutation']) {
+    for (const name of ['Verify publish artifacts', 'Create exact IIS deployment ZIP',
+      'Validate IIS package without host mutation']) {
       assert.equal(step(full, name).if, undefined);
     }
     qualify(context);
@@ -796,7 +861,8 @@ async function main() {
     assert.equal(gate['runs-on'], 'ubuntu-latest');
     assert.ok(!gate.steps.some((candidate) => candidate.uses?.startsWith('actions/checkout')));
     assert.equal(gate['continue-on-error'], undefined);
-    assert.equal(gate.steps.length, 2);
+    assert.equal(gate.steps.length, 3);
+    assert.equal(step(gate, 'Authorize exact production release before allocating the runner').uses, 'actions/github-script@v8');
     assert.equal(step(gate, 'Check automatic main deployment before queuing').uses, 'actions/github-script@v8');
     const selected = step(gate, 'Require successful selected validation');
     assert.equal(selected.if, undefined);

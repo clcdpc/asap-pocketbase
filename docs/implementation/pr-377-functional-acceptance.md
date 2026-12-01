@@ -201,7 +201,7 @@ dotnet publish src/Asap.Migration/Asap.Migration.csproj -c Release -r win-x64 --
 
 Package validation reproduces the existing `.github/workflows/dotnet.yml`
 publish/vendor manifest/forbidden runtime/ZIP identity steps, verifies the ZIP
-digest before extraction and calls the packaged `Deploy-AsapTest.ps1` with
+digest before extraction and calls the packaged `Deploy-Asap.ps1` with
 `-ValidateOnly`, exact SHA/digest/label. DACPAC is Sql160/schema12 and Hangfire
 schema9. Native published migration smoke uses `describe`, stopped SQLite
 `export`, package `validate`, DACPAC import and pre-activation `reconcile` on a

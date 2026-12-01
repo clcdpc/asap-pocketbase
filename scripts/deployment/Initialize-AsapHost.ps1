@@ -2,6 +2,10 @@
 
 [CmdletBinding()]
 param(
+    [Parameter(Mandatory)]
+    [ValidateSet('Dev', 'Production')]
+    [string] $DeploymentTarget,
+
     [switch] $Initialize,
     [switch] $ContractSelfTest,
 
@@ -213,6 +217,13 @@ function New-ApplicationTemplate {
     param([string] $HostRoot)
 
     $template = $applicationTemplateJson | ConvertFrom-Json
+    if ($DeploymentTarget -eq 'Production') {
+        $template.Environment.Name = 'Production'
+        $template.Environment.IsNonProduction = $false
+        $template.Environment.UiBannerText = ''
+        $template.EmailSafety.DeliveryMode = 'postmark'
+        $template.EmailSafety.AllowedRecipientDomains = @()
+    }
     $template.Application.DataProtectionKeysPath = Join-Path $HostRoot 'DataProtection-Keys'
     $template.Application.LogPath = Join-Path $HostRoot 'Logs'
 
@@ -222,7 +233,8 @@ function New-ApplicationTemplate {
 function New-DeploymentTemplate {
     param([string] $HostRoot)
 
-    return [ordered]@{
+    $template = [ordered]@{
+        DeploymentTarget = $DeploymentTarget
         IisSiteName = 'ASAP'
         IisAppPoolName = 'ASAP'
         AllowSqlDataLoss = $false
@@ -236,11 +248,43 @@ function New-DeploymentTemplate {
         SqlPackagePath = 'SqlPackage.exe'
         SqlCmdPath = 'sqlcmd.exe'
     }
+    if ($DeploymentTarget -eq 'Production') {
+        $template.ProductionSqlTargets = [ordered]@{
+            AsapDatabase = @{ ServerName = 'REPLACE-ASAP-SERVER-IDENTITY'; DatabaseName = 'REPLACE-ASAP-DATABASE' }
+            HangfireDatabase = @{ ServerName = 'REPLACE-HANGFIRE-SERVER-IDENTITY'; DatabaseName = 'REPLACE-HANGFIRE-DATABASE' }
+        }
+    }
+    return $template
+}
+
+function Test-ApplicationTarget {
+    param([object] $Application)
+    $marker = Get-NestedValue $Application @('Environment', 'IsNonProduction')
+    $name = Get-NestedValue $Application @('Environment', 'Name')
+    if ($marker -isnot [bool]) { return $false }
+    if ($DeploymentTarget -eq 'Production') { return -not $marker -and $name -ceq 'Production' }
+    return $marker -and $name -ne 'Production'
+}
+
+function Test-DeploymentTarget {
+    param([object] $Deployment)
+    $property = $Deployment.PSObject.Properties['DeploymentTarget']
+    if ($null -eq $property) { return $DeploymentTarget -eq 'Dev' }
+    return $property.Value -ceq $DeploymentTarget
 }
 
 function Initialize-HostFiles {
     param([string] $HostRoot)
 
+    $configRoot = Join-Path $HostRoot 'Config'
+    $appPath = Join-Path $configRoot 'application.json'
+    $deployPath = Join-Path $configRoot 'deployment.json'
+    if ((Test-Path -LiteralPath $appPath) -and -not (Test-ApplicationTarget (Get-Content $appPath -Raw | ConvertFrom-Json))) {
+        throw 'Existing application environment does not match the selected deployment target.'
+    }
+    if ((Test-Path -LiteralPath $deployPath) -and -not (Test-DeploymentTarget (Get-Content $deployPath -Raw | ConvertFrom-Json))) {
+        throw 'Existing host deployment target does not match the selected deployment target.'
+    }
     foreach ($name in @('', 'Config', 'DataProtection-Keys', 'Logs', 'Staging', 'Backups')) {
         $directory = if ($name) { Join-Path $HostRoot $name } else { $HostRoot }
 
@@ -250,10 +294,8 @@ function Initialize-HostFiles {
         }
     }
 
-    $configRoot = Join-Path $HostRoot 'Config'
-
-    Write-TemplateIfMissing (Join-Path $configRoot 'application.json') (New-ApplicationTemplate $HostRoot)
-    Write-TemplateIfMissing (Join-Path $configRoot 'deployment.json') (New-DeploymentTemplate $HostRoot)
+    Write-TemplateIfMissing $appPath (New-ApplicationTemplate $HostRoot)
+    Write-TemplateIfMissing $deployPath (New-DeploymentTemplate $HostRoot)
 }
 
 function Read-JsonConfiguration {
@@ -332,6 +374,7 @@ function Test-SqlConnectionString {
         if ($builder.ContainsKey('User ID') -or $builder.ContainsKey('Password')) {
             throw 'embedded SQL credentials are forbidden'
         }
+        return [pscustomobject]@{ Server = $server; Database = $database }
     }
     catch {
         Add-ValidationError "$Name is invalid: $($_.Exception.Message)."
@@ -484,6 +527,9 @@ function Test-HostPrerequisites {
     $deployment = Read-JsonConfiguration (Join-Path $configRoot 'deployment.json') 'deployment.json'
 
     if ($application) {
+        if (-not (Test-ApplicationTarget $application)) {
+            Add-ValidationError 'Application environment does not match the selected deployment target.'
+        }
         if ((Get-Content -LiteralPath $applicationPath -Raw) -match 'REPLACE-') {
             Add-ValidationError 'application.json contains an unchanged REPLACE-* placeholder.'
         }
@@ -500,6 +546,21 @@ function Test-HostPrerequisites {
     }
 
     if ($deployment) {
+        if (-not (Test-DeploymentTarget $deployment)) {
+            Add-ValidationError 'Host deployment target does not match the selected deployment target.'
+        }
+        if ($DeploymentTarget -eq 'Production') {
+            $override = Get-Value $deployment 'AllowSqlDataLoss'
+            if ($null -ne $deployment.PSObject.Properties['AllowSqlDataLoss'] -and
+                ($override -isnot [bool] -or $override)) {
+                Add-ValidationError 'Production forbids AllowSqlDataLoss.'
+            }
+            foreach ($role in @('AsapDatabase', 'HangfireDatabase')) {
+                foreach ($name in @('ServerName', 'DatabaseName')) {
+                    $null = Require-Text (Get-NestedValue $deployment @('ProductionSqlTargets', $role, $name)) "$role.$name"
+                }
+            }
+        }
         foreach ($contract in @(
             @{ Name = 'StagingRoot'; Expected = Join-Path $HostRoot 'Staging' },
             @{ Name = 'BackupRoot'; Expected = Join-Path $HostRoot 'Backups' },
@@ -527,8 +588,18 @@ function Test-HostPrerequisites {
             Add-ValidationError 'ReadinessUrl must be an absolute HTTPS /health/ready URL for deployment-time use.'
         }
 
-        Test-SqlConnectionString (Get-Value $deployment 'AsapDatabaseConnectionString') 'AsapDatabaseConnectionString'
-        Test-SqlConnectionString (Get-Value $deployment 'HangfireDatabaseConnectionString') 'HangfireDatabaseConnectionString'
+        foreach ($role in @('AsapDatabase', 'HangfireDatabase')) {
+            $deploySql = Test-SqlConnectionString (Get-Value $deployment "${role}ConnectionString") "${role}ConnectionString"
+            $runtimeSql = Test-SqlConnectionString (Get-NestedValue $application @('ConnectionStrings', $role)) "ConnectionStrings.$role"
+            if ($deploySql -and $runtimeSql -and ($deploySql.Server -ne $runtimeSql.Server -or
+                $deploySql.Database -cne $runtimeSql.Database -or $deploySql.Database -in @('master','model','msdb','tempdb'))) {
+                Add-ValidationError "$role runtime and deployment targets must identify the same user database."
+            }
+            if ($DeploymentTarget -eq 'Production' -and $deploySql -and $deploySql.Database -cne
+                (Get-NestedValue $deployment @('ProductionSqlTargets', $role, 'DatabaseName'))) {
+                Add-ValidationError "$role must match the pinned database name."
+            }
+        }
         Test-Tool (Get-Value $deployment 'SqlPackagePath') 'SqlPackage'
         Test-Tool (Get-Value $deployment 'SqlCmdPath') 'sqlcmd'
     }
@@ -578,7 +649,7 @@ function Invoke-ContractSelfTest {
             throw "A valid SQL Server connection string failed validation: $($newErrors -join '; ')"
         }
 
-        Write-Host 'ASAP test-host bootstrap self-test passed.'
+        Write-Host 'ASAP host bootstrap self-test passed.'
     }
     finally {
         if ([IO.Directory]::Exists($testRoot)) {
@@ -605,7 +676,7 @@ if ($Initialize) {
     Write-Host 'ASAP-owned files and directories are initialized.'
     Write-Host '1. Edit application.json and deployment.json.'
     Write-Host '2. Manually provision IIS, certificates, identities, ACLs, SQL, Entra, and the GitHub Actions runner.'
-    Write-Host '3. Rerun this script with no flags to perform read-only validation.'
+    Write-Host "3. Rerun this script with -DeploymentTarget $DeploymentTarget to perform read-only validation."
 
     return
 }
@@ -613,14 +684,14 @@ if ($Initialize) {
 $valid = Test-HostPrerequisites $resolvedRoot
 
 if (-not $valid) {
-    $message = "ASAP test host validation failed:`n - " + ($script:ValidationErrors -join "`n - ")
+    $message = "ASAP host validation failed:`n - " + ($script:ValidationErrors -join "`n - ")
 
     if ($script:InitializationRequired) {
-        $message += "`nRun 'pwsh -File .\Initialize-AsapTestHost.ps1 -Initialize' to create missing ASAP-owned files and directories."
+        $message += "`nRun 'pwsh -File .\Initialize-AsapHost.ps1 -DeploymentTarget $DeploymentTarget -Initialize' to create missing ASAP-owned files and directories."
     }
 
     Write-Error $message
     exit 1
 }
 
-Write-Host 'ASAP test host validation passed. The deployment gate may now be enabled.'
+Write-Host 'ASAP host validation passed. The deployment gate may now be enabled.'

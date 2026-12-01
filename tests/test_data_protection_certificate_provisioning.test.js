@@ -10,7 +10,7 @@ const provisioningPath = path.join(
   'deployment',
   'New-AsapDataProtectionCertificate.ps1'
 );
-const bootstrapPath = path.join(root, 'scripts', 'deployment', 'Initialize-AsapTestHost.ps1');
+const bootstrapPath = path.join(root, 'scripts', 'deployment', 'Initialize-AsapHost.ps1');
 const provisioning = fs.readFileSync(provisioningPath, 'utf8');
 const bootstrap = fs.readFileSync(bootstrapPath, 'utf8');
 

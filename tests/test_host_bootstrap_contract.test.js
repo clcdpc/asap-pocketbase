@@ -5,12 +5,12 @@ const os = require('os');
 const path = require('path');
 
 const root = path.resolve(__dirname, '..');
-const bootstrap = path.join(root, 'scripts', 'deployment', 'Initialize-AsapTestHost.ps1');
+const bootstrap = path.join(root, 'scripts', 'deployment', 'Initialize-AsapHost.ps1');
 const bootstrapSource = fs.readFileSync(bootstrap, 'utf8');
 const documentedApplication = JSON.parse(
   fs.readFileSync(path.join(root, 'scripts', 'deployment', 'application.example.json'), 'utf8')
 );
-const deploymentSource = fs.readFileSync(path.join(root, 'scripts', 'deployment', 'Deploy-AsapTest.ps1'), 'utf8');
+const deploymentSource = fs.readFileSync(path.join(root, 'scripts', 'deployment', 'Deploy-Asap.ps1'), 'utf8');
 const workflowSource = fs.readFileSync(path.join(root, '.github', 'workflows', 'dotnet.yml'), 'utf8');
 const appsettings = JSON.parse(fs.readFileSync(path.join(root, 'src', 'Asap.Web', 'appsettings.json'), 'utf8'));
 const developmentAppsettings = JSON.parse(fs.readFileSync(path.join(root, 'src', 'Asap.Web', 'appsettings.Development.json'), 'utf8'));
@@ -53,7 +53,7 @@ assert.strictEqual(parse.status, 0, parse.stderr || parse.stdout);
 
 const obsoleteMode = childProcess.spawnSync(
   'pwsh',
-  ['-NoLogo', '-NoProfile', '-File', bootstrap, '-ValidateOnly'],
+  ['-NoLogo', '-NoProfile', '-File', bootstrap, '-DeploymentTarget', 'Dev', '-ValidateOnly'],
   { encoding: 'utf8' }
 );
 assert.notStrictEqual(obsoleteMode.status, 0, '-ValidateOnly must not remain a supported switch');
@@ -61,7 +61,7 @@ assert.match(`${obsoleteMode.stdout}\n${obsoleteMode.stderr}`, /parameter name '
 
 const selfTest = childProcess.spawnSync(
   'pwsh',
-  ['-NoLogo', '-NoProfile', '-File', bootstrap, '-ContractSelfTest'],
+  ['-NoLogo', '-NoProfile', '-File', bootstrap, '-DeploymentTarget', 'Dev', '-ContractSelfTest'],
   { encoding: 'utf8' }
 );
 assert.strictEqual(selfTest.status, 0, selfTest.stderr || selfTest.stdout);
@@ -69,14 +69,14 @@ assert.match(selfTest.stdout, /bootstrap self-test passed/i);
 
 const exclusiveModes = childProcess.spawnSync(
   'pwsh',
-  ['-NoLogo', '-NoProfile', '-File', bootstrap, '-Initialize', '-ContractSelfTest'],
+  ['-NoLogo', '-NoProfile', '-File', bootstrap, '-DeploymentTarget', 'Dev', '-Initialize', '-ContractSelfTest'],
   { encoding: 'utf8' }
 );
 assert.notStrictEqual(exclusiveModes.status, 0, '-Initialize and -ContractSelfTest must be mutually exclusive');
 
 const isolatedRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'asap-bootstrap-isolated-'));
 try {
-  const standaloneBootstrap = path.join(isolatedRoot, 'Initialize-AsapTestHost.ps1');
+  const standaloneBootstrap = path.join(isolatedRoot, 'Initialize-AsapHost.ps1');
   const hostRoot = path.join(isolatedRoot, 'host');
   fs.copyFileSync(bootstrap, standaloneBootstrap);
   fs.mkdirSync(hostRoot);
@@ -84,12 +84,12 @@ try {
   const beforeDefaultValidation = snapshotTree(isolatedRoot);
   const defaultValidation = childProcess.spawnSync(
     'pwsh',
-    ['-NoLogo', '-NoProfile', '-File', standaloneBootstrap, '-RootPath', hostRoot],
+    ['-NoLogo', '-NoProfile', '-File', standaloneBootstrap, '-DeploymentTarget', 'Dev', '-RootPath', hostRoot],
     { encoding: 'utf8', cwd: isolatedRoot }
   );
   assert.notStrictEqual(defaultValidation.status, 0, 'missing host files must fail validation');
   const defaultValidationOutput = `${defaultValidation.stdout}\n${defaultValidation.stderr}`;
-  assert.match(defaultValidationOutput, /pwsh -File .*Initialize-AsapTestHost\.ps1/i);
+  assert.match(defaultValidationOutput, /pwsh -File .*Initialize-AsapHost\.ps1/i);
   assert.match(defaultValidationOutput, /-Initialize/i, 'validation should tell the operator how to initialize the host');
   assert.deepStrictEqual(
     snapshotTree(isolatedRoot),
@@ -99,11 +99,11 @@ try {
 
   const initialize = childProcess.spawnSync(
     'pwsh',
-    ['-NoLogo', '-NoProfile', '-File', standaloneBootstrap, '-Initialize', '-RootPath', hostRoot],
+    ['-NoLogo', '-NoProfile', '-File', standaloneBootstrap, '-DeploymentTarget', 'Dev', '-Initialize', '-RootPath', hostRoot],
     { encoding: 'utf8', cwd: isolatedRoot }
   );
   assert.strictEqual(initialize.status, 0, initialize.stderr || initialize.stdout);
-  assert.match(initialize.stdout, /rerun this script with no flags/i);
+  assert.match(initialize.stdout, /rerun this script with -DeploymentTarget Dev/i);
 
   for (const directory of ['Config', 'DataProtection-Keys', 'Logs', 'Staging', 'Backups']) {
     assert.ok(fs.statSync(path.join(hostRoot, directory)).isDirectory(), `${directory} should be initialized`);
@@ -176,14 +176,26 @@ try {
   assert.strictEqual(generatedDeployment.BackupRoot, path.join(hostRoot, 'Backups'));
   assert.strictEqual(generatedDeployment.ExternalApplicationConfigPath, applicationPath);
 
-  const operatorApplication = '{\n  "operatorEdited": true\n}\n';
+  const mismatch = childProcess.spawnSync('pwsh', ['-NoProfile', '-File', standaloneBootstrap,
+    '-DeploymentTarget', 'Production', '-Initialize', '-RootPath', hostRoot], { encoding: 'utf8' });
+  assert.notEqual(mismatch.status, 0);
+  assert.match(mismatch.stderr, /existing application environment/i);
+  const productionRoot = path.join(isolatedRoot, 'production');
+  const production = childProcess.spawnSync('pwsh', ['-NoProfile', '-File', standaloneBootstrap,
+    '-DeploymentTarget', 'Production', '-Initialize', '-RootPath', productionRoot], { encoding: 'utf8' });
+  assert.equal(production.status, 0, production.stderr);
+  const prodConfig = JSON.parse(fs.readFileSync(path.join(productionRoot, 'Config', 'deployment.json')));
+  assert.equal(prodConfig.DeploymentTarget, 'Production');
+  assert.equal(prodConfig.AllowSqlDataLoss, false);
+  assert.deepEqual(Object.keys(prodConfig.ProductionSqlTargets).sort(), ['AsapDatabase', 'HangfireDatabase']);
+  const operatorApplication = JSON.stringify({ ...generatedApplication, operatorEdited: true }, null, 2);
   const operatorDeployment = '{\n  "operatorEdited": true\n}\n';
   fs.writeFileSync(applicationPath, operatorApplication);
   fs.writeFileSync(deploymentPath, operatorDeployment);
 
   const repeat = childProcess.spawnSync(
     'pwsh',
-    ['-NoLogo', '-NoProfile', '-File', standaloneBootstrap, '-Initialize', '-RootPath', hostRoot],
+    ['-NoLogo', '-NoProfile', '-File', standaloneBootstrap, '-DeploymentTarget', 'Dev', '-Initialize', '-RootPath', hostRoot],
     { encoding: 'utf8', cwd: isolatedRoot }
   );
   assert.strictEqual(repeat.status, 0, repeat.stderr || repeat.stdout);
@@ -193,7 +205,7 @@ try {
   const beforeValidation = snapshotTree(hostRoot);
   const validation = childProcess.spawnSync(
     'pwsh',
-    ['-NoLogo', '-NoProfile', '-File', standaloneBootstrap, '-RootPath', hostRoot],
+    ['-NoLogo', '-NoProfile', '-File', standaloneBootstrap, '-DeploymentTarget', 'Dev', '-RootPath', hostRoot],
     { encoding: 'utf8', cwd: isolatedRoot }
   );
   assert.notStrictEqual(validation.status, 0, 'blocking validation failures should return nonzero');
@@ -235,8 +247,8 @@ assert.strictEqual(appsettings.Asap.ConfigFile, 'C:\\ProgramData\\clc-asap\\Conf
 assert.strictEqual(developmentAppsettings.Asap.ConfigFile, 'Development.local.json');
 assert.ok(deploymentSource.includes("[string] $ConfigPath = 'C:\\ProgramData\\clc-asap\\Config\\deployment.json'"));
 assert.ok(deploymentSource.includes("'deployment-state.json'"));
-assert.ok(deploymentSource.includes('Stop-TestAppPool'));
-assert.ok(deploymentSource.includes('Start-TestAppPool'));
+assert.ok(deploymentSource.includes('Stop-AsapAppPool'));
+assert.ok(deploymentSource.includes('Start-AsapAppPool'));
 assert.ok(deploymentSource.includes("'/health/ready'"));
 assert.ok(!workflowSource.includes('test-deployment.json'), 'workflow must use PR #275 deployment.json contract');
 
