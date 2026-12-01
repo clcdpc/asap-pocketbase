@@ -7,7 +7,14 @@ public interface IEmailSender
         CancellationToken cancellationToken);
 
     Task<EmailSendResult> SendAsync(EmailEnvelope envelope, CancellationToken cancellationToken);
+
+    async Task<EmailDeliveryAttempt> PrepareDeliveryAsync(int organizationId, CancellationToken cancellationToken) =>
+        new(await CheckReadinessAsync(organizationId, cancellationToken), SendAsync);
 }
+
+public sealed record EmailDeliveryAttempt(
+    EmailTransportReadiness Readiness,
+    Func<EmailEnvelope, CancellationToken, Task<EmailSendResult>> SendAsync);
 
 // Expected transport/configuration failures are normalized at the email adapter boundary.
 public sealed class EmailOperationalException(string message, Exception? innerException = null)

@@ -1,5 +1,6 @@
 import { authorizedJson, isAbortError } from './http.js';
 import { createLatestLoad } from '../../shared/latest-load.js';
+import { historyDateBounds } from './history-date-bounds.js';
 import { element, dateTime } from './ui.js';
 
 const categories = { staff: 'Staff access', settings: 'Settings', organizations: 'Library participation',
@@ -8,22 +9,8 @@ const targets = { StaffUser: 'Staff account', Configuration: 'Configuration', Br
   Organization: 'Organization', WeeklyStaffSummary: 'Weekly summary run', hold_placement_operation: 'Hold operation' };
 const fields = ['search', 'scope', 'category', 'from', 'through', 'actor', 'sort'];
 
-// Construct each local calendar midnight independently: DST days can contain
-// 23 or 25 hours. Through includes its entire day and excludes the next one.
 export function auditDateBounds(from, through) {
-  function midnight(value, next = false) {
-    if (!value) return null;
-    if (!/^\d{4}-\d{2}-\d{2}$/.test(value)) throw new Error('Choose valid audit dates.');
-    const [year, month, day] = value.split('-').map(Number);
-    const check = new Date(0); check.setUTCFullYear(year, month - 1, day);
-    if (year < 1 || check.getUTCFullYear() !== year || check.getUTCMonth() !== month - 1 || check.getUTCDate() !== day) {
-      throw new Error('Choose valid audit dates.');
-    }
-    const local = new Date(0); local.setFullYear(year, month - 1, day + (next ? 1 : 0)); local.setHours(0, 0, 0, 0);
-    return local.toISOString();
-  }
-  if (from && through && from > through) throw new Error('From must be on or before Through.');
-  return { fromUtc: midnight(from), beforeUtc: midnight(through, true) };
+  return historyDateBounds(from, through, 'audit', 'From');
 }
 
 export function createAdministrationAudit({ root, sessionIdentity, onRouteChange = () => {}, request = authorizedJson }) {

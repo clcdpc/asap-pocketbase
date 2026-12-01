@@ -18,6 +18,63 @@ public sealed partial class PatronJourneyTests
     private const string AcceptedCleanupMessageId = "9cb60d5b-ff51-4bb2-8ee5-2becf4132c48";
 
     [TestMethod]
+    [DataRow("Live", "Sandbox", "postmark", "provider_accepted")]
+    [DataRow("Sandbox", "Live", "postmark_sandbox", "non_delivery")]
+    public async Task PostmarkTokenRotationPreservesTheCheckedServerAndDeliveryEvidence(
+        string initialMode, string rotatedMode, string expectedMode, string expectedEvent)
+    {
+        var contexts = factory!.Services.GetRequiredService<IDbContextFactory<AsapDbContext>>();
+        var protector = factory.Services.GetRequiredService<IntegrationCredentialProtector>();
+        var confirmation = await CreateActivityConfirmationAsync();
+        var settings = await ConfigureEmailOutcomePostmarkAsync(contexts, protector);
+        try
+        {
+            const string rotatedToken = "rotated-test-token";
+            var requests = new List<(HttpMethod Method, string Token)>();
+            using var client = new HttpClient(new EmailOutcomePostmarkHandler(async (request, ct) =>
+            {
+                var token = request.Headers.GetValues("X-Postmark-Server-Token").Single();
+                requests.Add((request.Method, token));
+                if (request.Method == HttpMethod.Get)
+                {
+                    var mode = token == rotatedToken ? rotatedMode : initialMode;
+                    await using var edit = await contexts.CreateDbContextAsync(ct);
+                    var system = await edit.EmailSettings.SingleAsync(item => item.OrganizationId == 1, ct);
+                    system.ProtectedServerToken = protector.Protect(rotatedToken);
+                    await edit.SaveChangesAsync(ct);
+                    return new HttpResponseMessage(HttpStatusCode.OK)
+                    {
+                        Content = new StringContent($$"""{"ID":42,"DeliveryType":"{{mode}}"}""")
+                    };
+                }
+                return new HttpResponseMessage(HttpStatusCode.OK)
+                {
+                    Content = new StringContent("""{"ErrorCode":0,"MessageID":"accepted-test-email"}""")
+                };
+            }));
+            var sender = new PostmarkEmailSender(contexts, protector, new EmailOutcomeHttpClientFactory(client),
+                NullLogger<PostmarkEmailSender>.Instance);
+            await CreateEmailOutboxJobs(sender, EmailOutboxRuntimeOptions.Default).DeliverAsync(confirmation.OutboxId, CancellationToken.None);
+            Assert.HasCount(2, requests);
+            Assert.AreEqual(HttpMethod.Get, requests[0].Method);
+            Assert.AreNotEqual(rotatedToken, requests[0].Token);
+            Assert.AreEqual((HttpMethod.Post, requests[0].Token), requests[1]);
+            await using var context = await contexts.CreateDbContextAsync();
+            var row = await context.EmailOutbox.SingleAsync(item => item.Id == confirmation.OutboxId);
+            Assert.AreEqual("sent", row.Status);
+            Assert.AreEqual(expectedMode, row.AttemptDeliveryMode);
+            var events = await ActivityEventsAsync(row.Id);
+            Assert.AreEqual(expectedMode, events.Single(item => item.EventType == "send_intent").DeliveryMode);
+            Assert.AreEqual(expectedMode, events.Single(item => item.EventType == expectedEvent).DeliveryMode);
+        }
+        finally
+        {
+            await RestoreEmailOutcomePostmarkAsync(contexts, settings);
+            await DeletePostCommitSuggestionAsync(confirmation.Title, null);
+        }
+    }
+
+    [TestMethod]
     [DataRow("response_content", false)]
     [DataRow("response_content", true)]
     [DataRow("response_stream", false)]
@@ -165,6 +222,13 @@ public sealed partial class PatronJourneyTests
 
         using var client = new HttpClient(new EmailOutcomePostmarkHandler((request, _) =>
         {
+            if (request.Method == HttpMethod.Get && request.RequestUri?.AbsolutePath == "/server")
+            {
+                return Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK)
+                {
+                    Content = new StringContent("""{"ID":42,"DeliveryType":"Live"}""")
+                });
+            }
             if (request.Method == HttpMethod.Post && request.RequestUri?.AbsolutePath == "/email")
             {
                 Interlocked.Increment(ref postCount);

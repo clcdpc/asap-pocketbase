@@ -12,6 +12,7 @@ using Microsoft.AspNetCore.Authentication.OpenIdConnect;
 using Microsoft.AspNetCore.Hosting;
 using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.Mvc.Testing;
+using Microsoft.Data.SqlClient;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.IdentityModel.Protocols.OpenIdConnect;
@@ -20,6 +21,69 @@ namespace Asap.Tests.Integration;
 
 public sealed partial class PatronJourneyTests
 {
+    [TestMethod]
+    public async Task ConcurrentSignInsPreserveAnAdministrativeUpdate()
+    {
+        var actor = await ReadConfiguredSuperAdminAsync();
+        var target = await CreateCorrectiveStaffAsync(actor, "staff", 2);
+        var signIn = factory!.Services.GetRequiredService<StaffSignInService>();
+        var firstId = Guid.NewGuid();
+        var secondId = Guid.NewGuid();
+        async Task<Guid> SignInAsync(Guid id, string name, CancellationToken cancellationToken)
+        {
+            await signIn.RecordSuccessfulSignInAsync(target.Id, target.NormalizedUserPrincipalName!,
+                actor.EntraTenantId, id, name, cancellationToken);
+            return id;
+        }
+
+        await using var blocker = new SqlConnection(databaseConnectionString);
+        await blocker.OpenAsync();
+        await using var transaction = (SqlTransaction)await blocker.BeginTransactionAsync();
+        await using var edit = new SqlCommand(
+            "UPDATE [asap].[StaffUser] SET [NotificationEmail] = N'edited@example.org' WHERE [Id] = @id",
+            blocker, transaction);
+        edit.Parameters.AddWithValue("@id", target.Id);
+        Assert.AreEqual(1, await edit.ExecuteNonQueryAsync());
+        await RunObservedStaffRaceAsync(blocker, transaction,
+            ct => SignInAsync(firstId, "  First sign-in  ", ct),
+            ct => SignInAsync(secondId, "  ", ct));
+
+        await using var context = await factory.Services.GetRequiredService<IDbContextFactory<AsapDbContext>>().CreateDbContextAsync();
+        var saved = await context.StaffUsers.SingleAsync(item => item.Id == target.Id);
+        Assert.AreEqual("edited@example.org", saved.NotificationEmail);
+        Assert.AreEqual("First sign-in", saved.DisplayName);
+        Assert.AreEqual(secondId, saved.EntraObjectId);
+        Assert.AreEqual(actor.EntraTenantId, saved.EntraTenantId);
+        Assert.IsNotNull(saved.LastLoginUtc);
+    }
+
+    [TestMethod]
+    public async Task SignInIgnoresIneligibleAccountsAndInvalidIdentityMetadata()
+    {
+        var actor = await ReadConfiguredSuperAdminAsync();
+        var target = await CreateCorrectiveStaffAsync(actor, "staff", 2);
+        var signIn = factory!.Services.GetRequiredService<StaffSignInService>();
+        await using var context = await factory.Services.GetRequiredService<IDbContextFactory<AsapDbContext>>().CreateDbContextAsync();
+        var row = await context.StaffUsers.SingleAsync(item => item.Id == target.Id);
+        async Task AssertIgnoredAsync(string email, Guid tenant, Guid oid)
+        {
+            var version = row.RowVersion;
+            await signIn.RecordSuccessfulSignInAsync(row.Id, email, tenant, oid, "Changed", CancellationToken.None);
+            await context.Entry(row).ReloadAsync();
+            CollectionAssert.AreEqual(version, row.RowVersion);
+        }
+
+        var email = target.NormalizedUserPrincipalName!;
+        var objectId = Guid.NewGuid();
+        await AssertIgnoredAsync("other@example.org", actor.EntraTenantId, objectId);
+        await AssertIgnoredAsync("invalid email", actor.EntraTenantId, objectId);
+        await AssertIgnoredAsync(email, Guid.Empty, objectId);
+        await AssertIgnoredAsync(email, actor.EntraTenantId, Guid.Empty);
+        row.IsActive = false;
+        await context.SaveChangesAsync();
+        await AssertIgnoredAsync(email, actor.EntraTenantId, objectId);
+    }
+
     [TestMethod]
     public async Task SuccessfulSignInUpdatesOidMetadataWithoutChangingAuthenticationOrNotificationEmail()
     {

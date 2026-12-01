@@ -75,10 +75,10 @@ public sealed class EmailOutboxJobs(
             return;
         }
 
-        EmailTransportReadiness readiness;
+        EmailDeliveryAttempt attempt;
         try
         {
-            readiness = await emailSender.CheckReadinessAsync(claim.OrganizationId, cancellationToken);
+            attempt = await emailSender.PrepareDeliveryAsync(claim.OrganizationId, cancellationToken);
             cancellationToken.ThrowIfCancellationRequested();
         }
         catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
@@ -99,6 +99,7 @@ public sealed class EmailOutboxJobs(
             await ReleasePreSendFailureAsync(claim, "mail_readiness_unavailable", cancellationToken);
             return;
         }
+        var readiness = attempt.Readiness;
         if (!readiness.IsConfigured)
         {
             await FailNotConfiguredAsync(claim);
@@ -134,7 +135,7 @@ public sealed class EmailOutboxJobs(
         {
             using var timeout = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
             timeout.CancelAfter(runtimeOptions.ProviderCallTimeout);
-            result = await emailSender.SendAsync(
+            result = await attempt.SendAsync(
                 new EmailEnvelope(
                     claim.Id,
                     claim.OrganizationId,

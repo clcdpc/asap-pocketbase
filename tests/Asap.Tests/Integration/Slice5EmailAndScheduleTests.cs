@@ -375,6 +375,7 @@ public sealed partial class PatronJourneyTests
                 "admin@example.org", "library@example.org", "Library Notices", "Test", "Body", null),
                 CancellationToken.None);
             Assert.AreEqual("provider-id", result.ProviderMessageId);
+            Assert.AreEqual("postmark", result.DeliveryMode);
             Assert.AreEqual("system-test-token", observedToken);
             using (var body = JsonDocument.Parse(observedBody!))
             {

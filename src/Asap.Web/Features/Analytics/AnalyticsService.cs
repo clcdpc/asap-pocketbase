@@ -521,8 +521,8 @@ public sealed class AnalyticsService(
             {
                 "thisMonth" => new DateTime(localDate.Year, localDate.Month, 1),
                 "lastMonth" => new DateTime(localDate.Year, localDate.Month, 1).AddMonths(-1),
-                "last90" => localDate.AddDays(-90),
-                _ => localDate.AddDays(-30)
+                "last90" => localDate.AddDays(-89),
+                _ => localDate.AddDays(-29)
             };
             endExclusiveLocalDate = key switch
             {
