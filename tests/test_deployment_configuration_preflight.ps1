@@ -145,14 +145,15 @@ try {
     $externalPath = Join-Path $externalRoot 'application.json'
     $keysPath = Join-Path $externalRoot 'keys'
     New-Item -ItemType Directory -Path $keysPath | Out-Null
+    $application = @{ DataProtectionKeysPath = $keysPath; LogPath = $externalRoot }
     foreach ($environment in @(@{}, @{ IsNonProduction = $false }, @{ IsNonProduction = 'true' }, @{ IsNonProduction = 1 })) {
-        $external = @{ Environment = $environment; Application = @{ DataProtectionKeysPath = $keysPath } }
+        $external = @{ Environment = $environment; Application = $application }
         [IO.File]::WriteAllText($externalPath, ($external | ConvertTo-Json -Depth 4))
         Assert-ThrowsLike -Action {
             Read-ExternalConfiguration -ApplicationConfigPath $externalPath -DeploymentPath $webRoot
         } -Pattern '*Environment.IsNonProduction to be exactly true*'
     }
-    $external = @{ Environment = @{ IsNonProduction = $true }; Application = @{ DataProtectionKeysPath = $keysPath } }
+    $external = @{ Environment = @{ IsNonProduction = $true }; Application = $application }
     [IO.File]::WriteAllText($externalPath, ($external | ConvertTo-Json -Depth 4))
     $validated = Read-ExternalConfiguration -ApplicationConfigPath $externalPath -DeploymentPath $webRoot
     if ($validated.Environment.IsNonProduction -ne $true) {
@@ -203,6 +204,32 @@ try {
     }
     $DeploymentTarget = 'Dev'
     Assert-ThrowsLike { Read-HostConfiguration $configFile } '*Host deployment target*'
+
+    foreach ($DeploymentTarget in @('Dev', 'Production')) {
+        $external.Environment = @{ Name = $DeploymentTarget; IsNonProduction = ($DeploymentTarget -eq 'Dev') }
+        $readConfig = { Read-ExternalConfiguration -ApplicationConfigPath $externalPath -DeploymentPath $webRoot }
+        $external.Application.Remove('LogPath')
+        $external | ConvertTo-Json | Set-Content $externalPath
+        Assert-ThrowsLike $readConfig '*Application.LogPath*'
+        foreach ($invalidPath in @($null, ' ', 'relative/logs', @($externalRoot), ($externalRoot + [char]0))) {
+            $external.Application.LogPath = $invalidPath
+            $external | ConvertTo-Json | Set-Content $externalPath
+            Assert-ThrowsLike $readConfig '*Application.LogPath*'
+        }
+        foreach ($inside in @($webRoot, (Join-Path $webRoot 'logs'), [IO.Path]::Combine($externalRoot, '..', 'WEB', 'logs'))) {
+            $external.Application.LogPath = $inside
+            $external | ConvertTo-Json | Set-Content $externalPath
+            Assert-ThrowsLike $readConfig '*Application.LogPath must be outside*'
+        }
+        $sibling = Join-Path $fixtureRoot 'web-logs'
+        $external.Application.LogPath = $sibling
+        $external | ConvertTo-Json | Set-Content $externalPath
+        $validated = & $readConfig
+        if ($validated.Application.LogPath -cne $sibling -or (Test-Path -LiteralPath $sibling)) {
+            throw 'Preflight must preserve the configured sibling log path without creating it.'
+        }
+    }
+    $DeploymentTarget = 'Dev'
 
     Assert-ThrowsLike `
         -Action {

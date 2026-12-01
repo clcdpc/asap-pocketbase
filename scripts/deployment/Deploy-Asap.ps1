@@ -711,6 +711,16 @@ function Read-ExternalConfiguration {
         throw 'External application configuration and Data Protection keys must be outside the replaceable web path.'
     }
 
+    $logPath = $configuration.Application.PSObject.Properties['LogPath']
+    if ($null -eq $logPath -or $logPath.Value -isnot [string] -or [string]::IsNullOrWhiteSpace($logPath.Value)) {
+        throw 'Set Application.LogPath to an absolute directory path outside the replaceable web path.'
+    }
+    # Compare the original absolute path so a volume root retains its separator.
+    $null = Get-FullPath -Path $logPath.Value -Name 'Application.LogPath'
+    if (Test-PathWithin -CandidatePath $logPath.Value -DirectoryPath $DeploymentPath) {
+        throw 'Application.LogPath must be outside the replaceable web path.'
+    }
+
     return $configuration
 }
 

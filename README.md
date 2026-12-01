@@ -32,7 +32,8 @@ verified initial test-IIS activation and its evidence limits are recorded below.
 
 1. Copy `src/Asap.Web/Development.local.example.json` to the ignored
    `src/Asap.Web/Development.local.json` and replace local paths, connection
-   strings, and test credentials. Keep this file outside commits.
+   strings, and test credentials. Keep this file outside commits. Build and
+   publish output exclude it.
 2. Start the application with the configured `https` launch profile:
 
    ```powershell
