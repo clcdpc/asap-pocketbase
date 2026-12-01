@@ -11,11 +11,21 @@ const types = [{ value: 'business_event', label: 'Business event' },
   { value: 'operational_test', label: 'Operational test' }];
 const canonicalId = value => typeof value === 'string' && /^[1-9]\d*$/.test(value) &&
   (value.length < 19 || value.length === 19 && value <= '9223372036854775807');
+const pageSize = 25;
 const validScope = value => ['all', 'system'].includes(value) ||
   /^[1-9]\d{0,9}$/.test(value || '') && Number(value) > 1 && Number(value) <= 2147483647;
 
 export function emailHistoryDateBounds(from, through, controls) {
   return historyDateBounds(from, through, 'Created', 'Created From', controls);
+}
+
+export function requireEmailHistoryPage(data, scope, requestedPage = 1) {
+  if (!Array.isArray(data?.items) || !Number.isSafeInteger(data.count) || data.count < data.items.length ||
+      !Number.isSafeInteger(data.page) || data.page < 1 || data.page > requestedPage || data.pageSize !== pageSize ||
+      data.items.length > pageSize || data.scope !== scope || data.items.some(item => !canonicalId(item?.id))) {
+    throw new Error('Email history returned an unreadable response. Refresh operations to try again.');
+  }
+  return data;
 }
 
 export function createEmailHistory({ root, sessionIdentity, request = authorizedJson, onRouteChange = () => {},
@@ -29,7 +39,6 @@ export function createEmailHistory({ root, sessionIdentity, request = authorized
   let owner = null, active = false, disposed = false, searchTimer = null, page = 1, blocked = false, projection = null, failure = null;
   let invalidFilters = false;
   let revision = 0;
-  const pageSize = 25;
   const defaults = () => ({ search: '', scope: sessionIdentity.preferences()?.role === 'super_admin' ? 'all'
     : String(sessionIdentity.preferences()?.organizationId || ''), status: '', type: '', from: '', through: '', sort: 'newest', reference: '' });
   let filters = defaults();
@@ -154,12 +163,7 @@ export function createEmailHistory({ root, sessionIdentity, request = authorized
       const [listed] = await Promise.allSettled([request(`/api/asap/staff/email-operations?${query}`, { signal: load.signal }), waitFor]);
       if (!current()) return false;
       if (listed.status === 'rejected') throw listed.reason;
-      const data = listed.value;
-      if (!Array.isArray(data?.items) || !Number.isSafeInteger(data.count) || data.count < data.items.length ||
-          !Number.isSafeInteger(data.page) || data.page < 1 || data.page > page || data.pageSize !== pageSize ||
-          data.items.length > pageSize || data.scope !== filters.scope || data.items.some(item => !canonicalId(item.id))) {
-        throw new Error('Email history returned an unreadable response. Refresh operations to try again.');
-      }
+      const data = requireEmailHistoryPage(listed.value, filters.scope, page);
       page = data.page;
       projection = { data, owner: capturedOwner, query: JSON.stringify(route()) };
       render();

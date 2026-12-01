@@ -26,7 +26,16 @@ public sealed class PostmarkEmailSender(
 
     private async Task<(string? Token, EmailTransportReadiness Readiness)> ReadServerAsync(CancellationToken cancellationToken)
     {
-        var token = await ReadSystemTokenAsync(cancellationToken);
+        string? token;
+        try
+        {
+            token = await ReadSystemTokenAsync(cancellationToken);
+        }
+        catch (InvalidOperationException exception) when (exception.InnerException is DbException)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            throw new EmailOperationalException("Postmark readiness could not be checked.", exception);
+        }
         return (token, token is null ? EmailTransportReadiness.NotConfigured : await CheckProviderReadinessAsync(token, cancellationToken));
     }
 
@@ -87,7 +96,7 @@ public sealed class PostmarkEmailSender(
         ArgumentNullException.ThrowIfNull(envelope);
         var attempt = await PrepareDeliveryAsync(envelope, cancellationToken);
         var result = await attempt.SendAsync(cancellationToken);
-        if (result.Outcome == EmailSendOutcome.PreSendCheckUnavailable)
+        if (result.Outcome is EmailSendOutcome.PreSendCheckUnavailable or EmailSendOutcome.PreSendCancelled)
         {
             cancellationToken.ThrowIfCancellationRequested();
         }
@@ -141,6 +150,10 @@ public sealed class PostmarkEmailSender(
     private async Task<EmailSendResult> SendPreparedAsync(EmailEnvelope envelope, string body, string token,
         EmailTransportReadiness readiness, CancellationToken cancellationToken)
     {
+        if (cancellationToken.IsCancellationRequested)
+        {
+            return new(EmailSendOutcome.PreSendCancelled, null);
+        }
         if (envelope.TestConfigurationVersion is not null)
         {
             try

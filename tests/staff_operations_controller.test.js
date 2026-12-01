@@ -60,21 +60,25 @@ async function loadOperationsController(load) {
   } };
 }
 (async () => {
-  for (const scenario of ['captured history unavailable', 'date edit during captured review']) {
+  for (const scenario of ['captured history unavailable', 'date edit during captured review', 'catalog removal during captured review',
+    'catalog removal during queue load', 'wrong history scope', 'malformed history page']) {
     await fixture(async ({ load, get, dom }) => {
       const { createSessionIdentity } = await load('session-identity');
       const { createOperationsController } = await loadOperationsController(load);
       const identity = createSessionIdentity(), owner = identity.accept(actor('captured-review'));
       const paths = [];
-      let posts = 0, exactHistory, queueName = 'Previous queue';
+      let posts = 0, exactHistory, queueWait, queueName = 'Previous queue';
       const controller = createOperationsController({ root: get('#operations-view'), sessionIdentity: identity,
         announce() {}, onScopeChange() {}, onReceipt() {}, clearReceipt() {},
         request: async (path, init = {}) => {
           if (init.method === 'POST') { posts++; throw new Error('Acknowledgement lost'); }
           paths.push(path);
           if (path.endsWith('/organizations')) return { data: organizationCatalog };
-          if (path.includes('/workflow/queues')) return { items: [{ queueName, cycleMaxId: null }] };
-          if (path.endsWith('/email-operations?organizationId=3')) await exactHistory();
+          if (path.includes('/workflow/queues')) {
+            if (queueWait) await queueWait;
+            return { items: [{ queueName, cycleMaxId: null }] };
+          }
+          if (path.endsWith('/email-operations?organizationId=3')) return await exactHistory() || { items: [] };
           return { items: [] };
         } });
       controller.setStaff(owner);
@@ -82,9 +86,13 @@ async function loadOperationsController(load) {
       await controller.refresh();
       await controller.run('/api/asap/staff/workflow/weekly-summary/run-now?force=true', 'Weekly summary');
       const retry = () => get('#operations-outcome button');
-      if (scenario === 'captured history unavailable') {
+      if (['captured history unavailable', 'wrong history scope', 'malformed history page'].includes(scenario)) {
         paths.length = 0;
-        exactHistory = async () => { throw new Error('Library 3 history unavailable'); };
+        exactHistory = async () => {
+          if (scenario === 'wrong history scope') return { items: [], scope: '2' };
+          if (scenario === 'malformed history page') return { items: [], page: 2 };
+          throw new Error('Library 3 history unavailable');
+        };
         assert.equal(await controller.refresh(), false);
         assert.equal(retry(), null);
         assert.ok(paths.some(path => path.includes('/email-operations?scope=2')));
@@ -93,6 +101,17 @@ async function loadOperationsController(load) {
         exactHistory = async () => {};
         assert.equal(await controller.refresh(), true);
         assert.equal(retry()?.textContent, 'Retry same operation');
+      } else if (scenario === 'catalog removal during queue load') {
+        controller.activate({ section: 'workflow', runScope: 'all', email: { scope: '2' } });
+        let release;
+        queueWait = new Promise(resolve => { release = resolve; });
+        const review = controller.refresh();
+        await settle();
+        controller.setLibraries([{ id: 2, name: 'Library Two' }]);
+        release();
+        assert.equal(await review, true);
+        assert.equal(retry(), null);
+        assert.deepEqual([...get('#operations-scope').options].map(option => option.value), ['all', '2']);
       } else {
         controller.activate({ section: 'email', runScope: 'all', email: { scope: '2' } });
         let release;
@@ -101,16 +120,66 @@ async function loadOperationsController(load) {
         const review = controller.refresh();
         await settle();
         assert.equal(typeof release, 'function');
-        const input = get('#email-from');
-        Object.defineProperty(input, 'validity', { get: () => ({ badInput: true }) });
-        input.dispatchEvent(new dom.window.Event('change'));
+        if (scenario === 'catalog removal during captured review') {
+          controller.setLibraries([{ id: 2, name: 'Library Two' }]);
+        } else {
+          const input = get('#email-from');
+          Object.defineProperty(input, 'validity', { get: () => ({ badInput: true }) });
+          input.dispatchEvent(new dom.window.Event('change'));
+        }
         get('#operations-workflow-tab').click();
         release();
         assert.equal(await review, false);
         assert.equal(retry(), null);
         assert.match(get('#queue-progress-table').textContent, /Current queue/);
-        assert.match(get('#email-history-status').textContent, /Choose valid Created dates/);
+        if (scenario === 'date edit during captured review') assert.match(get('#email-history-status').textContent, /Choose valid Created dates/);
       }
+      assert.equal(posts, 1);
+      controller.dispose();
+    });
+  }
+
+  for (const scenario of ['library row', 'system row', 'legacy all-library record']) {
+    await fixture(async ({ load, get, dom }) => {
+      const { createSessionIdentity } = await load('session-identity');
+      const { createOperationsController } = await loadOperationsController(load);
+      const identity = createSessionIdentity(), owner = identity.accept(actor('row-retry'));
+      const organizationId = scenario === 'system row' ? 1 : 3;
+      const row = { id: '71', organizationId, status: 'failed', deliveryClass: 'business_event',
+        lastErrorCode: 'mail_not_configured', canRetry: true, version: 'email-v1' };
+      let active = true, posts = 0;
+      const paths = [];
+      const options = { root: get('#operations-view'), sessionIdentity: identity, announce() {}, onScopeChange() {},
+        onReceipt() {}, clearReceipt() {}, request: async (path, init = {}) => {
+          paths.push(path);
+          if (init.method === 'POST') { posts++; throw new Error('Acknowledgement lost'); }
+          if (path.endsWith('/organizations')) return { data: organizationCatalog.filter(item => item.id !== 3 || active) };
+          return { items: path.includes('/email-operations') ? [row] : [] };
+        } };
+      const open = () => {
+        const controller = createOperationsController(options);
+        controller.setStaff(owner); controller.activate({ section: 'email', runScope: 'all', email: { scope: 'all' } });
+        return controller;
+      };
+      let controller = open();
+      await controller.refresh();
+      get('[data-email-retry-id="71"]').click(); await settle();
+      const storage = dom.window.sessionStorage, key = storage.key(0), saved = JSON.parse(storage.getItem(key));
+      assert.equal(saved.scope, organizationId === 1 ? 'system' : '3');
+      controller.dispose();
+      if (scenario === 'legacy all-library record') storage.setItem(key, JSON.stringify({ ...saved, scope: 'all' }));
+      controller = open();
+      if (organizationId !== 1) {
+        active = false;
+        await controller.refresh();
+        assert.equal(get('#operations-outcome button'), null);
+        active = true;
+      }
+      paths.length = 0;
+      assert.equal(await controller.refresh(), true);
+      assert.ok(paths.includes(`/api/asap/staff/email-operations?organizationId=${organizationId}`));
+      if (scenario === 'legacy all-library record') assert.ok(paths.some(path => path.includes('reference=71')));
+      assert.equal(get('#operations-outcome button')?.textContent, 'Retry same operation');
       assert.equal(posts, 1);
       controller.dispose();
     });
@@ -677,7 +746,7 @@ async function loadOperationsController(load) {
           }
           if (path.endsWith('/organizations')) return { data: organizationCatalog };
           if (path.includes('/email-operations')) return { items: [
-            { id: '71', status: 'failed', deliveryClass: 'operational_test', version: 'email-v1',
+            { id: '71', organizationId: 3, status: 'failed', deliveryClass: 'operational_test', version: 'email-v1',
               lastErrorCode: 'mail_not_configured', canRetry: true }
           ] };
           return { items: [] };

@@ -6,7 +6,7 @@ import { actorKey } from './session-identity.js';
 import { byDisplayLabel } from './display-order.js';
 import { createEmailTestController, emailTestStatusMessage, emailRowVersionBytes } from './email-test.js';
 import { createAdministrationAudit } from './administration-audit.js';
-import { createEmailHistory } from './email-history.js';
+import { createEmailHistory, requireEmailHistoryPage } from './email-history.js';
 
 export function createOperationsController({ root, sessionIdentity, announce, onScopeChange,
   onReceipt, clearReceipt, onRouteChange = () => {}, request = authorizedJson }) {
@@ -72,7 +72,10 @@ export function createOperationsController({ root, sessionIdentity, announce, on
         ? byDisplayLabel(organizations.filter(item => Number(item?.id) > 1 && typeof item.name === 'string'))
         : [];
       const retained = state.operationMutation;
-      if (retained?.scope !== 'all' && !libraries.some(item => String(item.id) === retained?.scope)) clearReview(retained);
+      if (retained?.reviewEvidence && !hasReviewScope(retained.reviewEvidence.scope, retained.owner)) {
+        clearReview(retained);
+        updateOperationControls();
+      }
       const operationScope = sessionIdentity.preferences()?.role === 'super_admin'
         ? state.operationsScope
         : String(sessionIdentity.preferences()?.organizationId);
@@ -143,7 +146,7 @@ export function createOperationsController({ root, sessionIdentity, announce, on
   }
 
   function operationsQuery(scope = state.operationsScope) {
-    return scope && scope !== 'all' ? `?organizationId=${encodeURIComponent(scope)}` : '';
+    return scope && scope !== 'all' ? `?organizationId=${scope === 'system' ? '1' : encodeURIComponent(scope)}` : '';
   }
 
   function clearOperations() {
@@ -170,14 +173,38 @@ export function createOperationsController({ root, sessionIdentity, announce, on
 
   function canRetry(operation) {
     const evidence = operation?.reviewEvidence;
-    return operation?.uncertain && evidence?.operation === operation && evidence.scope === operation.scope &&
+    return operation?.uncertain && evidence?.operation === operation && hasReviewScope(evidence.scope, operation.owner) &&
       evidence.actorKey === operation.actorKey && sessionIdentity.isCurrent(operation.owner) && sessionIdentity.isCurrent(evidence.owner);
+  }
+
+  function hasReviewScope(scope, owner) {
+    return owner.role === 'super_admin'
+      ? scope === 'all' || scope === 'system' || libraries.some(item => String(item.id) === scope)
+      : scope === String(owner.organizationId);
+  }
+
+  function emailRowScope(row) {
+    if (!isInt32(row?.organizationId) || row.organizationId < 1) return null;
+    return row.organizationId === 1 ? 'system' : String(row.organizationId);
+  }
+
+  async function readHistoryPage(query, scope, signal) {
+    return requireEmailHistoryPage(await request(`/api/asap/staff/email-operations${query}`, { signal }), scope);
+  }
+
+  async function retainedReviewScope(operation, signal) {
+    // Older all-library email retries stored the filter, so resolve the original row by ID.
+    if (operation.scope !== 'all' || !operation.path.endsWith('/retry')) return operation.scope;
+    const reference = operation.path.split('/').at(-2);
+    const page = await readHistoryPage(`?scope=all&reference=${reference}`, 'all', signal);
+    return page.count === 1 && page.items.length === 1 && page.items[0].id === reference ? emailRowScope(page.items[0]) : null;
   }
 
   function supportedOperation(value) {
     if (!value || !/^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i.test(value.operationId || '') ||
-        typeof value.message !== 'string' || !value.message ||
-        !(value.scope === 'all' || /^[1-9]\d{0,9}$/.test(value.scope) && Number(value.scope) > 1 && Number(value.scope) <= 2147483647)) return false;
+        typeof value.message !== 'string' || !value.message || typeof value.path !== 'string' ||
+        !(value.scope === 'all' || value.scope === 'system' && value.path.endsWith('/retry') ||
+          /^[1-9]\d{0,9}$/.test(value.scope) && Number(value.scope) > 1 && Number(value.scope) <= 2147483647)) return false;
     if (!/^\/api\/asap\/staff\/(workflow\/(run-now|weekly-summary\/run-now\?force=(true|false))|email-operations\/(test|[1-9]\d*\/retry))$/.test(value.path)) return false;
     return value.path.endsWith('/retry')
       ? typeof value.body?.version === 'string' && Boolean(value.body.version) && Object.keys(value.body).length === 1
@@ -377,6 +404,7 @@ export function createOperationsController({ root, sessionIdentity, announce, on
     const requestedScope = state.operationsScope;
     const requestedTestScope = state.emailTestScope;
     const requestedHistory = JSON.stringify(emailHistory.route());
+    const startingLibraries = libraries;
     const reconciliation = { owner, scope: requestedTestScope, signal: load.signal };
     emailReconciliation = reconciliation;
     emailTest.sync();
@@ -429,7 +457,7 @@ export function createOperationsController({ root, sessionIdentity, announce, on
       if (listed.status === 'fulfilled' && !listed.value && requestedHistory === JSON.stringify(emailHistory.route()) && emailHistory.failure()) throw emailHistory.failure();
       const [queue, organizationResult] = tables.value;
       const organizations = organizationResult?.data ?? organizationResult;
-      if (sessionIdentity.preferences().role === 'super_admin' && Array.isArray(organizations)) {
+      if (libraries === startingLibraries && owner.role === 'super_admin' && Array.isArray(organizations)) {
         const activeLibraries = organizations
           .filter(item => Number(item.id) > 1 && item.organizationCodeId === 2 && item.isActive === true)
           .map(item => ({ id: item.id, name: item.name || item.displayName || String(item.id) }));
@@ -441,16 +469,18 @@ export function createOperationsController({ root, sessionIdentity, announce, on
       // succeed under the retained command's authority before retry is enabled.
       if (listed.status === 'fulfilled' && listed.value && emailHistory.revision() === historyRevision &&
           retained?.uncertain && state.operationMutation === retained && sessionIdentity.isCurrent(retained.owner) &&
-          retained.actorKey === sessionIdentity.actor().key &&
-          (owner.role === 'super_admin' ? retained.scope === 'all' || libraries.some(item => String(item.id) === retained.scope)
-            : retained.scope === String(owner.organizationId))) {
-        const exactQuery = operationsQuery(retained.scope);
+          retained.actorKey === sessionIdentity.actor().key && hasReviewScope(retained.scope, owner)) {
+        const scope = await retainedReviewScope(retained, load.signal);
+        const currentReview = () => currentLoad() && state.operationMutation === retained &&
+          emailHistory.revision() === historyRevision && hasReviewScope(scope, owner);
+        if (!currentReview()) return false;
+        const exactQuery = operationsQuery(scope);
         await Promise.all([
-          retained.scope !== requestedScope && request(`/api/asap/staff/workflow/queues${exactQuery}`, { signal: load.signal }),
-          retained.scope !== emailHistory.route().scope && request(`/api/asap/staff/email-operations${exactQuery}`, { signal: load.signal })
+          scope !== requestedScope && request(`/api/asap/staff/workflow/queues${exactQuery}`, { signal: load.signal }),
+          scope !== emailHistory.route().scope && readHistoryPage(exactQuery, scope, load.signal)
         ]);
-        if (!currentLoad() || state.operationMutation !== retained || emailHistory.revision() !== historyRevision) return false;
-        retained.reviewEvidence = Object.freeze({ operation: retained, owner, scope: retained.scope, actorKey: retained.actorKey });
+        if (!currentReview()) return false;
+        retained.reviewEvidence = Object.freeze({ operation: retained, owner, scope, actorKey: retained.actorKey });
         retained.reviewed = true;
         if (retained.path === '/api/asap/staff/email-operations/test') await reviewLegacyEmailTest(retained);
       }
@@ -518,8 +548,9 @@ export function createOperationsController({ root, sessionIdentity, announce, on
       if (disposed || !sessionIdentity.isCurrent(owner)) return;
       const refreshed = active ? await loadOperations({ silent: true }) : false;
       if (refreshed === true) clearReceipt(operation);
-      const visibleScope = path.endsWith('/retry') ? emailHistory.route().scope === 'system' ? 'all' : emailHistory.route().scope : state.operationsScope;
-      if (!disposed && sessionIdentity.isCurrent(owner) && operation.scope === visibleScope && active) {
+      const visibleScope = path.endsWith('/retry') ? emailHistory.route().scope : state.operationsScope;
+      if (!disposed && sessionIdentity.isCurrent(owner) && active &&
+          (operation.scope === visibleScope || path.endsWith('/retry') && visibleScope === 'all')) {
         announce(refreshed ? committedMessage : `${committedMessage} Operations could not be refreshed.`,
           refreshed ? 'success' : 'warning');
       }
@@ -548,8 +579,10 @@ export function createOperationsController({ root, sessionIdentity, announce, on
   }
 
   async function retryEmail(row) {
+    const scope = emailRowScope(row);
+    if (!scope || emailHistory.route().scope !== 'all' && emailHistory.route().scope !== scope) return;
     await runOperation(`/api/asap/staff/email-operations/${encodeURIComponent(row.id)}/retry`,
-      `Email retry ${row.id}`, null, { version: row.version }, emailHistory.route().scope === 'system' ? 'all' : emailHistory.route().scope);
+      `Email retry ${row.id}`, null, { version: row.version }, scope);
   }
   const listen = (node, name, handler) => node.addEventListener(name, handler, { signal: events.signal });
   listen(dom.operationsScope, 'change', () => {

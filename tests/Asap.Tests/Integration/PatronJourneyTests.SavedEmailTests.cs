@@ -552,6 +552,7 @@ public sealed partial class PatronJourneyTests
     [DataRow("final_timeout")]
     [DataRow("final_settings_read_failure")]
     [DataRow("preparation_settings_read_failure")]
+    [DataRow("context_settings_read_failure")]
     public async Task SavedEmailTestUsesRecordingProductionPostmarkAndFinalDispatchEvidence(string outcome)
     {
         const int scope = 382933;
@@ -585,7 +586,7 @@ public sealed partial class PatronJourneyTests
             services.RemoveAll<IEmailSender>();
             services.AddSingleton<IEmailSender>(provider =>
             {
-                var senderContexts = outcome is "final_settings_read_failure" or "preparation_settings_read_failure"
+                var senderContexts = outcome is "final_settings_read_failure" or "preparation_settings_read_failure" or "context_settings_read_failure"
                     ? new EmailHistoryContextFactory(databaseConnectionString, settingsFault)
                     : provider.GetRequiredService<IDbContextFactory<AsapDbContext>>();
                 IEmailSender actual = new PostmarkEmailSender(senderContexts,
@@ -636,6 +637,19 @@ public sealed partial class PatronJourneyTests
         await SeedSavedEmailScopeAsync(scope);
         try
         {
+            if (outcome == "context_settings_read_failure")
+            {
+                settingsFault.FailNextRead = true;
+                using var unavailable = await client.GetAsync($"/api/asap/staff/email-operations/test-context?organizationId={scope}");
+                Assert.AreEqual(HttpStatusCode.ServiceUnavailable, unavailable.StatusCode);
+                using var error = JsonDocument.Parse(await unavailable.Content.ReadAsStringAsync());
+                Assert.AreEqual("email_transport_unavailable", error.RootElement.GetProperty("code").GetString());
+                Assert.IsFalse(settingsFault.FailNextRead);
+                Assert.AreEqual(0, handler.ReadinessCalls);
+                Assert.HasCount(0, handler.Sends);
+                await ReadSavedEmailContextAsync(client, scope);
+                return;
+            }
             var saved = await ReadSavedEmailContextAsync(client, scope);
             if (outcome == "system_before_enqueue")
             {

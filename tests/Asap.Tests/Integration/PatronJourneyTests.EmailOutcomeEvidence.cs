@@ -66,6 +66,60 @@ public sealed partial class PatronJourneyTests
     }
 
     [TestMethod]
+    public async Task PostmarkBusinessEmailCancelledAtDispatchIsReleasedBeforeSubmission()
+    {
+        var contexts = ActivityContexts();
+        var protector = factory!.Services.GetRequiredService<IntegrationCredentialProtector>();
+        var confirmation = await CreateActivityConfirmationAsync();
+        var settings = await ConfigureEmailOutcomePostmarkAsync(contexts, protector);
+        var now = timeProvider!.GetUtcNow();
+        try
+        {
+            var handler = new SavedEmailPostmarkHandler();
+            using var client = new HttpClient(handler);
+            var postmark = new PostmarkEmailSender(contexts, protector, new EmailOutcomeHttpClientFactory(client),
+                NullLogger<PostmarkEmailSender>.Instance);
+            using var caller = new CancellationTokenSource();
+            var sender = new SavedEmailDispatchChangeSender(postmark, () =>
+            {
+                caller.Cancel();
+                return Task.CompletedTask;
+            });
+            var jobs = CreateEmailOutboxJobs(sender, EmailOutboxRuntimeOptions.Default);
+            await Assert.ThrowsExactlyAsync<OperationCanceledException>(() => jobs.DeliverAsync(confirmation.OutboxId, caller.Token));
+            await using var context = await contexts.CreateDbContextAsync();
+            var row = await context.EmailOutbox.SingleAsync(item => item.Id == confirmation.OutboxId);
+            Assert.AreEqual(1, handler.ReadinessCalls);
+            Assert.HasCount(0, handler.Sends);
+            Assert.AreEqual("pending", row.Status);
+            Assert.AreEqual("pre_send_cancelled", row.LastErrorCode);
+            Assert.AreEqual(now.UtcDateTime.AddMinutes(1), row.NextAttemptUtc);
+            Assert.AreEqual(0, row.AttemptCount);
+            Assert.IsNull(row.LeaseId);
+            Assert.IsNull(row.AttemptDeliveryMode);
+            Assert.IsNull(row.ProviderMessageId);
+            var events = await ActivityEventsAsync(row.Id);
+            CollectionAssert.AreEqual(new[] { "queued", "claimed", "send_intent", "pre_send_released" },
+                events.Select(item => item.EventType).ToArray());
+
+            timeProvider.SetUtcNow(now.AddMinutes(1));
+            var retry = CreateEmailOutboxJobs(postmark, EmailOutboxRuntimeOptions.Default);
+            await retry.DeliverAsync(row.Id, CancellationToken.None);
+            await retry.DeliverAsync(row.Id, CancellationToken.None);
+            await context.Entry(row).ReloadAsync();
+            Assert.AreEqual("sent", row.Status);
+            Assert.AreEqual(1, row.AttemptCount);
+            Assert.HasCount(1, handler.Sends);
+        }
+        finally
+        {
+            timeProvider.SetUtcNow(now);
+            await RestoreEmailOutcomePostmarkAsync(contexts, settings);
+            await DeletePostCommitSuggestionAsync(confirmation.Title, null);
+        }
+    }
+
+    [TestMethod]
     public async Task PostmarkInvalidSenderIsSuppressedBeforeSendIntent()
     {
         var contexts = ActivityContexts();
