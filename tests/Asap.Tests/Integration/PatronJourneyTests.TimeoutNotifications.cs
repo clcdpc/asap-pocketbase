@@ -92,7 +92,7 @@ public sealed partial class PatronJourneyTests
             await db.TitleRequests.FromSqlInterpolated(
                 $"SELECT * FROM [asap].[TitleRequest] WITH (UPDLOCK,HOLDLOCK) WHERE [Id] = {suggestion.Id}")
                 .AsNoTracking().SingleAsync();
-            var sessionId = await db.Database.SqlQuery<int>($"SELECT @@SPID AS [Value]").SingleAsync();
+            var sessionId = await db.Database.SqlQuery<short>($"SELECT @@SPID AS [Value]").SingleAsync();
             var run = service.ProcessWorkflowAsync(TimeoutNotificationLibrary);
             WorkflowRunResult result;
             try
