@@ -156,7 +156,7 @@ the IIS site. Use narrow ACLs rather than broad inherited access.
 | `Config\deployment-state.json` and its unique `.tmp`/`.bak` siblings | None | Read, write, delete/rename; replacement sibling also needs WRITE_DAC |
 | `DataProtection-Keys` | Read, create, and modify | Read/traverse for preflight |
 | `Logs` | Create and modify | As required for diagnostics |
-| `EmailCapture` | Traverse and create files on the directory. Write and delete on child files for temporary writes, rename and cleanup. | Read directory attributes and traverse for preflight |
+| `EmailCapture` | Read and execute plus create files on this directory only. Grant write and delete on child files for temporary writes, rename and cleanup. | Read directory attributes and traverse for preflight |
 | `Staging` | None | Create, modify, and delete |
 | `Backups` | None | Create and modify |
 
@@ -239,8 +239,9 @@ Before upgrading an existing DEVWEB host, rerun initialization to create
 `EmailSafety` object in `application.json`. Stop the old pool while reviewing
 `D:\Sites\ASAP\.artifacts\dev-email`. If it contains messages, preserve them
 in operator-approved protected storage, verify the copy and clear the old
-directory before restarting or deploying. Activation stops for operator action
-if legacy captures remain. Postmark mode needs no capture directory.
+directory before restarting or deploying. DEVWEB excludes the legacy capture
+directory from web backups and checks for messages after stopping the pool.
+Activation stops for operator action if any remain. Postmark mode needs no capture directory.
 
 The Data Protection certificate above remains required and is unrelated to
 Entra authentication credentials. ASAP's Entra login requires no client secret
@@ -594,6 +595,8 @@ its own exact receipt with actual activation/readiness/state recording.
 On an exact-release retry, a missing, modified or extra installed file sends
 DEVWEB through normal protected activation, including backup, replacement,
 readiness and receipt publication. External captures survive replacement.
+An installed filesystem link blocks verification and backup. Inspect the link
+and its target before removing the link and retrying deployment.
 Backups are not automatically pruned.
 
 ## Failure Behavior

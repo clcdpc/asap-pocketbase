@@ -385,6 +385,23 @@ function Resolve-ToolPath {
     return $command.Source
 }
 
+function Get-WebPayloadItem {
+    param([string] $Directory, [string] $SkipDirectory)
+
+    foreach ($item in Get-ChildItem -LiteralPath $Directory -Force) {
+        if ($item.Attributes -band [IO.FileAttributes]::ReparsePoint) {
+            throw "Web payload contains a filesystem link at '$($item.FullName)'. Inspect the link before deployment."
+        }
+        if ($item.PSIsContainer -and $item.FullName -eq $SkipDirectory) {
+            continue
+        }
+        $item
+        if ($item.PSIsContainer) {
+            Get-WebPayloadItem -Directory $item.FullName -SkipDirectory $SkipDirectory
+        }
+    }
+}
+
 function Get-WebPayloadIdentity {
     param(
         [Parameter(Mandatory = $true)]
@@ -392,7 +409,8 @@ function Get-WebPayloadIdentity {
     )
 
     $entries = @(
-        Get-ChildItem -LiteralPath $WebRoot -Recurse -File -Force |
+        Get-WebPayloadItem -Directory $WebRoot |
+            Where-Object { -not $_.PSIsContainer } |
             ForEach-Object {
                 [pscustomobject]@{
                     RelativePath = [System.IO.Path]::GetRelativePath($WebRoot, $_.FullName).Replace([System.IO.Path]::DirectorySeparatorChar, '/')
@@ -1485,8 +1503,12 @@ function Backup-WebPayload {
     $timestamp = (Get-Date).ToUniversalTime().ToString('yyyyMMddTHHmmssfffZ')
     $backupPath = Join-Path $BackupRoot "deployment-$timestamp"
     New-Item -ItemType Directory -Force -Path $backupPath | Out-Null
-    foreach ($child in Get-ChildItem -LiteralPath $DeploymentPath -Force) {
-        Copy-Item -LiteralPath $child.FullName -Destination $backupPath -Recurse -Force
+    $legacyCapture = if ($DeploymentTarget -eq 'Dev') {
+        [IO.Path]::GetFullPath((Join-Path $DeploymentPath '.artifacts/dev-email'))
+    }
+    foreach ($item in Get-WebPayloadItem -Directory $DeploymentPath -SkipDirectory $legacyCapture) {
+        $destination = Join-Path $backupPath ([IO.Path]::GetRelativePath($DeploymentPath, $item.FullName))
+        Copy-Item -LiteralPath $item.FullName -Destination $destination -Force
     }
 
     return $backupPath

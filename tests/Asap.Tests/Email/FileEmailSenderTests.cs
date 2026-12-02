@@ -1,6 +1,9 @@
 using Asap.Web.Features.Email;
+using Asap.Web.Infrastructure.Configuration;
+using Microsoft.Extensions.Configuration;
 using System.Security.AccessControl;
 using System.Security.Principal;
+using System.Text.Json;
 
 namespace Asap.Tests.Email;
 
@@ -59,7 +62,16 @@ public sealed class FileEmailSenderTests
             Assert.ThrowsExactly<UnauthorizedAccessException>(() => File.WriteAllText(Path.Combine(web.FullName, "probe"), "probe"));
         }
 
-        var sender = new FileEmailSender(capture.FullName, TimeProvider.System);
+        var configuration = TestConfigurationFactory.Create();
+        configuration.EmailSafety.CapturePath = capture.FullName;
+        var configFile = Path.Combine(temporaryDirectory, "application.json");
+        File.WriteAllText(configFile, JsonSerializer.Serialize(configuration));
+        var bootstrap = new ConfigurationBuilder().AddInMemoryCollection(
+            new Dictionary<string, string?> { ["Asap:ConfigFile"] = configFile }).Build();
+        var loaded = ExternalConfigurationLoader.Load(bootstrap, web.FullName, allowFileWithinContentRoot: false);
+        Assert.IsTrue(loaded.IsValid, string.Join(", ", loaded.Errors));
+
+        var sender = new FileEmailSender(loaded.Value!.EmailSafety.CapturePath!, TimeProvider.System);
         await sender.SendAsync(new EmailEnvelope(1, 1, null, "to@example.test", "from@example.test", null,
             "subject", null, "<p>body</p>"), CancellationToken.None);
 

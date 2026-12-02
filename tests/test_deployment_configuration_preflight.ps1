@@ -22,6 +22,7 @@ $functionNames = @(
     'Test-StableReleaseLabel',
     'Get-FullPath',
     'Test-PathWithin',
+    'Get-WebPayloadItem',
     'Get-WebPayloadIdentity',
     'Test-DeploymentArchive',
     'Test-PublishedApplicationConfigPath',

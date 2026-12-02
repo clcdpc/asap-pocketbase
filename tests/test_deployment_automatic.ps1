@@ -232,10 +232,10 @@ $script:archive = [pscustomobject]@{
     Manifest = [pscustomobject]@{ versionOrLabel = $ExpectedDeploymentLabel; commitSha = $ExpectedCommitSha; dacpacSha256 = 'd' * 64 }
     DacpacHash = 'd' * 64; ZipHash = 'b' * 64; WebRoot = 'fixture'; DacpacPath = 'fixture'; HangfireScriptPath = 'fixture'
 }
-$script:state = if ($Mode -like 'repair-*' -or $Mode -in @('already-deployed', 'unhealthy', 'stale', 'newer-state', 'diverged-state', 'ancestor-state', 'state-changed', 'preflight-newer-state', 'preflight-diverged-state', 'preflight-invalid-state')) {
+$script:state = if ($Mode -like 'repair-*' -or $Mode -in @('already-deployed', 'linked-release', 'unhealthy', 'stale', 'newer-state', 'diverged-state', 'ancestor-state', 'state-changed', 'preflight-newer-state', 'preflight-diverged-state', 'preflight-invalid-state')) {
     [pscustomobject]@{ schemaVersion = 1; versionOrLabel = $ExpectedDeploymentLabel; commitSha = $ExpectedCommitSha; dacpacSha256 = 'd' * 64; deploymentZipSha256 = 'b' * 64; deployedUtc = '2026-11-02T00:00:00.000Z' }
 } else { $null }
-if ($Mode -like 'repair-*' -or $Mode -in @('already-deployed', 'unhealthy')) {
+if ($Mode -like 'repair-*' -or $Mode -in @('already-deployed', 'linked-release', 'unhealthy')) {
     $script:archive.WebRoot = Join-Path (Split-Path -Parent $EventsPath) 'package/web'
     $hash = (Get-WebPayloadIdentity $script:archive.WebRoot).Hash
     $script:archive.Manifest | Add-Member -NotePropertyName webPayloadSha256 -NotePropertyValue $hash
@@ -250,6 +250,13 @@ if ($Mode -like 'repair-*' -or $Mode -in @('already-deployed', 'unhealthy')) {
         'repair-legacy' {
             $null = [IO.Directory]::CreateDirectory("$EventsPath.web/.artifacts/dev-email")
             [IO.File]::WriteAllText("$EventsPath.web/.artifacts/dev-email/message.html", 'legacy')
+            [IO.File]::WriteAllText("$EventsPath.web/.artifacts/keep.txt", 'ordinary backup')
+        }
+        'linked-release' {
+            $null = [IO.Directory]::CreateDirectory("$EventsPath.external")
+            [IO.File]::WriteAllText("$EventsPath.external/keep.txt", 'external contents')
+            $linkType = if ($IsWindows) { 'Junction' } else { 'SymbolicLink' }
+            $null = New-Item -ItemType $linkType -Path "$EventsPath.web/Database/assets" -Target "$EventsPath.external"
         }
     }
 }
@@ -341,7 +348,7 @@ function Invoke-AsapDeployment {
     $preflightModes = @('preflight-eligible', 'preflight-stale', 'preflight-newer-state', 'preflight-diverged-state', 'preflight-invalid-state', 'preflight-api-failure', 'preflight-cancelled', 'preflight-manual-main', 'preflight-tagged')
     $productionModes = @('production-success', 'production-backup-failure', 'production-disabled', 'production-dispatch', 'production-unreachable')
     $repairs = @('repair-missing', 'repair-modified', 'repair-extra', 'repair-failure', 'repair-legacy')
-    foreach ($mode in @('automatic', 'automatic-again', 'automatic-default', 'manual-main', 'tagged', 'manual-branch', 'stale', 'newer-state', 'diverged-state', 'ancestor-state', 'head-changed', 'state-changed', 'api-failure', 'already-deployed', 'unhealthy') + $repairs + $preflightModes + $denied + $productionModes) {
+    foreach ($mode in @('automatic', 'automatic-again', 'automatic-default', 'manual-main', 'tagged', 'manual-branch', 'stale', 'newer-state', 'diverged-state', 'ancestor-state', 'head-changed', 'state-changed', 'api-failure', 'already-deployed', 'linked-release', 'unhealthy') + $repairs + $preflightModes + $denied + $productionModes) {
         $eventsPath = Join-Path $fixture "$mode.events"
         $output = & (Get-Process -Id $PID).Path -NoLogo -NoProfile -File $harness -Mode $mode -ScriptPath $scriptPath -EventsPath $eventsPath 2>&1
         $exitCode = $LASTEXITCODE
@@ -422,6 +429,15 @@ function Invoke-AsapDeployment {
             }
             continue
         }
+        if ($mode -eq 'linked-release') {
+            Assert-True ($exitCode -ne 0 -and $outputText -like '*Web payload contains a filesystem link*' -and
+                $events -notcontains 'ready' -and -not ($events -like 'activation:*') -and
+                $outputs -notmatch 'deployment_status=') 'An exact receipt with a linked directory must block before readiness or activation.'
+            Assert-Failure { Backup-WebPayload "$eventsPath.web" "$eventsPath.backups" } '*Web payload contains a filesystem link*'
+            Assert-True (-not (Get-ChildItem -LiteralPath "$eventsPath.backups" -Recurse -Force -Filter keep.txt) -and
+                [IO.File]::ReadAllText("$eventsPath.external/keep.txt") -ceq 'external contents') 'Backup must leave link targets untouched.'
+            continue
+        }
         if ($mode -in $repairs) {
             Assert-True ($events -contains 'activation:automatic/False' -and [IO.File]::ReadAllText("$eventsPath.capture.html") -ceq 'retained outside web') 'Repair must use protected activation and preserve external captures.'
             if ($mode -in @('repair-failure', 'repair-legacy')) {
@@ -432,6 +448,9 @@ function Invoke-AsapDeployment {
                 }
                 else {
                     Assert-True ($events[-1] -ceq 'start' -and [IO.File]::ReadAllText("$eventsPath.web/.artifacts/dev-email/message.html") -ceq 'legacy') 'Legacy messages must block replacement and restore the running pool.'
+                    $backup = Get-ChildItem -LiteralPath "$eventsPath.backups" -Directory
+                    Assert-True (-not (Test-Path -LiteralPath (Join-Path $backup.FullName '.artifacts/dev-email')) -and
+                        [IO.File]::ReadAllText((Join-Path $backup.FullName '.artifacts/keep.txt')) -ceq 'ordinary backup') 'The backup must omit the legacy subtree and retain its ordinary siblings.'
                 }
                 continue
             }
