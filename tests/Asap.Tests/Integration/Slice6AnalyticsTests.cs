@@ -238,22 +238,39 @@ public sealed partial class PatronJourneyTests
                         @rangeStartUtc datetime2 = '2026-08-17T04:00:00', @rangeEndExclusiveUtc datetime2 = '2026-09-16T04:00:00',
                         @nowUtc datetime2 = '2026-09-15T16:00:00';
                 """;
+            read.CommandText = parameters + "\n" + AnalyticsService.CaptureSql;
+            await read.ExecuteNonQueryAsync();
+            write.CommandText = """
+                UPDATE [asap].[TitleRequest] SET [Status] = N'closed', [CloseReason] = N'manual',
+                    [UpdatedUtc] = '20260915', [IsbnCheckStatus] = N'error_max_retries' WHERE [LibraryOrganizationId] = @org;
+                """;
+            Assert.AreEqual(1, await write.ExecuteNonQueryAsync());
+
+            var summary = before.RootElement.GetProperty("summary");
             read.CommandText = parameters + "\n" + AnalyticsService.SummarySql;
             long headlineOpen;
             await using (var headline = await read.ExecuteReaderAsync())
             {
                 Assert.IsTrue(await headline.ReadAsync());
                 headlineOpen = headline.GetInt64(1);
+                Assert.AreEqual(summary.GetProperty("openRequests").GetInt64(), headlineOpen, "Captured headline open count");
+                Assert.AreEqual(summary.GetProperty("closedRequests").GetInt64(), headline.GetInt64(2), "Captured headline closed count");
             }
-            Assert.AreEqual(before.RootElement.GetProperty("summary").GetProperty("openRequests").GetInt64(), headlineOpen);
 
             write.CommandText = """
-                UPDATE [asap].[TitleRequest] SET [Status] = N'closed', [CloseReason] = N'manual',
-                    [UpdatedUtc] = '20260915', [IsbnCheckStatus] = N'error_max_retries' WHERE [LibraryOrganizationId] = @org;
                 UPDATE [asap].[AdditionalCopyRequest] SET [Status] = N'closed', [ClosedUtc] = '20260915',
                     [UpdatedUtc] = '20260915' WHERE [LibraryOrganizationId] = @org;
+                INSERT INTO [asap].[TitleRequest]
+                    ([LibraryOrganizationId], [Barcode], [Title], [AutoHold], [MaterialFormatId], [Status], [CreatedUtc], [UpdatedUtc])
+                SELECT @org, N'late', N'Late title', 0, [Id], N'suggestion', '20260915', '20260915'
+                FROM [asap].[MaterialFormat] WHERE [OwnerOrganizationId] = 1 AND [Code] = N'book';
+                DECLARE @titleId bigint = SCOPE_IDENTITY();
+                INSERT INTO [asap].[WorkflowTag] ([Code], [Label], [SortOrder])
+                VALUES (CONCAT(N'analytics-transition-', @org), N'Hold failed after capture', 0);
+                INSERT INTO [asap].[TitleRequestWorkflowTag] ([TitleRequestId], [WorkflowTagId])
+                VALUES (@titleId, SCOPE_IDENTITY());
                 """;
-            Assert.AreEqual(2, await write.ExecuteNonQueryAsync());
+            Assert.AreEqual(4, await write.ExecuteNonQueryAsync());
             read.CommandText = parameters + "\n" + AnalyticsService.BreakdownsSql;
             await using var rows = await read.ExecuteReaderAsync();
             long openStages = 0;
@@ -277,11 +294,17 @@ public sealed partial class PatronJourneyTests
             Assert.IsEmpty(reasons);
             await rows.NextResultAsync();
             long agingTotal = 0;
+            var agingStages = before.RootElement.GetProperty("aging").GetProperty("averageAgeByStage")
+                .EnumerateArray().ToDictionary(row => row.GetProperty("status").GetString()!);
             while (await rows.ReadAsync())
             {
-                Assert.AreEqual(before.RootElement.GetProperty("stageCounts").GetProperty(rows.GetString(0)).GetInt64(), rows.GetInt64(1));
+                var stage = rows.GetString(0);
+                Assert.IsTrue(agingStages.Remove(stage, out var expected), stage);
+                Assert.AreEqual(expected.GetProperty("count").GetInt64(), rows.GetInt64(1), stage);
+                Assert.AreEqual(expected.GetProperty("averageAgeDays").GetDouble(), rows.GetDouble(2), 0.0001, $"{stage} average age");
                 agingTotal += rows.GetInt64(1);
             }
+            Assert.IsEmpty(agingStages);
             Assert.AreEqual(headlineOpen, agingTotal);
             await rows.NextResultAsync();
             Assert.IsTrue(await rows.ReadAsync());
@@ -289,11 +312,15 @@ public sealed partial class PatronJourneyTests
             Assert.AreEqual(older, rows.GetInt64(0));
             await rows.NextResultAsync();
             Assert.IsTrue(await rows.ReadAsync());
+            var holdFailures = before.RootElement.GetProperty("exceptions").GetProperty("holdFailures").GetInt64();
+            Assert.AreEqual(holdFailures, rows.GetInt64(0), "Captured hold-failure membership");
             Assert.AreEqual(before.RootElement.GetProperty("exceptions").GetProperty("identifierFailures").GetInt64(), rows.GetInt64(1));
 
             using var after = await ReadAnalyticsReportAsync(client, path);
-            Assert.AreEqual(headlineOpen - 2, after.RootElement.GetProperty("summary").GetProperty("openRequests").GetInt64());
+            Assert.AreEqual(headlineOpen - 1, after.RootElement.GetProperty("summary").GetProperty("openRequests").GetInt64());
+            Assert.AreEqual(summary.GetProperty("closedRequests").GetInt64() + 2, after.RootElement.GetProperty("summary").GetProperty("closedRequests").GetInt64());
             Assert.AreEqual(older - 2, after.RootElement.GetProperty("aging").GetProperty("openOlderThanThreshold").GetInt64());
+            Assert.AreEqual(holdFailures + 1, after.RootElement.GetProperty("exceptions").GetProperty("holdFailures").GetInt64());
         }
         finally
         {
@@ -301,6 +328,7 @@ public sealed partial class PatronJourneyTests
             write.CommandText = """
                 DELETE FROM [asap].[AdditionalCopyRequest] WHERE [LibraryOrganizationId] = @org;
                 DELETE FROM [asap].[TitleRequest] WHERE [LibraryOrganizationId] = @org;
+                DELETE FROM [asap].[WorkflowTag] WHERE [Code] = CONCAT(N'analytics-transition-', @org);
                 DELETE FROM [asap].[Organization] WHERE [Id] = @org;
                 """;
             await write.ExecuteNonQueryAsync();

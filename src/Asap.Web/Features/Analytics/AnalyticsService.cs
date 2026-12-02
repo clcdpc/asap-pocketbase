@@ -108,7 +108,7 @@ public sealed class AnalyticsService(
         "additional_copies"
     ];
 
-    internal const string SummarySql = """
+    internal const string CaptureSql = """
         SELECT r.[TitleRequestId], r.[Status], r.[CloseReason], r.[IsbnCheckStatus], r.[CreatedUtc], r.[UpdatedUtc]
         INTO #ScopedRequests
         FROM
@@ -127,7 +127,9 @@ public sealed class AnalyticsService(
           AND (@scopeOrganizationId IS NULL OR r.[LibraryOrganizationId] = @scopeOrganizationId)
         -- A single writer avoids parallel bulk-insert extent reservations in tempdb.
         OPTION (MAXDOP 1);
+        """;
 
+    internal const string SummarySql = """
         WITH FirstHolds AS
         (
             SELECT e.[TitleRequestId], MIN(e.[CreatedUtc]) AS [FirstHoldUtc]
@@ -253,7 +255,7 @@ public sealed class AnalyticsService(
         await context.Database.OpenConnectionAsync(cancellationToken);
         var connection = (SqlConnection)context.Database.GetDbConnection();
         await using var command = connection.CreateCommand();
-        command.CommandText = SummarySql + "\n" + BreakdownsSql;
+        command.CommandText = CaptureSql + "\n" + SummarySql + "\n" + BreakdownsSql;
         AddParameter(command, "@scopeOrganizationId", SqlDbType.Int, (object?)resolvedScope.OrganizationId ?? DBNull.Value);
         AddParameter(command, "@rangeStartUtc", SqlDbType.DateTime2, resolvedRange.StartUtc);
         AddParameter(command, "@rangeEndExclusiveUtc", SqlDbType.DateTime2, resolvedRange.EndExclusiveUtc);
