@@ -84,7 +84,7 @@ public sealed partial class PatronJourneyTests
     {
         var job = ReadEnqueuedHangfireJob(storage, jobId);
         using var connection = storage.GetConnection();
-        var context = new PerformContext(storage, connection, new BackgroundJob(jobId, job, DateTime.UtcNow), JobCancellationToken.Null);
+        var context = new PerformContext(storage, connection, new BackgroundJob(jobId, job, DateTime.UtcNow), new JobCancellationToken(false));
         return await factory!.Services.GetRequiredService<BackgroundWorkflowJobs>().ProcessManualWorkflowAsync(
             (StaffJobEvidence)job.Args[0], (int)job.Args[1], (Guid)job.Args[2], context, CancellationToken.None);
     }
