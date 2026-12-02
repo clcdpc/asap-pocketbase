@@ -78,6 +78,8 @@ public sealed class EmailSafetyOptions
     public List<string>? AllowedRecipientDomains { get; set; }
 
     public string DeliveryMode { get; set; } = "capture";
+
+    public string? CapturePath { get; set; }
 }
 
 public sealed class PatronLoginRateLimitOptions

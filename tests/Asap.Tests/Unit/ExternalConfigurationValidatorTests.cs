@@ -113,6 +113,9 @@ public sealed class ExternalConfigurationValidatorTests
 
             Assert.HasCount(0, errors, string.Join(", ", errors));
             Assert.AreEqual(deploymentTarget == "Dev", configurationValue.Environment.IsNonProduction);
+            var capture = Path.Combine(hostRoot, "EmailCapture");
+            Assert.AreEqual(deploymentTarget == "Dev" ? capture : null, configurationValue.EmailSafety.CapturePath);
+            Assert.AreEqual(deploymentTarget == "Dev", Directory.Exists(capture));
             Assert.AreEqual(20, configurationValue.PatronLoginRateLimit.PermitLimit);
             Assert.AreEqual(300, configurationValue.PatronLoginRateLimit.WindowSeconds);
         }

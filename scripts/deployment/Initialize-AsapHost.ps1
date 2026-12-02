@@ -50,6 +50,7 @@ $applicationTemplateJson = @'
   },
   "EmailSafety": {
     "DeliveryMode": "capture",
+    "CapturePath": "C:\\ProgramData\\clc-asap\\EmailCapture",
     "AllowedRecipientDomains": [
       "REPLACE-ALLOWED-DOMAIN"
     ]
@@ -222,7 +223,11 @@ function New-ApplicationTemplate {
         $template.Environment.IsNonProduction = $false
         $template.Environment.UiBannerText = ''
         $template.EmailSafety.DeliveryMode = 'postmark'
+        $template.EmailSafety.PSObject.Properties.Remove('CapturePath')
         $template.EmailSafety.AllowedRecipientDomains = @()
+    }
+    else {
+        $template.EmailSafety.CapturePath = Join-Path $HostRoot 'EmailCapture'
     }
     $template.Application.DataProtectionKeysPath = Join-Path $HostRoot 'DataProtection-Keys'
     $template.Application.LogPath = Join-Path $HostRoot 'Logs'
@@ -285,7 +290,9 @@ function Initialize-HostFiles {
     if ((Test-Path -LiteralPath $deployPath) -and -not (Test-DeploymentTarget (Get-Content $deployPath -Raw | ConvertFrom-Json))) {
         throw 'Existing host deployment target does not match the selected deployment target.'
     }
-    foreach ($name in @('', 'Config', 'DataProtection-Keys', 'Logs', 'Staging', 'Backups')) {
+    $directories = @('', 'Config', 'DataProtection-Keys', 'Logs', 'Staging', 'Backups')
+    if ($DeploymentTarget -eq 'Dev') { $directories += 'EmailCapture' }
+    foreach ($name in $directories) {
         $directory = if ($name) { Join-Path $HostRoot $name } else { $HostRoot }
 
         if (-not (Test-Path -LiteralPath $directory -PathType Container)) {
@@ -542,6 +549,13 @@ function Test-HostPrerequisites {
             Add-ValidationError "Application.LogPath must be '$logsPath'."
         }
 
+        if ((Get-NestedValue $application @('EmailSafety', 'DeliveryMode')) -cne 'postmark') {
+            $capturePath = Join-Path $HostRoot 'EmailCapture'
+            if (-not (Test-EquivalentPath (Get-NestedValue $application @('EmailSafety', 'CapturePath')) $capturePath) -or
+                -not (Test-Path -LiteralPath $capturePath -PathType Container)) {
+                Add-ValidationError "Set EmailSafety.CapturePath to the commissioned directory '$capturePath'."
+            }
+        }
         Test-Certificate (Get-NestedValue $application @('Application', 'DataProtectionKeyEncryptionCertificateThumbprint'))
     }
 

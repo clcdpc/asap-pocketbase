@@ -136,7 +136,7 @@ try {
     foreach ($directory in @('web/Database', 'deployment', 'hangfire/1.8.25')) {
         New-Item -ItemType Directory -Path (Join-Path $package $directory) -Force | Out-Null
     }
-    foreach ($file in @('web/Asap.Web.dll', 'web/Database/Asap.Database.dacpac', 'deployment/Deploy-Asap.ps1', 'hangfire/1.8.25/install.sql')) {
+    foreach ($file in @('web/Asap.Web.dll', 'web/staff.js', 'web/Database/Asap.Database.dacpac', 'deployment/Deploy-Asap.ps1', 'hangfire/1.8.25/install.sql')) {
         [IO.File]::WriteAllText((Join-Path $package $file), $file)
     }
     $identity = Get-WebPayloadIdentity -WebRoot (Join-Path $package 'web')
@@ -232,9 +232,27 @@ $script:archive = [pscustomobject]@{
     Manifest = [pscustomobject]@{ versionOrLabel = $ExpectedDeploymentLabel; commitSha = $ExpectedCommitSha; dacpacSha256 = 'd' * 64 }
     DacpacHash = 'd' * 64; ZipHash = 'b' * 64; WebRoot = 'fixture'; DacpacPath = 'fixture'; HangfireScriptPath = 'fixture'
 }
-$script:state = if ($Mode -in @('already-deployed', 'unhealthy', 'stale', 'newer-state', 'diverged-state', 'ancestor-state', 'state-changed', 'preflight-newer-state', 'preflight-diverged-state', 'preflight-invalid-state')) {
+$script:state = if ($Mode -like 'repair-*' -or $Mode -in @('already-deployed', 'unhealthy', 'stale', 'newer-state', 'diverged-state', 'ancestor-state', 'state-changed', 'preflight-newer-state', 'preflight-diverged-state', 'preflight-invalid-state')) {
     [pscustomobject]@{ schemaVersion = 1; versionOrLabel = $ExpectedDeploymentLabel; commitSha = $ExpectedCommitSha; dacpacSha256 = 'd' * 64; deploymentZipSha256 = 'b' * 64; deployedUtc = '2026-11-02T00:00:00.000Z' }
 } else { $null }
+if ($Mode -like 'repair-*' -or $Mode -in @('already-deployed', 'unhealthy')) {
+    $script:archive.WebRoot = Join-Path (Split-Path -Parent $EventsPath) 'package/web'
+    $hash = (Get-WebPayloadIdentity $script:archive.WebRoot).Hash
+    $script:archive.Manifest | Add-Member -NotePropertyName webPayloadSha256 -NotePropertyValue $hash
+    Copy-Item -LiteralPath $script:archive.WebRoot -Destination "$EventsPath.web" -Recurse
+    [IO.File]::WriteAllText("$EventsPath.capture.html", 'retained outside web')
+    $script:state | ConvertTo-Json | Set-Content -LiteralPath $script:statePath
+    switch ($Mode) {
+        'repair-missing' { [IO.File]::Delete("$EventsPath.web/staff.js") }
+        'repair-modified' { [IO.File]::WriteAllText("$EventsPath.web/staff.js", 'modified') }
+        'repair-extra' { [IO.File]::WriteAllText("$EventsPath.web/extra", 'unexpected') }
+        'repair-failure' { [IO.File]::WriteAllText("$EventsPath.web/extra", 'unexpected') }
+        'repair-legacy' {
+            $null = [IO.Directory]::CreateDirectory("$EventsPath.web/.artifacts/dev-email")
+            [IO.File]::WriteAllText("$EventsPath.web/.artifacts/dev-email/message.html", 'legacy')
+        }
+    }
+}
 if ($Mode -in @('newer-state', 'diverged-state', 'ancestor-state', 'preflight-newer-state', 'preflight-diverged-state')) { $script:state.commitSha = 'c' * 40 }
 if ($Mode -eq 'preflight-invalid-state') { $script:state.commitSha = 'invalid' }
 if ($Mode -eq 'state-changed') { $script:state.dacpacSha256 = 'e' * 64 }
@@ -267,6 +285,7 @@ function Read-HostConfiguration {
         SqlDataLossTarget = [pscustomobject]@{ machineName = 'DEVWEB' }
         ProductionSqlTargets = @{ AsapDatabase = @{ ServerName = 'SQL'; DatabaseName = 'App' }; HangfireDatabase = @{ ServerName = 'SQL'; DatabaseName = 'Jobs' } }
         StagingRoot = Split-Path -Parent $EventsPath; StatePath = $script:statePath
+        DeploymentPath = "$EventsPath.web"; BackupRoot = "$EventsPath.backups"
         ExternalApplicationConfigPath = 'fixture'; IisAppPoolName = 'ASAP'; ReadinessUrl = 'https://devasap.clcohio.org/health/ready'
         ExternalConfiguration = 'fixture'; SqlCmdPath = 'fixture'; SqlPackagePath = 'fixture'
         AsapDatabaseConnectionString = 'fixture'; HangfireDatabaseConnectionString = 'fixture'
@@ -302,10 +321,18 @@ function Invoke-ProductionDatabaseCheck {
 function Assert-DevSqlPlan { param($Plan) Event 'plan-checked' }
 function Get-HangfireSchemaVersion { param($SqlCmdPath, $ConnectionString) Event 'hangfire'; return 9 }
 function Set-NonProductionDatabaseRecovery { param($ExternalConfiguration, $SqlCmdPath, $ConnectionString) Event 'recovery-write' }
-function Test-Ready { param($Uri, $TimeoutSeconds, $PollSeconds) Event 'ready'; return $Mode -ne 'unhealthy' }
+function Test-Ready { param($Uri, $TimeoutSeconds, $PollSeconds) Event 'ready'; return $Mode -notin @('unhealthy', 'repair-failure') }
+function Get-WebAppPoolState { return @{ Value = 'Started' } }
+function Stop-AsapAppPool { Event 'stop' }
+function Start-AsapAppPool { Event 'start' }
+$activate = (Get-Command Invoke-AsapDeployment).ScriptBlock
 function Invoke-AsapDeployment {
     param($Config, $Archive, $NeedsDacpac, $NeedsHangfire, [switch] $AllowSqlDataLoss, $SqlPlan, $Source, $TimeoutSeconds, $PollSeconds)
     Event "activation:$Source/$([bool] $AllowSqlDataLoss)"
+    if ($Mode -like 'repair-*') {
+        & $activate @PSBoundParameters
+        return
+    }
     Write-DeploymentState -Path $Config.StatePath -Manifest $Archive.Manifest -ZipHash $Archive.ZipHash -Source $Source
 }
 '@
@@ -313,7 +340,8 @@ function Invoke-AsapDeployment {
     $denied = @('pr', 'branch', 'wrong-repository', 'disabled', 'outside-actions', 'wrong-sha', 'wrong-event-sha', 'wrong-event-type', 'wrong-receipt-ref', 'deleted', 'mismatched-label', 'malformed-label', 'bad-receipt', 'manual-not-requested', 'plan-main')
     $preflightModes = @('preflight-eligible', 'preflight-stale', 'preflight-newer-state', 'preflight-diverged-state', 'preflight-invalid-state', 'preflight-api-failure', 'preflight-cancelled', 'preflight-manual-main', 'preflight-tagged')
     $productionModes = @('production-success', 'production-backup-failure', 'production-disabled', 'production-dispatch', 'production-unreachable')
-    foreach ($mode in @('automatic', 'automatic-again', 'automatic-default', 'manual-main', 'tagged', 'manual-branch', 'stale', 'newer-state', 'diverged-state', 'ancestor-state', 'head-changed', 'state-changed', 'api-failure', 'already-deployed', 'unhealthy') + $preflightModes + $denied + $productionModes) {
+    $repairs = @('repair-missing', 'repair-modified', 'repair-extra', 'repair-failure', 'repair-legacy')
+    foreach ($mode in @('automatic', 'automatic-again', 'automatic-default', 'manual-main', 'tagged', 'manual-branch', 'stale', 'newer-state', 'diverged-state', 'ancestor-state', 'head-changed', 'state-changed', 'api-failure', 'already-deployed', 'unhealthy') + $repairs + $preflightModes + $denied + $productionModes) {
         $eventsPath = Join-Path $fixture "$mode.events"
         $output = & (Get-Process -Id $PID).Path -NoLogo -NoProfile -File $harness -Mode $mode -ScriptPath $scriptPath -EventsPath $eventsPath 2>&1
         $exitCode = $LASTEXITCODE
@@ -393,6 +421,21 @@ function Invoke-AsapDeployment {
                 Assert-True (@($events | Where-Object { $_ -like 'state-read:*' }).Count -eq 2) 'The late guard must re-read deployment state after planning.'
             }
             continue
+        }
+        if ($mode -in $repairs) {
+            Assert-True ($events -contains 'activation:automatic/False' -and [IO.File]::ReadAllText("$eventsPath.capture.html") -ceq 'retained outside web') 'Repair must use protected activation and preserve external captures.'
+            if ($mode -in @('repair-failure', 'repair-legacy')) {
+                $previous = Get-Content "$eventsPath.state.json" -Raw | ConvertFrom-Json -DateKind String
+                Assert-True ($exitCode -ne 0 -and $outputs -notmatch 'deployment_status=' -and $previous.deployedUtc -ceq '2026-11-02T00:00:00.000Z') 'Failed repair must retain the previous receipt without reporting success.'
+                if ($mode -eq 'repair-failure') {
+                    Assert-True ($events[-1] -ceq 'stop' -and (Get-ChildItem "$eventsPath.backups" -Recurse -File -Filter extra)) 'Failed readiness must stop the pool and retain the previous payload.'
+                }
+                else {
+                    Assert-True ($events[-1] -ceq 'start' -and [IO.File]::ReadAllText("$eventsPath.web/.artifacts/dev-email/message.html") -ceq 'legacy') 'Legacy messages must block replacement and restore the running pool.'
+                }
+                continue
+            }
+            Assert-True ((Get-WebPayloadIdentity "$eventsPath.web").Hash -ceq $identity.Hash) 'Repair must restore the qualified payload.'
         }
         Assert-True ($exitCode -eq 0) "Entrypoint $mode failed: $output"
         if ($mode -eq 'already-deployed') {

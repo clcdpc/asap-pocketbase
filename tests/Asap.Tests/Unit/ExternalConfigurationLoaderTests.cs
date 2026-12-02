@@ -43,6 +43,42 @@ public sealed class ExternalConfigurationLoaderTests
 
         Assert.IsTrue(result.IsValid);
         Assert.AreEqual("Testing", result.Value!.Environment.Name);
+        Assert.AreEqual(Path.Combine(Path.GetDirectoryName(file.Path)!, ".artifacts", "dev-email"),
+            result.Value.EmailSafety.CapturePath);
+    }
+
+    [TestMethod]
+    public void DeployedCaptureRequiresAnExistingExternalDirectory()
+    {
+        var root = Directory.CreateTempSubdirectory("asap-capture-");
+        try
+        {
+            var web = root.CreateSubdirectory("web");
+            var sibling = root.CreateSubdirectory("web-capture");
+            var config = TestConfigurationFactory.Create();
+            var configPath = Path.Combine(root.FullName, "application.json");
+            ConfigurationLoadResult Load()
+            {
+                File.WriteAllText(configPath, JsonSerializer.Serialize(config));
+                return ExternalConfigurationLoader.Load(Bootstrap(configPath), web.FullName, allowFileWithinContentRoot: false);
+            }
+
+            foreach (var path in new[] { null, "relative", web.FullName, web.CreateSubdirectory("capture").FullName })
+            {
+                config.EmailSafety.CapturePath = path;
+                CollectionAssert.Contains(Load().Errors.ToArray(), "email_capture_path_invalid");
+            }
+
+            config.EmailSafety.CapturePath = sibling.FullName;
+            Assert.AreEqual(sibling.FullName, Load().Value!.EmailSafety.CapturePath);
+            config.EmailSafety.CapturePath = null;
+            config.EmailSafety.DeliveryMode = "postmark";
+            Assert.IsTrue(Load().IsValid);
+        }
+        finally
+        {
+            root.Delete(recursive: true);
+        }
     }
 
     [TestMethod]

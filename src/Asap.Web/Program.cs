@@ -177,7 +177,7 @@ if (externalConfiguration is not null)
     else
     {
         builder.Services.AddSingleton<IEmailSender>(services => new FileEmailSender(
-            Path.Combine(builder.Environment.ContentRootPath, ".artifacts", "dev-email"),
+            externalConfiguration.EmailSafety.CapturePath!,
             services.GetRequiredService<TimeProvider>()));
     }
     builder.Services.AddSingleton<DacpacDeploymentService>();

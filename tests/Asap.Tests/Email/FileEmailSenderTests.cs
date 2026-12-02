@@ -1,4 +1,6 @@
 using Asap.Web.Features.Email;
+using System.Security.AccessControl;
+using System.Security.Principal;
 
 namespace Asap.Tests.Email;
 
@@ -31,6 +33,49 @@ public sealed class FileEmailSenderTests
 
         Assert.IsTrue(readiness.IsConfigured);
         Assert.IsFalse(Directory.Exists(temporaryDirectory));
+    }
+
+    [TestMethod]
+    public async Task ExternalCaptureSucceedsWithReadOnlyWebDirectory()
+    {
+        var web = Directory.CreateDirectory(Path.Combine(temporaryDirectory, "web"));
+        var capture = Directory.CreateDirectory(Path.Combine(temporaryDirectory, "EmailCapture"));
+        if (OperatingSystem.IsWindows())
+        {
+            using var identity = WindowsIdentity.GetCurrent();
+            var runtime = identity.User!;
+            var webAcl = new DirectorySecurity();
+            webAcl.SetAccessRuleProtection(isProtected: true, preserveInheritance: false);
+            webAcl.AddAccessRule(new FileSystemAccessRule(runtime, FileSystemRights.ReadAndExecute, AccessControlType.Allow));
+            web.SetAccessControl(webAcl);
+
+            var captureAcl = new DirectorySecurity();
+            captureAcl.SetAccessRuleProtection(isProtected: true, preserveInheritance: false);
+            captureAcl.AddAccessRule(new FileSystemAccessRule(runtime, FileSystemRights.ReadAndExecute | FileSystemRights.CreateFiles,
+                AccessControlType.Allow));
+            captureAcl.AddAccessRule(new FileSystemAccessRule(runtime, FileSystemRights.Write | FileSystemRights.Delete,
+                InheritanceFlags.ObjectInherit, PropagationFlags.InheritOnly, AccessControlType.Allow));
+            capture.SetAccessControl(captureAcl);
+            Assert.ThrowsExactly<UnauthorizedAccessException>(() => File.WriteAllText(Path.Combine(web.FullName, "probe"), "probe"));
+        }
+
+        var sender = new FileEmailSender(capture.FullName, TimeProvider.System);
+        await sender.SendAsync(new EmailEnvelope(1, 1, null, "to@example.test", "from@example.test", null,
+            "subject", null, "<p>body</p>"), CancellationToken.None);
+
+        Assert.IsEmpty(web.GetFileSystemInfos());
+        var message = capture.GetFiles().Single();
+        Assert.AreEqual(".html", message.Extension);
+        if (OperatingSystem.IsWindows())
+        {
+            var rules = message.GetAccessControl().GetAccessRules(true, true, typeof(SecurityIdentifier));
+            using var identity = WindowsIdentity.GetCurrent();
+            Assert.IsGreaterThan(0, rules.Count);
+            foreach (FileSystemAccessRule rule in rules)
+            {
+                Assert.IsTrue(rule.IsInherited && rule.IdentityReference.Equals(identity.User));
+            }
+        }
     }
 
     [TestMethod]
