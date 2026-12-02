@@ -7,6 +7,9 @@ import { byDisplayLabel } from './display-order.js';
 import { createEmailTestController, emailTestStatusMessage, emailRowVersionBytes } from './email-test.js';
 import { createAdministrationAudit } from './administration-audit.js';
 import { createEmailHistory, requireEmailHistoryPage } from './email-history.js';
+import { organizationCatalogRows, isLibraryOrganization } from './settings-organization-catalog.js';
+
+const manualWorkflow = '/api/asap/staff/workflow/run-now';
 
 export function createOperationsController({ root, sessionIdentity, announce, onScopeChange,
   onReceipt, clearReceipt, onRouteChange = () => {}, request = authorizedJson }) {
@@ -16,6 +19,7 @@ export function createOperationsController({ root, sessionIdentity, announce, on
   let active = false;
   let disposed = false;
   let initialActionContext = true;
+  let queueRevision = 0;
   let libraries = [], staffOwner = null, emailReconciliation = null, testSnapshot = null;
   const dom = {
     operationsScopeField: root.querySelector('#operations-scope-field'),
@@ -36,6 +40,12 @@ export function createOperationsController({ root, sessionIdentity, announce, on
     return row.canRetry && !hasReviewScope(emailRowScope(row), sessionIdentity.preferences()) ? { ...row, canRetry: false } : row;
   },
     onRetry: retryEmail, isVisible: () => state.section === 'email',
+    onInvalidate: () => {
+      if (state.operationMutation?.reviewEvidence) {
+        clearReview(state.operationMutation);
+        updateOperationControls();
+      }
+    },
     onRouteChange: options => routeChanged(options) });
   const sectionTabs = [...root.querySelectorAll('[data-operations-section]')];
   function currentRoute() { return { section: state.section, emailScope: emailHistory.route().scope,
@@ -157,13 +167,14 @@ export function createOperationsController({ root, sessionIdentity, announce, on
   }
 
   function clearOperations() {
+    queueRevision++;
     dom.queueProgressTable.replaceChildren(element('p', { text: 'Queue progress has not been loaded for this context.' }));
     emailHistory.invalidate();
   }
 
   function captureOperation(value) {
-    const operation = { uncertain: false, reviewed: false, outcome: 'pending' };
-    for (const key of ['path', 'message', 'scope', 'operationId', 'storageKey', 'actorKey']) {
+    const operation = { uncertain: false, outcome: 'pending' };
+    for (const key of ['path', 'message', 'scope', 'operationId', 'storageKey', 'actorKey', 'workflowReplay']) {
       Object.defineProperty(operation, key, { value: value[key], enumerable: true });
     }
     Object.defineProperty(operation, 'body', { value: value.body ? Object.freeze({ ...value.body }) : value.body, enumerable: true });
@@ -175,12 +186,20 @@ export function createOperationsController({ root, sessionIdentity, announce, on
 
   function clearReview(operation) {
     if (!operation) return;
-    operation.reviewed = false; operation.reviewEvidence = null;
+    operation.reviewEvidence = null;
   }
 
-  function canRetry(operation) {
+  function supportsRecovery(operation) {
+    return operation.path === manualWorkflow ? operation.workflowReplay === true :
+      !operation.path.endsWith('?force=false');
+  }
+
+  function canRetry(operation, dispatchReview = null) {
     const evidence = operation?.reviewEvidence;
-    return operation?.uncertain && evidence?.operation === operation && hasReviewScope(evidence.scope, operation.owner) &&
+    return active && !disposed && operation === state.operationMutation && evidence &&
+      (operation.uncertain || dispatchReview === evidence) && supportsRecovery(operation) &&
+      evidence?.operation === operation && evidence.queueRevision === queueRevision && evidence.historyRevision === emailHistory.revision() &&
+      operation.actorKey === sessionIdentity.actor()?.key && hasReviewScope(evidence.scope, operation.owner) &&
       evidence.actorKey === operation.actorKey && sessionIdentity.isCurrent(operation.owner) && sessionIdentity.isCurrent(evidence.owner);
   }
 
@@ -196,7 +215,18 @@ export function createOperationsController({ root, sessionIdentity, announce, on
   }
 
   async function readHistoryPage(query, scope, signal) {
-    return requireEmailHistoryPage(await request(`/api/asap/staff/email-operations${query}`, { signal }), scope);
+    const data = await request(`/api/asap/staff/email-operations${query}`, { signal });
+    return requireEmailHistoryPage(data, scope, 1, new URLSearchParams(query));
+  }
+
+  async function readQueue(scope, signal) {
+    const data = await request(`/api/asap/staff/workflow/queues${operationsQuery(scope)}`, { signal });
+    const expected = scope === 'all' || scope === 'system' ? 1 : Number(scope);
+    if (data?.scopeOrganizationId !== expected || !Array.isArray(data.items) ||
+        data.items.some(item => item?.scopeOrganizationId !== expected)) {
+      throw new Error('Queue progress did not identify the requested scope. Refresh Operations to try again.');
+    }
+    return data;
   }
 
   async function retainedReviewScope(operation, signal) {
@@ -242,6 +272,7 @@ export function createOperationsController({ root, sessionIdentity, announce, on
           /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i.test(result.manualRunId) &&
           result.manualRunId === operation.operationId;
       }
+      if (path === manualWorkflow) return result.operationId === operation.operationId;
       return true;
     }
 
@@ -313,7 +344,9 @@ export function createOperationsController({ root, sessionIdentity, announce, on
     notice.hidden = !operation?.uncertain;
     notice.replaceChildren();
     if (!operation?.uncertain) return;
-    notice.append(element('p', { text: `${operation.message} outcome is unconfirmed. Refresh Operations to review current work before retrying this same operation. A new operation remains blocked.` }));
+    const recovery = supportsRecovery(operation) ? 'Refresh Operations to review current work.' :
+      'This older command cannot be retried safely. Ask an administrator to verify the original run.';
+    notice.append(element('p', { text: `${operation.message} outcome is unconfirmed. ${recovery} A new operation remains blocked.` }));
     if (canRetry(operation)) {
       notice.append(operation.path === '/api/asap/staff/email-operations/test'
         ? commandButton('Review test email status', 'refresh', () => void reviewLegacyEmailTest(operation))
@@ -408,6 +441,7 @@ export function createOperationsController({ root, sessionIdentity, announce, on
     if (disposed || !sessionIdentity.preferences() || (sessionIdentity.preferences().role !== 'admin' && sessionIdentity.preferences().role !== 'super_admin')) return false;
     const owner = sessionIdentity.preferences();
     const load = reads.begin('operations');
+    const reviewedQueueRevision = ++queueRevision;
     const requestedScope = state.operationsScope;
     const requestedTestScope = state.emailTestScope;
     const requestedHistory = JSON.stringify(emailHistory.route());
@@ -430,7 +464,6 @@ export function createOperationsController({ root, sessionIdentity, announce, on
     dom.refreshOperations.disabled = true;
     const clearLoading = !options.silent ? announce('Loading operations...') : null;
     try {
-      const query = operationsQuery(requestedScope);
       const testRead = options.reconcileTest === false ? Promise.resolve() : emailTest.refresh({ signal: load.signal }).then(snapshot => {
         if (currentLoad()) testSnapshot = snapshot || null;
         return snapshot;
@@ -446,49 +479,60 @@ export function createOperationsController({ root, sessionIdentity, announce, on
         }
         return { listed, test };
       });
-      const [tables, pair] = await Promise.allSettled([
-        Promise.all([
-          request(`/api/asap/staff/workflow/queues${query}`, { signal: load.signal }),
-          sessionIdentity.preferences().role === 'super_admin'
-            ? request('/api/asap/staff/organizations', { signal: load.signal })
-            : Promise.resolve(null)
-        ]),
+      const [queues, catalog, pair] = await Promise.allSettled([
+        readQueue(requestedScope, load.signal).catch(error => {
+          if (currentLoad()) dom.queueProgressTable.replaceChildren(element('p', { text: 'Queue progress unavailable. Refresh Operations to try again.' }));
+          throw error;
+        }),
+        owner.role === 'super_admin'
+          ? request('/api/asap/staff/organizations', { signal: load.signal }).then(response => {
+            const rows = organizationCatalogRows(response);
+            if (!rows.some(row => row.id === 1)) throw new Error('Missing system organization.');
+            return rows.filter(row => isLibraryOrganization(row) && row.isActive);
+          }).catch(error => {
+            if (currentLoad() && libraries === startingLibraries && !isAbortError(error) && error.status !== 401) {
+              libraries = [];
+              dom.operationsScope.replaceChildren(element('option', { value: requestedScope, text: 'Library list unavailable' }));
+              populateTestScopes();
+              emailHistory.render();
+              throw new Error('The organization list is unavailable. Refresh Operations to reload authorized libraries.');
+            }
+            throw error;
+          }) : Promise.resolve(null),
         emailPair,
         state.section === 'audit' ? audit.refresh() : Promise.resolve()
       ]);
       if (!currentLoad()) return false;
-      if (tables.status === 'rejected') throw tables.reason;
+      if (catalog.status === 'rejected') throw catalog.reason;
+      if (queues.status === 'rejected') throw queues.reason;
       if (pair.status === 'rejected') throw pair.reason;
       const { listed, test } = pair.value;
       if (test.status === 'rejected') throw test.reason;
       if (listed.status === 'fulfilled' && !listed.value && requestedHistory === JSON.stringify(emailHistory.route()) && emailHistory.failure()) throw emailHistory.failure();
-      const [queue, organizationResult] = tables.value;
-      const organizations = organizationResult?.data ?? organizationResult;
-      if (libraries === startingLibraries && owner.role === 'super_admin' && Array.isArray(organizations)) {
-        const activeLibraries = organizations
-          .filter(item => Number(item.id) > 1 && item.organizationCodeId === 2 && item.isActive === true)
-          .map(item => ({ id: item.id, name: item.name || item.displayName || String(item.id) }));
-        setLibraries(activeLibraries);
+      const currentCatalog = libraries === startingLibraries;
+      if (currentCatalog && owner.role === 'super_admin') {
+        setLibraries(catalog.value);
         if (requestedScope !== state.operationsScope) return loadOperations(options);
       }
-      renderOperations({ queue });
+      renderOperations({ queue: queues.value });
       // Workflow and Email have independent scopes. Each missing read must
       // succeed under the retained command's authority before retry is enabled.
-      if (listed.status === 'fulfilled' && listed.value && emailHistory.revision() === historyRevision &&
+      if (currentCatalog && listed.status === 'fulfilled' && listed.value && emailHistory.revision() === historyRevision &&
           retained?.uncertain && state.operationMutation === retained && sessionIdentity.isCurrent(retained.owner) &&
           retained.actorKey === sessionIdentity.actor().key && hasReviewScope(retained.scope, owner)) {
+        const reviewedLibraries = libraries;
         const scope = await retainedReviewScope(retained, load.signal);
         const currentReview = () => currentLoad() && state.operationMutation === retained &&
-          emailHistory.revision() === historyRevision && hasReviewScope(scope, owner);
+          reviewedLibraries === libraries && emailHistory.revision() === historyRevision && hasReviewScope(scope, owner);
         if (!currentReview()) return false;
         const exactQuery = operationsQuery(scope);
         await Promise.all([
-          scope !== requestedScope && request(`/api/asap/staff/workflow/queues${exactQuery}`, { signal: load.signal }),
+          scope !== requestedScope && readQueue(scope, load.signal),
           scope !== emailHistory.route().scope && readHistoryPage(exactQuery, scope, load.signal)
         ]);
         if (!currentReview()) return false;
-        retained.reviewEvidence = Object.freeze({ operation: retained, owner, scope, actorKey: retained.actorKey });
-        retained.reviewed = true;
+        retained.reviewEvidence = Object.freeze({ operation: retained, owner, scope, actorKey: retained.actorKey,
+          queueRevision: reviewedQueueRevision, historyRevision });
         if (retained.path === '/api/asap/staff/email-operations/test') await reviewLegacyEmailTest(retained);
       }
       if (!currentLoad()) return false;
@@ -521,28 +565,35 @@ export function createOperationsController({ root, sessionIdentity, announce, on
     if (retry && path === '/api/asap/staff/email-operations/test') return reviewLegacyEmailTest(retry);
     const owner = sessionIdentity.preferences();
     const operation = retry || captureOperation({ path, message, scope,
+      workflowReplay: path === manualWorkflow || undefined,
       operationId: window.crypto.randomUUID(), storageKey: operationStorageKey(), actorKey: sessionIdentity.actor().key,
       body });
     if (!supportedOperation(operation)) return;
     path = operation.path;
     message = operation.message;
+    const dispatchReview = retry?.reviewEvidence;
     operation.uncertain = false;
-    clearReview(operation);
     state.operationMutation = operation;
     // Persist before dispatch: reload/session loss is never evidence that a POST rolled back.
     if (!storeOperation(operation)) {
-      if (state.operationMutation === operation) state.operationMutation = null;
+      clearReview(operation);
+      if (retry) operation.uncertain = true;
+      else if (state.operationMutation === operation) state.operationMutation = null;
+      updateOperationControls();
       announce('Operation recovery could not be saved. Enable session storage before running manual operations.', 'error');
       return;
     }
     updateOperationControls();
     const scopeQuery = path.endsWith('/retry') ? '' : operationsQuery(operation.scope);
     const query = scopeQuery ? `${path.includes('?') ? '&' : '?'}${scopeQuery.slice(1)}` : '';
-    const identityQuery = path.includes('force=true') || path.endsWith('/email-operations/test')
+    const identityQuery = path === manualWorkflow || path.includes('force=true') || path.endsWith('/email-operations/test')
       ? `${path.includes('?') || query ? '&' : '?'}operationId=${encodeURIComponent(operation.operationId)}` : '';
     let committedMessage = '';
     try {
-      const result = await request(`${path}${query}${identityQuery}`, { method: 'POST', body: operation.body });
+      const result = await request(`${path}${query}${identityQuery}`, { method: 'POST', body: operation.body,
+        beforeDispatch: retry ? () => {
+          if (!canRetry(operation, dispatchReview)) throw new Error('Operation review changed. Refresh Operations to try again.');
+        } : undefined });
       if (!hasConfirmedResult(result, operation)) throw unconfirmedResponseError();
       committedMessage = result.data?.replayed ? `${message} was already recorded as ${result.data.status}. Review email operation ${result.data.id}.`
         : result.code === 'suppressed' ? `${message} was suppressed; no email was sent.`
@@ -566,7 +617,8 @@ export function createOperationsController({ root, sessionIdentity, announce, on
         if (!disposed && active && sessionIdentity.isCurrent(owner)) announce(`${committedMessage} Operations could not be refreshed.`, 'warning');
         return;
       }
-      const uncertain = error.outcomeUnknown === true || !error.status || error.status === 408 || error.status >= 500 || isAbortError(error);
+      const uncertain = Boolean(retry) || error.outcomeUnknown === true || !error.status || error.status === 408 || error.status >= 500 || isAbortError(error);
+      clearReview(operation);
       if (uncertain) {
         operation.uncertain = true;
         // The record saved before dispatch already requires review on restore.
@@ -579,7 +631,9 @@ export function createOperationsController({ root, sessionIdentity, announce, on
       }
       if (sessionIdentity.isCurrent(owner)) updateOperationControls();
       if (!disposed && sessionIdentity.isCurrent(owner) && active && error.status !== 401) {
-        announce(uncertain ? `${message} outcome is unconfirmed. Refresh Operations to review it before retrying.`
+        announce(error.response?.code === 'enqueue_unconfirmed'
+          ? 'The workflow reservation exists, but enqueue is still unconfirmed. An administrator can check the original Hangfire job.'
+          : uncertain ? `${message} outcome is unconfirmed. Refresh Operations to review it before retrying.`
           : error.message || 'The operation was not queued.', uncertain ? 'warning' : 'error');
       }
     }

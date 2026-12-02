@@ -19,17 +19,28 @@ export function emailHistoryDateBounds(from, through, controls) {
   return historyDateBounds(from, through, 'Created', 'Created From', controls);
 }
 
-export function requireEmailHistoryPage(data, scope, requestedPage = 1) {
-  if (!Array.isArray(data?.items) || !Number.isSafeInteger(data.count) || data.count < data.items.length ||
-      !Number.isSafeInteger(data.page) || data.page < 1 || data.page > requestedPage || data.pageSize !== pageSize ||
-      data.items.length > pageSize || data.scope !== scope || data.items.some(item => !canonicalId(item?.id))) {
+export function requireEmailHistoryPage(data, scope, requestedPage = 1, query = new URLSearchParams()) {
+  const reference = query.get('reference'), status = query.get('status'), type = query.get('type');
+  const from = query.get('fromUtc'), before = query.get('beforeUtc');
+  const page = Math.min(requestedPage, Math.max(1, Math.ceil(data?.count / pageSize)));
+  if (!Array.isArray(data?.items) || !Number.isSafeInteger(data.count) || data.count < 0 ||
+      data.page !== page || data.pageSize !== pageSize || data.scope !== scope ||
+      data.items.length !== Math.min(pageSize, data.count - (page - 1) * pageSize) ||
+      new Set(data.items.map(item => item?.id)).size !== data.items.length || reference && data.count > 1 ||
+      data.items.some(item => !canonicalId(item?.id) || !Number.isInteger(item.organizationId) ||
+        item.organizationId < 1 || item.organizationId > 2147483647 ||
+        scope !== 'all' && item.organizationId !== (scope === 'system' ? 1 : Number(scope)) ||
+        !statuses.includes(item.status) || !types.some(type => type.value === item.deliveryClass) ||
+        item.canRetry === true && (item.status !== 'failed' || !item.version?.trim?.()) ||
+        reference && item.id !== reference || status && item.status !== status || type && item.deliveryClass !== type ||
+        from && !(Date.parse(item.createdUtc) >= Date.parse(from)) || before && !(Date.parse(item.createdUtc) < Date.parse(before)))) {
     throw new Error('Email history returned an unreadable response. Refresh operations to try again.');
   }
   return data;
 }
 
 export function createEmailHistory({ root, sessionIdentity, request = authorizedJson, onRouteChange = () => {},
-  selectSnapshot = row => row, onRetry = () => {}, isVisible = () => true }) {
+  selectSnapshot = row => row, onRetry = () => {}, onInvalidate = () => {}, isVisible = () => true }) {
   const get = id => root.querySelector(`#email-${id}`);
   const dom = Object.fromEntries(['search', 'status', 'type', 'from', 'through', 'sort', 'filters', 'clear',
     'history-status', 'count', 'page', 'prev', 'next', 'timezone', 'reference-context', 'reference-value', 'reference-clear']
@@ -60,6 +71,7 @@ export function createEmailHistory({ root, sessionIdentity, request = authorized
   }
   function clearProjection(message = 'Email history has not been loaded for this context.') {
     revision++;
+    onInvalidate();
     reads.begin('history').abort(); projection = null; failure = null; invalidFilters = false;
     dom.results.replaceChildren(element('p', { className: 'operations-empty', text: message }));
     dom.results.removeAttribute('aria-busy'); dom.count.textContent = ''; dom.page.textContent = '';
@@ -163,7 +175,7 @@ export function createEmailHistory({ root, sessionIdentity, request = authorized
       const [listed] = await Promise.allSettled([request(`/api/asap/staff/email-operations?${query}`, { signal: load.signal }), waitFor]);
       if (!current()) return false;
       if (listed.status === 'rejected') throw listed.reason;
-      const data = requireEmailHistoryPage(listed.value, filters.scope, page);
+      const data = requireEmailHistoryPage(listed.value, filters.scope, page, query);
       page = data.page;
       projection = { data, owner: capturedOwner, query: JSON.stringify(route()) };
       render();

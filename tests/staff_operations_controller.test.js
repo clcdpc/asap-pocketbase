@@ -1,5 +1,5 @@
 const assert = require('node:assert/strict');
-const { fixture, emailHistoryPage } = require('./helpers/staff-controller.cjs');
+const { fixture, emailHistoryPage, queuePage } = require('./helpers/staff-controller.cjs');
 const settle = async () => { for (let index = 0; index < 10; index += 1) await new Promise(resolve => setImmediate(resolve)); };
 function controlledTimers(window) {
   let timerId = 0, tick = 0;
@@ -37,6 +37,7 @@ function committedOperationResult(path) {
     return { code: 'queued', data: { id, dispatchDelayed: false, version: 'email-retry-v1' } };
   }
   const data = { jobId: 'hangfire-job-1', organizationId: Number(url.searchParams.get('organizationId') || 1) };
+  if (url.pathname.endsWith('/workflow/run-now')) data.operationId = url.searchParams.get('operationId');
   if (url.searchParams.get('force') === 'true') data.manualRunId = url.searchParams.get('operationId');
   return { code: 'queued', ...data };
 }
@@ -53,6 +54,7 @@ async function loadOperationsController(load) {
           state: 'ready', configurationVersion: 'A'.repeat(64) } });
       }
       const result = await options.request(path, init);
+      if (path.includes('/workflow/queues')) return queuePage(path, result);
       return new URL(path, 'https://localhost').pathname.endsWith('/email-operations') ? emailHistoryPage({
         libraries: organizationCatalog.filter(item => item.id > 1 && item.organizationCodeId === 2).map(item => ({ id: item.id, name: item.name })), ...result
       }, path) : result;
@@ -60,6 +62,53 @@ async function loadOperationsController(load) {
   } };
 }
 (async () => {
+  await fixture(async ({ load, get, dom }) => {
+    const { createSessionIdentity } = await load('session-identity');
+    const { createOperationsController } = await loadOperationsController(load);
+    const identity = createSessionIdentity(), owner = identity.accept(actor('manual-review'));
+    let fault = '', posts = [];
+    const controller = createOperationsController({ root: get('#operations-view'), sessionIdentity: identity,
+      announce() {}, onScopeChange() {}, onReceipt() {}, clearReceipt() {}, request: async (path, init = {}) => {
+        const url = new URL(path, 'https://localhost'), exact = url.searchParams.get('organizationId') === '3';
+        if (init.method === 'POST') { posts.push(url); throw new Error('Acknowledgement lost'); }
+        if (url.pathname.endsWith('/organizations')) return fault === 'catalog' ? { data: {} } : { data: organizationCatalog };
+        if (url.pathname.endsWith('/queues') && fault === (exact ? 'exact queue' : 'visible queue')) {
+          return { items: [], scopeOrganizationId: 2 };
+        }
+        if (url.pathname.endsWith('/queues') && fault === 'queue row') return { items: [{ scopeOrganizationId: 2 }] };
+        if (url.pathname.endsWith('/email-operations') && exact && fault === 'exact history row') {
+          return { items: [{ id: '71', organizationId: 1 }] };
+        }
+        return { items: [] };
+      } });
+    controller.setStaff(owner); controller.activate({ section: 'workflow', runScope: '3' });
+    await controller.refresh();
+    await controller.run('/api/asap/staff/workflow/run-now', 'Workflow run');
+    const storage = dom.window.sessionStorage, key = storage.key(0), saved = storage.getItem(key);
+    assert.equal(posts[0].searchParams.get('operationId'), JSON.parse(saved).operationId);
+    controller.activate({ section: 'email', runScope: 'all', email: { scope: 'system' } });
+    const retry = () => get('#operations-outcome button');
+    for (const malformed of ['visible queue', 'exact queue', 'queue row', 'catalog', 'exact history row']) {
+      fault = ''; assert.equal(await controller.refresh(), true);
+      const approved = retry(); assert.ok(approved);
+      fault = malformed;
+      assert.equal(await controller.refresh(), false, malformed);
+      assert.equal(retry(), null);
+      if (fault === 'catalog') assert.equal(get('#operations-scope option[value="3"]'), null);
+      approved.click(); await settle();
+      assert.equal(posts.length, 1);
+      assert.equal(storage.getItem(key), saved);
+    }
+    fault = ''; await controller.refresh();
+    const previous = retry();
+    get('#email-search').value = 'changed';
+    get('#email-search').dispatchEvent(new dom.window.Event('input'));
+    previous.click(); await settle();
+    assert.equal(retry(), null); assert.equal(posts.length, 1);
+    await controller.refresh(); retry().click(); await settle();
+    assert.deepEqual(posts.map(url => url.href), [posts[0].href, posts[0].href]);
+    controller.dispose();
+  });
   for (const scenario of ['captured history unavailable', 'date edit during captured review', 'catalog removal during captured review',
     'catalog removal during queue load', 'wrong history scope', 'malformed history page']) {
     await fixture(async ({ load, get, dom }) => {
@@ -697,6 +746,17 @@ async function loadOperationsController(load) {
     assert.equal(dom.window.sessionStorage.getItem(key), JSON.stringify(saved),
       'filtered presentation preserves the captured command without authorizing it');
     controller.dispose();
+    const legacy = JSON.stringify({ ...saved, scope: '3' });
+    dom.window.sessionStorage.setItem(key, legacy);
+    const restored = createOperationsController({ root: get('#operations-view'), sessionIdentity: identity,
+      announce() {}, onScopeChange() {}, onReceipt() {}, clearReceipt() {}, request: async path =>
+        path.endsWith('/organizations') ? { data: organizationCatalog } : { items: [] } });
+    restored.setStaff(identity.preferences()); restored.activate(); await restored.refresh();
+    assert.equal(get('#operations-outcome button'), null);
+    assert.match(get('#operations-outcome').textContent, /older command/);
+    assert.equal(get('#run-workflow-now').disabled, true);
+    assert.equal(dom.window.sessionStorage.getItem(key), legacy);
+    restored.dispose();
   });
   await fixture(async ({ load, get, dom }) => {
     const { createSessionIdentity } = await load('session-identity');

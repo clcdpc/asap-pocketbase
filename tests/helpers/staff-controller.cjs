@@ -6,12 +6,23 @@ const { JSDOM } = require('jsdom');
 
 // Flat history responses are paged even in controller fixtures. Keep the query
 // identity and safe display labels explicit when testing other controller work.
+exports.queuePage = (path, result = { items: [] }) => {
+  const scopeOrganizationId = Number(new URL(path, 'https://localhost').searchParams.get('organizationId') || 1);
+  return { scopeOrganizationId, ...result, items: result.items.map(row => ({ scopeOrganizationId, ...row })) };
+};
+
+exports.organizationCatalog = (libraries = []) => [{ id: 1, name: 'System', organizationCodeId: 1,
+  isActive: true, parentOrganizationId: null, version: 'system' }, ...libraries.map(row => ({
+  parentOrganizationId: 1, version: 'library', organizationCodeId: 2, isActive: true, ...row }))];
+
 exports.emailHistoryPage = (result, path) => {
   const query = new URL(path, 'https://localhost').searchParams;
   const scope = query.get('scope') || query.get('organizationId') || 'all';
   return { count: result.items.length, page: Number(query.get('page') || 1), pageSize: 25,
     scope: scope === '1' ? 'system' : scope, libraries: [], types: [], ...result,
-    items: result.items.map(item => ({ typeLabel: item.deliveryClass, detailLabel: item.lastErrorCode || item.suppressionReason, ...item })) };
+    items: result.items.map(item => ({ organizationId: ['system', 'all'].includes(scope) ? 1 : Number(scope),
+      deliveryClass: 'business_event', status: 'pending',
+      typeLabel: item.deliveryClass, detailLabel: item.lastErrorCode || item.suppressionReason, ...item })) };
 };
 
 exports.fixture = async journey => {

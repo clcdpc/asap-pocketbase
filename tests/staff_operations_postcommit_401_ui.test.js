@@ -4,7 +4,7 @@ const os = require('node:os');
 const path = require('node:path');
 const { pathToFileURL } = require('node:url');
 const { JSDOM } = require('jsdom');
-const { emailHistoryPage } = require('./helpers/staff-controller.cjs');
+const { emailHistoryPage, organizationCatalog, queuePage } = require('./helpers/staff-controller.cjs');
 
 const frontend = path.join(__dirname, '..', 'src', 'Asap.Web', 'Frontend');
 const response = (status, body) => ({
@@ -52,9 +52,9 @@ async function verify(mode) {
         });
       }
       if (url.endsWith('/api/asap/staff/organizations')) {
-        return response(200, [{ id: 2, name: 'Library Two', organizationCodeId: 2, isActive: true }]);
+        return response(200, organizationCatalog([{ id: 2, name: 'Library Two' }]));
       }
-      if (url.includes('/workflow/queues')) return response(200, { items: [] });
+      if (url.includes('/workflow/queues')) return response(200, queuePage(url));
       if (url.includes('/email-operations') && options.method !== 'POST') {
         return response(200, emailHistoryPage({ items: [{
           id: '9007199254740993', organizationId: 2, status: 'failed', deliveryClass: 'business_event',
@@ -68,7 +68,7 @@ async function verify(mode) {
         revokeOnRefresh = true;
         const parsed = new URL(url, 'https://localhost');
         if (parsed.pathname === '/api/asap/staff/workflow/run-now') {
-          return response(202, { code: 'queued', jobId: '9007199254740995', organizationId: 1 });
+          return response(202, { code: 'queued', operationId: parsed.searchParams.get('operationId'), jobId: '9007199254740995', organizationId: 1 });
         }
         const retry = parsed.pathname.match(/^\/api\/asap\/staff\/email-operations\/(\d+)\/retry$/);
         if (retry) {

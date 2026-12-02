@@ -1,5 +1,5 @@
 const assert = require('node:assert/strict');
-const { fixture, emailHistoryPage } = require('./helpers/staff-controller.cjs');
+const { fixture, emailHistoryPage, organizationCatalog, queuePage } = require('./helpers/staff-controller.cjs');
 const settle = async () => { for (let i = 0; i < 14; i++) await new Promise(resolve => setImmediate(resolve)); };
 const staff = () => ({ id: '7', tenantId: 'tenant', authenticationEmail: 'admin@example.org', role: 'super_admin', organizationId: 1, version: 'v1' });
 const libraries = [{ id: 2, name: 'Library Two', organizationCodeId: 2, isActive: true }, { id: 3, name: 'Library Three', organizationCodeId: 2, isActive: true }];
@@ -17,13 +17,16 @@ const libraries = [{ id: 2, name: 'Library Two', organizationCodeId: 2, isActive
         announce() {}, onScopeChange() {}, onReceipt() {}, clearReceipt() {}, request: async (path, init = {}) => {
           const url = new URL(path, 'https://localhost');
           if (init.method === 'POST') { posts.push({ path, init }); return pending; }
-          if (url.pathname.endsWith('/organizations')) return { data: libraries };
+          if (url.pathname.endsWith('/organizations')) return { data: organizationCatalog(libraries) };
+          if (url.pathname.endsWith('/workflow/queues')) return queuePage(path);
           if (url.pathname.endsWith('/test-context')) return { code: 'ok', data: { organizationId: 1,
             scopeName: 'System', deliveryMode: 'postmark', state: 'ready', configurationVersion: 'A'.repeat(64) } };
           if (url.pathname.endsWith('/email-operations')) return emailHistoryPage({ count: 60, libraries,
-            items: [{ id, organizationId: 2, status, deliveryClass: 'business_event', typeLabel: 'Business event',
+            items: Array.from({ length: 25 }, (_, i) => ({
+              id: i === 0 && url.searchParams.get('page') === '1' ? id : String(Number(url.searchParams.get('page')) * 25 + i),
+              organizationId: url.searchParams.get('scope') === 'system' ? 1 : 2, status, deliveryClass: 'business_event', typeLabel: 'Business event',
               lastErrorCode: status === 'failed' ? 'mail_not_configured' : null, canRetry: status === 'failed',
-              createdUtc: '2026-11-01T06:30:00Z', version: status === 'failed' ? 'AAAAAAAAAAE=' : 'AAAAAAAAAAI=' }] }, path);
+              createdUtc: '2026-11-01T06:30:00Z', version: status === 'failed' ? 'AAAAAAAAAAE=' : 'AAAAAAAAAAI=' })) }, path);
           return { items: [] };
         } });
       controller.setStaff(owner); controller.activate({ section: 'email' }); await controller.refresh();

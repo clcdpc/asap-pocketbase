@@ -1,5 +1,5 @@
 const assert = require('node:assert/strict');
-const { fixture, emailHistoryPage } = require('./helpers/staff-controller.cjs');
+const { fixture, emailHistoryPage, organizationCatalog, queuePage } = require('./helpers/staff-controller.cjs');
 const settle = async () => { for (let i = 0; i < 10; i++) await new Promise(resolve => setImmediate(resolve)); };
 const staff = () => ({ id: '7', tenantId: 'tenant', authenticationEmail: 'admin@example.org', role: 'super_admin', organizationId: 1, version: 'v1' });
 const libraries = [{ id: 2, name: 'Library Two' }, { id: 3, name: 'Library Three' }];
@@ -7,8 +7,25 @@ const row = id => ({ id, organizationId: 2, status: 'failed', deliveryClass: 'bu
   typeLabel: 'Business event <b>recorded</b>', detailLabel: '<img src=x onerror=alert(1)>', lastErrorCode: 'mail_not_configured',
   createdUtc: '2026-11-01T06:30:00.1234567Z', canRetry: true, version: 'AAAAAAAAAAE=' });
 const page = (url, items, extra = {}) => emailHistoryPage({ items, libraries, ...extra }, url);
+const pageOf25 = url => page(url, Array.from({ length: 25 }, (_, i) =>
+  row(String(25 * Number(new URL(url, 'https://localhost').searchParams.get('page')) + i))), { count: 60 });
 
 (async () => {
+  await fixture(async ({ load }) => {
+    const { requireEmailHistoryPage } = await load('email-history');
+    const data = { scope: '2', page: 1, pageSize: 25, count: 1, items: [row('71')] };
+    for (const patch of [{ scope: 'all' }, { page: 2 }, { pageSize: 50 }, { count: 26 }, { count: -1 },
+      { count: 2, items: [row('71'), row('71')] }, { items: [row('071')] },
+      { items: [{ ...row('71'), organizationId: 1 }] }, { items: [{ ...row('71'), organizationId: null }] }]) {
+      assert.throws(() => requireEmailHistoryPage({ ...data, ...patch }, '2'), /unreadable/);
+    }
+    for (const query of ['reference=72', 'status=sent', 'type=operational_test', 'beforeUtc=2026-10-01T00:00:00Z']) {
+      assert.throws(() => requireEmailHistoryPage(data, '2', 1, new URLSearchParams(query)), /unreadable/);
+    }
+    assert.throws(() => requireEmailHistoryPage({ ...data, count: 50, items: Array.from({ length: 25 }, (_, i) => row(String(i + 1))) },
+      '2', 2), /unreadable/);
+    assert.doesNotThrow(() => requireEmailHistoryPage({ ...data, count: 0, items: [] }, '2', 3, new URLSearchParams('reference=71')));
+  });
   const priorTimezone = process.env.TZ;
   process.env.TZ = 'America/New_York';
   try {
@@ -54,6 +71,7 @@ const page = (url, items, extra = {}) => emailHistoryPage({ items, libraries, ..
         const query = reads.at(-1).url.searchParams;
         if (query.get('search') === 'missing') return page(url, [], { page: 1 });
         if (query.get('search') === 'failure') throw new Error('History dependency failed');
+        if (query.get('reference') || query.get('scope') === 'system') return page(url, [], { page: 1 });
         const accepted = Math.min(Number(query.get('page')), 3);
         return page(url, rows.slice((accepted - 1) * 25, accepted * 25), { count: rows.length, page: accepted });
       } });
@@ -87,10 +105,11 @@ const page = (url, items, extra = {}) => emailHistoryPage({ items, libraries, ..
     const cleared = reads.at(-1).url.searchParams;
     assert.equal(cleared.get('scope'), 'all'); assert.equal(cleared.get('sort'), 'newest'); assert.equal(cleared.get('page'), '1');
     for (const field of ['search', 'status', 'type', 'fromUtc', 'beforeUtc', 'reference']) assert.equal(cleared.has(field), false, field);
-    history.setRoute({ scope: '2', page: '999', reference: '9223372036854775807' }); await history.refresh();
-    assert.equal(reads.at(-1).url.searchParams.get('reference'), '9223372036854775807');
+    history.setRoute({ scope: '2', page: '999' }); await history.refresh();
     assert.equal(history.route().page, 3, 'accepted server page clamping becomes current route state');
     assert.equal(routes.at(-1).page, 3);
+    history.setRoute({ scope: '2', reference: '9223372036854775807' }); await history.refresh();
+    assert.equal(reads.at(-1).url.searchParams.get('reference'), '9223372036854775807');
     assert.equal(get('#email-reference-context').hidden, false);
     assert.match(get('#email-reference-value').textContent, /9223372036854775807/);
     get('#email-reference-clear').click(); await settle();
@@ -143,7 +162,7 @@ const page = (url, items, extra = {}) => emailHistoryPage({ items, libraries, ..
     let held = null, release;
     const history = createEmailHistory({ root: get('#operations-view'), sessionIdentity: identity, request: async url => {
       if (held) { const wait = held; held = null; await wait; }
-      return page(url, [row('9007199254740993')], { count: 60 });
+      return pageOf25(url);
     } });
     history.setStaff(owner); history.activate(); await history.refresh();
     held = new Promise(resolve => { release = resolve; });
@@ -166,7 +185,7 @@ const page = (url, items, extra = {}) => emailHistoryPage({ items, libraries, ..
     const pending = [];
     let first = true;
     const history = createEmailHistory({ root: get('#operations-view'), sessionIdentity: identity, request: async (url, init) => {
-      if (first) { first = false; return page(url, [row('9007199254740993')], { count: 60 }); }
+      if (first) { first = false; return pageOf25(url); }
       return new Promise((resolve, reject) => pending.push({ url, init, resolve, reject }));
     } });
     history.setStaff(owner); history.activate(); await history.refresh();
@@ -175,7 +194,7 @@ const page = (url, items, extra = {}) => emailHistoryPage({ items, libraries, ..
     get('#email-view-scope').value = 'system'; get('#email-view-scope').dispatchEvent(new dom.window.Event('change'));
     assert.equal(pending[0].init.signal.aborted, true);
     assert.equal(new URL(pending[1].url, 'https://localhost').searchParams.get('page'), '1');
-    pending[1].resolve(page(pending[1].url, [row('9223372036854775807')])); await settle();
+    pending[1].resolve(page(pending[1].url, [{ ...row('9223372036854775807'), organizationId: 1 }])); await settle();
     pending[0].resolve(page(pending[0].url, [row('9007199254740995')], { count: 60 })); await settle();
     assert.equal(get('#email-view-scope').value, 'system');
     assert.match(get('#email-page').textContent, /Page 1/);
@@ -216,7 +235,8 @@ const page = (url, items, extra = {}) => emailHistoryPage({ items, libraries, ..
       announce() {}, onScopeChange() {}, onReceipt() {}, clearReceipt() {}, request: async (path, init = {}) => {
         if (init.method === 'POST') { posts.push(path); throw new Error('History must never send.'); }
         reads.push(path); const url = new URL(path, 'https://localhost');
-        if (url.pathname.endsWith('/organizations')) return { data: libraries.map(item => ({ ...item, organizationCodeId: 2, isActive: true })) };
+        if (url.pathname.endsWith('/organizations')) return { data: organizationCatalog(libraries) };
+        if (url.pathname.endsWith('/workflow/queues')) return queuePage(path);
         if (url.pathname.endsWith('/test-context')) return { code: 'ok', data: { organizationId: Number(url.searchParams.get('organizationId')),
           scopeName: 'Saved scope', recipient: 'admin@example.org', fromAddress: 'saved@example.org', deliveryMode: 'postmark', state: 'ready', configurationVersion: 'A'.repeat(64) } };
         if (url.pathname.endsWith(`/email-operations/${id}`)) return { code: 'ok', data: { id, organizationId: 2, deliveryClass: 'operational_test',
@@ -267,7 +287,8 @@ const page = (url, items, extra = {}) => emailHistoryPage({ items, libraries, ..
       announce() {}, onScopeChange() {}, onReceipt() {}, clearReceipt() {}, request: async (path, init = {}) => {
         if (init.method === 'POST') { posts++; throw new Error('No dispatch allowed.'); }
         const url = new URL(path, 'https://localhost');
-        if (url.pathname.endsWith('/organizations')) return { data: [] };
+        if (url.pathname.endsWith('/organizations')) return { data: organizationCatalog() };
+        if (url.pathname.endsWith('/workflow/queues')) return queuePage(path);
         if (url.pathname.endsWith('/test-context')) return { code: 'ok', data: { organizationId: 1, scopeName: 'System',
           deliveryMode: 'postmark', state: 'ready', configurationVersion: 'A'.repeat(64) } };
         if (url.pathname.endsWith(`/email-operations/${id}`)) throw Object.assign(new Error('Exact status unavailable'), { status: 503 });

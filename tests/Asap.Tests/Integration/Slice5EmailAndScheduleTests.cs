@@ -449,7 +449,9 @@ public sealed partial class PatronJourneyTests
         AddTestingStaffHeaders(client, staff.Id, staff.EntraTenantId, staff.AuthenticationEmail);
         client.DefaultRequestHeaders.Add("X-ASAP-Antiforgery", await ReadAntiforgeryTokenAsync(client));
 
-        using var omitted = await client.PostAsync("/api/asap/staff/workflow/run-now", content: null);
+        using var legacy = await client.PostAsync("/api/asap/staff/workflow/run-now", content: null);
+        Assert.AreEqual(System.Net.HttpStatusCode.BadRequest, legacy.StatusCode);
+        using var omitted = await client.PostAsync($"/api/asap/staff/workflow/run-now?operationId={Guid.NewGuid()}", content: null);
         Assert.AreEqual(System.Net.HttpStatusCode.Accepted, omitted.StatusCode);
         using var omittedBody = System.Text.Json.JsonDocument.Parse(await omitted.Content.ReadAsStringAsync());
         Assert.AreEqual(2, omittedBody.RootElement.GetProperty("organizationId").GetInt32());
@@ -463,7 +465,7 @@ public sealed partial class PatronJourneyTests
         var superClient = factory.CreateClient();
         AddTestingStaffHeaders(superClient, superAdmin.Id, superAdmin.EntraTenantId, superAdmin.AuthenticationEmail);
         superClient.DefaultRequestHeaders.Add("X-ASAP-Antiforgery", await ReadAntiforgeryTokenAsync(superClient));
-        using var global = await superClient.PostAsync("/api/asap/staff/workflow/run-now", content: null);
+        using var global = await superClient.PostAsync($"/api/asap/staff/workflow/run-now?operationId={Guid.NewGuid()}", content: null);
         Assert.AreEqual(System.Net.HttpStatusCode.Accepted, global.StatusCode);
         using var globalBody = System.Text.Json.JsonDocument.Parse(await global.Content.ReadAsStringAsync());
         Assert.AreEqual(1, globalBody.RootElement.GetProperty("organizationId").GetInt32());

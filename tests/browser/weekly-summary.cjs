@@ -170,6 +170,38 @@ async function main() {
     await page.locator('#refresh-operations').press('Enter');
     await retry.waitFor({ state: 'visible' });
     assert.equal(report.posts.length, 5, 'explicit refresh remains read-only');
+    await page.locator('#operations-email-tab').click();
+    const from = page.locator('#email-from');
+    await from.fill('2026-11-01');
+    await retry.waitFor({ state: 'detached' });
+    await page.locator('#refresh-operations').click();
+    await retry.waitFor({ state: 'visible' });
+    const previouslyApproved = await retry.elementHandle();
+    // Hold the real session preflight so the date edit occurs after the click and before its POST.
+    const resume = deferred();
+    await page.route('**/api/asap/staff/session', async route => {
+      await resume.promise; await route.continue();
+    }, { times: 1 });
+    try {
+      await Promise.all([page.waitForRequest('**/api/asap/staff/session'), retry.press('Enter')]);
+      await from.focus();
+      await from.press('ArrowLeft'); await from.press('ArrowLeft'); await from.press('Delete');
+      assert.equal(await from.evaluate(node => node.validity.badInput), true);
+    } finally {
+      resume.resolve();
+    }
+    await page.locator('#operations-outcome').waitFor({ state: 'visible' });
+    await retry.waitFor({ state: 'detached' });
+    await previouslyApproved.evaluate(button => button.click());
+    await page.locator('#operations-workflow-tab').click();
+    assert.equal(await run.isDisabled(), true);
+    assert.equal(report.posts.length, 5, 'invalidating a completed review prevents another POST');
+    await page.locator('#operations-email-tab').click();
+    await from.fill('2026-11-01');
+    await page.locator('#operations-workflow-tab').click();
+    assert.equal(await retry.count(), 0);
+    await page.locator('#refresh-operations').click();
+    await retry.waitFor({ state: 'visible' });
     await scan(page, 'weekly-summary-mobile-recovery');
     await retry.press('Enter');
     await page.locator('#run-weekly-now:not([disabled])').waitFor();

@@ -1,5 +1,5 @@
 const assert = require('node:assert/strict');
-const { fixture, emailHistoryPage } = require('./helpers/staff-controller.cjs');
+const { fixture, emailHistoryPage, organizationCatalog, queuePage } = require('./helpers/staff-controller.cjs');
 const settle = async () => { for (let i = 0; i < 12; i++) await new Promise(resolve => setImmediate(resolve)); };
 const staff = { id: '7', tenantId: 'tenant', authenticationEmail: 'admin@example.org', role: 'super_admin', organizationId: 1, version: 'v1' };
 const libraries = [{ id: 2, name: 'Library Two', organizationCodeId: 2, isActive: true },
@@ -20,9 +20,12 @@ const libraries = [{ id: 2, name: 'Library Two', organizationCodeId: 2, isActive
         const organizationId = Number(url.searchParams.get('organizationId')); savedContextChecks.push(organizationId);
         return { code: 'ok', data: { organizationId, scopeName: 'Saved context', deliveryMode: 'postmark', state: 'ready', configurationVersion: 'A'.repeat(64) } };
       }
-      if (url.pathname.endsWith('/organizations')) return { data: libraries };
+      if (url.pathname.endsWith('/organizations')) return { data: organizationCatalog(libraries) };
+      if (url.pathname.endsWith('/workflow/queues')) return queuePage(path);
+      if (url.searchParams.has('reference')) return emailHistoryPage({ items: [] }, path);
       if (url.pathname.endsWith('/email-operations')) return emailHistoryPage({ count: 60, libraries,
-        items: [{ id: '9007199254740993', organizationId: 2, status: 'pending', deliveryClass: 'business_event', canRetry: false }] }, path);
+        items: Array.from({ length: 25 }, (_, i) => ({ id: String(25 * Number(url.searchParams.get('page')) + i),
+          status: 'pending', deliveryClass: 'business_event', createdUtc: '2026-11-01T12:00:00Z', canRetry: false })) }, path);
       if (url.pathname.endsWith('/audit')) return { data: { items: [], count: 0, page: 1, pageSize: 25, libraries, actors: [] } };
       return { items: [] };
     };

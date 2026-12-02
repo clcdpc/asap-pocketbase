@@ -51,6 +51,7 @@ export async function loadStaffSession(options = {}) {
 }
 
 export async function authorizedJson(path, options = {}) {
+  const { beforeDispatch, ...requestOptions } = options;
   const method = String(options.method || 'GET').toUpperCase();
   const headers = { ...(options.headers || {}) };
   try {
@@ -65,7 +66,8 @@ export async function authorizedJson(path, options = {}) {
       headers['X-ASAP-Antiforgery'] = antiforgeryToken;
     }
 
-    const result = await requestJson(path, { ...options, method, headers, cache: 'no-store' });
+    beforeDispatch?.();
+    const result = await requestJson(path, { ...requestOptions, method, headers, cache: 'no-store' });
     options.signal?.throwIfAborted();
     if (method === 'GET' && sessionContext) await loadStaffSession({ signal: options.signal });
     return result;

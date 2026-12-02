@@ -14,6 +14,7 @@ const response = (status, body) => ({ ok: status < 400, status,
   statusText: status < 400 ? 'OK' : 'Request failed', json: async () => body });
 function queuedWorkflowAcknowledgement(parsed) {
   const data = { jobId: 'workflow-job-1', organizationId: Number(parsed.searchParams.get('organizationId') || 1) };
+  if (parsed.pathname.endsWith('/workflow/run-now')) data.operationId = parsed.searchParams.get('operationId');
   if (parsed.searchParams.get('force') === 'true') data.manualRunId = parsed.searchParams.get('operationId');
   return { code: 'queued', ...data };
 }
@@ -197,7 +198,7 @@ async function fixture(route, journey, options = {}) {
           preferredPickupBranchId: 101 } });
       if (pathname.endsWith('/suggestions')) return operationResponse ? operationResponse() : response(409, {
         code: 'duplicate_open_request', duplicate: { id, matchType: 'title_format' } });
-      if (pathname.endsWith('/workflow/queues')) return response(200, { items: [] });
+      if (pathname.endsWith('/workflow/queues')) return response(200, { scopeOrganizationId: Number(parsed.searchParams.get('organizationId') || 1), items: [] });
       if (pathname.endsWith('/email-operations')) return response(200, emailHistoryPage({ items: [],
         libraries: organizations.filter(item => item.id > 1 && item.organizationCodeId === 2) }, url));
       if (pathname.endsWith('/audit')) return response(200, { code: 'ok', data: { items: [], count: 0, page: 1, pageSize: 25,

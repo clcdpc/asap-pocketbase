@@ -44,6 +44,7 @@ function operationResult(url) {
   if (pathname === '/api/asap/staff/workflow/run-now' ||
       pathname === '/api/asap/staff/workflow/weekly-summary/run-now') {
     const data = { jobId: 'workflow-job-1', organizationId };
+    if (pathname.endsWith('/workflow/run-now')) data.operationId = searchParams.get('operationId');
     if (searchParams.get('force') === 'true') data.manualRunId = searchParams.get('operationId');
     return response(202, { code: 'queued', ...data });
   }

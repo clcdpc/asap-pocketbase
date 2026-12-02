@@ -259,6 +259,10 @@ public sealed partial class PatronJourneyTests
         int? expectedScopeOrganizationId,
         bool forced = false)
     {
+        if (expectedMethod == nameof(BackgroundWorkflowJobs.ProcessManualWorkflowAsync))
+        {
+            path += (path.Contains('?') ? "&" : "?") + $"operationId={Guid.NewGuid():D}";
+        }
         using var response = await client.PostAsync(path, content: null);
         var responseBody = await response.Content.ReadAsStringAsync();
         if (response.IsSuccessStatusCode)
