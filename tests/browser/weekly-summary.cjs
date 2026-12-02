@@ -16,7 +16,7 @@ async function main() {
   assert.ok(adminEmail, 'Usage: weekly-summary.cjs origin artifacts scope superId superTenant superEmail adminId adminTenant adminEmail');
   assert.equal(new URL(origin).origin, origin);
   await fs.mkdir(artifacts, { recursive: true });
-  const browser = await chromium.launch({ headless: true,
+  const browser = await chromium.launch({ headless: true, channel: 'chromium', ignoreDefaultArgs: ['--disable-back-forward-cache'],
     ...(process.env.ASAP_TEST_CHROMIUM_EXECUTABLE_PATH
       ? { executablePath: process.env.ASAP_TEST_CHROMIUM_EXECUTABLE_PATH } : {}) });
   const axeSource = await fs.readFile(require.resolve('axe-core/axe.min.js'), 'utf8');
@@ -176,6 +176,11 @@ async function main() {
     assert.ok(report.posts.every(post => post.scope === scope));
     await scan(page, 'weekly-summary-mobile-queued');
 
+    await page.evaluate(() => window.addEventListener('pageshow', event => { window.restoredOperations = event.persisted; }));
+    const secondDocument = new URL(page.url());
+    secondDocument.searchParams.set('browserJourney', 'second-document');
+    await page.waitForLoadState('networkidle');
+    await page.goto(secondDocument.href, { waitUntil: 'networkidle' });
     mode = 'lose'; await run.press('Enter');
     await page.locator('#operations-outcome').filter({ hasText: 'outcome is unconfirmed' }).waitFor();
     assert.equal(report.posts.length, 5);
@@ -183,6 +188,16 @@ async function main() {
     assert.equal(await run.isDisabled(), true);
     assert.equal(await page.getByRole('button', { name: 'Retry same operation', exact: true }).count(), 0);
     mode = 'immediate';
+    const savedJournal = () => page.evaluate(() => Object.entries(sessionStorage).find(([key]) => key.startsWith('asap.staff.operation.'))?.[1]);
+    const beforeBack = await savedJournal();
+    assert.equal(JSON.parse(beforeBack).operationId, lost.operationId);
+    await page.goBack({ waitUntil: 'commit' });
+    await page.waitForFunction(() => window.restoredOperations === true);
+    await page.locator('#operations-outcome').filter({ hasText: 'outcome is unconfirmed' }).waitFor();
+    assert.equal(await page.locator('#run-workflow-now').isDisabled(), true);
+    assert.equal(await run.isDisabled(), true);
+    assert.equal(await savedJournal(), beforeBack, 'Back preserves the newer document’s unconfirmed journal');
+    assert.equal(report.posts.length, 5);
     await page.reload({ waitUntil: 'networkidle' });
     const retry = page.getByRole('button', { name: 'Retry same operation', exact: true });
     await retry.waitFor({ state: 'visible' });

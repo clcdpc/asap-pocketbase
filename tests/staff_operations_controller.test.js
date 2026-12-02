@@ -34,7 +34,7 @@ function committedOperationResult(path) {
   }
   if (url.pathname.endsWith('/retry')) {
     const id = url.pathname.split('/').at(-2);
-    return { code: 'queued', data: { id, dispatchDelayed: false, version: 'email-retry-v1' } };
+    return { code: 'queued', data: { id, dispatchDelayed: false, version: 'AAAAAAAAAAI=' } };
   }
   const data = { jobId: 'hangfire-job-1', organizationId: Number(url.searchParams.get('organizationId') || 1) };
   if (url.pathname.endsWith('/workflow/manual-runs')) data.operationId = url.searchParams.get('operationId');
@@ -204,11 +204,16 @@ async function loadOperationsController(load) {
       const row = { id: '71', organizationId, status: 'failed', deliveryClass: 'business_event',
         lastErrorCode: 'mail_not_configured', canRetry: true, version: 'AAAAAAAAAAE=' };
       let active = true, posts = 0, exactRow = row, filtered = false, laterRow = null;
-      const paths = [];
+      const paths = [], receipts = [];
+      let holdPreflight = false, releasePreflight;
       const options = { root: get('#operations-view'), sessionIdentity: identity, announce() {}, onScopeChange() {},
-        onReceipt() {}, clearReceipt() {}, request: async (path, init = {}) => {
+        onReceipt: message => receipts.push(message), clearReceipt() {}, request: async (path, init = {}) => {
           paths.push(path);
-          if (init.method === 'POST') { posts++; throw new Error('Acknowledgement lost'); }
+          if (init.method === 'POST') {
+            if (holdPreflight) await new Promise(resolve => { releasePreflight = resolve; });
+            init.beforeDispatch();
+            posts++; throw new Error('Acknowledgement lost');
+          }
           if (path.endsWith('/organizations')) return { data: organizationCatalog.filter(item => item.id !== 3 || active) };
           if (path.includes('reference=71')) return { items: exactRow ? [exactRow] : [] };
           if (laterRow && path.includes('/email-operations?organizationId=')) return { items: [laterRow] };
@@ -227,6 +232,16 @@ async function loadOperationsController(load) {
         assert.equal(get('[data-email-retry-id="71"]'), null);
         previousButton.click(); await settle();
         assert.equal(posts, 0);
+        controller.setLibraries(organizationCatalog.filter(item => item.organizationCodeId === 2 && item.isActive));
+        holdPreflight = true;
+        get('[data-email-retry-id="71"]').click(); await settle();
+        controller.setLibraries([{ id: 2, name: 'Library Two' }]);
+        releasePreflight(); await settle();
+        assert.equal(posts, 0, 'removing the library during the first retry preflight prevents the POST');
+        assert.equal(receipts.length, 0, 'cancellation before dispatch has a known outcome');
+        assert.equal(get('#operations-outcome').hidden, true);
+        assert.equal(dom.window.sessionStorage.length, 0);
+        holdPreflight = false;
         controller.setLibraries(organizationCatalog.filter(item => item.organizationCodeId === 2 && item.isActive));
       }
       get('[data-email-retry-id="71"]').click(); await settle();
@@ -257,6 +272,11 @@ async function loadOperationsController(load) {
       assert.equal(posts, 1);
       assert.equal(storage.getItem(key), recorded);
       laterRow = null;
+      exactRow = { ...row, lastErrorCode: 'provider_timeout', canRetry: true };
+      assert.equal(await controller.refresh(), false, 'an ambiguous provider result contradicts retry certification');
+      assert.equal(get('#operations-outcome button'), null);
+      assert.equal(storage.getItem(key), recorded);
+      assert.equal(posts, 1);
       for (const observed of [null, { ...row, status: 'sent', canRetry: false, version: 'AAAAAAAAAAI=' },
         { ...row, version: 'AAAAAAAAAAI=' }, { ...row, canRetry: false }]) {
         const prior = get('#operations-outcome button');
@@ -589,7 +609,7 @@ async function loadOperationsController(load) {
             ? { ...item, isActive: !retired || scenario !== 'inactive' } : item) };
           if (retired && scenario === 'exact review unavailable' && path.endsWith('organizationId=3')) throw new Error('Exact review unavailable');
           if (path.includes('reference=71')) return { items: [{ id: '71', organizationId: 3, status: 'failed',
-            deliveryClass: 'business_event', canRetry: true, version: 'AAAAAAAAAAE=' }] };
+            deliveryClass: 'business_event', lastErrorCode: 'mail_not_configured', canRetry: true, version: 'AAAAAAAAAAE=' }] };
           return { items: [] };
         } });
       controller.setStaff(identity.preferences()); controller.activate();
@@ -686,7 +706,7 @@ async function loadOperationsController(load) {
           if (init.method === 'POST') { posts.push({ path: requestPath, init }); throw new Error('Response lost'); }
           reads.push(requestPath);
           if (requestPath.includes('reference=71')) return { items: [{ id: '71', organizationId: 3, status: 'failed',
-            deliveryClass: 'business_event', canRetry: true, version: 'AAAAAAAAAAE=' }] };
+            deliveryClass: 'business_event', lastErrorCode: 'mail_not_configured', canRetry: true, version: 'AAAAAAAAAAE=' }] };
           return requestPath.endsWith('/organizations') ? { data: organizationCatalog } : { items: [] };
         } };
       const first = createOperationsController(options); first.setStaff(owner); first.activate();
@@ -931,7 +951,42 @@ async function loadOperationsController(load) {
       controller.dispose();
     });
   }
+  await fixture(async ({ load, get, dom }) => {
+    const { createSessionIdentity } = await load('session-identity');
+    const { createOperationsController } = await loadOperationsController(load);
+    const identity = createSessionIdentity(), owner = identity.accept(actor('journal-owner'));
+    let posts = 0;
+    const controller = createOperationsController({ root: get('#operations-view'), sessionIdentity: identity,
+      announce() {}, onScopeChange() {}, onReceipt() {}, clearReceipt() {}, request: async (path, init = {}) => {
+        if (init.method === 'POST') posts++;
+        return path.endsWith('/organizations') ? { data: organizationCatalog } : { items: [] };
+      } });
+    controller.setStaff(owner); controller.activate(); await controller.refresh();
+    const key = `asap.staff.operation.${owner.tenantId}.${owner.id}.${encodeURIComponent(identity.actor().key)}`;
+    const saved = JSON.stringify({ path: '/api/asap/staff/workflow/manual-runs', scope: 'all', message: 'Workflow run',
+      workflowReplay: true, operationId: '24a4c41d-0fd9-4b59-b9ca-ab018a5de12e', actorKey: identity.actor().key });
+    dom.window.sessionStorage.setItem(key, saved);
+    get('#run-workflow-now').click(); await settle();
+    assert.equal(posts, 0, 'a writer checks the journal even without a pageshow notification');
+    assert.equal(dom.window.sessionStorage.getItem(key), saved);
+    assert.equal(get('#run-workflow-now').disabled, true);
+    assert.match(get('#operations-outcome').textContent, /unconfirmed/);
+    await controller.refresh();
+    const oldRetry = get('#operations-outcome button');
+    const replacement = JSON.stringify({ ...JSON.parse(saved), operationId: '9a96aee0-3505-4a91-a2b1-0393ad05bdcc' });
+    dom.window.sessionStorage.setItem(key, replacement);
+    oldRetry.click(); await settle();
+    assert.equal(posts, 0);
+    assert.equal(dom.window.sessionStorage.getItem(key), replacement);
+    assert.equal(get('#operations-outcome button'), null, 'the replacement needs its own review');
+    controller.dispose();
+  });
   const invalidAcknowledgements = [
+    ...['broken', 'AAAAAAAAAAA=', 'AAAAAAAAAAE='].map(version => ({
+      name: 'email retry acknowledgement with invalid or unadvanced version ' + version,
+      path: '/api/asap/staff/email-operations/9007199254740993/retry', body: { version: 'AAAAAAAAAAE=' },
+      result: { code: 'queued', data: { id: '9007199254740993', dispatchDelayed: false, version } }
+    })),
     { name: 'workflow result without a job id', path: '/api/asap/staff/workflow/manual-runs',
       result: { code: 'queued', organizationId: 1 } },
     { name: 'workflow result for a different scope', path: '/api/asap/staff/workflow/manual-runs',

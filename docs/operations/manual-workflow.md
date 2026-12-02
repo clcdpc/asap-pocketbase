@@ -13,4 +13,8 @@ For an unresolved enqueue, compare the operation UUID with the Hangfire job argu
 
 **Run workflow now** posts only to `/api/asap/staff/workflow/manual-runs`, which requires the UUID. Earlier servers never handled that route. A command saved against the old `run-now` route stays visible for investigation even if it contains a UUID, since an earlier server could have ignored it.
 
+Returning with Browser Back restores the current tab’s journal. Operations checks the journal again before recording or sending a command, so an older page cannot replace a newer unconfirmed run.
+
 **Refresh operations** reviews the queue, active libraries and email history. Changing a history filter or page, partially entering a date, or changing the libraries in an aggregate command invalidates its approval. An uncertain email retry requires the original SQL row version and an exact read of that row. A later scoped history read can revoke approval if it sees the row advance or lose eligibility. Operations shows the observed state and retains the unconfirmed command.
+
+Email retry requires the server to certify a pre-send `mail_not_configured` failure. A provider timeout leaves delivery uncertain. The browser rechecks the row and library immediately before sending a retry and accepts its acknowledgement only when the same row has a newer SQL row version.

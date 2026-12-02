@@ -56,7 +56,7 @@ function operationResult(url) {
   const retry = pathname.match(/^\/api\/asap\/staff\/email-operations\/(\d+)\/retry$/);
   if (retry) {
     return response(202, { code: 'queued', data: {
-      id: retry[1], dispatchDelayed: false, version: 'email-retry-v1'
+      id: retry[1], dispatchDelayed: false, version: 'AAAAAAAAAAI='
     } });
   }
   throw new Error(`Unexpected operation POST ${url}`);

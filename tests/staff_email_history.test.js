@@ -24,14 +24,14 @@ const pageOf25 = url => page(url, Array.from({ length: 25 }, (_, i) =>
       assert.throws(() => requireEmailHistoryPage(data, '2', 1, new URLSearchParams(query)), /unreadable/);
     }
     const labels = ['Pre-send cancelled; send not started', 'Recipient address invalid'];
-    const searchable = { ...data, items: [{ ...row('71'), lastErrorCode: 'pre_send_cancelled',
+    const searchable = { ...data, items: [{ ...row('71'), canRetry: false, lastErrorCode: 'pre_send_cancelled',
       suppressionReason: 'recipient_invalid', detailLabels: labels, detailLabel: labels.join('; ') }] };
     for (const search of ['71', 'BUSINESS_E', 'ness event', 'CANCELLED; SEND', 'address invalid', 'IENT_INVALID', 'pre_send']) {
       assert.doesNotThrow(() => requireEmailHistoryPage(searchable, '2', 1, new URLSearchParams({ search })));
     }
     assert.throws(() => requireEmailHistoryPage(searchable, '2', 1, new URLSearchParams({ search: 'started; Recipient' })), /unreadable/);
     for (const codes of [{ lastErrorCode: null }, { lastErrorCode: 'recipient_invalid' }, { lastErrorCode: 'invented_code' }]) {
-      const contradictory = { ...row('71'), ...codes, detailLabels: ['Pre-send cancelled; send not started'] };
+      const contradictory = { ...row('71'), ...codes, canRetry: false, detailLabels: ['Pre-send cancelled; send not started'] };
       assert.throws(() => requireEmailHistoryPage({ ...data, items: [contradictory] }, '2', 1,
         new URLSearchParams({ search: 'Pre-send cancelled' })), /unreadable/);
     }

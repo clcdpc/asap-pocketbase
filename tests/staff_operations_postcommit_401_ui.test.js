@@ -73,7 +73,7 @@ async function verify(mode) {
         const retry = parsed.pathname.match(/^\/api\/asap\/staff\/email-operations\/(\d+)\/retry$/);
         if (retry) {
           return response(202, { code: 'queued', data: {
-            id: retry[1], dispatchDelayed: false, version: 'email-version-v2'
+            id: retry[1], dispatchDelayed: false, version: 'AAAAAAAAAAI='
           } });
         }
         throw new Error(`Unexpected operations POST ${url}`);
