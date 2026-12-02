@@ -163,6 +163,14 @@ async function loadOperationsController(load) {
       };
       let controller = open();
       await controller.refresh();
+      if (scenario === 'library row') {
+        const previousButton = get('[data-email-retry-id="71"]');
+        controller.setLibraries([{ id: 2, name: 'Library Two' }]);
+        assert.equal(get('[data-email-retry-id="71"]'), null);
+        previousButton.click(); await settle();
+        assert.equal(posts, 0);
+        controller.setLibraries(organizationCatalog.filter(item => item.organizationCodeId === 2 && item.isActive));
+      }
       get('[data-email-retry-id="71"]').click(); await settle();
       const storage = dom.window.sessionStorage, key = storage.key(0), saved = JSON.parse(storage.getItem(key));
       assert.equal(saved.scope, organizationId === 1 ? 'system' : '3');

@@ -52,7 +52,7 @@ async function verify(mode) {
         });
       }
       if (url.endsWith('/api/asap/staff/organizations')) {
-        return response(200, [{ id: 2, name: 'Library Two' }]);
+        return response(200, [{ id: 2, name: 'Library Two', organizationCodeId: 2, isActive: true }]);
       }
       if (url.includes('/workflow/queues')) return response(200, { items: [] });
       if (url.includes('/email-operations') && options.method !== 'POST') {

@@ -31,7 +31,10 @@ export function createOperationsController({ root, sessionIdentity, announce, on
     emailTestScopeField: root.querySelector('#email-test-scope-field'),
   };
   const audit = createAdministrationAudit({ root, sessionIdentity, request, onRouteChange: options => onRouteChange(currentRoute(), options) });
-  const emailHistory = createEmailHistory({ root, sessionIdentity, request, selectSnapshot: currentEmailSnapshot,
+  const emailHistory = createEmailHistory({ root, sessionIdentity, request, selectSnapshot: listed => {
+    const row = currentEmailSnapshot(listed);
+    return row.canRetry && !hasReviewScope(emailRowScope(row), sessionIdentity.preferences()) ? { ...row, canRetry: false } : row;
+  },
     onRetry: retryEmail, isVisible: () => state.section === 'email',
     onRouteChange: options => routeChanged(options) });
   const sectionTabs = [...root.querySelectorAll('[data-operations-section]')];
@@ -68,6 +71,7 @@ export function createOperationsController({ root, sessionIdentity, announce, on
 
   function setLibraries(organizations) {
       if (disposed) return;
+      const previousLibraries = libraries;
       libraries = Array.isArray(organizations)
         ? byDisplayLabel(organizations.filter(item => Number(item?.id) > 1 && typeof item.name === 'string'))
         : [];
@@ -93,6 +97,9 @@ export function createOperationsController({ root, sessionIdentity, announce, on
       state.operationsScope = reconciledScope;
       populateTestScopes();
       if (changed) { clearOperations(); acceptReadinessScope(state.operationsScope); }
+      else if (previousLibraries.length !== libraries.length || previousLibraries.some(item => !knownScopes.has(String(item.id)))) {
+        emailHistory.render();
+      }
     }
 
   function populateTestScopes() {
