@@ -324,7 +324,7 @@ const pageOf25 = url => page(url, Array.from({ length: 25 }, (_, i) =>
     assert.equal(posts, 0);
     controller.dispose();
   });
-  await fixture(async ({ load, get, dom }) => {
+  for (const scenario of ['exact conflict', 'visible timeout', 'padded failure code']) await fixture(async ({ load, get, dom }) => {
     const { createSessionIdentity } = await load('session-identity');
     const { createOperationsController } = await load('operations-controller');
     const identity = createSessionIdentity(), owner = identity.accept(staff());
@@ -332,7 +332,9 @@ const pageOf25 = url => page(url, Array.from({ length: 25 }, (_, i) =>
     const key = `asap.staff.email-test.${encodeURIComponent(identity.actor().key)}.1`;
     const storage = dom.window.sessionStorage;
     storage.setItem(key, JSON.stringify({ operationId, id, status: 'pending', pending: true }));
-    let code = 'provider_timeout', version = 'AAAAAAAAAAE=', posts = 0;
+    let code = scenario === 'exact conflict' ? 'provider_timeout' : 'mail_not_configured';
+    let listedCode = scenario === 'padded failure code' ? 'mail_not_configured' : 'provider_timeout';
+    let version = 'AAAAAAAAAAE=', posts = 0;
     const options = { root: get('#operations-view'), sessionIdentity: identity,
       announce() {}, onScopeChange() {}, onReceipt() {}, clearReceipt() {}, request: async (path, init = {}) => {
         if (init.method === 'POST') { posts++; throw new Error('No dispatch allowed.'); }
@@ -341,7 +343,8 @@ const pageOf25 = url => page(url, Array.from({ length: 25 }, (_, i) =>
         if (url.pathname.endsWith('/workflow/queues')) return queuePage(path);
         if (url.pathname.endsWith('/test-context')) return { code: 'ok', data: { organizationId: 1, scopeName: 'System',
           deliveryMode: 'postmark', state: 'ready', configurationVersion: 'A'.repeat(64) } };
-        const listed = { ...row(id), organizationId: 1, deliveryClass: 'operational_test', version };
+        const listed = { ...row(id), organizationId: 1, deliveryClass: 'operational_test', version,
+          lastErrorCode: listedCode, canRetry: listedCode === 'mail_not_configured' };
         if (url.pathname.endsWith(`/email-operations/${id}`)) return { code: 'ok', data: { ...listed, lastErrorCode: code } };
         return page(path, [listed]);
       } };
@@ -351,17 +354,33 @@ const pageOf25 = url => page(url, Array.from({ length: 25 }, (_, i) =>
       return controller;
     };
     let controller = open(); await controller.refresh();
-    assert.equal(JSON.parse(storage.getItem(key)).lastErrorCode, 'provider_timeout');
-    code = 'mail_not_configured';
-    await controller.refresh();
-    assert.equal(JSON.parse(storage.getItem(key)).lastErrorCode, 'provider_timeout');
+    if (scenario === 'padded failure code') {
+      assert.ok(get('#email-operations-table button'));
+      code = 'mail_not_configured ';
+      await controller.refresh();
+      assert.equal(JSON.parse(storage.getItem(key)).lastErrorCode, 'mail_not_configured');
+      assert.equal(JSON.parse(storage.getItem(key)).unconfirmed, false);
+      assert.equal(get('#send-test-email').disabled, false);
+      assert.ok(get('#email-operations-table button'), 'padding does not invalidate retry evidence');
+      controller.dispose();
+      return;
+    }
+    if (scenario === 'exact conflict') {
+      assert.equal(JSON.parse(storage.getItem(key)).lastErrorCode, 'provider_timeout');
+      code = 'mail_not_configured';
+      await controller.refresh();
+      assert.equal(JSON.parse(storage.getItem(key)).lastErrorCode, 'provider_timeout');
+    }
     assert.equal(JSON.parse(storage.getItem(key)).unconfirmed, true);
+    assert.match(get('#email-operations-table').textContent, /Acceptance unconfirmed/);
     controller.dispose();
     controller = open(); await controller.refresh();
     assert.equal(get('#send-test-email').disabled, true);
     assert.equal(get('#email-operations-table button'), null);
+    get('#send-test-email').click();
     assert.equal(posts, 0);
     version = 'AAAAAAAAAAI=';
+    listedCode = 'mail_not_configured';
     await controller.refresh();
     assert.equal(JSON.parse(storage.getItem(key)).unconfirmed, false);
     assert.ok(get('#email-operations-table button'), 'a newer consistent observation restores eligibility');

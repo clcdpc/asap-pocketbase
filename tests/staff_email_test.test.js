@@ -37,15 +37,28 @@ const recoveryFixture = journey => fixture(async environment => {
 });
 
 (async () => {
-  await fixture(async ({ load, get, dom }) => {
+  for (const fullStorage of [false, true]) await fixture(async ({ load, get, dom }) => {
     const { loadStaffSession } = await load('http'), { createEmailTestController } = await load('email-test');
     const root = get('#operations-email-test'), button = root.querySelector('[data-email-test="send"]');
     const owner = { id: '7', tenantId: 'tenant', authenticationEmail: 'staff@example.org', role: 'admin', organizationId: 2 };
     const value = { active: true, ready: true, ownerKey: 'staff', version: 'v1', organizationId: 2 };
+    const storage = dom.window.sessionStorage;
     let sessionUnavailable = false, posts = 0, submitted = 0;
     global.fetch = async (path, init) => {
       if (path === '/api/asap/staff/session') {
-        return sessionUnavailable ? Response.json({}, { status: 503 }) : Response.json({
+        if (sessionUnavailable) {
+          if (fullStorage) {
+            let low = 0, high = 5_000_000;
+            while (low < high) {
+              const size = Math.ceil((low + high) / 2);
+              try { storage.setItem('fixture-filler', 'x'.repeat(size)); low = size; }
+              catch (error) { assert.equal(error.name, 'QuotaExceededError'); high = size - 1; }
+            }
+            assert.throws(() => storage.setItem('new-key', 'x'), { name: 'QuotaExceededError' });
+          }
+          return Response.json({}, { status: 503 });
+        }
+        return Response.json({
           authenticated: true, accessAllowed: true, staff: owner, antiforgeryToken: 'fixture' });
       }
       if (path.includes('/test-context')) return Response.json(saved(2));
@@ -54,7 +67,8 @@ const recoveryFixture = journey => fixture(async environment => {
       return Response.json({}, { status: 503 });
     };
     await loadStaffSession();
-    const controller = createEmailTestController({ root, context: () => value, onSubmitted: () => submitted++ });
+    const options = { root, context: () => value, onSubmitted: () => submitted++ };
+    let controller = createEmailTestController(options);
     controller.sync(); await settle();
     assert.equal(button.disabled, false);
     sessionUnavailable = true;
@@ -63,8 +77,11 @@ const recoveryFixture = journey => fixture(async environment => {
     assert.equal(submitted, 0);
     assert.equal(button.disabled, false);
     const key = 'asap.staff.email-test.staff.2';
-    assert.equal(JSON.parse(dom.window.sessionStorage.getItem(key)).pending, false);
+    assert.equal(JSON.parse(storage.getItem(key)).pending, false);
     sessionUnavailable = false;
+    controller.dispose();
+    controller = createEmailTestController(options); controller.sync(); await settle();
+    assert.equal(button.disabled, false, 'reload keeps a preflight failure settled even when storage was full');
     await controller.send();
     assert.equal(posts, 1);
     assert.equal(submitted, 1);
@@ -122,12 +139,14 @@ const recoveryFixture = journey => fixture(async environment => {
     status = { ...status, deliveryMode: 'file' };
     await controller.refresh();
     assert.match(result.textContent, /local test message.*No email was sent/);
-    const failures = ['provider_timeout', 'transport_failure', 'ambiguous_expired_lease'];
+    const failures = ['provider_timeout', 'provider_cancelled', 'transport_failure', 'ambiguous_expired_lease'];
     for (const [index, code] of failures.entries()) {
       status = { ...status, status: 'failed', lastErrorCode: code, version: Buffer.from([0, 0, 0, 0, 0, 0, 0, index + 2]).toString('base64') };
       await controller.refresh();
       assert.match(result.textContent, /Acceptance is unconfirmed/);
       assert.equal(button.disabled, true, 'an uncertain provider outcome cannot silently authorize a fresh test');
+      await controller.send();
+      assert.equal(posts.length, 1, 'ambiguous provider results prevent a second test POST');
     }
     assert.match(emailTestStatusMessage({ id: '1', status: 'sent', deliveryMode: 'unknown' }), /unverified/);
     controller.dispose();

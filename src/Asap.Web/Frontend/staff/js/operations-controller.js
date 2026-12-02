@@ -4,7 +4,7 @@ import { element, commandButton, text, dateTime } from './ui.js';
 import { unconfirmedResponseError } from './mutation-outcome.js';
 import { actorKey } from './session-identity.js';
 import { byDisplayLabel } from './display-order.js';
-import { createEmailTestController, emailTestStatusMessage, emailRowVersionBytes } from './email-test.js';
+import { createEmailTestController, emailTestStatusMessage, emailRowVersionBytes, emailObservationsConflict } from './email-test.js';
 import { createAdministrationAudit } from './administration-audit.js';
 import { createEmailHistory, requireEmailHistoryPage } from './email-history.js';
 import { organizationCatalogRows, isLibraryOrganization } from './settings-organization-catalog.js';
@@ -445,16 +445,16 @@ export function createOperationsController({ root, sessionIdentity, announce, on
       const remembered = emailTest.currentReference();
       return remembered?.id === listed.id && remembered.organizationId === listed.organizationId &&
         (remembered.unconfirmed || emailReconciliation && !emailReconciliation.signal.aborted)
-        ? { ...listed, canRetry: false } : listed;
+        ? { ...listed, canRetry: false, versionConflict: remembered.versionConflict } : listed;
     }
     if (exact.id !== listed.id || exact.organizationId !== listed.organizationId) return listed;
     const selected = testSnapshot(listed);
     if (!selected) return listed;
+    if (selected.versionConflict) return selected;
     const exactVersion = emailRowVersionBytes(selected.version), listedVersion = emailRowVersionBytes(listed.version);
     // Choose a complete snapshot. Fields from an older list must never be
     // merged into newer exact evidence, especially its separate retry proof.
-    const disagrees = selected.status !== listed.status || (selected.lastErrorCode ?? null) !== (listed.lastErrorCode ?? null);
-    return exactVersion !== null && (listedVersion === null || exactVersion > listedVersion || exactVersion === listedVersion && disagrees)
+    return exactVersion !== null && (listedVersion === null || exactVersion > listedVersion || emailObservationsConflict(listed, selected))
       ? { ...selected, canRetry: false } : listed;
   }
 

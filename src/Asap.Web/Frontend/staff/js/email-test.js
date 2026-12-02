@@ -15,9 +15,16 @@ const reasons = {
 const canonicalId = value => typeof value === 'string' && /^[1-9]\d*$/.test(value) &&
   (value.length < 19 || value.length === 19 && value <= '9223372036854775807');
 const uuid = value => typeof value === 'string' && /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i.test(value);
-const unknownCodes = new Set(['provider_timeout', 'transport_failure', 'ambiguous_expired_lease',
+const unknownCodes = new Set(['provider_timeout', 'provider_cancelled', 'transport_failure', 'ambiguous_expired_lease',
   'provider_start_deadline_exceeded']);
 const absenceRecheckDelay = 60000;
+
+// Match the SQL history projection, which strips only spaces used as padding.
+const failureCode = row => typeof row.lastErrorCode === 'string' ? row.lastErrorCode.replace(/ +$/, '') || null : null;
+function failureIsUncertain(row) {
+  const code = failureCode(row);
+  return row.status === 'failed' && (code === null || unknownCodes.has(code));
+}
 
 export function emailRowVersionBytes(value) {
   if (typeof value !== 'string') return null;
@@ -27,12 +34,13 @@ export function emailRowVersionBytes(value) {
   } catch { return null; }
 }
 
-function conflictsWithObservation(row, observed) {
+export function emailObservationsConflict(row, observed) {
   return row.version === observed.version && (observed.versionConflict ||
-    row.status !== observed.status || (row.lastErrorCode ?? null) !== (observed.lastErrorCode ?? null));
+    row.status !== observed.status || failureCode(row) !== failureCode(observed));
 }
 
 export function emailOperationStatusLabel(row) {
+  if (row.versionConflict) return 'Acceptance unconfirmed';
   if (row.status === 'pending') return 'Queued';
   if (row.status === 'sending') return 'Submitting';
   if (row.status === 'sent') {
@@ -41,7 +49,7 @@ export function emailOperationStatusLabel(row) {
     return 'Recorded result; delivery mode unverified';
   }
   if (row.status === 'suppressed') return 'Suppressed';
-  if (row.status === 'failed') return unknownCodes.has(row.lastErrorCode) || !row.lastErrorCode ? 'Acceptance unconfirmed' : 'Failed';
+  if (row.status === 'failed') return failureIsUncertain(row) ? 'Acceptance unconfirmed' : 'Failed';
   return 'Unknown';
 }
 
@@ -54,10 +62,10 @@ export function emailTestStatusMessage(row) {
   }
   if (row.status === 'suppressed') return `${reasons[row.suppressionReason] || 'The test was suppressed; no email was sent.'}${reference}`;
   if (row.status === 'failed') {
-    if (unknownCodes.has(row.lastErrorCode) || !row.lastErrorCode) {
+    if (failureIsUncertain(row)) {
       return `Acceptance is unconfirmed. A message may still arrive. Review this reference before requesting another test.${reference}`;
     }
-    return `${reasons[row.lastErrorCode] || 'The email service could not complete this test. Review Email operations.'}${reference}`;
+    return `${reasons[failureCode(row)] || 'The email service could not complete this test. Review Email operations.'}${reference}`;
   }
   if (row.status === 'sending') return `Submitting the test email to the email service…${reference}`;
   return `Test email queued. Waiting for the email service.${reference}`;
@@ -254,13 +262,12 @@ export function createEmailTestController({ root, context, request = authorizedJ
     absence = null;
     observed.id = row.id;
     observed.status = row.status;
-    observed.lastErrorCode = row.lastErrorCode;
+    observed.lastErrorCode = failureCode(row);
     observed.version = row.version;
     delete observed.versionConflict;
     observed.retired = false;
     observed.unconfirmed = false;
-    observed.pending = row.status === 'pending' || row.status === 'sending' ||
-      row.status === 'failed' && (unknownCodes.has(row.lastErrorCode) || !row.lastErrorCode);
+    observed.pending = row.status === 'pending' || row.status === 'sending' || failureIsUncertain(row);
     updateStored(observed);
     latestObservation = { record: observed, row, signal };
     if (row.status === 'suppressed' || row.status === 'failed' || row.status === 'sent' && row.deliveryMode !== 'postmark') {
@@ -300,7 +307,7 @@ export function createEmailTestController({ root, context, request = authorizedJ
       }
       const priorVersion = emailRowVersionBytes(observed.version);
       if (priorVersion !== null && emailRowVersionBytes(row.version) < priorVersion) throw new Error('The test-email status is older than its remembered result.');
-      versionConflict = conflictsWithObservation(row, observed);
+      versionConflict = emailObservationsConflict(row, observed);
       if (versionConflict) throw new Error('The test-email status conflicts with its remembered result.');
       acceptObservation(owner, observed, row, signal);
       // Table reads may outlast an automatic poll. Resolve the latest validated
@@ -311,13 +318,20 @@ export function createEmailTestController({ root, context, request = authorizedJ
         const version = emailRowVersionBytes(snapshot?.version);
         if (snapshot?.id === observed.id && snapshot.organizationId === owner.value.organizationId &&
             snapshot.deliveryClass === 'operational_test' && ['pending', 'sending', 'sent', 'suppressed', 'failed'].includes(snapshot.status) &&
-            version !== null && version > emailRowVersionBytes(latestObservation.row.version)) {
-          stopObservation();
-          // The newer authorized list snapshot updates processing state, never
-          // retry authority. Its complete listed row separately owns that proof.
-          acceptObservation(owner, observed, { ...snapshot, canRetry: false }, signal);
+            version !== null) {
+          if (version > emailRowVersionBytes(latestObservation.row.version)) {
+            stopObservation();
+            // The newer list updates processing state. Retry proof still belongs to the listed row.
+            acceptObservation(owner, observed, { ...snapshot, canRetry: false }, signal);
+          } else if (!observed.versionConflict && emailObservationsConflict(snapshot, observed)) {
+            observed.versionConflict = true;
+            observed.unconfirmed = true;
+            updateStored(observed);
+            message(unconfirmedMessage(observed));
+            render();
+          }
         }
-        return latestObservation.row;
+        return observed.versionConflict ? { ...latestObservation.row, versionConflict: true, canRetry: false } : latestObservation.row;
       };
     } catch (error) {
       if (!read.signal.aborted && current(owner) && sequence === statusSequence && record === observed && !isAbortError(error)) {
@@ -418,8 +432,16 @@ export function createEmailTestController({ root, context, request = authorizedJ
       const uncertain = !error.beforeDispatch &&
         (error.outcomeUnknown === true || !error.status || error.status === 408 || error.status >= 500 || isAbortError(error));
       if (!uncertain) {
-        attempt.pending = false; attempt.rejected = true; attempt.rejectionCode = error.response?.code;
-        attempt.retryAfterSeconds = error.response?.data?.retryAfterSeconds; updateStored(attempt);
+        attempt.pending = false; attempt.rejected = true;
+        if (error.beforeDispatch) {
+          // The terminal record must fit even when the pending intent used the last available space.
+          delete attempt.configurationVersion;
+          delete attempt.intendedDeliveryMode;
+        } else {
+          attempt.rejectionCode = error.response?.code;
+          attempt.retryAfterSeconds = error.response?.data?.retryAfterSeconds;
+        }
+        updateStored(attempt);
       }
       if (!current(owner) || record !== attempt) return;
       const code = error.response?.code;
@@ -484,12 +506,11 @@ export function createEmailTestController({ root, context, request = authorizedJ
     if (prior?.operationId === operationId && prior.id) {
       if (prior.id !== row.id) return false;
       const version = emailRowVersionBytes(prior.version);
-      if (version !== null && emailRowVersionBytes(row.version) < version || conflictsWithObservation(row, prior)) return false;
+      if (version !== null && emailRowVersionBytes(row.version) < version || emailObservationsConflict(row, prior)) return false;
     }
-    const recovered = { storageKey: storageKey(target), operationId, id: row.id, status: row.status, lastErrorCode: row.lastErrorCode, version: row.version,
+    const recovered = { storageKey: storageKey(target), operationId, id: row.id, status: row.status, lastErrorCode: failureCode(row), version: row.version,
       unconfirmed: false,
-      pending: row.status === 'pending' || row.status === 'sending' ||
-        row.status === 'failed' && (unknownCodes.has(row.lastErrorCode) || !row.lastErrorCode) };
+      pending: row.status === 'pending' || row.status === 'sending' || failureIsUncertain(row) };
     if (!store(recovered)) return false;
     if (value.organizationId === organizationId) {
       record = recovered; latestObservation = null; message(recovered.pending ? pendingMessage(recovered) : ''); render();
@@ -508,7 +529,7 @@ export function createEmailTestController({ root, context, request = authorizedJ
     currentReference() {
       const value = context();
       return value.active && key === currentKey(value) && record?.id
-        ? { id: record.id, organizationId: value.organizationId, unconfirmed: Boolean(record.unconfirmed) } : null;
+        ? { id: record.id, organizationId: value.organizationId, unconfirmed: Boolean(record.unconfirmed), versionConflict: record.versionConflict } : null;
     },
     dispose() { if (disposed) return; invalidate(); disposed = true; events.abort(); } };
 }
