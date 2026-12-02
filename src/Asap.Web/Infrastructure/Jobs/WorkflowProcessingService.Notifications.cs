@@ -1,6 +1,7 @@
 using System.Data;
 using System.Data.Common;
 using System.Linq.Expressions;
+using System.Net.Mail;
 using System.Text.Json;
 using Asap.Web.Features.Email;
 using Asap.Web.Features.Patron;
@@ -517,11 +518,30 @@ public sealed partial class WorkflowProcessingService
                 .SingleOrDefaultAsync(item => item.OrganizationId == request.LibraryOrganizationId, cancellationToken);
         var fromAddress = Clean(libraryEmail?.FromAddress) ?? Clean(systemEmail?.FromAddress);
         var fromName = Clean(libraryEmail?.FromName) ?? Clean(systemEmail?.FromName);
-        var hasAddresses = !string.IsNullOrWhiteSpace(request.Email) && fromAddress is not null;
-        var domainBlocked = hasAddresses && !recipientDomainPolicy.IsAllowed(request.Email!);
-        if (hasAddresses && !domainBlocked && readiness is null)
+        string? suppression = null;
+        if (string.IsNullOrWhiteSpace(request.Email) || fromAddress is null)
+        {
+            suppression = "mail_not_configured";
+        }
+        else if (!MailAddress.TryCreate(fromAddress, fromName, out _))
+        {
+            suppression = "sender_invalid";
+        }
+        else if (!MailAddress.TryCreate(request.Email, out _))
+        {
+            suppression = "recipient_invalid";
+        }
+        else if (!recipientDomainPolicy.IsAllowed(request.Email))
+        {
+            suppression = "recipient_domain_not_allowed";
+        }
+        else if (readiness is null)
         {
             return null;
+        }
+        else if (!readiness.IsConfigured)
+        {
+            suppression = "mail_not_configured";
         }
 
         var template = settings.OutstandingTimeoutRejectionTemplateId is long templateId
@@ -530,7 +550,6 @@ public sealed partial class WorkflowProcessingService
         var subject = template?.Subject?.Replace("{{title}}", request.Title, StringComparison.Ordinal) ?? $"Suggestion update: {request.Title}";
         var body = template?.Body?.Replace("{{title}}", request.Title, StringComparison.Ordinal)
             ?? $"The review period has ended. Your suggestion was closed without being selected for purchase.\n\nTitle: {request.Title}";
-        var allowed = hasAddresses && !domainBlocked && readiness?.IsConfigured == true;
         var outbox = new EmailOutbox
         {
             OrganizationId = request.LibraryOrganizationId,
@@ -543,11 +562,11 @@ public sealed partial class WorkflowProcessingService
             FromName = fromName,
             Subject = EmailSubject.ToSingleLine(subject),
             BodyText = body,
-            Status = allowed ? "pending" : "suppressed",
-            SuppressionReason = allowed ? null : domainBlocked ? "recipient_domain_not_allowed" : "mail_not_configured",
-            NextAttemptUtc = allowed ? UtcNow() : null,
+            Status = suppression is null ? "pending" : "suppressed",
+            SuppressionReason = suppression,
+            NextAttemptUtc = suppression is null ? UtcNow() : null,
             CreatedUtc = UtcNow(),
-            SuppressedUtc = allowed ? null : UtcNow()
+            SuppressedUtc = suppression is null ? null : UtcNow()
         };
         context.EmailOutbox.Add(outbox);
         RequestEmailEvidence.AddInitial(context, outbox);

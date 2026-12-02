@@ -62,7 +62,7 @@ internal sealed record EffectiveRejectionTemplate(
         source.TemplateKey,
         source.IsHidden || overrideRow?.IsHidden == true,
         Clean(overrideRow?.SubjectTemplate) ?? Clean(source.SubjectTemplate),
-        Clean(overrideRow?.BodyTemplate) ?? Clean(source.BodyTemplate));
+        EmailBodyText.NonBlank(overrideRow?.BodyTemplate) ?? EmailBodyText.NonBlank(source.BodyTemplate));
 
     private static string? Clean(string? value) => string.IsNullOrWhiteSpace(value) ? null : value.Trim();
 }

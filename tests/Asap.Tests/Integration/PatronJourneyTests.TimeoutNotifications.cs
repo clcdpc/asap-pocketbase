@@ -1,6 +1,7 @@
 using Asap.Web.Features.Email;
 using Asap.Web.Infrastructure.Data;
 using Asap.Web.Infrastructure.Jobs;
+using Asap.Web.Infrastructure.Security;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.DependencyInjection;
 
@@ -12,13 +13,15 @@ public sealed partial class PatronJourneyTests
     private const string TimeoutTemplateKey = "rejection:timeout-notification-fixture";
 
     [TestMethod]
-    [DataRow("recent")]
-    [DataRow("disabled")]
-    [DataRow("email_disabled")]
-    [DataRow("missing_recipient")]
-    [DataRow("blocked_domain")]
-    [DataRow("eligible")]
-    public Task TimeoutOutageOnlyStopsWorkThatNeedsTransport(string scenario) =>
+    [DataRow("recent", null)]
+    [DataRow("disabled", null)]
+    [DataRow("email_disabled", null)]
+    [DataRow("missing_recipient", "mail_not_configured")]
+    [DataRow("invalid_recipient", "recipient_invalid")]
+    [DataRow("invalid_sender", "sender_invalid")]
+    [DataRow("blocked_domain", "recipient_domain_not_allowed")]
+    [DataRow("eligible", null)]
+    public Task TimeoutOutageOnlyStopsWorkThatNeedsTransport(string scenario, string? suppressionReason) =>
         WithTimeoutSuggestionAsync(async (db, settings, suggestion) =>
         {
             var old = suggestion.CreatedUtc;
@@ -38,19 +41,30 @@ public sealed partial class PatronJourneyTests
             {
                 suggestion.Email = "reader@blocked.example";
             }
+            if (scenario == "invalid_recipient")
+            {
+                suggestion.Email = "reader@@example.org";
+            }
+            if (scenario == "invalid_sender")
+            {
+                var email = await db.EmailSettings.SingleAsync(item => item.OrganizationId == TimeoutNotificationLibrary);
+                email.FromAddress = "library@@example.org";
+            }
             settings.OutstandingTimeoutEnabled = scenario != "disabled";
             settings.OutstandingTimeoutSendEmail = scenario != "email_disabled";
             await db.SaveChangesAsync();
 
             var sender = new TimeoutReadinessProbe(_ => throw new TaskCanceledException("Fixture transport timeout."));
-            var service = ActivatorUtilities.CreateInstance<WorkflowProcessingService>(factory!.Services, sender);
+            var policy = new RecipientDomainPolicy(TestConfigurationFactory.Create(
+                isNonProduction: scenario == "blocked_domain", allowedDomains: ["example.org"]));
+            var service = ActivatorUtilities.CreateInstance<WorkflowProcessingService>(factory!.Services, sender, policy);
             var result = await service.ProcessWorkflowAsync(TimeoutNotificationLibrary);
             var failed = scenario == "eligible";
             Assert.AreEqual(failed ? "operational_failure" : "completed", result.Code);
             Assert.AreEqual(failed ? 1 : 0, sender.Calls);
             await db.Entry(suggestion).ReloadAsync();
             await db.Entry(hold).ReloadAsync();
-            var closed = scenario is "email_disabled" or "missing_recipient" or "blocked_domain";
+            var closed = scenario == "email_disabled" || suppressionReason is not null;
             Assert.AreEqual(closed ? "closed" : "suggestion", suggestion.Status);
             Assert.AreEqual(failed ? "pending_hold" : "closed", hold.Status);
             Assert.AreEqual(closed ? 1 : 0, await db.TitleRequestEvents.CountAsync(item =>
@@ -67,11 +81,11 @@ public sealed partial class PatronJourneyTests
                 Assert.AreEqual("cycle_complete", holdProgress.LastOutcomeCode);
             }
             var mail = await db.EmailOutbox.SingleOrDefaultAsync(item => item.OrganizationId == TimeoutNotificationLibrary);
-            if (scenario is "missing_recipient" or "blocked_domain")
+            if (suppressionReason is not null)
             {
                 Assert.IsNotNull(mail);
                 Assert.AreEqual("suppressed", mail.Status);
-                Assert.AreEqual(scenario == "blocked_domain" ? "recipient_domain_not_allowed" : "mail_not_configured", mail.SuppressionReason);
+                Assert.AreEqual(suppressionReason, mail.SuppressionReason);
                 await AssertRequestMailEvidenceAsync(mail, suggestion.Id, "timeout");
             }
             else
@@ -162,6 +176,7 @@ public sealed partial class PatronJourneyTests
     [DataRow("system", "System subject", "System body")]
     [DataRow("override", "Library subject", "Library body")]
     [DataRow("override_id", "System subject", "Library body")]
+    [DataRow("blank_body_override", "Library subject", "System body")]
     [DataRow("hidden", null, null)]
     [DataRow("foreign", null, null)]
     [DataRow("wrong_kind", null, null)]
@@ -174,18 +189,19 @@ public sealed partial class PatronJourneyTests
                 IsCustom = selection == "foreign",
                 TemplateKey = selection == "wrong_kind" ? "other:timeout-notification-fixture" : TimeoutTemplateKey,
                 SubjectTemplate = "System subject {{title}}",
-                BodyTemplate = "System body {{title}}"
+                BodyTemplate = "  System body {{title}}\r\n"
             };
             db.EmailTemplates.Add(source);
             await db.SaveChangesAsync();
             settings.OutstandingTimeoutRejectionTemplateId = source.Id;
-            if (selection is "override" or "override_id" or "hidden")
+            if (selection is "override" or "override_id" or "blank_body_override" or "hidden")
             {
                 var library = new EmailTemplate
                 {
                     OrganizationId = TimeoutNotificationLibrary, SourceTemplateId = source.Id, TemplateKey = TimeoutTemplateKey,
                     SubjectTemplate = selection == "override_id" ? null : "Library subject {{title}}",
-                    BodyTemplate = "Library body {{title}}", IsHidden = selection == "hidden"
+                    BodyTemplate = selection == "blank_body_override" ? " \t " : "  Library body {{title}}\r\n",
+                    IsHidden = selection == "hidden"
                 };
                 db.EmailTemplates.Add(library);
                 await db.SaveChangesAsync();
@@ -207,7 +223,7 @@ public sealed partial class PatronJourneyTests
             Assert.AreEqual($"{subject ?? "Suggestion update:"} {suggestion.Title}", mail.Subject);
             Assert.AreEqual(body is null
                 ? $"The review period has ended. Your suggestion was closed without being selected for purchase.\n\nTitle: {suggestion.Title}"
-                : $"{body} {suggestion.Title}", mail.BodyText);
+                : $"  {body} {suggestion.Title}\r\n", mail.BodyText);
             await AssertRequestMailEvidenceAsync(mail, suggestion.Id, "timeout");
         });
 
