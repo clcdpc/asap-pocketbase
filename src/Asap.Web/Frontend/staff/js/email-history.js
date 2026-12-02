@@ -249,6 +249,7 @@ export function createEmailHistory({ root, sessionIdentity, request = authorized
   listen(dom.prev, 'click', () => { if (!dom.prev.disabled) { page--; changed(); void refresh({ focusButton: dom.prev }); } });
   listen(dom.next, 'click', () => { if (!dom.next.disabled) { page++; changed(); void refresh({ focusButton: dom.next }); } });
   return { route, setRoute, refresh, render, revision: () => revision, failure: () => failure, hasInvalidFilters: () => invalidFilters,
+    visibleRow: id => projection?.data.items.find(row => row.id === id),
     isReviewCurrent(reviewedRevision) {
       return Boolean(projection) && !failure && reviewedRevision === revision && ['from', 'through'].every(field =>
         !dom[field].validity.badInput && dom[field].value === filters[field]);

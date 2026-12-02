@@ -45,13 +45,17 @@ function committedOperationResult(path) {
 // is an independent read, covered with blocked/dirty/mode races in staff_email_test.
 async function loadOperationsController(load) {
   const actual = await load('operations-controller');
-  return { createOperationsController(options) {
+  return { createOperationsController({ preflight, ...options }) {
     return actual.createOperationsController({ ...options, request: async (path, init) => {
       if (path.includes('/email-operations/test-context')) {
         const organizationId = Number(new URL(path, 'https://localhost').searchParams.get('organizationId'));
         return Promise.resolve({ code: 'ok', data: { organizationId, scopeName: 'Saved fixture',
           fromAddress: 'saved@example.org', recipient: 'primary@example.org', deliveryMode: 'postmark',
           state: 'ready', configurationVersion: 'A'.repeat(64) } });
+      }
+      if (init?.beforeDispatch) {
+        if (preflight) await preflight();
+        init.beforeDispatch();
       }
       const result = await options.request(path, init);
       if (path.includes('/workflow/queues')) return queuePage(path, result);
@@ -62,6 +66,37 @@ async function loadOperationsController(load) {
   } };
 }
 (async () => {
+  await fixture(async ({ load, get, dom }) => {
+    const { createSessionIdentity } = await load('session-identity'), { loadStaffSession } = await load('http');
+    const { createOperationsController } = await load('operations-controller');
+    const identity = createSessionIdentity(), owner = identity.accept(actor('preflight-503'));
+    let unavailable = false, posts = 0;
+    global.fetch = async (path, init) => {
+      if (path === '/api/asap/staff/session') {
+        return unavailable ? Response.json({}, { status: 503 }) : Response.json({
+          authenticated: true, accessAllowed: true, staff: owner, antiforgeryToken: 'fixture' });
+      }
+      if (init.method === 'POST') { posts++; return Response.json({}, { status: 503 }); }
+      throw new Error('Unexpected read');
+    };
+    await loadStaffSession();
+    const receipts = [];
+    const controller = createOperationsController({ root: get('#operations-view'), sessionIdentity: identity,
+      announce() {}, onScopeChange() {}, onReceipt: message => receipts.push(message), clearReceipt() {} });
+    controller.setStaff(owner); controller.activate();
+    unavailable = true;
+    await controller.run('/api/asap/staff/workflow/manual-runs', 'Workflow run');
+    assert.equal(posts, 0);
+    assert.deepEqual(receipts, []);
+    assert.equal(get('#run-workflow-now').disabled, false);
+    assert.equal(Object.keys(dom.window.sessionStorage).some(key => key.startsWith('asap.staff.operation.')), false);
+    unavailable = false;
+    await controller.run('/api/asap/staff/workflow/manual-runs', 'Workflow run');
+    assert.equal(posts, 1);
+    assert.match(receipts[0], /outcome is unconfirmed/);
+    assert.equal(get('#run-workflow-now').disabled, true);
+    controller.dispose();
+  });
   await fixture(async ({ load, get, dom }) => {
     const { createSessionIdentity } = await load('session-identity');
     const { createOperationsController } = await loadOperationsController(load);
@@ -203,21 +238,22 @@ async function loadOperationsController(load) {
       const organizationId = scenario === 'system row' ? 1 : 3;
       const row = { id: '71', organizationId, status: 'failed', deliveryClass: 'business_event',
         lastErrorCode: 'mail_not_configured', canRetry: true, version: 'AAAAAAAAAAE=' };
-      let active = true, posts = 0, exactRow = row, filtered = false, laterRow = null;
+      let active = true, posts = 0, exactRow = row, filtered = false, laterRow = null, visibleRow = row;
+      let failQueue = false;
       const paths = [], receipts = [];
       let holdPreflight = false, releasePreflight;
       const options = { root: get('#operations-view'), sessionIdentity: identity, announce() {}, onScopeChange() {},
+        preflight: () => holdPreflight && new Promise(resolve => { releasePreflight = resolve; }),
         onReceipt: message => receipts.push(message), clearReceipt() {}, request: async (path, init = {}) => {
           paths.push(path);
           if (init.method === 'POST') {
-            if (holdPreflight) await new Promise(resolve => { releasePreflight = resolve; });
-            init.beforeDispatch();
             posts++; throw new Error('Acknowledgement lost');
           }
           if (path.endsWith('/organizations')) return { data: organizationCatalog.filter(item => item.id !== 3 || active) };
+          if (path.includes('/workflow/queues') && failQueue) throw new Error('Queue unavailable');
           if (path.includes('reference=71')) return { items: exactRow ? [exactRow] : [] };
           if (laterRow && path.includes('/email-operations?organizationId=')) return { items: [laterRow] };
-          return { items: path.includes('/email-operations') && !filtered ? [row] : [] };
+          return { items: path.includes('/email-operations') && !filtered ? [visibleRow] : [] };
         } };
       const open = () => {
         const controller = createOperationsController(options);
@@ -228,11 +264,13 @@ async function loadOperationsController(load) {
       await controller.refresh();
       if (scenario === 'library row') {
         const previousButton = get('[data-email-retry-id="71"]');
-        controller.setLibraries([{ id: 2, name: 'Library Two' }]);
+        active = false; failQueue = true;
+        assert.equal(await controller.refresh(), false);
         assert.equal(get('[data-email-retry-id="71"]'), null);
         previousButton.click(); await settle();
         assert.equal(posts, 0);
-        controller.setLibraries(organizationCatalog.filter(item => item.organizationCodeId === 2 && item.isActive));
+        active = true; failQueue = false;
+        await controller.refresh();
         holdPreflight = true;
         get('[data-email-retry-id="71"]').click(); await settle();
         controller.setLibraries([{ id: 2, name: 'Library Two' }]);
@@ -240,12 +278,13 @@ async function loadOperationsController(load) {
         assert.equal(posts, 0, 'removing the library during the first retry preflight prevents the POST');
         assert.equal(receipts.length, 0, 'cancellation before dispatch has a known outcome');
         assert.equal(get('#operations-outcome').hidden, true);
-        assert.equal(dom.window.sessionStorage.length, 0);
+        assert.equal(Object.keys(dom.window.sessionStorage).some(key => key.startsWith('asap.staff.operation.')), false);
         holdPreflight = false;
         controller.setLibraries(organizationCatalog.filter(item => item.organizationCodeId === 2 && item.isActive));
       }
       get('[data-email-retry-id="71"]').click(); await settle();
-      const storage = dom.window.sessionStorage, key = storage.key(0), saved = JSON.parse(storage.getItem(key));
+      const storage = dom.window.sessionStorage, key = Object.keys(storage).find(key => key.startsWith('asap.staff.operation.'));
+      const saved = JSON.parse(storage.getItem(key));
       assert.equal(saved.scope, organizationId === 1 ? 'system' : '3');
       controller.dispose();
       if (scenario === 'legacy all-library record') storage.setItem(key, JSON.stringify({ ...saved, scope: 'all' }));
@@ -264,6 +303,20 @@ async function loadOperationsController(load) {
       assert.equal(get('#operations-outcome button')?.textContent, 'Retry same operation');
       const recorded = storage.getItem(key);
       const approved = get('#operations-outcome button');
+      if (scenario === 'library row') {
+        controller.activate({ section: 'email', runScope: 'all', email: { scope: '3' } });
+        visibleRow = { ...row, status: 'sent', lastErrorCode: null, deliveryMode: 'postmark', canRetry: false, version: 'AAAAAAAAAAI=' };
+        filtered = false;
+        await controller.refresh();
+        assert.match(get('#email-operations-table').textContent, /Provider accepted/);
+        assert.match(get('#operations-outcome').textContent, /Email 71 is sent/);
+        assert.equal(get('#operations-outcome button'), null);
+        approved.click(); await settle();
+        assert.equal(posts, 1);
+        assert.equal(storage.getItem(key), recorded);
+        controller.activate({ section: 'email', runScope: 'all', email: { scope: 'all' } });
+        filtered = true;
+      }
       laterRow = { ...row, status: 'sent', canRetry: false, version: 'AAAAAAAAAAI=' };
       await controller.refresh();
       assert.equal(get('#operations-outcome button'), null, 'the later scoped page saw the original row advance');
@@ -1426,6 +1479,7 @@ async function loadOperationsController(load) {
     { name: 'newer listed retry is pending again', exact: 'failed', listed: 'pending', retry: false, label: /Queued/ },
     { name: 'newer listed certified failure', exact: 'sent', listed: 'failed', retry: true, label: /Failed/ },
     { name: 'equal complete listed snapshot', exact: 'failed', equal: true, listed: 'failed', retry: true, label: /Failed/ },
+    { name: 'equal-version timeout revokes listed retry', exact: 'failed', equal: true, error: 'provider_timeout', listed: 'failed', retry: false, label: /Acceptance unconfirmed/ },
     { name: 'malformed listed token cannot supply retry proof', exact: 'sent', listed: 'failed', malformedList: true, retry: false, label: /Provider accepted/ }
   ]) {
     await fixture(async ({ load, get, dom }) => {

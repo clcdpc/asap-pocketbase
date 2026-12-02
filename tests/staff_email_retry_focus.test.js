@@ -16,7 +16,7 @@ const libraries = [{ id: 2, name: 'Library Two', organizationCodeId: 2, isActive
       const controller = createOperationsController({ root: get('#operations-view'), sessionIdentity: identity,
         announce() {}, onScopeChange() {}, onReceipt() {}, clearReceipt() {}, request: async (path, init = {}) => {
           const url = new URL(path, 'https://localhost');
-          if (init.method === 'POST') { posts.push({ path, init }); return pending; }
+          if (init.method === 'POST') { init.beforeDispatch(); posts.push({ path, init }); return pending; }
           if (url.pathname.endsWith('/organizations')) return { data: organizationCatalog(libraries) };
           if (url.pathname.endsWith('/workflow/queues')) return queuePage(path);
           if (url.pathname.endsWith('/test-context')) return { code: 'ok', data: { organizationId: 1,

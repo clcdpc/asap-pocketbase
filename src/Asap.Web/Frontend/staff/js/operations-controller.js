@@ -306,20 +306,28 @@ export function createOperationsController({ root, sessionIdentity, announce, on
       : data.code === null;
   }
 
-  function operationStorageKey(staff = sessionIdentity.preferences()) {
-    return `asap.staff.operation.${staff?.tenantId || ''}.${staff?.id || ''}.${encodeURIComponent(actorKey(staff) || '')}`;
+  function operationStorageKey(staff = sessionIdentity.preferences(), kind = 'operation') {
+    return `asap.staff.${kind}.${staff?.tenantId || ''}.${staff?.id || ''}.${encodeURIComponent(actorKey(staff) || '')}`;
   }
 
+  let lastSettlement = null;
   function readOperationJournal(staff) {
     const key = operationStorageKey(staff);
     const raw = window.sessionStorage.getItem(key);
-    if (raw !== null && raw !== state.operationMutation?.storageValue) {
+    const settled = window.sessionStorage.getItem(operationStorageKey(staff, 'settled-operation'));
+    const current = state.operationMutation;
+    // A changed receipt and an empty single-command slot prove another document resolved the work.
+    if (raw === null && current?.storageKey === key && settled && (settled === current.operationId || settled !== lastSettlement)) {
+      clearReceipt(current);
+      state.operationMutation = null;
+    } else if (raw !== null && raw !== current?.storageValue) {
       const retained = JSON.parse(raw);
       if (supportedOperation(retained) && retained.actorKey === sessionIdentity.actor()?.key) {
         state.operationMutation = captureOperation({ ...retained, storageKey: key, storageValue: raw });
         state.operationMutation.uncertain = true;
       }
     }
+    lastSettlement = settled;
     return raw;
   }
 
@@ -327,6 +335,7 @@ export function createOperationsController({ root, sessionIdentity, announce, on
     if (state.operationMutation === operation) state.operationMutation = null;
     try {
       if (window.sessionStorage.getItem(operation.storageKey) === operation.storageValue) {
+        window.sessionStorage.setItem(operationStorageKey(operation.owner, 'settled-operation'), operation.operationId);
         window.sessionStorage.removeItem(operation.storageKey);
       } else if (!disposed && sessionIdentity.isCurrent(operation.owner)) {
         readOperationJournal(operation.owner);
@@ -439,7 +448,8 @@ export function createOperationsController({ root, sessionIdentity, announce, on
     const exactVersion = emailRowVersionBytes(selected.version), listedVersion = emailRowVersionBytes(listed.version);
     // Choose a complete snapshot. Fields from an older list must never be
     // merged into newer exact evidence, especially its separate retry proof.
-    return exactVersion !== null && (listedVersion === null || exactVersion > listedVersion)
+    const disagrees = selected.status !== listed.status || (selected.lastErrorCode ?? null) !== (listed.lastErrorCode ?? null);
+    return exactVersion !== null && (listedVersion === null || exactVersion > listedVersion || exactVersion === listedVersion && disagrees)
       ? { ...selected, canRetry: false } : listed;
   }
 
@@ -452,6 +462,7 @@ export function createOperationsController({ root, sessionIdentity, announce, on
     const requestedTestScope = state.emailTestScope;
     const requestedHistory = JSON.stringify(emailHistory.route());
     const startingLibraries = libraries;
+    let catalogLibraries = startingLibraries, reconciledScope = false;
     const reconciliation = { owner, scope: requestedTestScope, signal: load.signal };
     emailReconciliation = reconciliation;
     emailTest.sync();
@@ -494,7 +505,11 @@ export function createOperationsController({ root, sessionIdentity, announce, on
           ? request('/api/asap/staff/organizations', { signal: load.signal }).then(response => {
             const rows = organizationCatalogRows(response);
             if (!rows.some(row => row.id === 1)) throw new Error('Missing system organization.');
-            return rows.filter(row => isLibraryOrganization(row) && row.isActive);
+            if (currentLoad() && libraries === startingLibraries) {
+              setLibraries(rows.filter(row => isLibraryOrganization(row) && row.isActive));
+              catalogLibraries = libraries;
+              reconciledScope = requestedScope !== state.operationsScope;
+            }
           }).catch(error => {
             if (currentLoad() && libraries === startingLibraries && !isAbortError(error) && error.status !== 401) {
               libraries = [];
@@ -508,6 +523,7 @@ export function createOperationsController({ root, sessionIdentity, announce, on
         emailPair,
         state.section === 'audit' ? audit.refresh() : Promise.resolve()
       ]);
+      if (reconciledScope && load.isCurrent() && sessionIdentity.isCurrent(owner)) return loadOperations(options);
       if (!currentLoad()) return false;
       if (catalog.status === 'rejected') throw catalog.reason;
       if (queues.status === 'rejected') throw queues.reason;
@@ -515,11 +531,7 @@ export function createOperationsController({ root, sessionIdentity, announce, on
       const { listed, test } = pair.value;
       if (test.status === 'rejected') throw test.reason;
       if (listed.status === 'fulfilled' && !listed.value && requestedHistory === JSON.stringify(emailHistory.route()) && emailHistory.failure()) throw emailHistory.failure();
-      const currentCatalog = libraries === startingLibraries;
-      if (currentCatalog && owner.role === 'super_admin') {
-        setLibraries(catalog.value);
-        if (requestedScope !== state.operationsScope) return loadOperations(options);
-      }
+      const currentCatalog = libraries === catalogLibraries;
       renderOperations({ queue: queues.value });
       // Workflow and Email have independent scopes. Each missing read must
       // succeed under the retained command's authority before retry is enabled.
@@ -534,6 +546,12 @@ export function createOperationsController({ root, sessionIdentity, announce, on
         const currentReview = () => currentLoad() && state.operationMutation === retained &&
           reviewedLibraries === libraries && emailHistory.isReviewCurrent(historyRevision) && hasReviewScope(scope, owner);
         if (!currentReview()) return false;
+        const visible = row && emailHistory.visibleRow(reference);
+        if (visible && visible.organizationId !== row.organizationId) return false;
+        if (visible && !rowRetryAvailable(retained, visible)) {
+          const visibleVersion = emailRowVersionBytes(visible.version), exactVersion = emailRowVersionBytes(row.version);
+          if (visibleVersion === null || exactVersion === null || visibleVersion >= exactVersion) row = visible;
+        }
         const exactQuery = operationsQuery(scope);
         const [, scopedHistory] = await Promise.all([
           scope !== requestedScope && readQueue(scope, load.signal),
@@ -588,6 +606,10 @@ export function createOperationsController({ root, sessionIdentity, announce, on
     const historyRevision = emailHistory.revision();
     try {
       const stored = readOperationJournal(owner);
+      if (retry && retry !== state.operationMutation) {
+        updateOperationControls();
+        return;
+      }
       if (stored !== null && stored !== operation.storageValue) {
         updateOperationControls();
         announce('Another operation has a recovery record in this tab. Review it before starting new work.', 'warning');
@@ -609,12 +631,11 @@ export function createOperationsController({ root, sessionIdentity, announce, on
     const query = scopeQuery ? `${path.includes('?') ? '&' : '?'}${scopeQuery.slice(1)}` : '';
     const identityQuery = path === manualWorkflow || path.includes('force=true') || path.endsWith('/email-operations/test')
       ? `${path.includes('?') || query ? '&' : '?'}operationId=${encodeURIComponent(operation.operationId)}` : '';
-    let committedMessage = '', cancelledBeforeDispatch = false;
+    let committedMessage = '', dispatched = false;
     try {
       const result = await request(`${path}${query}${identityQuery}`, { method: 'POST', body: operation.body,
         beforeDispatch: () => {
           // Failure in this guard precedes fetch. An earlier uncertain dispatch still needs its journal.
-          cancelledBeforeDispatch = true;
           if (window.sessionStorage.getItem(operation.storageKey) !== operation.storageValue ||
               !sessionIdentity.isCurrent(owner) || state.operationMutation !== operation ||
               retry && !canRetry(operation, dispatchReview) ||
@@ -622,7 +643,7 @@ export function createOperationsController({ root, sessionIdentity, announce, on
                 !rowRetryAvailable(operation, listedRow))) {
             throw new Error('The operation changed before it was sent. Refresh Operations to review current work.');
           }
-          cancelledBeforeDispatch = false;
+          dispatched = true;
         } });
       if (!hasConfirmedResult(result, operation)) throw unconfirmedResponseError();
       committedMessage = result.data?.replayed ? `${message} was already recorded as ${result.data.status}. Review email operation ${result.data.id}.`
@@ -646,7 +667,7 @@ export function createOperationsController({ root, sessionIdentity, announce, on
         if (!disposed && active && sessionIdentity.isCurrent(owner)) announce(`${committedMessage} Operations could not be refreshed.`, 'warning');
         return;
       }
-      const uncertain = Boolean(retry) || !cancelledBeforeDispatch &&
+      const uncertain = Boolean(retry) || dispatched &&
         (error.outcomeUnknown === true || !error.status || error.status === 408 || error.status >= 500 || isAbortError(error));
       clearReview(operation);
       if (uncertain) {
@@ -658,7 +679,7 @@ export function createOperationsController({ root, sessionIdentity, announce, on
       } else {
         clearOperation(operation);
       }
-      if (retry && cancelledBeforeDispatch && sessionIdentity.isCurrent(owner)) {
+      if (retry && !dispatched && sessionIdentity.isCurrent(owner)) {
         try { readOperationJournal(owner); } catch { /* Preserve any in-memory recovery evidence. */ }
       }
       if (sessionIdentity.isCurrent(owner)) updateOperationControls();

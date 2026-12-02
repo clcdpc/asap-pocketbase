@@ -246,6 +246,14 @@ async function main() {
     await page.locator('#refresh-operations').click();
     await retry.waitFor({ state: 'visible' });
     await scan(page, 'weekly-summary-mobile-recovery');
+    await page.evaluate(() => {
+      window.staleRetry = document.querySelector('#operations-outcome button');
+      window.addEventListener('pageshow', event => { window.restoredAfterRetry = event.persisted; });
+    });
+    const confirmingDocument = new URL(page.url());
+    confirmingDocument.searchParams.set('browserJourney', 'confirm-retry');
+    await page.waitForLoadState('networkidle');
+    await page.goto(confirmingDocument.href, { waitUntil: 'networkidle' });
     await retry.press('Enter');
     await page.locator('#run-weekly-now:not([disabled])').waitFor();
     await page.locator('#refresh-operations:not([disabled])').waitFor();
@@ -257,6 +265,15 @@ async function main() {
     assert.equal(report.posts[5].operationId, lost.operationId);
     assert.equal(report.posts[5].scope, lost.scope, 'retry uses captured library despite the reloaded aggregate view');
     assert.equal(await page.locator('#operations-scope').inputValue(), 'all');
+    await page.goBack({ waitUntil: 'commit' });
+    await page.waitForFunction(() => window.restoredAfterRetry === true);
+    await page.locator('#refresh-operations:not([disabled])').waitFor();
+    assert.equal(await run.isEnabled(), true, 'Back releases the acknowledged command');
+    assert.equal(await retry.count(), 0);
+    await page.evaluate(() => window.staleRetry.click());
+    await page.waitForLoadState('networkidle');
+    assert.equal(await savedJournal(), undefined);
+    assert.equal(report.posts.length, 6, 'a restored document cannot resend the acknowledged retry');
     await run.press('Space'); await settled(page);
     assert.equal(report.posts.length, 7);
     assert.equal(report.posts[6].scope, 'all');
