@@ -38,9 +38,11 @@ const pageOf25 = url => page(url, Array.from({ length: 25 }, (_, i) =>
     for (const version of ['email-v1', 'AQ==', 'AAAAAAAAAAE']) {
       assert.throws(() => requireEmailHistoryPage({ ...data, items: [{ ...row('71'), version }] }, '2'), /unreadable/);
     }
-    const impossible = { ...data, items: [{ ...row('71'), sentUtc: '2026-11-01T06:30:00.000Z' }] };
-    for (const query of ['', 'reference=71']) {
-      assert.throws(() => requireEmailHistoryPage(impossible, '2', 1, new URLSearchParams(query)), /unreadable/);
+    for (const patch of [{ sentUtc: '2026-11-01T06:30:00.000Z' }, { versionConflict: true }]) {
+      const impossible = { ...data, items: [{ ...row('71'), ...patch }] };
+      for (const query of ['', 'reference=71']) {
+        assert.throws(() => requireEmailHistoryPage(impossible, '2', 1, new URLSearchParams(query)), /unreadable/);
+      }
     }
     assert.doesNotThrow(() => requireEmailHistoryPage({ ...data, count: 0, items: [] }, '2', 1, new URLSearchParams('search=absent')));
     assert.throws(() => requireEmailHistoryPage({ ...data, count: 50, items: Array.from({ length: 25 }, (_, i) => row(String(i + 1))) },
@@ -324,7 +326,8 @@ const pageOf25 = url => page(url, Array.from({ length: 25 }, (_, i) =>
     assert.equal(posts, 0);
     controller.dispose();
   });
-  for (const scenario of ['exact conflict', 'visible timeout', 'padded failure code']) await fixture(async ({ load, get, dom }) => {
+  for (const scenario of ['exact conflict', 'visible timeout', 'padded failure code',
+    'full storage', 'write failure', 'history conflict flag']) await fixture(async ({ load, get, dom }) => {
     const { createSessionIdentity } = await load('session-identity');
     const { createOperationsController } = await load('operations-controller');
     const identity = createSessionIdentity(), owner = identity.accept(staff());
@@ -333,7 +336,7 @@ const pageOf25 = url => page(url, Array.from({ length: 25 }, (_, i) =>
     const storage = dom.window.sessionStorage;
     storage.setItem(key, JSON.stringify({ operationId, id, status: 'pending', pending: true }));
     let code = scenario === 'exact conflict' ? 'provider_timeout' : 'mail_not_configured';
-    let listedCode = scenario === 'padded failure code' ? 'mail_not_configured' : 'provider_timeout';
+    let listedCode = ['exact conflict', 'visible timeout'].includes(scenario) ? 'provider_timeout' : 'mail_not_configured';
     let version = 'AAAAAAAAAAE=', posts = 0;
     const options = { root: get('#operations-view'), sessionIdentity: identity,
       announce() {}, onScopeChange() {}, onReceipt() {}, clearReceipt() {}, request: async (path, init = {}) => {
@@ -346,7 +349,7 @@ const pageOf25 = url => page(url, Array.from({ length: 25 }, (_, i) =>
         const listed = { ...row(id), organizationId: 1, deliveryClass: 'operational_test', version,
           lastErrorCode: listedCode, canRetry: listedCode === 'mail_not_configured' };
         if (url.pathname.endsWith(`/email-operations/${id}`)) return { code: 'ok', data: { ...listed, lastErrorCode: code } };
-        return page(path, [listed]);
+        return page(path, [scenario === 'history conflict flag' ? { ...listed, versionConflict: true } : listed]);
       } };
     const open = () => {
       const controller = createOperationsController(options);
@@ -354,6 +357,49 @@ const pageOf25 = url => page(url, Array.from({ length: 25 }, (_, i) =>
       return controller;
     };
     let controller = open(); await controller.refresh();
+    if (scenario === 'history conflict flag') {
+      assert.match(get('#email-history-status').textContent, /unreadable response/);
+      assert.equal(get('#email-operations-table button'), null);
+      assert.equal(posts, 0);
+      controller.dispose();
+      return;
+    }
+    if (scenario === 'full storage' || scenario === 'write failure') {
+      assert.equal(get('#send-test-email').disabled, false);
+      assert.ok(get('#email-operations-table button'));
+      const storagePrototype = dom.window.Storage.prototype, setItem = storagePrototype.setItem;
+      if (scenario === 'full storage') {
+        let low = 0, high = 5_000_000;
+        while (low < high) {
+          const size = Math.ceil((low + high) / 2);
+          try { storage.setItem('filler', 'x'.repeat(size)); low = size; }
+          catch (error) { assert.equal(error.name, 'QuotaExceededError'); high = size - 1; }
+        }
+        assert.throws(() => storage.setItem('extra-key', 'x'), { name: 'QuotaExceededError' });
+      } else {
+        storagePrototype.setItem = function (name, value) {
+          if (name === key && JSON.parse(value).versionConflict) throw new Error('Conflict write unavailable');
+          return setItem.call(this, name, value);
+        };
+      }
+      try {
+        listedCode = 'provider_timeout';
+        await controller.refresh();
+        assert.equal(get('#send-test-email').disabled, true);
+        assert.equal(get('#email-operations-table button'), null);
+        get('#send-test-email').click();
+        assert.equal(posts, 0);
+        if (scenario === 'write failure') {
+          assert.equal(JSON.parse(storage.getItem(key)).unconfirmed, false);
+          controller.dispose();
+          return;
+        }
+        assert.equal(JSON.parse(storage.getItem(key)).versionConflict, true);
+        storage.removeItem('filler');
+        // A later list agreeing with the old exact result cannot resolve a known conflict.
+        listedCode = 'mail_not_configured';
+      } finally { storagePrototype.setItem = setItem; }
+    }
     if (scenario === 'padded failure code') {
       assert.ok(get('#email-operations-table button'));
       code = 'mail_not_configured ';

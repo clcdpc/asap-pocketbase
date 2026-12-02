@@ -449,6 +449,33 @@ for (const scope of ['system', '2']) {
   }
 }
 
+test('a Settings draft created during session preflight cancels the test email', () =>
+  fixture('?stage=settings&settingsScope=system#settings-smtp', async ui => {
+    const send = ui.get('#settings-email-test [data-email-test="send"]');
+    await until(() => !send.disabled, 'saved test is ready');
+    let release, posts = 0;
+    ui.setApi(async ({ pathname, init }) => {
+      if (pathname.endsWith('/session') && !release) await new Promise(resolve => { release = resolve; });
+      if (pathname.endsWith('/email-operations/test') && init.method === 'POST') {
+        posts++;
+        return response(200, { code: 'suppressed', data: { id: '71', version: 'AAAAAAAAAAE=' } });
+      }
+    });
+    const savedName = ui.get('#email-from-name').value;
+    send.click();
+    await until(() => release, 'session check started');
+    ui.edit('#email-from-name', 'Draft sender');
+    release();
+    await until(() => /The test was not queued/.test(ui.get('#settings-email-test').textContent), 'preflight cancels the send');
+    assert.equal(posts, 0);
+    assert.equal(send.disabled, true);
+    assert.equal(ui.get('#email-from-name').value, 'Draft sender');
+    ui.edit('#email-from-name', savedName);
+    await until(() => !send.disabled, 'the clean saved context can send again');
+    send.click();
+    await until(() => posts === 1, 'one fresh test POST');
+  }, { staff: { tenantId: 'preflight-tenant', authenticationEmail: 'preflight@example.org' } }));
+
 for (const settingsScope of ['system', '2']) {
   test(`email operations navigation protects drafts and recovers the original ${settingsScope} test identity`, () =>
     fixture(`?stage=settings&settingsScope=${settingsScope}#settings-smtp`, async ui => {

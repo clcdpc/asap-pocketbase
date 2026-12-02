@@ -18,6 +18,7 @@ const uuid = value => typeof value === 'string' && /^[0-9a-f]{8}(?:-[0-9a-f]{4})
 const unknownCodes = new Set(['provider_timeout', 'provider_cancelled', 'transport_failure', 'ambiguous_expired_lease',
   'provider_start_deadline_exceeded']);
 const absenceRecheckDelay = 60000;
+export const emailVersionConflict = Symbol();
 
 // Match the SQL history projection, which strips only spaces used as padding.
 const failureCode = row => typeof row.lastErrorCode === 'string' ? row.lastErrorCode.replace(/ +$/, '') || null : null;
@@ -25,6 +26,7 @@ function failureIsUncertain(row) {
   const code = failureCode(row);
   return row.status === 'failed' && (code === null || unknownCodes.has(code));
 }
+const observationPending = row => row.status === 'pending' || row.status === 'sending' || failureIsUncertain(row);
 
 export function emailRowVersionBytes(value) {
   if (typeof value !== 'string') return null;
@@ -35,12 +37,15 @@ export function emailRowVersionBytes(value) {
 }
 
 export function emailObservationsConflict(row, observed) {
-  return row.version === observed.version && (observed.versionConflict ||
-    row.status !== observed.status || failureCode(row) !== failureCode(observed));
+  return row.version === observed.version && (row.status !== observed.status || failureCode(row) !== failureCode(observed));
+}
+
+function conflictsWithRememberedObservation(row, observed) {
+  return emailObservationsConflict(row, observed) || row.version === observed.version && observed.versionConflict === true;
 }
 
 export function emailOperationStatusLabel(row) {
-  if (row.versionConflict) return 'Acceptance unconfirmed';
+  if (row[emailVersionConflict]) return 'Acceptance unconfirmed';
   if (row.status === 'pending') return 'Queued';
   if (row.status === 'sending') return 'Submitting';
   if (row.status === 'sent') {
@@ -100,13 +105,24 @@ export function createEmailTestController({ root, context, request = authorizedJ
   }
   function store(value) {
     try {
-      window.sessionStorage.setItem(value.storageKey, JSON.stringify(value));
+      const stored = { ...value };
+      if (value.versionConflict) {
+        // Drop derived fields to fit the conflict in the existing storage slot.
+        delete stored.storageKey;
+        delete stored.pending;
+        delete stored.retired;
+      }
+      window.sessionStorage.setItem(value.storageKey, JSON.stringify(stored));
       return true;
     } catch { return false; }
   }
   function restore(value) {
     try {
       const parsed = JSON.parse(window.sessionStorage.getItem(storageKey(value)) || 'null');
+      if (parsed?.versionConflict === true) {
+        parsed.pending = observationPending(parsed);
+        parsed.retired = false;
+      }
       return parsed && uuid(parsed.operationId) && (!parsed.id || canonicalId(parsed.id))
         ? { ...parsed, storageKey: storageKey(value) } : null;
     } catch { return null; }
@@ -135,6 +151,12 @@ export function createEmailTestController({ root, context, request = authorizedJ
     }
     if ((!record && !stored) || record && stored &&
         ['operationId', 'id', 'pending', 'status', 'lastErrorCode', 'version', 'versionConflict', 'retired', 'rejected', 'unconfirmed'].every(field => record[field] === stored[field])) return false;
+    if (record?.versionConflict && record.operationId === stored?.operationId && (!stored.id || record.id === stored.id) &&
+        (emailRowVersionBytes(stored.version) ?? '') <= emailRowVersionBytes(record.version)) {
+      // A write failure cannot make an older snapshot supersede the in-memory conflict.
+      updateStored(record);
+      return false;
+    }
     // The other panel can learn a late acknowledgement while this panel holds
     // a retired snapshot. Re-read shared authority before retirement or a send.
     stopObservation(); absence = null; latestObservation = null; record = stored;
@@ -267,7 +289,7 @@ export function createEmailTestController({ root, context, request = authorizedJ
     delete observed.versionConflict;
     observed.retired = false;
     observed.unconfirmed = false;
-    observed.pending = row.status === 'pending' || row.status === 'sending' || failureIsUncertain(row);
+    observed.pending = observationPending(row);
     updateStored(observed);
     latestObservation = { record: observed, row, signal };
     if (row.status === 'suppressed' || row.status === 'failed' || row.status === 'sent' && row.deliveryMode !== 'postmark') {
@@ -307,7 +329,7 @@ export function createEmailTestController({ root, context, request = authorizedJ
       }
       const priorVersion = emailRowVersionBytes(observed.version);
       if (priorVersion !== null && emailRowVersionBytes(row.version) < priorVersion) throw new Error('The test-email status is older than its remembered result.');
-      versionConflict = emailObservationsConflict(row, observed);
+      versionConflict = conflictsWithRememberedObservation(row, observed);
       if (versionConflict) throw new Error('The test-email status conflicts with its remembered result.');
       acceptObservation(owner, observed, row, signal);
       // Table reads may outlast an automatic poll. Resolve the latest validated
@@ -331,7 +353,7 @@ export function createEmailTestController({ root, context, request = authorizedJ
             render();
           }
         }
-        return observed.versionConflict ? { ...latestObservation.row, versionConflict: true, canRetry: false } : latestObservation.row;
+        return observed.versionConflict ? { ...latestObservation.row, [emailVersionConflict]: true, canRetry: false } : latestObservation.row;
       };
     } catch (error) {
       if (!read.signal.aborted && current(owner) && sequence === statusSequence && record === observed && !isAbortError(error)) {
@@ -416,7 +438,13 @@ export function createEmailTestController({ root, context, request = authorizedJ
     message('Requesting test email…'); render();
     try {
       const response = await request(`/api/asap/staff/email-operations/test?organizationId=${value.organizationId}&operationId=${attempt.operationId}`,
-        { method: 'POST', body: { configurationVersion: attempt.configurationVersion, intendedDeliveryMode: attempt.intendedDeliveryMode } });
+        { method: 'POST', body: { configurationVersion: attempt.configurationVersion, intendedDeliveryMode: attempt.intendedDeliveryMode },
+          beforeDispatch: () => {
+            if (!current(owner) || record !== attempt || !ownsStored(attempt) || sendBlockedMessage(context()) ||
+                saved?.state !== 'ready' || saved.configurationVersion !== attempt.configurationVersion) {
+              throw new Error('The saved email context changed before the test was sent.');
+            }
+          } });
       const data = response?.data;
       if (!['queued', 'suppressed'].includes(response?.code) || !canonicalId(data?.id) || typeof data.version !== 'string' || !data.version) {
         throw new Error('The test request acknowledgement is unconfirmed.');
@@ -506,11 +534,11 @@ export function createEmailTestController({ root, context, request = authorizedJ
     if (prior?.operationId === operationId && prior.id) {
       if (prior.id !== row.id) return false;
       const version = emailRowVersionBytes(prior.version);
-      if (version !== null && emailRowVersionBytes(row.version) < version || emailObservationsConflict(row, prior)) return false;
+      if (version !== null && emailRowVersionBytes(row.version) < version || conflictsWithRememberedObservation(row, prior)) return false;
     }
     const recovered = { storageKey: storageKey(target), operationId, id: row.id, status: row.status, lastErrorCode: failureCode(row), version: row.version,
       unconfirmed: false,
-      pending: row.status === 'pending' || row.status === 'sending' || failureIsUncertain(row) };
+      pending: observationPending(row) };
     if (!store(recovered)) return false;
     if (value.organizationId === organizationId) {
       record = recovered; latestObservation = null; message(recovered.pending ? pendingMessage(recovered) : ''); render();
