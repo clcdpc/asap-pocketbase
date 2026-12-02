@@ -50,7 +50,7 @@ function operationResult(url) {
   }
   if (pathname === '/api/asap/staff/email-operations/test') {
     return response(202, { code: 'queued', data: {
-      id: '9007199254740995', code: null, dispatchDelayed: false, version: 'email-test-v1'
+      id: '9007199254740995', code: null, dispatchDelayed: false, version: 'AAAAAAAAAAE='
     } });
   }
   const retry = pathname.match(/^\/api\/asap\/staff\/email-operations\/(\d+)\/retry$/);
@@ -123,9 +123,9 @@ function operationResult(url) {
         { id: '71', status: 'failed', deliveryClass: 'business_event', lastErrorCode: 'mail_not_configured', suppressionReason: null, createdUtc: '2026-09-14T11:59:00Z', version: 'missing-proof-version' },
         { id: '9007199254740993', organizationId: 2, status: 'failed', deliveryClass: 'operational_test', lastErrorCode: 'mail_not_configured', canRetry: true, suppressionReason: null, createdUtc: '2026-09-14T11:58:00Z', version: 'AAAAAAAAAAE=' },
         { id: '73', status: 'failed', deliveryClass: 'business_event', lastErrorCode: 'mail_not_configured', canRetry: false, suppressionReason: null, createdUtc: '2026-09-14T11:57:00Z', version: 'dispatch-marker-version' },
-        { id: '42', status: 'sent', deliveryMode: 'postmark', deliveryClass: 'business_event', lastErrorCode: null, suppressionReason: null, createdUtc: '2026-09-14T11:00:00Z', version: 'sent-version' },
-        { id: '43', status: 'sent', deliveryMode: 'file', deliveryClass: 'operational_test', createdUtc: '2026-09-14T10:59:00Z' },
-        { id: '44', status: 'sent', deliveryMode: 'unknown', deliveryClass: 'operational_test', createdUtc: '2026-09-14T10:58:00Z' },
+        { id: '42', status: 'sent', deliveryMode: 'postmark', deliveryClass: 'business_event', lastErrorCode: null, suppressionReason: null, createdUtc: '2026-09-14T11:00:00Z', sentUtc: '2026-09-14T11:01:00Z', version: 'sent-version' },
+        { id: '43', status: 'sent', deliveryMode: 'file', deliveryClass: 'operational_test', createdUtc: '2026-09-14T10:59:00Z', sentUtc: '2026-09-14T11:01:00Z' },
+        { id: '44', status: 'sent', deliveryMode: 'unknown', deliveryClass: 'operational_test', createdUtc: '2026-09-14T10:58:00Z', sentUtc: '2026-09-14T11:01:00Z' },
         { id: '45', status: 'failed', lastErrorCode: 'provider_timeout', deliveryClass: 'operational_test', createdUtc: '2026-09-14T10:57:00Z' },
         { id: '46', status: 'suppressed', suppressionReason: 'test_configuration_changed', deliveryClass: 'operational_test', createdUtc: '2026-09-14T10:56:00Z' },
         { id: '47', status: 'pending', deliveryClass: 'operational_test', createdUtc: '2026-09-14T10:55:00Z' }
@@ -143,7 +143,7 @@ function operationResult(url) {
       }
       if (/\/email-operations\/9007199254740995\?/.test(url) && options.method !== 'POST') {
         return response(200, { code: 'ok', data: { id: '9007199254740995', organizationId: 2,
-          status: 'sent', deliveryMode: 'postmark', version: 'AAAAAAAAAAE=' } });
+          status: 'sent', sentUtc: '2026-09-14T11:01:00Z', deliveryMode: 'postmark', version: 'AAAAAAAAAAE=' } });
       }
       if (url.endsWith('/api/asap/staff/organizations')) return response(200, { code: 'ok', data: organizations });
       if (url.includes('/workflow/queues')) {

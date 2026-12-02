@@ -4,7 +4,8 @@ import { element, commandButton, text, dateTime } from './ui.js';
 import { unconfirmedResponseError } from './mutation-outcome.js';
 import { actorKey } from './session-identity.js';
 import { byDisplayLabel } from './display-order.js';
-import { createEmailTestController, emailTestStatusMessage, emailRowVersionBytes, emailObservationsConflict, emailVersionConflict } from './email-test.js';
+import { createEmailTestController, emailTestStatusMessage, emailRowVersionBytes, emailObservationsConflict, emailVersionConflict,
+  hasConfirmedEmailTestResult } from './email-test.js';
 import { createAdministrationAudit } from './administration-audit.js';
 import { createEmailHistory, requireEmailHistoryPage } from './email-history.js';
 import { organizationCatalogRows, isLibraryOrganization } from './settings-organization-catalog.js';
@@ -276,39 +277,14 @@ export function createOperationsController({ root, sessionIdentity, announce, on
     }
 
     const retry = path.match(/^\/api\/asap\/staff\/email-operations\/([1-9]\d*)\/retry$/);
-    const isRetry = Boolean(retry);
-    const isTest = path === '/api/asap/staff/email-operations/test';
+    if (path === '/api/asap/staff/email-operations/test') return hasConfirmedEmailTestResult(result);
     const data = result?.data;
-    if (!data || typeof data !== 'object' || Array.isArray(data) ||
-        !['queued', ...(isTest ? ['suppressed'] : [])].includes(result?.code) ||
-        !isCanonicalPositiveInt64Id(data.id) ||
-        !hasNonemptyString(data.version)) return false;
-
-    if (isRetry) {
-      const acknowledged = emailRowVersionBytes(data.version);
-      const submitted = emailRowVersionBytes(operation.body.version);
-      return result.code === 'queued' && data.id === retry[1] &&
-        acknowledged !== null && submitted !== null && acknowledged > submitted &&
-        typeof data.dispatchDelayed === 'boolean' &&
-        !Object.prototype.hasOwnProperty.call(data, 'replayed') &&
-        !Object.prototype.hasOwnProperty.call(data, 'status');
-    }
-
-    const hasReplayMarker = Object.prototype.hasOwnProperty.call(data, 'replayed');
-    const hasReplayStatus = Object.prototype.hasOwnProperty.call(data, 'status');
-    if (hasReplayMarker || hasReplayStatus) {
-      if (data.replayed !== true || !hasReplayStatus ||
-          !['pending', 'sending', 'sent', 'failed', 'suppressed'].includes(data.status) ||
-          (result.code === 'suppressed') !== (data.status === 'suppressed')) return false;
-      return data.status === 'suppressed'
-        ? hasNonemptyString(data.code)
-        : data.code === null;
-    }
-
-    if (typeof data.dispatchDelayed !== 'boolean') return false;
-    return result.code === 'suppressed'
-      ? hasNonemptyString(data.code)
-      : data.code === null;
+    if (!retry || result?.code !== 'queued' || Array.isArray(data) ||
+        !isCanonicalPositiveInt64Id(data?.id) || data.id !== retry[1]) return false;
+    const acknowledged = emailRowVersionBytes(data.version);
+    const submitted = emailRowVersionBytes(operation.body.version);
+    return acknowledged !== null && submitted !== null && acknowledged > submitted &&
+      typeof data.dispatchDelayed === 'boolean' && !Object.hasOwn(data, 'replayed') && !Object.hasOwn(data, 'status');
   }
 
   function operationStorageKey(staff = sessionIdentity.preferences()) {
@@ -379,9 +355,7 @@ export function createOperationsController({ root, sessionIdentity, announce, on
     const scope = operation.scope === 'all' ? 1 : Number(operation.scope);
     try {
       const result = await request(`/api/asap/staff/email-operations/test?organizationId=${scope}&operationId=${encodeURIComponent(operation.operationId)}`);
-      if (!active || state.operationMutation !== operation || !sessionIdentity.isCurrent(operation.owner) ||
-          result?.code !== 'ok' || !isCanonicalPositiveInt64Id(result.data?.id) || result.data.organizationId !== scope ||
-          !['pending', 'sending', 'sent', 'suppressed', 'failed'].includes(result.data.status)) return false;
+      if (!active || state.operationMutation !== operation || !sessionIdentity.isCurrent(operation.owner) || result?.code !== 'ok') return false;
       if (!emailTest.adopt(scope, operation.operationId, result.data)) return false;
       clearOperation(operation); clearReceipt(operation);
       updateOperationControls(); announce(emailTestStatusMessage(result.data));
@@ -773,6 +747,7 @@ export function createOperationsController({ root, sessionIdentity, announce, on
       if (!active || !owner || !Number.isInteger(organizationId) || organizationId < 1 || organizationId > 2147483647) return false;
       const scope = organizationId === 1 ? 'system' : String(organizationId);
       if (owner.role !== 'super_admin' && organizationId !== owner.organizationId) return false;
+      if (String(organizationId) !== state.emailTestScope && !emailTest.retainForDeparture()) return false;
       // Accept the requested presentation context before reads. An unrelated
       // queue/catalog outage must not strand the original Settings test on the
       // Workflow panel. Each saved-context, exact lookup and command still has
@@ -814,7 +789,8 @@ export function createOperationsController({ root, sessionIdentity, announce, on
         const validScope = value => value === 'all' || value === 'system' || /^[1-9]\d{0,9}$/.test(value || '');
         if (staff?.role === 'super_admin') {
           if (validScope(route.runScope) && route.runScope !== 'system') state.operationsScope = route.runScope;
-          if (/^[1-9]\d{0,9}$/.test(route.testScope || '') && Number(route.testScope) <= 2147483647) state.emailTestScope = route.testScope;
+          if (/^[1-9]\d{0,9}$/.test(route.testScope || '') && Number(route.testScope) <= 2147483647 &&
+              (route.testScope === state.emailTestScope || emailTest.retainForDeparture())) state.emailTestScope = route.testScope;
           populateTestScopes();
         }
         emailHistory.setRoute(route.email || { scope: route.emailScope });
@@ -831,7 +807,9 @@ export function createOperationsController({ root, sessionIdentity, announce, on
     deactivate() { active = false; audit.deactivate(); emailHistory.deactivate(); emailTest.invalidate(); testSnapshot = null; clearOperations(); reads.begin('operations').abort(); },
     invalidate() { audit.invalidate(); emailTest.invalidate(); testSnapshot = null; clearOperations(); reads.begin('operations').abort(); },
     refresh: loadOperations, run: runOperation,
-    inspectDeparture: () => ({ owner: active ? state.operationsScope : null, blocked: disposed, dirty: false }),
+    inspectDeparture: () => ({ owner: active ? state.operationsScope : null, dirty: false,
+      blocked: disposed || active && !emailTest.retainForDeparture(),
+      message: 'Restore session storage before leaving the unresolved test email.' }),
     signedOut() { active = false; setStaff(null); },
     dispose() { disposed = true; active = false; audit.dispose(); emailHistory.dispose(); emailTest.dispose(); events.abort(); reads.begin('operations').abort(); }
   };

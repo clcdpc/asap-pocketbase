@@ -6,7 +6,8 @@ const fingerprint = 'A'.repeat(64);
 const saved = organizationId => ({ code: 'ok', data: { organizationId, scopeName: `<Library ${organizationId}>`,
   fromAddress: 'saved@example.org', fromName: 'Saved sender', recipient: 'primary@example.org',
   deliveryMode: 'postmark', state: 'ready', blockingReason: null, configurationVersion: fingerprint } });
-const accepted = { code: 'queued', data: { id: '9007199254740993', version: 'outbox-v1', dispatchDelayed: false } };
+const accepted = { code: 'queued', data: { id: '9007199254740993', code: null, version: 'AAAAAAAAAAE=', dispatchDelayed: false } };
+const sentUtc = '2026-11-01T06:01:00Z';
 const notFound = () => Object.assign(new Error('No recorded test'), { status: 404, response: { code: 'not_found' } });
 function controlledTimers(window) {
   let now = 0, sequence = 0;
@@ -37,6 +38,67 @@ const recoveryFixture = journey => fixture(async environment => {
 });
 
 (async () => {
+  for (const patch of [{ version: 'unreadable' }, { code: undefined }, { code: ' ' }]) {
+    await fixture(async ({ load, get, dom }) => {
+      const { createEmailTestController } = await load('email-test');
+      const root = get('#operations-email-test'), send = root.querySelector('[data-email-test="send"]');
+      const value = { ownerKey: 'malformed-receipt', organizationId: 2, active: true, ready: true };
+      const posts = [], reads = [];
+      const controller = createEmailTestController({ root, context: () => value, request: async (path, init = {}) => {
+        if (path.includes('/test-context')) return saved(2);
+        const operationId = new URL(path, 'https://localhost').searchParams.get('operationId');
+        if (init.method === 'POST') {
+          posts.push(operationId);
+          return { code: 'suppressed', data: { ...accepted.data, code: 'mail_not_configured', ...patch } };
+        }
+        reads.push(operationId);
+        return { code: 'ok', data: { organizationId: 2, id: accepted.data.id, status: 'suppressed',
+          version: 'AAAAAAAAAAE=', suppressionReason: 'mail_not_configured' } };
+      } });
+      controller.sync(); await settle(); await controller.send();
+      const key = 'asap.staff.email-test.malformed-receipt.2';
+      const unresolved = JSON.parse(dom.window.sessionStorage.getItem(key));
+      assert.equal(unresolved.id, null);
+      assert.equal(unresolved.pending, true);
+      assert.equal(send.disabled, true);
+      await controller.send();
+      assert.deepEqual(posts, [unresolved.operationId]);
+      await controller.refresh();
+      assert.deepEqual(reads, posts, 'review looks up the submission by its original UUID');
+      assert.equal(send.disabled, false);
+      controller.dispose();
+    });
+  }
+  await fixture(async ({ load, get, dom }) => {
+    const { createEmailTestController } = await load('email-test');
+    const root = get('#operations-email-test'), send = root.querySelector('[data-email-test="send"]');
+    const value = { ownerKey: 'missing-sent-date', organizationId: 2, active: true, ready: true };
+    const key = 'asap.staff.email-test.missing-sent-date.2';
+    const previous = { operationId: '130e5f99-b59c-4e39-9718-bec1e7e5d94d', id: accepted.data.id,
+      status: 'failed', lastErrorCode: 'provider_timeout', version: 'AAAAAAAAAAE=', pending: true };
+    dom.window.sessionStorage.setItem(key, JSON.stringify(previous));
+    const exact = { id: previous.id, organizationId: 2, status: 'sent', deliveryMode: 'postmark', version: 'AAAAAAAAAAI=' };
+    let posts = 0;
+    const controller = createEmailTestController({ root, context: () => value, request: async (path, init = {}) => {
+      if (path.includes('/test-context')) return saved(2);
+      if (init.method === 'POST') { posts++; return accepted; }
+      return { code: 'ok', data: exact };
+    } });
+    controller.sync(); await settle();
+    for (const timestamp of [undefined, null, 'unreadable']) {
+      exact.sentUtc = timestamp;
+      await controller.refresh();
+      assert.equal(send.disabled, true);
+      assert.equal(JSON.parse(dom.window.sessionStorage.getItem(key)).version, previous.version);
+      await controller.send();
+      assert.equal(posts, 0);
+    }
+    exact.sentUtc = sentUtc;
+    await controller.refresh();
+    assert.equal(send.disabled, false);
+    assert.equal(JSON.parse(dom.window.sessionStorage.getItem(key)).version, exact.version);
+    controller.dispose();
+  });
   for (const fullStorage of [false, true]) await fixture(async ({ load, get, dom }) => {
     const { loadStaffSession } = await load('http'), { createEmailTestController } = await load('email-test');
     const root = get('#operations-email-test'), button = root.querySelector('[data-email-test="send"]');
@@ -97,7 +159,7 @@ const recoveryFixture = journey => fixture(async environment => {
     const root = get('#settings-email-test');
     const button = root.querySelector('[data-email-test="send"]');
     const result = root.querySelector('[data-email-test="result"]');
-    let status = { id: '9007199254740993', organizationId: 2, status: 'sent', deliveryMode: 'postmark', version: 'AAAAAAAAAAE=' };
+    let status = { id: '9007199254740993', organizationId: 2, status: 'sent', sentUtc, deliveryMode: 'postmark', version: 'AAAAAAAAAAE=' };
     const controller = createEmailTestController({ root, context: () => value, request: async (path, init = {}) => {
       calls.push({ path, init });
       if (init.method === 'POST') { posts.push({ path, init }); return pendingPost.promise; }
@@ -141,7 +203,7 @@ const recoveryFixture = journey => fixture(async environment => {
     assert.match(result.textContent, /local test message.*No email was sent/);
     const failures = ['provider_timeout', 'provider_cancelled', 'transport_failure', 'ambiguous_expired_lease'];
     for (const [index, code] of failures.entries()) {
-      status = { ...status, status: 'failed', lastErrorCode: code, version: Buffer.from([0, 0, 0, 0, 0, 0, 0, index + 2]).toString('base64') };
+      status = { ...status, status: 'failed', sentUtc: null, lastErrorCode: code, version: Buffer.from([0, 0, 0, 0, 0, 0, 0, index + 2]).toString('base64') };
       await controller.refresh();
       assert.match(result.textContent, /Acceptance is unconfirmed/);
       assert.equal(button.disabled, true, 'an uncertain provider outcome cannot silently authorize a fresh test');
@@ -162,7 +224,7 @@ const recoveryFixture = journey => fixture(async environment => {
       if (path.includes('/test-context')) return saved(value.organizationId);
       if (init.method === 'POST') return pending.promise;
       if (fail) throw Object.assign(new Error('not yet visible'), { status: 404 });
-      return { code: 'ok', data: { id: '9223372036854775807', organizationId: 2, status: 'sent', deliveryMode: 'postmark', version: 'AAAAAAAAAAE=' } };
+      return { code: 'ok', data: { id: '9223372036854775807', organizationId: 2, status: 'sent', sentUtc, deliveryMode: 'postmark', version: 'AAAAAAAAAAE=' } };
     } });
     controller.sync(); await settle();
     const sending = controller.send();
@@ -251,7 +313,8 @@ const recoveryFixture = journey => fixture(async environment => {
         observations += 1;
         if (observations === 2) return paused.promise;
         return { code: 'ok', data: { id: accepted.data.id, organizationId: 2,
-          status: observations === 1 ? 'pending' : 'sent', deliveryMode: 'postmark', version: observations === 1 ? 'AAAAAAAAAAE=' : 'AAAAAAAAAAI=' } };
+          status: observations === 1 ? 'pending' : 'sent', sentUtc: observations === 1 ? null : sentUtc,
+          deliveryMode: 'postmark', version: observations === 1 ? 'AAAAAAAAAAE=' : 'AAAAAAAAAAI=' } };
       } });
     controller.sync(); await settle(); await controller.send(); await settle();
     clock.advance(6000);
@@ -262,7 +325,7 @@ const recoveryFixture = journey => fixture(async environment => {
     const manual = controller.refresh();
     value = { ...value, active: false }; controller.sync();
     paused.resolve({ code: 'ok', data: { id: accepted.data.id, organizationId: 2,
-      status: 'sent', deliveryMode: 'postmark', version: 'AAAAAAAAAAI=' } });
+      status: 'sent', sentUtc, deliveryMode: 'postmark', version: 'AAAAAAAAAAI=' } });
     await manual;
     assert.doesNotMatch(root.textContent, /email service accepted/, 'panel exit retires an in-flight status reply');
     value = { ...value, active: true }; controller.sync(); await settle();
@@ -325,7 +388,7 @@ const recoveryFixture = journey => fixture(async environment => {
     controller.dispose();
   });
   for (const row of [
-    { status: 'pending' }, { status: 'sending' }, { status: 'sent' }, { status: 'suppressed' },
+    { status: 'pending' }, { status: 'sending' }, { status: 'sent', sentUtc }, { status: 'suppressed' },
     { status: 'failed', lastErrorCode: 'recipient_invalid' },
     ...['provider_timeout', 'transport_failure', 'ambiguous_expired_lease', 'provider_start_deadline_exceeded', null]
       .map(lastErrorCode => ({ status: 'failed', lastErrorCode }))
@@ -449,7 +512,7 @@ const recoveryFixture = journey => fixture(async environment => {
     root.querySelector('[data-email-test="send"]').click(); await settle();
     const storageKey = 'asap.staff.email-test.stale-status.2';
     const next = dom.window.sessionStorage.getItem(storageKey);
-    oldRead.resolve({ code: 'ok', data: { id: accepted.data.id, organizationId: 2, status: 'sent', deliveryMode: 'postmark', version: 'AAAAAAAAAAE=' } });
+    oldRead.resolve({ code: 'ok', data: { id: accepted.data.id, organizationId: 2, status: 'sent', sentUtc, deliveryMode: 'postmark', version: 'AAAAAAAAAAE=' } });
     await stale;
     assert.equal(dom.window.sessionStorage.getItem(storageKey), next, 'an old status cannot alter the new intent');
     assert.equal(root.querySelector('[data-email-test="send"]').disabled, true);
@@ -620,6 +683,7 @@ const recoveryFixture = journey => fixture(async environment => {
           dom.window.sessionStorage.setItem(key, JSON.stringify({ operationId, id: accepted.data.id, status: 'sent', pending: false }));
           let initial = true, posts = 0, status = 'sent';
           const response = () => ({ code: 'ok', data: { id: accepted.data.id, organizationId: 2, status,
+            sentUtc: status === 'sent' ? sentUtc : null,
             lastErrorCode: status === 'failed' ? 'provider_timeout' : null, deliveryMode: 'postmark', version: status === 'failed' ? 'AAAAAAAAAAI=' : 'AAAAAAAAAAE=' } });
           const controller = createEmailTestController({ root, context: () => value, request: async (path, init = {}) => {
             if (init.method === 'POST') posts += 1;
@@ -652,7 +716,7 @@ const recoveryFixture = journey => fixture(async environment => {
     }
     for (const outcome of [
       { status: 'pending', pending: true, message: /queued for processing/ },
-      { status: 'sent', pending: false, message: /^$/ },
+      { status: 'sent', sentUtc, pending: false, message: /^$/ },
       { status: 'suppressed', suppressionReason: 'test_configuration_changed', pending: false, message: /not sent/ },
       { status: 'failed', lastErrorCode: 'recipient_invalid', pending: false, message: /could not complete/ },
       { status: 'failed', lastErrorCode: 'provider_timeout', pending: true, message: /Acceptance is unconfirmed/ }
@@ -697,7 +761,7 @@ const recoveryFixture = journey => fixture(async environment => {
       const controller = createEmailTestController({ root, context: () => value, request: async (path, init = {}) => {
         if (path.includes('/test-context')) return saved(value.organizationId);
         if (init.method === 'POST') { posts += 1; id = '9007199254740995'; return { ...accepted, data: { ...accepted.data, id } }; }
-        return { code: 'ok', data: { id, organizationId: value.organizationId, status: 'sent', deliveryMode: 'postmark', version: 'AAAAAAAAAAE=' } };
+        return { code: 'ok', data: { id, organizationId: value.organizationId, status: 'sent', sentUtc, deliveryMode: 'postmark', version: 'AAAAAAAAAAE=' } };
       } });
       controller.sync(); await settle();
       const cancellation = new dom.window.AbortController();
@@ -736,7 +800,7 @@ const recoveryFixture = journey => fixture(async environment => {
         const controller = createEmailTestController({ root, context: () => value, request: async (path, init = {}) => {
           if (path.includes('/test-context')) return saved(2);
           if (init.method === 'POST') posts += 1;
-          return { code: 'ok', data: { id: accepted.data.id, organizationId: 2, status: 'sent', deliveryMode: 'postmark', version: currentVersion } };
+          return { code: 'ok', data: { id: accepted.data.id, organizationId: 2, status: 'sent', sentUtc, deliveryMode: 'postmark', version: currentVersion } };
         } });
         controller.sync(); await settle();
         const guarded = JSON.parse(dom.window.sessionStorage.getItem(key));
@@ -749,7 +813,7 @@ const recoveryFixture = journey => fixture(async environment => {
         assert.equal(root.querySelector('[data-email-test="send"]').disabled, true);
         assert.match(root.querySelector('[data-email-test="result"]').textContent, /outcome is unconfirmed/);
         assert.equal(controller.adopt(2, operationId, { id: accepted.data.id, organizationId: 2,
-          status: 'sent', deliveryMode: 'postmark', version }), false, 'legacy exact recovery also requires readable freshness evidence');
+          status: 'sent', sentUtc, deliveryMode: 'postmark', version }), false, 'legacy exact recovery also requires readable freshness evidence');
         assert.equal(JSON.parse(dom.window.sessionStorage.getItem(key)).unconfirmed, true);
         assert.equal(await controller.refresh(), undefined, 'malformed observations cannot supply a presentation accessor');
         await controller.send(); assert.equal(posts, 0);
@@ -811,7 +875,7 @@ const recoveryFixture = journey => fixture(async environment => {
         await controller.send(); send.dispatchEvent(new dom.window.Event('click'));
         assert.equal(posts, 0);
         if (outcome === 'failed') read.reject(Object.assign(new Error('Unavailable'), { status: 503 }));
-        else read.resolve({ code: 'ok', data: { id: accepted.data.id, organizationId: 2, status: 'sent',
+        else read.resolve({ code: 'ok', data: { id: accepted.data.id, organizationId: 2, status: 'sent', sentUtc,
           deliveryMode: 'postmark', version: outcome === 'older' ? 'AAAAAAAAAAE=' : 'unreadable' } });
         await settle();
         let stored = JSON.parse(dom.window.sessionStorage.getItem(key));
@@ -833,7 +897,7 @@ const recoveryFixture = journey => fixture(async environment => {
         assert.equal(JSON.parse(dom.window.sessionStorage.getItem(key)).operationId, operationId);
         read = deferred();
         const recovering = controller.refresh();
-        read.resolve({ code: 'ok', data: { id: accepted.data.id, organizationId: 2, status: 'sent',
+        read.resolve({ code: 'ok', data: { id: accepted.data.id, organizationId: 2, status: 'sent', sentUtc,
           deliveryMode: 'postmark', version: 'AAAAAAAAAAM=' } });
         await recovering;
         stored = JSON.parse(dom.window.sessionStorage.getItem(key));
@@ -855,7 +919,7 @@ const recoveryFixture = journey => fixture(async environment => {
     let held = null;
     const controller = createEmailTestController({ root: get('#settings-email-test'), context: () => value,
       request: async path => path.includes('/test-context') ? saved(2) : held ? held.promise
-        : { code: 'ok', data: { id: accepted.data.id, organizationId: 2, status: 'sent', deliveryMode: 'postmark', version: 'AAAAAAAAAAE=' } } });
+        : { code: 'ok', data: { id: accepted.data.id, organizationId: 2, status: 'sent', sentUtc, deliveryMode: 'postmark', version: 'AAAAAAAAAAE=' } } });
     controller.sync(); await settle();
     const before = dom.window.sessionStorage.getItem(key), cancellation = new dom.window.AbortController();
     held = deferred();
@@ -925,7 +989,7 @@ const recoveryFixture = journey => fixture(async environment => {
       dom.window.sessionStorage.removeItem(key);
       if (outcome === 'failed') held.reject(Object.assign(new Error('Status unavailable'), { status: 503 }));
       else if (outcome === 'valid') held.resolve({ code: 'ok', data: { id: accepted.data.id, organizationId: 2,
-        status: 'sent', deliveryMode: 'postmark', version: 'AAAAAAAAAAI=' } });
+        status: 'sent', sentUtc, deliveryMode: 'postmark', version: 'AAAAAAAAAAI=' } });
       else {
         cancellation.abort(); held.reject(Object.assign(new Error('Cancelled'), { name: 'AbortError' }));
         await observation;
@@ -952,7 +1016,7 @@ const recoveryFixture = journey => fixture(async environment => {
       controller = createEmailTestController({ root: get('#operations-email-test'), context: () => value, request });
       controller.sync(); await settle();
       assert.equal(get('#operations-email-test [data-email-test="send"]').disabled, true, 'the original guard survives restoration');
-      held.resolve({ code: 'ok', data: { id: accepted.data.id, organizationId: 2, status: 'sent',
+      held.resolve({ code: 'ok', data: { id: accepted.data.id, organizationId: 2, status: 'sent', sentUtc,
         deliveryMode: 'postmark', version: 'AAAAAAAAAAI=' } });
       await settle();
       stored = JSON.parse(dom.window.sessionStorage.getItem(key));

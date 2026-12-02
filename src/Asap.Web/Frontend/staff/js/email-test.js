@@ -17,6 +17,7 @@ const canonicalId = value => typeof value === 'string' && /^[1-9]\d*$/.test(valu
 const uuid = value => typeof value === 'string' && /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i.test(value);
 const unknownCodes = new Set(['provider_timeout', 'provider_cancelled', 'transport_failure', 'ambiguous_expired_lease',
   'provider_start_deadline_exceeded']);
+const emailStatuses = ['pending', 'sending', 'sent', 'suppressed', 'failed'];
 const absenceRecheckDelay = 60000;
 export const emailVersionConflict = Symbol();
 
@@ -34,6 +35,32 @@ export function emailRowVersionBytes(value) {
     const bytes = window.atob(value);
     return bytes.length === 8 && window.btoa(bytes) === value ? bytes : null;
   } catch { return null; }
+}
+
+export function hasConfirmedEmailTestResult(result) {
+  const { code, data } = result || {};
+  if (!['queued', 'suppressed'].includes(code) || Array.isArray(data) ||
+      !canonicalId(data?.id) || emailRowVersionBytes(data.version) === null) return false;
+  if (code === 'suppressed' ? typeof data.code !== 'string' || !data.code.trim() : data.code !== null) return false;
+  if (Object.hasOwn(data, 'replayed') || Object.hasOwn(data, 'status')) {
+    return data.replayed === true && emailStatuses.includes(data.status) && (code === 'suppressed') === (data.status === 'suppressed');
+  }
+  return typeof data.dispatchDelayed === 'boolean';
+}
+
+export function hasValidEmailSentTimestamp(row) {
+  return row.status === 'sent' ? typeof row.sentUtc === 'string' && Number.isFinite(Date.parse(row.sentUtc)) : row.sentUtc == null;
+}
+
+function isTestObservation(row, organizationId) {
+  return canonicalId(row?.id) && emailRowVersionBytes(row.version) !== null && row.organizationId === organizationId &&
+    emailStatuses.includes(row.status) && hasValidEmailSentTimestamp(row);
+}
+
+function sameRecoveryRecord(record, stored) {
+  return record === stored || Boolean(record && stored &&
+    ['operationId', 'id', 'pending', 'status', 'lastErrorCode', 'version', 'versionConflict', 'retired', 'rejected', 'unconfirmed']
+      .every(field => record[field] === stored[field]));
 }
 
 export function emailObservationsConflict(row, observed) {
@@ -140,8 +167,7 @@ export function createEmailTestController({ root, context, request = authorizedJ
       message(`The stored test reference is unavailable. The current request remains unresolved. Reference ${record.id || record.operationId}.`);
       render(); return true;
     }
-    if ((!record && !stored) || record && stored &&
-        ['operationId', 'id', 'pending', 'status', 'lastErrorCode', 'version', 'versionConflict', 'retired', 'rejected', 'unconfirmed'].every(field => record[field] === stored[field])) return false;
+    if (sameRecoveryRecord(record, stored)) return false;
     if (record?.versionConflict && record.operationId === stored?.operationId && (!stored.id || record.id === stored.id) &&
         (emailRowVersionBytes(stored.version) ?? '') <= emailRowVersionBytes(record.version)) {
       // A write failure cannot make an older snapshot supersede the in-memory conflict.
@@ -313,9 +339,7 @@ export function createEmailTestController({ root, context, request = authorizedJ
       const response = await request(path, { signal: read.signal });
       if (read.signal.aborted || !current(owner) || sequence !== statusSequence || record !== observed || reconcileStored(owner.value)) return;
       const row = response?.data;
-      if (response?.code !== 'ok' || !canonicalId(row?.id) || emailRowVersionBytes(row.version) === null || row.organizationId !== owner.value.organizationId ||
-          observed.id && row.id !== observed.id ||
-          !['pending', 'sending', 'sent', 'suppressed', 'failed'].includes(row.status)) {
+      if (response?.code !== 'ok' || !isTestObservation(row, owner.value.organizationId) || observed.id && row.id !== observed.id) {
         throw new Error('The test-email status could not be confirmed.');
       }
       const priorVersion = emailRowVersionBytes(observed.version);
@@ -330,8 +354,8 @@ export function createEmailTestController({ root, context, request = authorizedJ
             latestObservation.signal?.aborted || reconcileStored(owner.value)) return null;
         const version = emailRowVersionBytes(snapshot?.version);
         if (snapshot?.id === observed.id && snapshot.organizationId === owner.value.organizationId &&
-            snapshot.deliveryClass === 'operational_test' && ['pending', 'sending', 'sent', 'suppressed', 'failed'].includes(snapshot.status) &&
-            version !== null) {
+            snapshot.deliveryClass === 'operational_test' && emailStatuses.includes(snapshot.status) &&
+            version !== null && hasValidEmailSentTimestamp(snapshot)) {
           if (version > emailRowVersionBytes(latestObservation.row.version)) {
             stopObservation();
             // The newer list updates processing state. Retry proof still belongs to the listed row.
@@ -436,10 +460,10 @@ export function createEmailTestController({ root, context, request = authorizedJ
               throw new Error('The saved email context changed before the test was sent.');
             }
           } });
-      const data = response?.data;
-      if (!['queued', 'suppressed'].includes(response?.code) || !canonicalId(data?.id) || typeof data.version !== 'string' || !data.version) {
+      if (!hasConfirmedEmailTestResult(response)) {
         throw new Error('The test request acknowledgement is unconfirmed.');
       }
+      const { data } = response;
       attempt.id = data.id; attempt.pending = response.code !== 'suppressed';
       attempt.status = response.code === 'suppressed' ? 'suppressed' : 'pending'; updateStored(attempt);
       if (!current(owner) || record !== attempt) return;
@@ -505,8 +529,8 @@ export function createEmailTestController({ root, context, request = authorizedJ
     reconcileStored(value);
     // Preserve an in-memory unresolved identity before navigation destroys this
     // panel, even if session storage was removed after the original submission.
-    if (isUnresolved(record) && !ownsStored(record) && !store(record)) {
-      message(`The recovery reference could not be retained. Keep this page open and restore session storage before opening Operations. Reference ${record.id || record.operationId}.`);
+    if (isUnresolved(record) && !sameRecoveryRecord(record, restore(value)) && !store(record)) {
+      message(`The recovery reference could not be retained. Keep this page open and restore session storage before leaving. Reference ${record.id || record.operationId}.`);
       return false;
     }
     return true;
@@ -519,7 +543,7 @@ export function createEmailTestController({ root, context, request = authorizedJ
   render();
   function adopt(organizationId, operationId, row) {
     const value = context();
-    if (!value.ownerKey || !uuid(operationId) || !canonicalId(row?.id) || emailRowVersionBytes(row.version) === null || row.organizationId !== organizationId) return false;
+    if (!value.ownerKey || !uuid(operationId) || !isTestObservation(row, organizationId)) return false;
     const target = { ...value, organizationId }, prior = restore(target);
     if (isUnresolved(prior) && prior.operationId !== operationId) return false;
     if (prior?.operationId === operationId && prior.id) {

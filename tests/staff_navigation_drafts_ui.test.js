@@ -458,7 +458,8 @@ test('a Settings draft created during session preflight cancels the test email',
       if (pathname.endsWith('/session') && !release) await new Promise(resolve => { release = resolve; });
       if (pathname.endsWith('/email-operations/test') && init.method === 'POST') {
         posts++;
-        return response(200, { code: 'suppressed', data: { id: '71', version: 'AAAAAAAAAAE=' } });
+        return response(200, { code: 'suppressed', data: { id: '71', code: 'mail_not_configured',
+          dispatchDelayed: false, version: 'AAAAAAAAAAE=' } });
       }
     });
     const savedName = ui.get('#email-from-name').value;
@@ -615,6 +616,7 @@ test('email operations navigation guards the original terminal test while Settin
         if (phase === 'settings') { settingsReads += 1; return settingsRead; }
         return response(200, { code: 'ok', data: { id, organizationId: 1,
           status: phase === 'recover' ? 'sent' : 'failed', lastErrorCode: 'mail_not_configured',
+          sentUtc: phase === 'recover' ? '2026-11-01T06:01:00Z' : null,
           deliveryClass: 'operational_test', deliveryMode: 'postmark', version: phase === 'recover' ? 'AAAAAAAAAAM=' : 'AAAAAAAAAAE=' } });
       }
     });
@@ -792,7 +794,7 @@ for (const writeFailure of [false, true]) {
       assert.equal(ui.calls.filter(call => call.init.method === 'POST').length, 0);
       assert.equal(JSON.parse(ui.dom.window.sessionStorage.getItem(key)).operationId, operationId);
       finishRestoredRead(response(200, { code: 'ok', data: { id, organizationId: 1, status: 'sent', deliveryClass: 'operational_test',
-        deliveryMode: 'postmark', version: 'AAAAAAAAAAM=' } }));
+        sentUtc: '2026-11-01T06:01:00Z', deliveryMode: 'postmark', version: 'AAAAAAAAAAM=' } }));
       await until(() => send.disabled === false, 'fresh valid completion restores ordinary new-send permission');
       const record = JSON.parse(ui.dom.window.sessionStorage.getItem(key));
       assert.equal(record.operationId, operationId); assert.equal(record.id, id);

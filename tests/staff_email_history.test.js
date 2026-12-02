@@ -38,7 +38,8 @@ const pageOf25 = url => page(url, Array.from({ length: 25 }, (_, i) =>
     for (const version of ['email-v1', 'AQ==', 'AAAAAAAAAAE']) {
       assert.throws(() => requireEmailHistoryPage({ ...data, items: [{ ...row('71'), version }] }, '2'), /unreadable/);
     }
-    for (const patch of [{ sentUtc: '2026-11-01T06:30:00.000Z' }, { versionConflict: true }]) {
+    for (const patch of [{ sentUtc: '2026-11-01T06:30:00.000Z' }, { status: 'sent', canRetry: false, sentUtc: null },
+      { versionConflict: true }]) {
       const impossible = { ...data, items: [{ ...row('71'), ...patch }] };
       for (const query of ['', 'reference=71']) {
         assert.throws(() => requireEmailHistoryPage(impossible, '2', 1, new URLSearchParams(query)), /unreadable/);
@@ -342,7 +343,7 @@ const pageOf25 = url => page(url, Array.from({ length: 25 }, (_, i) =>
       announce() {}, onScopeChange() {}, onReceipt() {}, clearReceipt() {}, request: async (path, init = {}) => {
         if (init.method === 'POST') { posts++; throw new Error('No dispatch allowed.'); }
         const url = new URL(path, 'https://localhost');
-        if (url.pathname.endsWith('/organizations')) return { data: organizationCatalog() };
+        if (url.pathname.endsWith('/organizations')) return { data: organizationCatalog(libraries) };
         if (url.pathname.endsWith('/workflow/queues')) return queuePage(path);
         if (url.pathname.endsWith('/test-context')) return { code: 'ok', data: { organizationId: 1, scopeName: 'System',
           deliveryMode: 'postmark', state: 'ready', configurationVersion: 'A'.repeat(64) } };
@@ -391,6 +392,22 @@ const pageOf25 = url => page(url, Array.from({ length: 25 }, (_, i) =>
         assert.equal(posts, 0);
         if (scenario === 'write failure') {
           assert.equal(JSON.parse(storage.getItem(key)).unconfirmed, false);
+          assert.equal(controller.inspectDeparture().blocked, true);
+          const scope = get('#email-test-scope');
+          scope.value = '2';
+          scope.dispatchEvent(new dom.window.Event('change'));
+          assert.equal(scope.value, '1', 'a stored record without the conflict cannot authorize a scope change');
+          assert.equal(await controller.openEmailScope(2), false);
+          listedCode = 'mail_not_configured';
+          await controller.refresh();
+          assert.equal(get('#send-test-email').disabled, true);
+          get('#send-test-email').click();
+          assert.equal(posts, 0);
+          storagePrototype.setItem = setItem;
+          assert.equal(controller.inspectDeparture().blocked, false);
+          await controller.openEmailScope(2);
+          assert.equal(scope.value, '2', 'scope can change once the conflict has been written');
+          assert.equal(JSON.parse(storage.getItem(key)).versionConflict, true);
           controller.dispose();
           return;
         }

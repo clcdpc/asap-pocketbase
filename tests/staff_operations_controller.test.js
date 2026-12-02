@@ -1,5 +1,6 @@
 const assert = require('node:assert/strict');
 const { fixture, emailHistoryPage, queuePage } = require('./helpers/staff-controller.cjs');
+const sentUtc = '2026-11-01T06:01:00Z';
 const settle = async () => { for (let index = 0; index < 10; index += 1) await new Promise(resolve => setImmediate(resolve)); };
 function controlledTimers(window) {
   let timerId = 0, tick = 0;
@@ -30,7 +31,7 @@ function committedOperationResult(path) {
   const url = new URL(path, 'https://localhost');
   if (url.pathname.endsWith('/email-operations/test')) {
     return { code: 'queued', data: { id: '9007199254740993', code: null,
-      dispatchDelayed: false, version: 'email-test-v1' } };
+      dispatchDelayed: false, version: 'AAAAAAAAAAE=' } };
   }
   if (url.pathname.endsWith('/retry')) {
     const id = url.pathname.split('/').at(-2);
@@ -346,7 +347,7 @@ async function loadOperationsController(load) {
       const approved = get('#operations-outcome button');
       if (scenario === 'library row') {
         controller.activate({ section: 'email', runScope: 'all', email: { scope: '3' } });
-        visibleRow = { ...row, status: 'sent', lastErrorCode: null, deliveryMode: 'postmark', canRetry: false, version: 'AAAAAAAAAAI=' };
+        visibleRow = { ...row, status: 'sent', sentUtc, lastErrorCode: null, deliveryMode: 'postmark', canRetry: false, version: 'AAAAAAAAAAI=' };
         filtered = false;
         await controller.refresh();
         assert.match(get('#email-operations-table').textContent, /Provider accepted/);
@@ -358,7 +359,7 @@ async function loadOperationsController(load) {
         controller.activate({ section: 'email', runScope: 'all', email: { scope: 'all' } });
         filtered = true;
       }
-      laterRow = { ...row, status: 'sent', canRetry: false, version: 'AAAAAAAAAAI=' };
+      laterRow = { ...row, status: 'sent', sentUtc, canRetry: false, version: 'AAAAAAAAAAI=' };
       await controller.refresh();
       assert.equal(get('#operations-outcome button'), null, 'the later scoped page saw the original row advance');
       assert.match(get('#operations-outcome').textContent, /Email 71 is sent/);
@@ -371,7 +372,7 @@ async function loadOperationsController(load) {
       assert.equal(get('#operations-outcome button'), null);
       assert.equal(storage.getItem(key), recorded);
       assert.equal(posts, 1);
-      for (const observed of [null, { ...row, status: 'sent', canRetry: false, version: 'AAAAAAAAAAI=' },
+      for (const observed of [null, { ...row, status: 'sent', sentUtc, canRetry: false, version: 'AAAAAAAAAAI=' },
         { ...row, version: 'AAAAAAAAAAI=' }, { ...row, canRetry: false }]) {
         const prior = get('#operations-outcome button');
         exactRow = observed;
@@ -580,7 +581,7 @@ async function loadOperationsController(load) {
         if (path.endsWith('/organizations')) return { data: organizationCatalog };
         if (path.includes('/workflow/queues')) return queues;
         return { items: [
-          { id: '1', createdUtc: timestamp, status: 'sent' },
+          { id: '1', createdUtc: timestamp, status: 'sent', sentUtc },
           { id: '2', createdUtc: null, status: 'pending' },
           { id: '3', createdUtc: invalid, status: 'failed' }
         ] };
@@ -948,7 +949,7 @@ async function loadOperationsController(load) {
         if (path.includes('/email-operations/test?')) {
           observed += 1;
           assert.equal(new URL(path, 'https://localhost').searchParams.get('operationId'), operationId);
-          return { code: 'ok', data: { id: '9223372036854775807', organizationId: 3, status: 'sent', deliveryMode: 'postmark', version: 'AAAAAAAAAAE=' } };
+          return { code: 'ok', data: { id: '9223372036854775807', organizationId: 3, status: 'sent', sentUtc, deliveryMode: 'postmark', version: 'AAAAAAAAAAE=' } };
         }
         return { items: [] };
       } });
@@ -1161,10 +1162,10 @@ async function loadOperationsController(load) {
   }
   for (const result of [
     { code: 'suppressed', data: { id: '9007199254740993', code: 'mail_not_configured',
-      dispatchDelayed: false, version: 'email-suppressed-v1' } },
-    { code: 'queued', data: { id: '9007199254740993', code: null, version: 'email-replay-v1',
+      dispatchDelayed: false, version: 'AAAAAAAAAAE=' } },
+    { code: 'queued', data: { id: '9007199254740993', code: null, version: 'AAAAAAAAAAE=',
       replayed: true, status: 'pending' } },
-    { code: 'queued', data: { id: '9223372036854775807', code: null, version: 'email-max-id-v1',
+    { code: 'queued', data: { id: '9223372036854775807', code: null, version: 'AAAAAAAAAAE=',
       replayed: true, status: 'pending' } }
   ]) {
     await fixture(async ({ load, get }) => {
@@ -1210,7 +1211,7 @@ async function loadOperationsController(load) {
           if (/\/email-operations\/(test|9007199254740993)\?/.test(path)) {
             if (pause) { pause = false; oldStarted(); return new Promise(resolve => { resolveOld = resolve; }); }
             return { code: 'ok', data: { id: '9007199254740993', organizationId: recovery.organizationId,
-              status, lastErrorCode: status === 'failed' ? 'provider_timeout' : null,
+              status, sentUtc: status === 'sent' ? sentUtc : null, lastErrorCode: status === 'failed' ? 'provider_timeout' : null,
               deliveryMode: 'postmark', version: status === 'failed' ? 'AAAAAAAAAAE=' : 'AAAAAAAAAAI=' } };
           }
           return { items: [] }; // The bounded log deliberately contains no matching row.
@@ -1310,7 +1311,7 @@ async function loadOperationsController(load) {
             if (/\/email-operations\/(test|9007199254740993)\?/.test(path)) {
               if (!recover) throw new Error('Exact lookup was temporarily unavailable');
               return { code: 'ok', data: { id: '9007199254740993', organizationId: 1,
-                status: 'sent', deliveryMode: 'postmark', version: 'AAAAAAAAAAE=' } };
+                status: 'sent', sentUtc, deliveryMode: 'postmark', version: 'AAAAAAAAAAE=' } };
             }
             if (path.split('?')[0].endsWith(`/${failure}`)) throw new Error(`${failure} is unavailable`);
             if (path.endsWith('/organizations')) return { data: organizationCatalog };
@@ -1481,7 +1482,8 @@ async function loadOperationsController(load) {
           if (path.includes(`/email-operations/${id}?`)) {
             observations += 1;
             return { code: 'ok', data: { id, organizationId: 1, status, deliveryMode: 'postmark',
-              deliveryClass: 'operational_test', createdUtc: '2026-11-03T13:00:00Z', version: status === 'sent' ? 'AAAAAAAAAAI=' : 'AAAAAAAAAAE=' } };
+              deliveryClass: 'operational_test', createdUtc: '2026-11-03T13:00:00Z',
+              sentUtc: status === 'sent' ? '2026-11-03T13:01:00Z' : null, version: status === 'sent' ? 'AAAAAAAAAAI=' : 'AAAAAAAAAAE=' } };
           }
           return { items: [] };
         } });
@@ -1544,12 +1546,14 @@ async function loadOperationsController(load) {
           if (init.method === 'POST') { posts.push({ path, init }); return committedOperationResult(path); }
           if (path.endsWith('/organizations')) return { data: organizationCatalog };
           if (path.split('?')[0].endsWith('/email-operations')) return { items: [{ id, organizationId: 1, status: scenario.listed,
+            sentUtc: scenario.listed === 'sent' ? sentUtc : null,
             lastErrorCode: scenario.listed === 'failed' ? 'mail_not_configured' : null,
             deliveryClass: 'operational_test', deliveryMode: 'postmark', version: listedVersion, canRetry: scenario.listed === 'failed' }] };
           if (path.includes(`/email-operations/${id}?`)) {
             exactReads += 1;
             return { code: 'ok', data: { id, organizationId: 1,
               status: scenario.exact, lastErrorCode: scenario.error || (scenario.exact === 'failed' ? 'mail_not_configured' : null),
+              sentUtc: scenario.exact === 'sent' ? sentUtc : null,
               deliveryClass: 'operational_test', deliveryMode: 'postmark', version: exactVersion } };
           }
           return { items: [] };
@@ -1671,7 +1675,7 @@ async function loadOperationsController(load) {
               }
               if (path.includes(`/email-operations/${id}?`)) {
                 if (outcome === 'failed') throw Object.assign(new Error('Status unavailable'), { status: 503 });
-                return { code: 'ok', data: { id, organizationId: 1, status: 'sent', deliveryMode: 'postmark',
+                return { code: 'ok', data: { id, organizationId: 1, status: 'sent', sentUtc, deliveryMode: 'postmark',
                   version: outcome === 'older' ? 'AAAAAAAAAAA=' : 'unreadable' } };
               }
               return { items: [] };
@@ -1842,7 +1846,7 @@ async function loadOperationsController(load) {
         announce() {}, onScopeChange() {}, onReceipt() {}, clearReceipt() {}, request: async path => {
           if (path.includes('/test-context')) return new Promise(() => {});
           if (new URL(path, 'https://localhost').searchParams.get('reference') === '9007199254740993') { oldPath = path; return held; }
-          return emailHistoryPage({ items: [{ id: '9007199254740995', status: 'sent', deliveryClass: 'business_event' }] }, path);
+          return emailHistoryPage({ items: [{ id: '9007199254740995', status: 'sent', sentUtc, deliveryClass: 'business_event' }] }, path);
         } });
       controller.setStaff(owner); controller.activate();
       const stale = controller.openEmailReference({ operationReference: '9007199254740993', operationsScope: '2' });
@@ -1852,7 +1856,7 @@ async function loadOperationsController(load) {
       }
       assert.equal(await controller.openEmailReference({ operationReference: '9007199254740995', operationsScope: '2' }), true);
       get('#email-search').focus();
-      release(emailHistoryPage({ items: [{ id: '9007199254740993', status: 'sent', deliveryClass: 'business_event' }] }, oldPath));
+      release(emailHistoryPage({ items: [{ id: '9007199254740993', status: 'sent', sentUtc, deliveryClass: 'business_event' }] }, oldPath));
       assert.equal(await stale, false);
       assert.doesNotMatch(get('#email-operations-table').textContent, /9007199254740993/);
       assert.match(get('#email-operations-table').textContent, /9007199254740995/);
