@@ -295,30 +295,40 @@ public sealed partial class WorkflowProcessingService
         StaffIdentityEvidence? manualActorEvidence,
         CancellationToken cancellationToken)
     {
-        var readiness = EmailTransportReadiness.NotConfigured;
-        if (family == TimeoutFamily.OutstandingTimeout)
+        EmailTransportReadiness? readiness = null;
+        while (true)
         {
-            await using var readinessContext = await contextFactory.CreateDbContextAsync(cancellationToken);
-            var readinessSettings = await EffectiveWorkflowAsync(
-                readinessContext,
-                candidate.LibraryOrganizationId,
-                cancellationToken);
-            if (readinessSettings.OutstandingTimeoutSendEmail == true)
+            var result = await TryCloseTitleTimeoutAsync(candidate, family, scanScope, expectedProgressVersion,
+                manualActorEvidence, readiness, cancellationToken);
+            if (result is not null)
             {
-                try
-                {
-                    readiness = await emailSender.CheckReadinessAsync(candidate.LibraryOrganizationId, cancellationToken);
-                    cancellationToken.ThrowIfCancellationRequested();
-                }
-                catch (Exception exception) when (exception is System.Data.Common.DbException or EmailOperationalException ||
-            exception is OperationCanceledException && !cancellationToken.IsCancellationRequested)
-                {
-                    logger.LogWarning("Timeout email readiness failed ({FailureType}).", exception.GetType().Name);
-                    return new WorkflowItemResult("operational_failure", Stop: true);
-                }
+                return result;
+            }
+
+            // The first transaction found a deliverable notification. Recheck under fresh locks after HTTP.
+            try
+            {
+                readiness = await emailSender.CheckReadinessAsync(candidate.LibraryOrganizationId, cancellationToken);
+                cancellationToken.ThrowIfCancellationRequested();
+            }
+            catch (Exception exception) when (exception is DbException or EmailOperationalException ||
+                exception is OperationCanceledException && !cancellationToken.IsCancellationRequested)
+            {
+                logger.LogWarning("Timeout email readiness failed ({FailureType}).", exception.GetType().Name);
+                return new WorkflowItemResult("operational_failure", Stop: true);
             }
         }
+    }
 
+    private async Task<WorkflowItemResult?> TryCloseTitleTimeoutAsync(
+        TitleRequest candidate,
+        TimeoutFamily family,
+        int scanScope,
+        byte[] expectedProgressVersion,
+        StaffIdentityEvidence? manualActorEvidence,
+        EmailTransportReadiness? readiness,
+        CancellationToken cancellationToken)
+    {
         await using var context = await contextFactory.CreateDbContextAsync(cancellationToken);
         await using var transaction = await context.Database.BeginTransactionAsync(IsolationLevel.ReadCommitted, cancellationToken);
         if (!await LockManualOrganizationsAsync(context, manualActorEvidence, candidate.LibraryOrganizationId, cancellationToken))
@@ -359,6 +369,14 @@ public sealed partial class WorkflowProcessingService
             if (!incomplete && enabled && days.HasValue &&
                 TimeoutSemantics.IsExpired(age, timeProvider.GetUtcNow(), businessTimeZone, days.Value))
             {
+                if (family == TimeoutFamily.OutstandingTimeout && settings.OutstandingTimeoutSendEmail == true)
+                {
+                    pendingOutbox = await AddTimeoutEmailAsync(context, request, settings, readiness, cancellationToken);
+                    if (pendingOutbox is null)
+                    {
+                        return null;
+                    }
+                }
                 request.Status = RequestStatus.Closed;
                 request.CloseReason = family == TimeoutFamily.HoldPickupTimeout ? "hold_not_picked_up" : "rejected";
                 request.UpdatedUtc = UtcNow();
@@ -374,10 +392,6 @@ public sealed partial class WorkflowProcessingService
                     Message = note,
                     CreatedUtc = UtcNow()
                 });
-                if (family == TimeoutFamily.OutstandingTimeout && settings.OutstandingTimeoutSendEmail == true)
-                {
-                    pendingOutbox = await AddTimeoutEmailAsync(context, request, settings, readiness, cancellationToken);
-                }
                 code = "changed";
                 changed = true;
             }
@@ -492,7 +506,7 @@ public sealed partial class WorkflowProcessingService
         AsapDbContext context,
         TitleRequest request,
         WorkflowSettings settings,
-        EmailTransportReadiness readiness,
+        EmailTransportReadiness? readiness,
         CancellationToken cancellationToken)
     {
         var systemEmail = await context.EmailSettings.AsNoTracking()
@@ -503,14 +517,20 @@ public sealed partial class WorkflowProcessingService
                 .SingleOrDefaultAsync(item => item.OrganizationId == request.LibraryOrganizationId, cancellationToken);
         var fromAddress = Clean(libraryEmail?.FromAddress) ?? Clean(systemEmail?.FromAddress);
         var fromName = Clean(libraryEmail?.FromName) ?? Clean(systemEmail?.FromName);
-        var template = settings.OutstandingTimeoutRejectionTemplateId.HasValue
-            ? await context.EmailTemplates.AsNoTracking().SingleOrDefaultAsync(item => item.Id == settings.OutstandingTimeoutRejectionTemplateId.Value, cancellationToken)
+        var hasAddresses = !string.IsNullOrWhiteSpace(request.Email) && fromAddress is not null;
+        var domainBlocked = hasAddresses && !recipientDomainPolicy.IsAllowed(request.Email!);
+        if (hasAddresses && !domainBlocked && readiness is null)
+        {
+            return null;
+        }
+
+        var template = settings.OutstandingTimeoutRejectionTemplateId is long templateId
+            ? await EffectiveRejectionTemplate.LoadUsableAsync(context, templateId, request.LibraryOrganizationId, cancellationToken)
             : null;
-        var subject = template?.SubjectTemplate?.Replace("{{title}}", request.Title, StringComparison.Ordinal) ?? $"Suggestion update: {request.Title}";
-        var body = template?.BodyTemplate?.Replace("{{title}}", request.Title, StringComparison.Ordinal)
+        var subject = template?.Subject?.Replace("{{title}}", request.Title, StringComparison.Ordinal) ?? $"Suggestion update: {request.Title}";
+        var body = template?.Body?.Replace("{{title}}", request.Title, StringComparison.Ordinal)
             ?? $"The review period has ended. Your suggestion was closed without being selected for purchase.\n\nTitle: {request.Title}";
-        var ready = !string.IsNullOrWhiteSpace(request.Email) && !string.IsNullOrWhiteSpace(fromAddress) && readiness.IsConfigured;
-        var allowed = ready && recipientDomainPolicy.IsAllowed(request.Email!);
+        var allowed = hasAddresses && !domainBlocked && readiness?.IsConfigured == true;
         var outbox = new EmailOutbox
         {
             OrganizationId = request.LibraryOrganizationId,
@@ -524,14 +544,14 @@ public sealed partial class WorkflowProcessingService
             Subject = EmailSubject.ToSingleLine(subject),
             BodyText = body,
             Status = allowed ? "pending" : "suppressed",
-            SuppressionReason = allowed ? null : ready ? "recipient_domain_not_allowed" : "mail_not_configured",
+            SuppressionReason = allowed ? null : domainBlocked ? "recipient_domain_not_allowed" : "mail_not_configured",
             NextAttemptUtc = allowed ? UtcNow() : null,
             CreatedUtc = UtcNow(),
             SuppressedUtc = allowed ? null : UtcNow()
         };
         context.EmailOutbox.Add(outbox);
         RequestEmailEvidence.AddInitial(context, outbox);
-        return allowed ? outbox : null;
+        return outbox;
     }
 
     private static (bool Enabled, int? Days) TimeoutSetting(WorkflowSettings settings, TimeoutFamily family) => family switch

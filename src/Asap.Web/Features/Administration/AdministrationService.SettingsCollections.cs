@@ -2727,14 +2727,6 @@ public sealed partial class AdministrationService
         bool HasUrlTemplate,
         bool PinOverrides = false);
 
-    private sealed record EffectiveRejectionTemplate(
-        long ReferenceId,
-        long SourceTemplateId,
-        string TemplateKey,
-        bool IsHidden,
-        string? Subject,
-        string? Body);
-
     private static async Task<long?> ResolveTemplateReferenceAsync(
         AsapDbContext context,
         string? value,
@@ -2751,7 +2743,7 @@ public sealed partial class AdministrationService
         EffectiveRejectionTemplate? template;
         if (long.TryParse(normalized, out var id))
         {
-            template = ResolveEffectiveTemplate(rows, id, organizationId);
+            template = EffectiveRejectionTemplate.Resolve(rows, id, organizationId);
         }
         else
         {
@@ -2767,7 +2759,7 @@ public sealed partial class AdministrationService
                     throw new AdministrationInputException("The timeout rejection template reference is ambiguous in this library scope.");
                 }
                 template = custom.Length == 1
-                    ? ResolveEffectiveTemplate(rows, custom[0].Id, organizationId)
+                    ? EffectiveRejectionTemplate.Resolve(rows, custom[0].Id, organizationId)
                     : null;
                 if (template is null)
                 {
@@ -2779,7 +2771,7 @@ public sealed partial class AdministrationService
                         throw new AdministrationInputException("The timeout rejection template reference is ambiguous at system scope.");
                     }
                     template = system.Length == 1
-                        ? ResolveEffectiveTemplate(rows, system[0].Id, organizationId)
+                        ? EffectiveRejectionTemplate.Resolve(rows, system[0].Id, organizationId)
                         : null;
                 }
             }
@@ -2793,71 +2785,16 @@ public sealed partial class AdministrationService
                     throw new AdministrationInputException("The timeout rejection template reference is ambiguous at system scope.");
                 }
                 template = system.Length == 1
-                    ? ResolveEffectiveTemplate(rows, system[0].Id, organizationId)
+                    ? EffectiveRejectionTemplate.Resolve(rows, system[0].Id, organizationId)
                     : null;
             }
         }
-        if (template is null || !IsEligibleRejectionTemplate(template))
+        if (template is not { IsUsable: true })
         {
             throw new AdministrationInputException("The timeout rejection template is unavailable, hidden, or outside the selected configuration scope.");
         }
         return template.ReferenceId;
     }
-
-    private static bool IsEligibleRejectionTemplate(EffectiveRejectionTemplate template) =>
-        template.TemplateKey.StartsWith("rejection:", StringComparison.OrdinalIgnoreCase) &&
-        !template.IsHidden &&
-        !string.IsNullOrWhiteSpace(template.Subject) &&
-        !string.IsNullOrWhiteSpace(template.Body);
-
-    private static EffectiveRejectionTemplate? ResolveEffectiveTemplate(
-        IReadOnlyList<EmailTemplate> rows,
-        long requestedId,
-        int organizationId)
-    {
-        var requested = rows.SingleOrDefault(item => item.Id == requestedId);
-        if (requested is null)
-        {
-            return null;
-        }
-
-        if (requested.OrganizationId == LibraryScope.SystemOrganizationId)
-        {
-            var overrideRow = organizationId == LibraryScope.SystemOrganizationId
-                ? null
-                : rows.SingleOrDefault(item => item.OrganizationId == organizationId &&
-                    !item.IsCustom && item.SourceTemplateId == requested.Id);
-            return ToEffectiveTemplate(requested, overrideRow, requested.Id);
-        }
-        if (requested.OrganizationId != organizationId)
-        {
-            return null;
-        }
-
-        if (requested.IsCustom || requested.SourceTemplateId is null)
-        {
-            return new EffectiveRejectionTemplate(
-                requested.Id,
-                requested.Id,
-                requested.TemplateKey,
-                requested.IsHidden,
-                Clean(requested.SubjectTemplate),
-                Clean(requested.BodyTemplate));
-        }
-        var source = rows.SingleOrDefault(item => item.OrganizationId == LibraryScope.SystemOrganizationId && item.Id == requested.SourceTemplateId.Value);
-        return source is null ? null : ToEffectiveTemplate(source, requested, requested.Id);
-    }
-
-    private static EffectiveRejectionTemplate ToEffectiveTemplate(
-        EmailTemplate source,
-        EmailTemplate? overrideRow,
-        long referenceId) => new(
-        referenceId,
-        source.Id,
-        source.TemplateKey,
-        source.IsHidden || overrideRow?.IsHidden == true,
-        Clean(overrideRow?.SubjectTemplate) ?? Clean(source.SubjectTemplate),
-        Clean(overrideRow?.BodyTemplate) ?? Clean(source.BodyTemplate));
 
     private static async Task<List<EmailTemplate>> LoadTemplateRowsIncludingPendingAsync(
         AsapDbContext context,
@@ -2938,11 +2875,11 @@ public sealed partial class AdministrationService
                 continue;
             }
 
-            var template = ResolveEffectiveTemplate(
+            var template = EffectiveRejectionTemplate.Resolve(
                 templates,
                 workflow.OutstandingTimeoutRejectionTemplateId.Value,
                 workflow.OrganizationId);
-            if (template is null || !IsEligibleRejectionTemplate(template))
+            if (template is not { IsUsable: true })
             {
                 throw new AdministrationInputException("The effective timeout rejection template is unavailable, hidden, or outside the selected configuration scope.");
             }
