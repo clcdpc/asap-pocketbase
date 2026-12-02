@@ -11,6 +11,7 @@ import { organizationCatalogRows, isLibraryOrganization } from './settings-organ
 
 const manualWorkflow = '/api/asap/staff/workflow/manual-runs';
 const legacyWorkflow = '/api/asap/staff/workflow/run-now';
+const operationIdPattern = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i;
 
 export function createOperationsController({ root, sessionIdentity, announce, onScopeChange,
   onReceipt, clearReceipt, onRouteChange = () => {}, request = authorizedJson }) {
@@ -111,7 +112,11 @@ export function createOperationsController({ root, sessionIdentity, announce, on
       populateTestScopes();
       if (changed) { clearOperations(); acceptReadinessScope(state.operationsScope); }
       else if (membershipChanged) {
-        emailHistory.render();
+        if (retained?.path.endsWith('/retry') && !hasReviewScope(retained.scope, retained.owner)) {
+          emailHistory.invalidate('The library changed. Refresh Operations before retrying.');
+        } else {
+          emailHistory.render();
+        }
       }
     }
 
@@ -232,7 +237,7 @@ export function createOperationsController({ root, sessionIdentity, announce, on
   }
 
   function supportedOperation(value) {
-    if (!value || !/^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i.test(value.operationId || '') ||
+    if (!value || !operationIdPattern.test(value.operationId || '') ||
         typeof value.message !== 'string' || !value.message || typeof value.path !== 'string' ||
         !(value.scope === 'all' || value.scope === 'system' && value.path.endsWith('/retry') ||
           /^[1-9]\d{0,9}$/.test(value.scope) && Number(value.scope) > 1 && Number(value.scope) <= 2147483647)) return false;
@@ -263,7 +268,7 @@ export function createOperationsController({ root, sessionIdentity, announce, on
           !isInt32(result.organizationId) || result.organizationId !== expectedOrganizationId) return false;
       if (path.endsWith('?force=true')) {
         return typeof result.manualRunId === 'string' &&
-          /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i.test(result.manualRunId) &&
+           operationIdPattern.test(result.manualRunId) &&
           result.manualRunId === operation.operationId;
       }
       if (path === manualWorkflow) return result.operationId === operation.operationId;
@@ -306,28 +311,28 @@ export function createOperationsController({ root, sessionIdentity, announce, on
       : data.code === null;
   }
 
-  function operationStorageKey(staff = sessionIdentity.preferences(), kind = 'operation') {
-    return `asap.staff.${kind}.${staff?.tenantId || ''}.${staff?.id || ''}.${encodeURIComponent(actorKey(staff) || '')}`;
+  function operationStorageKey(staff = sessionIdentity.preferences()) {
+    return `asap.staff.operation.${staff?.tenantId || ''}.${staff?.id || ''}.${encodeURIComponent(actorKey(staff) || '')}`;
   }
 
-  let lastSettlement = null;
   function readOperationJournal(staff) {
     const key = operationStorageKey(staff);
     const raw = window.sessionStorage.getItem(key);
-    const settled = window.sessionStorage.getItem(operationStorageKey(staff, 'settled-operation'));
     const current = state.operationMutation;
-    // A changed receipt and an empty single-command slot prove another document resolved the work.
-    if (raw === null && current?.storageKey === key && settled && (settled === current.operationId || settled !== lastSettlement)) {
-      clearReceipt(current);
-      state.operationMutation = null;
-    } else if (raw !== null && raw !== current?.storageValue) {
+    if (raw !== null && raw !== current?.storageValue) {
       const retained = JSON.parse(raw);
+      if (typeof retained === 'string' && operationIdPattern.test(retained)) {
+        if (current?.storageKey === key) {
+          clearReceipt(current);
+          state.operationMutation = null;
+        }
+        return null;
+      }
       if (supportedOperation(retained) && retained.actorKey === sessionIdentity.actor()?.key) {
         state.operationMutation = captureOperation({ ...retained, storageKey: key, storageValue: raw });
         state.operationMutation.uncertain = true;
       }
     }
-    lastSettlement = settled;
     return raw;
   }
 
@@ -335,8 +340,8 @@ export function createOperationsController({ root, sessionIdentity, announce, on
     if (state.operationMutation === operation) state.operationMutation = null;
     try {
       if (window.sessionStorage.getItem(operation.storageKey) === operation.storageValue) {
-        window.sessionStorage.setItem(operationStorageKey(operation.owner, 'settled-operation'), operation.operationId);
-        window.sessionStorage.removeItem(operation.storageKey);
+        // Replacing the pending record needs no extra storage at acknowledgement time.
+        window.sessionStorage.setItem(operation.storageKey, JSON.stringify(operation.operationId));
       } else if (!disposed && sessionIdentity.isCurrent(operation.owner)) {
         readOperationJournal(operation.owner);
       }

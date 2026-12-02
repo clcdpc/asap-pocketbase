@@ -1352,7 +1352,7 @@ test('reload preserves an unresolved operation and retries only its recorded ide
     const query = new URL(posts[0].url, 'https://localhost').searchParams;
     assert.equal(query.get('organizationId'), '3');
     assert.equal(query.get('operationId'), '33333333-3333-4333-8333-333333333333');
-    assert.equal(ui.dom.window.sessionStorage.getItem(operationStorageKey(ui.readStaff())), null);
+    assert.equal(JSON.parse(ui.dom.window.sessionStorage.getItem(operationStorageKey(ui.readStaff()))), query.get('operationId'));
   }, { retainedOperation: { path: '/api/asap/staff/workflow/weekly-summary/run-now?force=true',
     message: 'Weekly summary', scope: '3', operationId: '33333333-3333-4333-8333-333333333333' } }));
 
@@ -2924,7 +2924,7 @@ test('same-actor Profile revision preserves an Operations attempt started before
     assert.equal(ui.get('#weekly-email').value, 'updated@example.org');
     ui.get('[data-view="operations"]').click(); await settle();
     assert.equal(ui.get('#run-workflow-now').disabled, false);
-    assert.equal(ui.dom.window.sessionStorage.getItem(operationStorageKey(ui.readStaff())), null);
+    assert.equal(JSON.parse(ui.dom.window.sessionStorage.getItem(operationStorageKey(ui.readStaff()))), operationUrl.searchParams.get('operationId'));
   }, { staff: profileStaff }));
 
 // #353 pins current behavior before extraction. The two explicitly labelled

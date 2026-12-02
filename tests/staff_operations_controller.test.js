@@ -67,6 +67,43 @@ async function loadOperationsController(load) {
 }
 (async () => {
   await fixture(async ({ load, get, dom }) => {
+    const { createSessionIdentity } = await load('session-identity');
+    const { createOperationsController } = await loadOperationsController(load);
+    const identity = createSessionIdentity(), owner = identity.accept(actor('full-storage'));
+    const storage = dom.window.sessionStorage, filler = 'fixture-filler';
+    let posted;
+    const options = { root: get('#operations-view'), sessionIdentity: identity,
+      announce() {}, onScopeChange() {}, onReceipt() {}, clearReceipt() {}, request: async (pathname, init = {}) => {
+        if (init.method === 'POST') {
+          assert.equal(posted, undefined, 'reload must not send another POST');
+          posted = new URL(pathname, 'https://localhost').searchParams.get('operationId');
+          let low = 0, high = 5_000_000;
+          while (low < high) {
+            const size = Math.ceil((low + high) / 2);
+            try { storage.setItem(filler, 'x'.repeat(size)); low = size; }
+            catch (error) { assert.equal(error.name, 'QuotaExceededError'); high = size - 1; }
+          }
+          assert.throws(() => storage.setItem('another-key', 'x'), { name: 'QuotaExceededError' });
+          return committedOperationResult(pathname);
+        }
+        return pathname.endsWith('/organizations') ? { data: organizationCatalog } : { items: [] };
+      } };
+    const open = () => {
+      const controller = createOperationsController(options);
+      controller.setStaff(owner); controller.activate();
+      return controller;
+    };
+    let controller = open();
+    await controller.run('/api/asap/staff/workflow/weekly-summary/run-now?force=true', 'Weekly summary');
+    const key = Object.keys(storage).find(key => key.startsWith('asap.staff.operation.'));
+    assert.equal(JSON.parse(storage.getItem(key)), posted);
+    controller.dispose();
+    controller = open(); await controller.refresh();
+    assert.equal(get('#operations-outcome button'), null);
+    assert.equal(get('#run-weekly-now').disabled, false);
+    controller.dispose();
+  });
+  await fixture(async ({ load, get, dom }) => {
     const { createSessionIdentity } = await load('session-identity'), { loadStaffSession } = await load('http');
     const { createOperationsController } = await load('operations-controller');
     const identity = createSessionIdentity(), owner = identity.accept(actor('preflight-503'));
@@ -89,7 +126,8 @@ async function loadOperationsController(load) {
     assert.equal(posts, 0);
     assert.deepEqual(receipts, []);
     assert.equal(get('#run-workflow-now').disabled, false);
-    assert.equal(Object.keys(dom.window.sessionStorage).some(key => key.startsWith('asap.staff.operation.')), false);
+    const key = Object.keys(dom.window.sessionStorage).find(key => key.startsWith('asap.staff.operation.'));
+    assert.equal(typeof JSON.parse(dom.window.sessionStorage.getItem(key)), 'string');
     unavailable = false;
     await controller.run('/api/asap/staff/workflow/manual-runs', 'Workflow run');
     assert.equal(posts, 1);
@@ -274,13 +312,16 @@ async function loadOperationsController(load) {
         holdPreflight = true;
         get('[data-email-retry-id="71"]').click(); await settle();
         controller.setLibraries([{ id: 2, name: 'Library Two' }]);
+        controller.setLibraries(organizationCatalog.filter(item => item.organizationCodeId === 2 && item.isActive));
         releasePreflight(); await settle();
-        assert.equal(posts, 0, 'removing the library during the first retry preflight prevents the POST');
+        assert.equal(posts, 0, 'restoring a library during preflight cannot revive its in-flight retry');
         assert.equal(receipts.length, 0, 'cancellation before dispatch has a known outcome');
         assert.equal(get('#operations-outcome').hidden, true);
-        assert.equal(Object.keys(dom.window.sessionStorage).some(key => key.startsWith('asap.staff.operation.')), false);
+        assert.equal(get('[data-email-retry-id="71"]'), null, 'restoration needs fresh history before another click');
+        const key = Object.keys(dom.window.sessionStorage).find(key => key.startsWith('asap.staff.operation.'));
+        assert.equal(typeof JSON.parse(dom.window.sessionStorage.getItem(key)), 'string');
         holdPreflight = false;
-        controller.setLibraries(organizationCatalog.filter(item => item.organizationCodeId === 2 && item.isActive));
+        await controller.refresh();
       }
       get('[data-email-retry-id="71"]').click(); await settle();
       const storage = dom.window.sessionStorage, key = Object.keys(storage).find(key => key.startsWith('asap.staff.operation.'));
@@ -504,7 +545,7 @@ async function loadOperationsController(load) {
     get('#operations-outcome button').click(); await settle();
     assert.equal(posts.length, 2);
     assert.equal(posts[1], posts[0], 'retry keeps the exact original UUID, forced path and library scope');
-    assert.equal(dom.window.sessionStorage.getItem(storageKey), null);
+    assert.equal(JSON.parse(dom.window.sessionStorage.getItem(storageKey)), original.operationId);
     get('#run-weekly-now').click(); await settle();
     assert.equal(posts.length, 3);
     const next = new URL(posts[2], 'https://localhost');
@@ -614,7 +655,7 @@ async function loadOperationsController(load) {
     assert.equal(receipts[0][2].outcome, 'committed');
     assert.equal(session.isCurrent(receipts[0][1]), false);
     pending[1].resolve(committedOperationResult(pending[1].path)); await savingB;
-    assert.equal(window.sessionStorage.getItem(bKey), null);
+    assert.equal(JSON.parse(window.sessionStorage.getItem(bKey)), JSON.parse(bRecord).operationId);
     assert.equal(get('#run-workflow-now').disabled, false);
     second.dispose();
     window.sessionStorage.setItem(bKey, JSON.stringify({ operationId: 'forged', path: '/api/asap/staff/email-operations/test', scope: 'all', message: 'Invalid' }));
@@ -842,7 +883,7 @@ async function loadOperationsController(load) {
     pending[0].resolve(committedOperationResult(pending[0].path)); await saving;
     assert.equal(dom.window.sessionStorage.getItem(key), newerRaw, 'pre-reload completion cannot clear a newer retry of the same operation');
     pending[1].resolve(committedOperationResult(pending[1].path)); await new Promise(resolve => setImmediate(resolve));
-    assert.equal(dom.window.sessionStorage.getItem(key), null, 'new retry clears its own exact record');
+    assert.equal(JSON.parse(dom.window.sessionStorage.getItem(key)), original.operationId, 'new retry settles its own exact record');
     second.dispose();
   });
   await fixture(async ({ load, get, dom }) => {
@@ -914,7 +955,7 @@ async function loadOperationsController(load) {
     controller.setStaff(owner); controller.activate(); await controller.refresh();
     assert.equal(posts, 0);
     assert.equal(observed, 1, 'legacy recovery resolves its original click beyond the list projection');
-    assert.equal(dom.window.sessionStorage.getItem(key), null);
+    assert.equal(JSON.parse(dom.window.sessionStorage.getItem(key)), operationId);
     const recovered = JSON.parse(dom.window.sessionStorage.getItem(`asap.staff.email-test.${encodeURIComponent(identity.actor().key)}.3`));
     assert.equal(recovered.operationId, operationId);
     assert.equal(recovered.id, '9223372036854775807');

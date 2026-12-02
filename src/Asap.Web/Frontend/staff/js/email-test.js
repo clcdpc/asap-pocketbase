@@ -27,6 +27,11 @@ export function emailRowVersionBytes(value) {
   } catch { return null; }
 }
 
+function conflictsWithObservation(row, observed) {
+  return row.version === observed.version && (observed.versionConflict ||
+    row.status !== observed.status || (row.lastErrorCode ?? null) !== (observed.lastErrorCode ?? null));
+}
+
 export function emailOperationStatusLabel(row) {
   if (row.status === 'pending') return 'Queued';
   if (row.status === 'sending') return 'Submitting';
@@ -121,7 +126,7 @@ export function createEmailTestController({ root, context, request = authorizedJ
       render(); return true;
     }
     if ((!record && !stored) || record && stored &&
-        ['operationId', 'id', 'pending', 'status', 'lastErrorCode', 'version', 'retired', 'rejected', 'unconfirmed'].every(field => record[field] === stored[field])) return false;
+        ['operationId', 'id', 'pending', 'status', 'lastErrorCode', 'version', 'versionConflict', 'retired', 'rejected', 'unconfirmed'].every(field => record[field] === stored[field])) return false;
     // The other panel can learn a late acknowledgement while this panel holds
     // a retired snapshot. Re-read shared authority before retirement or a send.
     stopObservation(); absence = null; latestObservation = null; record = stored;
@@ -251,6 +256,7 @@ export function createEmailTestController({ root, context, request = authorizedJ
     observed.status = row.status;
     observed.lastErrorCode = row.lastErrorCode;
     observed.version = row.version;
+    delete observed.versionConflict;
     observed.retired = false;
     observed.unconfirmed = false;
     observed.pending = row.status === 'pending' || row.status === 'sending' ||
@@ -277,6 +283,7 @@ export function createEmailTestController({ root, context, request = authorizedJ
     signal?.addEventListener('abort', abort, { once: true });
     statusRead = read; observing = true;
     const observed = record;
+    let versionConflict = false;
     reviewedRecord = observed;
     render();
     const path = observed.id
@@ -293,6 +300,8 @@ export function createEmailTestController({ root, context, request = authorizedJ
       }
       const priorVersion = emailRowVersionBytes(observed.version);
       if (priorVersion !== null && emailRowVersionBytes(row.version) < priorVersion) throw new Error('The test-email status is older than its remembered result.');
+      versionConflict = conflictsWithObservation(row, observed);
+      if (versionConflict) throw new Error('The test-email status conflicts with its remembered result.');
       acceptObservation(owner, observed, row, signal);
       // Table reads may outlast an automatic poll. Resolve the latest validated
       // observation at render time, still bound to this original request.
@@ -317,6 +326,7 @@ export function createEmailTestController({ root, context, request = authorizedJ
         // An unreadable lookup cannot release a remembered terminal request:
         // it may have been retried since that result. Retain this guard across
         // panel changes and reload until an exact read can confirm its status.
+        if (versionConflict) observed.versionConflict = true;
         observed.unconfirmed = true; updateStored(observed);
         // Only an authorized, exact by-intent not_found is absence evidence.
         // Repeated absence cannot prove that an older request will never commit.
@@ -405,7 +415,8 @@ export function createEmailTestController({ root, context, request = authorizedJ
         : `Test email queued for processing. View Email operations for its saved result. Reference ${data.id}.`, response.code === 'queued');
       deadline = Date.now() + observationLimit;
     } catch (error) {
-      const uncertain = error.outcomeUnknown === true || !error.status || error.status === 408 || error.status >= 500 || isAbortError(error);
+      const uncertain = !error.beforeDispatch &&
+        (error.outcomeUnknown === true || !error.status || error.status === 408 || error.status >= 500 || isAbortError(error));
       if (!uncertain) {
         attempt.pending = false; attempt.rejected = true; attempt.rejectionCode = error.response?.code;
         attempt.retryAfterSeconds = error.response?.data?.retryAfterSeconds; updateStored(attempt);
@@ -473,7 +484,7 @@ export function createEmailTestController({ root, context, request = authorizedJ
     if (prior?.operationId === operationId && prior.id) {
       if (prior.id !== row.id) return false;
       const version = emailRowVersionBytes(prior.version);
-      if (version !== null && emailRowVersionBytes(row.version) < version) return false;
+      if (version !== null && emailRowVersionBytes(row.version) < version || conflictsWithObservation(row, prior)) return false;
     }
     const recovered = { storageKey: storageKey(target), operationId, id: row.id, status: row.status, lastErrorCode: row.lastErrorCode, version: row.version,
       unconfirmed: false,

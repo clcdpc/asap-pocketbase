@@ -54,6 +54,7 @@ export async function authorizedJson(path, options = {}) {
   const { beforeDispatch, ...requestOptions } = options;
   const method = String(options.method || 'GET').toUpperCase();
   const headers = { ...(options.headers || {}) };
+  let dispatched = false;
   try {
     if (sessionContext) await loadStaffSession({ signal: options.signal });
     if (!['GET', 'HEAD', 'OPTIONS'].includes(method)) {
@@ -67,11 +68,13 @@ export async function authorizedJson(path, options = {}) {
     }
 
     beforeDispatch?.();
+    dispatched = true;
     const result = await requestJson(path, { ...requestOptions, method, headers, cache: 'no-store' });
     options.signal?.throwIfAborted();
     if (method === 'GET' && sessionContext) await loadStaffSession({ signal: options.signal });
     return result;
   } catch (error) {
+    if (!dispatched && error instanceof Error) error.beforeDispatch = true;
     options.signal?.throwIfAborted();
     if (error && error.status === 401 && error.response?.code !== 'staff_session_changed' &&
         sessionInvalidHandler) sessionInvalidHandler(error);

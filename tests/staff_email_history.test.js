@@ -38,6 +38,10 @@ const pageOf25 = url => page(url, Array.from({ length: 25 }, (_, i) =>
     for (const version of ['email-v1', 'AQ==', 'AAAAAAAAAAE']) {
       assert.throws(() => requireEmailHistoryPage({ ...data, items: [{ ...row('71'), version }] }, '2'), /unreadable/);
     }
+    const impossible = { ...data, items: [{ ...row('71'), sentUtc: '2026-11-01T06:30:00.000Z' }] };
+    for (const query of ['', 'reference=71']) {
+      assert.throws(() => requireEmailHistoryPage(impossible, '2', 1, new URLSearchParams(query)), /unreadable/);
+    }
     assert.doesNotThrow(() => requireEmailHistoryPage({ ...data, count: 0, items: [] }, '2', 1, new URLSearchParams('search=absent')));
     assert.throws(() => requireEmailHistoryPage({ ...data, count: 50, items: Array.from({ length: 25 }, (_, i) => row(String(i + 1))) },
       '2', 2), /unreadable/);
@@ -318,6 +322,49 @@ const pageOf25 = url => page(url, Array.from({ length: 25 }, (_, i) =>
     assert.equal(get('#email-operations-table button'), null, 'an unreadable exact lookup cannot restore remembered retry permission from a stale certified list row');
     assert.match(get('#email-count').textContent, /1 matching operation/);
     assert.equal(posts, 0);
+    controller.dispose();
+  });
+  await fixture(async ({ load, get, dom }) => {
+    const { createSessionIdentity } = await load('session-identity');
+    const { createOperationsController } = await load('operations-controller');
+    const identity = createSessionIdentity(), owner = identity.accept(staff());
+    const id = '71', operationId = '130e5f99-b59c-4e39-9718-bec1e7e5d94d';
+    const key = `asap.staff.email-test.${encodeURIComponent(identity.actor().key)}.1`;
+    const storage = dom.window.sessionStorage;
+    storage.setItem(key, JSON.stringify({ operationId, id, status: 'pending', pending: true }));
+    let code = 'provider_timeout', version = 'AAAAAAAAAAE=', posts = 0;
+    const options = { root: get('#operations-view'), sessionIdentity: identity,
+      announce() {}, onScopeChange() {}, onReceipt() {}, clearReceipt() {}, request: async (path, init = {}) => {
+        if (init.method === 'POST') { posts++; throw new Error('No dispatch allowed.'); }
+        const url = new URL(path, 'https://localhost');
+        if (url.pathname.endsWith('/organizations')) return { data: organizationCatalog() };
+        if (url.pathname.endsWith('/workflow/queues')) return queuePage(path);
+        if (url.pathname.endsWith('/test-context')) return { code: 'ok', data: { organizationId: 1, scopeName: 'System',
+          deliveryMode: 'postmark', state: 'ready', configurationVersion: 'A'.repeat(64) } };
+        const listed = { ...row(id), organizationId: 1, deliveryClass: 'operational_test', version };
+        if (url.pathname.endsWith(`/email-operations/${id}`)) return { code: 'ok', data: { ...listed, lastErrorCode: code } };
+        return page(path, [listed]);
+      } };
+    const open = () => {
+      const controller = createOperationsController(options);
+      controller.setStaff(owner); controller.activate();
+      return controller;
+    };
+    let controller = open(); await controller.refresh();
+    assert.equal(JSON.parse(storage.getItem(key)).lastErrorCode, 'provider_timeout');
+    code = 'mail_not_configured';
+    await controller.refresh();
+    assert.equal(JSON.parse(storage.getItem(key)).lastErrorCode, 'provider_timeout');
+    assert.equal(JSON.parse(storage.getItem(key)).unconfirmed, true);
+    controller.dispose();
+    controller = open(); await controller.refresh();
+    assert.equal(get('#send-test-email').disabled, true);
+    assert.equal(get('#email-operations-table button'), null);
+    assert.equal(posts, 0);
+    version = 'AAAAAAAAAAI=';
+    await controller.refresh();
+    assert.equal(JSON.parse(storage.getItem(key)).unconfirmed, false);
+    assert.ok(get('#email-operations-table button'), 'a newer consistent observation restores eligibility');
     controller.dispose();
   });
   console.log('Email history server queries, local dates, exact references, paging, epochs, focus and independent test recovery passed');

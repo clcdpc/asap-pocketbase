@@ -260,7 +260,7 @@ async function main() {
     // The acknowledgement belongs to the original library, while an explicit
     // aggregate view is selected. Scope guards suppress a foreign-scope toast;
     // confirmed journal cleanup and the real response establish this retry.
-    assert.equal(await page.evaluate(() => Object.keys(sessionStorage).some(key => key.startsWith('asap.staff.operation.'))), false);
+    assert.equal(JSON.parse(await savedJournal()), lost.operationId);
     assert.equal(report.posts.length, 6);
     assert.equal(report.posts[5].operationId, lost.operationId);
     assert.equal(report.posts[5].scope, lost.scope, 'retry uses captured library despite the reloaded aggregate view');
@@ -272,7 +272,7 @@ async function main() {
     assert.equal(await retry.count(), 0);
     await page.evaluate(() => window.staleRetry.click());
     await page.waitForLoadState('networkidle');
-    assert.equal(await savedJournal(), undefined);
+    assert.equal(JSON.parse(await savedJournal()), lost.operationId);
     assert.equal(report.posts.length, 6, 'a restored document cannot resend the acknowledged retry');
     await run.press('Space'); await settled(page);
     assert.equal(report.posts.length, 7);

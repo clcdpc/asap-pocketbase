@@ -43,6 +43,7 @@ function readHistoryPage(data, scope, requestedPage = 1, query = new URLSearchPa
         item.organizationId < 1 || item.organizationId > 2147483647 ||
         scope !== 'all' && item.organizationId !== (scope === 'system' ? 1 : Number(scope)) ||
         !statuses.includes(item.status) || !types.some(type => type.value === item.deliveryClass) ||
+        item.sentUtc != null && item.status !== 'sent' ||
         item.canRetry === true && (item.status !== 'failed' || item.lastErrorCode !== 'mail_not_configured') ||
         reference && item.id !== reference || status && item.status !== status || type && item.deliveryClass !== type || !matchesSearch(item) ||
         from && !(Date.parse(item.createdUtc) >= Date.parse(from)) || before && !(Date.parse(item.createdUtc) < Date.parse(before)))) {
