@@ -174,6 +174,7 @@ async function main() {
     const from = page.locator('#email-from');
     await from.fill('2026-11-01');
     await retry.waitFor({ state: 'detached' });
+    await from.fill('');
     await page.locator('#refresh-operations').click();
     await retry.waitFor({ state: 'visible' });
     const previouslyApproved = await retry.elementHandle();
@@ -185,13 +186,15 @@ async function main() {
     try {
       await Promise.all([page.waitForRequest('**/api/asap/staff/session'), retry.press('Enter')]);
       await from.focus();
-      await from.press('ArrowLeft'); await from.press('ArrowLeft'); await from.press('Delete');
+      await page.keyboard.down('1');
       assert.equal(await from.evaluate(node => node.validity.badInput), true);
     } finally {
       resume.resolve();
     }
     await page.locator('#operations-outcome').waitFor({ state: 'visible' });
     await retry.waitFor({ state: 'detached' });
+    assert.equal(report.posts.length, 5, 'a partial native date blocks dispatch before keyup');
+    await page.keyboard.up('1');
     await previouslyApproved.evaluate(button => button.click());
     await page.locator('#operations-workflow-tab').click();
     assert.equal(await run.isDisabled(), true);

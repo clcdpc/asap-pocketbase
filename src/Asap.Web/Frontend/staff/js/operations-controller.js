@@ -9,7 +9,8 @@ import { createAdministrationAudit } from './administration-audit.js';
 import { createEmailHistory, requireEmailHistoryPage } from './email-history.js';
 import { organizationCatalogRows, isLibraryOrganization } from './settings-organization-catalog.js';
 
-const manualWorkflow = '/api/asap/staff/workflow/run-now';
+const manualWorkflow = '/api/asap/staff/workflow/manual-runs';
+const legacyWorkflow = '/api/asap/staff/workflow/run-now';
 
 export function createOperationsController({ root, sessionIdentity, announce, onScopeChange,
   onReceipt, clearReceipt, onRouteChange = () => {}, request = authorizedJson }) {
@@ -86,14 +87,16 @@ export function createOperationsController({ root, sessionIdentity, announce, on
         ? byDisplayLabel(organizations.filter(item => Number(item?.id) > 1 && typeof item.name === 'string'))
         : [];
       const retained = state.operationMutation;
-      if (retained?.reviewEvidence && !hasReviewScope(retained.reviewEvidence.scope, retained.owner)) {
+      const knownScopes = new Set(['all', ...libraries.map(item => String(item.id))]);
+      const membershipChanged = previousLibraries.length !== libraries.length || previousLibraries.some(item => !knownScopes.has(String(item.id)));
+      if (retained?.reviewEvidence && (!hasReviewScope(retained.reviewEvidence.scope, retained.owner) ||
+          retained.scope === 'all' && membershipChanged)) {
         clearReview(retained);
         updateOperationControls();
       }
       const operationScope = sessionIdentity.preferences()?.role === 'super_admin'
         ? state.operationsScope
         : String(sessionIdentity.preferences()?.organizationId);
-      const knownScopes = new Set(['all', ...libraries.map(item => String(item.id))]);
       const reconciledScope = knownScopes.has(String(operationScope)) ? String(operationScope) : 'all';
       dom.operationsScope.replaceChildren(element('option', { value: 'all', text: 'All libraries' }));
       for (const organization of libraries) {
@@ -107,7 +110,7 @@ export function createOperationsController({ root, sessionIdentity, announce, on
       state.operationsScope = reconciledScope;
       populateTestScopes();
       if (changed) { clearOperations(); acceptReadinessScope(state.operationsScope); }
-      else if (previousLibraries.length !== libraries.length || previousLibraries.some(item => !knownScopes.has(String(item.id)))) {
+      else if (membershipChanged) {
         emailHistory.render();
       }
     }
@@ -191,14 +194,21 @@ export function createOperationsController({ root, sessionIdentity, announce, on
 
   function supportsRecovery(operation) {
     return operation.path === manualWorkflow ? operation.workflowReplay === true :
-      !operation.path.endsWith('?force=false');
+      operation.path !== legacyWorkflow && !operation.path.endsWith('?force=false');
+  }
+
+  function rowRetryAvailable(operation, evidence) {
+    if (!operation.path.endsWith('/retry')) return true;
+    const row = evidence.row && currentEmailSnapshot(evidence.row);
+    return row?.status === 'failed' && row.canRetry === true && row.version === operation.body.version;
   }
 
   function canRetry(operation, dispatchReview = null) {
     const evidence = operation?.reviewEvidence;
     return active && !disposed && operation === state.operationMutation && evidence &&
       (operation.uncertain || dispatchReview === evidence) && supportsRecovery(operation) &&
-      evidence?.operation === operation && evidence.queueRevision === queueRevision && evidence.historyRevision === emailHistory.revision() &&
+      evidence.operation === operation && evidence.queueRevision === queueRevision && emailHistory.isReviewCurrent(evidence.historyRevision) &&
+      rowRetryAvailable(operation, evidence) &&
       operation.actorKey === sessionIdentity.actor()?.key && hasReviewScope(evidence.scope, operation.owner) &&
       evidence.actorKey === operation.actorKey && sessionIdentity.isCurrent(operation.owner) && sessionIdentity.isCurrent(evidence.owner);
   }
@@ -229,20 +239,12 @@ export function createOperationsController({ root, sessionIdentity, announce, on
     return data;
   }
 
-  async function retainedReviewScope(operation, signal) {
-    // Older all-library email retries stored the filter, so resolve the original row by ID.
-    if (operation.scope !== 'all' || !operation.path.endsWith('/retry')) return operation.scope;
-    const reference = operation.path.split('/').at(-2);
-    const page = await readHistoryPage(`?scope=all&reference=${reference}`, 'all', signal);
-    return page.count === 1 && page.items.length === 1 && page.items[0].id === reference ? emailRowScope(page.items[0]) : null;
-  }
-
   function supportedOperation(value) {
     if (!value || !/^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i.test(value.operationId || '') ||
         typeof value.message !== 'string' || !value.message || typeof value.path !== 'string' ||
         !(value.scope === 'all' || value.scope === 'system' && value.path.endsWith('/retry') ||
           /^[1-9]\d{0,9}$/.test(value.scope) && Number(value.scope) > 1 && Number(value.scope) <= 2147483647)) return false;
-    if (!/^\/api\/asap\/staff\/(workflow\/(run-now|weekly-summary\/run-now\?force=(true|false))|email-operations\/(test|[1-9]\d*\/retry))$/.test(value.path)) return false;
+    if (!/^\/api\/asap\/staff\/(workflow\/(manual-runs|run-now|weekly-summary\/run-now\?force=(true|false))|email-operations\/(test|[1-9]\d*\/retry))$/.test(value.path)) return false;
     return value.path.endsWith('/retry')
       ? typeof value.body?.version === 'string' && Boolean(value.body.version) && Object.keys(value.body).length === 1
       : value.body === undefined || value.body === null;
@@ -344,7 +346,11 @@ export function createOperationsController({ root, sessionIdentity, announce, on
     notice.hidden = !operation?.uncertain;
     notice.replaceChildren();
     if (!operation?.uncertain) return;
-    const recovery = supportsRecovery(operation) ? 'Refresh Operations to review current work.' :
+    const evidence = operation.reviewEvidence;
+    const observed = evidence?.row && currentEmailSnapshot(evidence.row);
+    const recovery = evidence && !rowRetryAvailable(operation, evidence)
+      ? (observed ? `Email ${observed.id} is ${observed.status}. Its recorded version is no longer eligible for retry.` : 'The original email row was unavailable for review.')
+      : supportsRecovery(operation) ? 'Refresh Operations to review current work.' :
       'This older command cannot be retried safely. Ask an administrator to verify the original run.';
     notice.append(element('p', { text: `${operation.message} outcome is unconfirmed. ${recovery} A new operation remains blocked.` }));
     if (canRetry(operation)) {
@@ -521,9 +527,12 @@ export function createOperationsController({ root, sessionIdentity, announce, on
           retained?.uncertain && state.operationMutation === retained && sessionIdentity.isCurrent(retained.owner) &&
           retained.actorKey === sessionIdentity.actor().key && hasReviewScope(retained.scope, owner)) {
         const reviewedLibraries = libraries;
-        const scope = await retainedReviewScope(retained, load.signal);
+        const reference = retained.path.endsWith('/retry') && retained.path.split('/').at(-2);
+        const row = reference ? (await readHistoryPage(`?scope=${retained.scope}&reference=${reference}`, retained.scope, load.signal)).items[0] : null;
+        // Older row retries recorded the aggregate view. The exact row identifies its library.
+        const scope = row ? emailRowScope(row) : retained.scope;
         const currentReview = () => currentLoad() && state.operationMutation === retained &&
-          reviewedLibraries === libraries && emailHistory.revision() === historyRevision && hasReviewScope(scope, owner);
+          reviewedLibraries === libraries && emailHistory.isReviewCurrent(historyRevision) && hasReviewScope(scope, owner);
         if (!currentReview()) return false;
         const exactQuery = operationsQuery(scope);
         await Promise.all([
@@ -532,7 +541,7 @@ export function createOperationsController({ root, sessionIdentity, announce, on
         ]);
         if (!currentReview()) return false;
         retained.reviewEvidence = Object.freeze({ operation: retained, owner, scope, actorKey: retained.actorKey,
-          queueRevision: reviewedQueueRevision, historyRevision });
+          queueRevision: reviewedQueueRevision, historyRevision, row });
         if (retained.path === '/api/asap/staff/email-operations/test') await reviewLegacyEmailTest(retained);
       }
       if (!currentLoad()) return false;
@@ -568,7 +577,7 @@ export function createOperationsController({ root, sessionIdentity, announce, on
       workflowReplay: path === manualWorkflow || undefined,
       operationId: window.crypto.randomUUID(), storageKey: operationStorageKey(), actorKey: sessionIdentity.actor().key,
       body });
-    if (!supportedOperation(operation)) return;
+    if (!supportedOperation(operation) || path === legacyWorkflow) return;
     path = operation.path;
     message = operation.message;
     const dispatchReview = retry?.reviewEvidence;
@@ -672,7 +681,7 @@ export function createOperationsController({ root, sessionIdentity, announce, on
       if (state.section === 'audit') void audit.refresh();
     });
   }
-  listen(dom.runWorkflowNow, 'click', () => runOperation('/api/asap/staff/workflow/run-now', 'Workflow run'));
+  listen(dom.runWorkflowNow, 'click', () => runOperation(manualWorkflow, 'Workflow run'));
   listen(dom.runWeeklyNow, 'click', event => {
     // Native click counts identify one double-click gesture even when the first
     // request completes before its second click. A later single click is new work.

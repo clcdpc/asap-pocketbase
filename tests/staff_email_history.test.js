@@ -19,9 +19,18 @@ const pageOf25 = url => page(url, Array.from({ length: 25 }, (_, i) =>
       { items: [{ ...row('71'), organizationId: 1 }] }, { items: [{ ...row('71'), organizationId: null }] }]) {
       assert.throws(() => requireEmailHistoryPage({ ...data, ...patch }, '2'), /unreadable/);
     }
-    for (const query of ['reference=72', 'status=sent', 'type=operational_test', 'beforeUtc=2026-10-01T00:00:00Z']) {
+    for (const query of ['reference=72', 'status=sent', 'type=operational_test', 'beforeUtc=2026-10-01T00:00:00Z',
+      'search=unrelated', 'search=071', 'search=7']) {
       assert.throws(() => requireEmailHistoryPage(data, '2', 1, new URLSearchParams(query)), /unreadable/);
     }
+    const labels = ['Pre-send cancelled; send not started', 'Recipient address invalid'];
+    const searchable = { ...data, items: [{ ...row('71'), lastErrorCode: 'pre_send_cancelled',
+      suppressionReason: 'recipient_invalid', detailLabels: labels, detailLabel: labels.join('; ') }] };
+    for (const search of ['71', 'BUSINESS_E', 'ness event', 'CANCELLED; SEND', 'address invalid', 'IENT_INVALID', 'pre_send']) {
+      assert.doesNotThrow(() => requireEmailHistoryPage(searchable, '2', 1, new URLSearchParams({ search })));
+    }
+    assert.throws(() => requireEmailHistoryPage(searchable, '2', 1, new URLSearchParams({ search: 'started; Recipient' })), /unreadable/);
+    assert.doesNotThrow(() => requireEmailHistoryPage({ ...data, count: 0, items: [] }, '2', 1, new URLSearchParams('search=absent')));
     assert.throws(() => requireEmailHistoryPage({ ...data, count: 50, items: Array.from({ length: 25 }, (_, i) => row(String(i + 1))) },
       '2', 2), /unreadable/);
     assert.doesNotThrow(() => requireEmailHistoryPage({ ...data, count: 0, items: [] }, '2', 3, new URLSearchParams('reference=71')));

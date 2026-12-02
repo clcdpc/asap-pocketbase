@@ -11,4 +11,6 @@
 
 For an unresolved enqueue, compare the operation UUID with the Hangfire job arguments and the reservation in `asap.ManualWorkflowRun`. A reservation alone cannot establish whether a job exists. Preserve the reservation while investigating. The worker also checks staff authority at execution time.
 
-**Refresh operations** reviews the current queue, organization and email history evidence. Changing a history filter or page invalidates that review. A workflow command saved by a browser before it began sending the UUID stays visible for investigation. The endpoint requires an operation ID.
+**Run workflow now** posts only to `/api/asap/staff/workflow/manual-runs`, which requires the UUID. Earlier servers never handled that route. A command saved against the old `run-now` route stays visible for investigation even if it contains a UUID, since an earlier server could have ignored it.
+
+**Refresh operations** reviews the queue, active libraries and email history. Changing a history filter or page, partially entering a date, or changing the libraries in an aggregate command invalidates its approval. An uncertain email retry also requires an exact read of the original row. If the row has advanced or lost retry eligibility, Operations shows the observed state and retains the unconfirmed command.

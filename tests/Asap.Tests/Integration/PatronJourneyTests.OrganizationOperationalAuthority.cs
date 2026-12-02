@@ -105,7 +105,7 @@ public sealed partial class PatronJourneyTests
                 var forcedOperationId = Guid.NewGuid().ToString("D");
                 foreach (var path in new[]
                 {
-                    $"/api/asap/staff/workflow/run-now?organizationId={invalidScope}",
+                    $"/api/asap/staff/workflow/manual-runs?organizationId={invalidScope}",
                     $"/api/asap/staff/workflow/weekly-summary/run-now?organizationId={invalidScope}&force=false",
                     $"/api/asap/staff/workflow/weekly-summary/run-now?organizationId={invalidScope}&force=true&operationId={forcedOperationId}"
                 })
@@ -142,7 +142,7 @@ public sealed partial class PatronJourneyTests
                 superClient,
                 superAdmin,
                 jobIds,
-                "/api/asap/staff/workflow/run-now",
+                "/api/asap/staff/workflow/manual-runs",
                 "asap-workflow",
                 nameof(BackgroundWorkflowJobs.ProcessManualWorkflowAsync),
                 expectedScopeOrganizationId: 1);
@@ -150,7 +150,7 @@ public sealed partial class PatronJourneyTests
                 superClient,
                 superAdmin,
                 jobIds,
-                "/api/asap/staff/workflow/run-now?organizationId=1",
+                "/api/asap/staff/workflow/manual-runs?organizationId=1",
                 "asap-workflow",
                 nameof(BackgroundWorkflowJobs.ProcessManualWorkflowAsync),
                 expectedScopeOrganizationId: 1);
@@ -158,7 +158,7 @@ public sealed partial class PatronJourneyTests
                 superClient,
                 superAdmin,
                 jobIds,
-                "/api/asap/staff/workflow/run-now?organizationId=2",
+                "/api/asap/staff/workflow/manual-runs?organizationId=2",
                 "asap-workflow",
                 nameof(BackgroundWorkflowJobs.ProcessManualWorkflowAsync),
                 expectedScopeOrganizationId: 2);
@@ -200,7 +200,7 @@ public sealed partial class PatronJourneyTests
                 ordinaryClient,
                 ordinaryActor,
                 jobIds,
-                "/api/asap/staff/workflow/run-now",
+                "/api/asap/staff/workflow/manual-runs",
                 "asap-workflow",
                 nameof(BackgroundWorkflowJobs.ProcessManualWorkflowAsync),
                 expectedScopeOrganizationId: 2);

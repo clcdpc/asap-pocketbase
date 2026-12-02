@@ -67,7 +67,7 @@ async function verify(mode) {
         posts += 1;
         revokeOnRefresh = true;
         const parsed = new URL(url, 'https://localhost');
-        if (parsed.pathname === '/api/asap/staff/workflow/run-now') {
+        if (parsed.pathname === '/api/asap/staff/workflow/manual-runs') {
           return response(202, { code: 'queued', operationId: parsed.searchParams.get('operationId'), jobId: '9007199254740995', organizationId: 1 });
         }
         const retry = parsed.pathname.match(/^\/api\/asap\/staff\/email-operations\/(\d+)\/retry$/);

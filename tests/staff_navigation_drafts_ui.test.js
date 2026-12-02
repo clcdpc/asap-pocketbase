@@ -14,7 +14,7 @@ const response = (status, body) => ({ ok: status < 400, status,
   statusText: status < 400 ? 'OK' : 'Request failed', json: async () => body });
 function queuedWorkflowAcknowledgement(parsed) {
   const data = { jobId: 'workflow-job-1', organizationId: Number(parsed.searchParams.get('organizationId') || 1) };
-  if (parsed.pathname.endsWith('/workflow/run-now')) data.operationId = parsed.searchParams.get('operationId');
+  if (parsed.pathname.endsWith('/workflow/manual-runs')) data.operationId = parsed.searchParams.get('operationId');
   if (parsed.searchParams.get('force') === 'true') data.manualRunId = parsed.searchParams.get('operationId');
   return { code: 'queued', ...data };
 }
@@ -2908,8 +2908,8 @@ test('same-actor Profile revision preserves an Operations attempt started before
   fixture('?stage=operations', async ui => {
     let completeOperation, operationUrl;
     ui.setApi(({ pathname, parsed }) => {
-      if (pathname.endsWith('/workflow/run-now')) operationUrl = parsed;
-      if (pathname.endsWith('/workflow/run-now')) return new Promise(done => { completeOperation = done; });
+      if (pathname.endsWith('/workflow/manual-runs')) operationUrl = parsed;
+      if (pathname.endsWith('/workflow/manual-runs')) return new Promise(done => { completeOperation = done; });
       if (pathname.endsWith('/profile')) {
         ui.setStaff({ version: 'actor-v2', weeklyActionSummaryEmail: 'updated@example.org' });
         return response(200, { staff: ui.readStaff() });

@@ -48,7 +48,7 @@ const libraries = [{ id: 2, name: 'Library Two', organizationCodeId: 2, isActive
       await settle();
     };
     get('#operations-email-tab').click(); await settle();
-    for (const [field, value] of [['scope', 'system'], ['search', 'safe detail'], ['status', 'pending'], ['type', 'business_event'],
+    for (const [field, value] of [['scope', 'system'], ['search', 'business event'], ['status', 'pending'], ['type', 'business_event'],
       ['from', '2026-11-01'], ['through', '2026-11-02'], ['sort', 'oldest']]) await change(field, value);
     get('#email-next').click(); await settle(); get('#email-prev').click(); await settle();
     get('#email-clear').click(); await settle();

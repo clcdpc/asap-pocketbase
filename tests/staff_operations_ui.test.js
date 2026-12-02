@@ -41,10 +41,10 @@ function operationResult(url) {
   const parsed = new URL(url, 'https://localhost');
   const { pathname, searchParams } = parsed;
   const organizationId = Number(searchParams.get('organizationId') || 1);
-  if (pathname === '/api/asap/staff/workflow/run-now' ||
+  if (pathname === '/api/asap/staff/workflow/manual-runs' ||
       pathname === '/api/asap/staff/workflow/weekly-summary/run-now') {
     const data = { jobId: 'workflow-job-1', organizationId };
-    if (pathname.endsWith('/workflow/run-now')) data.operationId = searchParams.get('operationId');
+    if (pathname.endsWith('/workflow/manual-runs')) data.operationId = searchParams.get('operationId');
     if (searchParams.get('force') === 'true') data.manualRunId = searchParams.get('operationId');
     return response(202, { code: 'queued', ...data });
   }
@@ -207,7 +207,7 @@ function operationResult(url) {
     await settle();
     document.getElementById('run-workflow-now').click();
     await settle();
-    assertRequest(requests.find(item => item.url.includes('/workflow/run-now')), '/api/asap/staff/workflow/run-now', '2', null);
+    assertRequest(requests.find(item => item.url.includes('/workflow/manual-runs')), '/api/asap/staff/workflow/manual-runs', '2', null);
 
     scope.value = 'all';
     scope.dispatchEvent(new dom.window.Event('change'));

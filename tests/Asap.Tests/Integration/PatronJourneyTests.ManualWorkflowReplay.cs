@@ -30,7 +30,7 @@ public sealed partial class PatronJourneyTests
 
         async Task<ManualWorkflowReceipt> PostAsync(Guid operationId)
         {
-            using var response = await client.PostAsync($"/api/asap/staff/workflow/run-now?organizationId={scope}&operationId={operationId}", null);
+            using var response = await client.PostAsync($"/api/asap/staff/workflow/manual-runs?organizationId={scope}&operationId={operationId}", null);
             Assert.IsTrue(response.StatusCode is HttpStatusCode.Accepted or HttpStatusCode.ServiceUnavailable,
                 await response.Content.ReadAsStringAsync());
             return (await response.Content.ReadFromJsonAsync<ManualWorkflowReceipt>())!;
@@ -131,6 +131,26 @@ public sealed partial class PatronJourneyTests
             Assert.AreEqual(createdJobId, (await runs.EnqueueAsync(actor, scope, lost, jobs, CancellationToken.None)).JobId);
             Assert.AreEqual("manual_run_already_claimed", (await ExecuteManualJobAsync(storage, createdJobId)).Code);
             CollectionAssert.AreEqual(new[] { createdJobId }, ReadOperationalAuthorityEnqueuedJobIds(storage, "asap-workflow").Except(before).ToArray());
+
+            var acknowledgedJobs = ReadOperationalAuthorityEnqueuedJobIds(storage, "asap-workflow");
+            var lostAcknowledgement = new WorkflowEnqueueFixture((job, state) =>
+            {
+                jobs.Create(job, state);
+                throw new InvalidOperationException("Hangfire committed the job but its acknowledgement was lost");
+            });
+            var unacknowledged = Guid.NewGuid();
+            await Assert.ThrowsExactlyAsync<InvalidOperationException>(() =>
+                runs.EnqueueAsync(actor, scope, unacknowledged, lostAcknowledgement, CancellationToken.None));
+            var pending = await runs.EnqueueAsync(actor, scope, unacknowledged, jobs, CancellationToken.None);
+            Assert.AreEqual("enqueue_unconfirmed", pending.Code);
+            Assert.IsNull(pending.JobId);
+            var persistedJobId = ReadOperationalAuthorityEnqueuedJobIds(storage, "asap-workflow").Except(acknowledgedJobs).Single();
+            Assert.AreEqual("completed", (await ExecuteManualJobAsync(storage, persistedJobId)).Code);
+            Assert.AreEqual("manual_run_already_claimed", (await ExecuteManualJobAsync(storage, persistedJobId)).Code);
+            var recovered = await runs.EnqueueAsync(actor, scope, unacknowledged, jobs, CancellationToken.None);
+            Assert.AreEqual("queued", recovered.Code);
+            Assert.AreEqual(persistedJobId, recovered.JobId);
+            CollectionAssert.AreEqual(new[] { persistedJobId }, ReadOperationalAuthorityEnqueuedJobIds(storage, "asap-workflow").Except(acknowledgedJobs).ToArray());
         }
         finally
         {

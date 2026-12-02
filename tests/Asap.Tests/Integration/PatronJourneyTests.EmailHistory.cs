@@ -151,6 +151,7 @@ public sealed partial class PatronJourneyTests
                 Assert.AreEqual(stored.Id.ToString(CultureInfo.InvariantCulture), row.GetProperty("id").GetString());
                 Assert.AreEqual("pre_send_cancelled", row.GetProperty("lastErrorCode").GetString());
                 Assert.AreEqual("Pre-send cancelled; send not started", row.GetProperty("detailLabel").GetString());
+                Assert.AreEqual("Pre-send cancelled; send not started", row.GetProperty("detailLabels").EnumerateArray().Single().GetString());
                 Assert.IsFalse(row.GetProperty("canRetry").GetBoolean());
                 Assert.IsFalse(row.TryGetProperty("lastErrorDetail", out _));
                 Assert.IsFalse(row.GetRawText().Contains(stored.LastErrorDetail!, StringComparison.Ordinal));
@@ -214,6 +215,7 @@ public sealed partial class PatronJourneyTests
             var row = unknownResult.RootElement.GetProperty("items")[0];
             Assert.AreEqual(JsonValueKind.Null, row.GetProperty("lastErrorCode").ValueKind);
             Assert.AreEqual("Recorded detail unavailable", row.GetProperty("detailLabel").GetString());
+            Assert.AreEqual(0, row.GetProperty("detailLabels").GetArrayLength());
             foreach (var field in new[] { "businessKey", "toAddress", "fromAddress", "subject", "bodyText", "bodyHtml", "lastErrorDetail", "providerMessageId" })
             {
                 Assert.IsFalse(row.TryGetProperty(field, out _), field);

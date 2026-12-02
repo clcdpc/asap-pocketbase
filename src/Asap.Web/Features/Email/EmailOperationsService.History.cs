@@ -196,7 +196,8 @@ public sealed partial class EmailOperationsService
                 item.LeaseId, item.LeaseExpiresUtc, item.NextAttemptUtc),
             HistoryDeliveryMode(item.AttemptDeliveryMode, item.ProviderMessageId),
             HistoryTypes.Single(type => type.Value == item.DeliveryClass).Label,
-            HistoryDetailLabel(item.LastErrorCode, item.SuppressionReason))).ToArray(),
+            HistoryDetailLabel(item.LastErrorCode, item.SuppressionReason),
+            SearchableDetailLabels(item.LastErrorCode, item.SuppressionReason))).ToArray(),
             count, page, input.PageSize, input.Scope.ToTransportValue(), libraries.Take(500).ToArray(), libraries.Count > 500, HistoryTypes));
     }
 
@@ -207,10 +208,13 @@ public sealed partial class EmailOperationsService
         return canonical is not null && HistoryDetails.ContainsKey(canonical) ? canonical : null;
     }
 
+    private static string[] SearchableDetailLabels(string? error, string? suppression) =>
+        new[] { SafeHistoryCode(error), SafeHistoryCode(suppression) }.Where(code => code is not null)
+            .Select(code => HistoryDetails[code!]).Distinct().ToArray();
+
     internal static string? HistoryDetailLabel(string? error, string? suppression)
     {
-        var labels = new[] { SafeHistoryCode(error), SafeHistoryCode(suppression) }.Where(code => code is not null)
-            .Select(code => HistoryDetails[code!]).Distinct().ToArray();
+        var labels = SearchableDetailLabels(error, suppression);
         return labels.Length > 0 ? string.Join("; ", labels) :
             error is not null || suppression is not null ? "Recorded detail unavailable" : null;
     }

@@ -25,7 +25,8 @@ public sealed record EmailOperationItem(
     bool CanRetry,
     string DeliveryMode,
     string TypeLabel,
-    string? DetailLabel);
+    string? DetailLabel,
+    IReadOnlyList<string> DetailLabels);
 
 public sealed record EmailOperationResult(string Code, object? Data = null);
 

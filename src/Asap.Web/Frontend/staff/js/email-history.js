@@ -22,6 +22,16 @@ export function emailHistoryDateBounds(from, through, controls) {
 export function requireEmailHistoryPage(data, scope, requestedPage = 1, query = new URLSearchParams()) {
   const reference = query.get('reference'), status = query.get('status'), type = query.get('type');
   const from = query.get('fromUtc'), before = query.get('beforeUtc');
+  const search = query.get('search')?.trim().toLowerCase();
+  function matchesSearch(row) {
+    if (!search || row.id === search) return true;
+    const typeLabel = types.find(type => type.value === row.deliveryClass)?.label;
+    const codes = [row.lastErrorCode, row.suppressionReason].filter(Boolean);
+    // Older responses have one display string. With one distinct code the whole string is its label.
+    const labels = row.detailLabels ?? (new Set(codes).size === 1 ? [row.detailLabel] : []);
+    return Array.isArray(labels) && [row.deliveryClass, typeLabel, ...codes, ...labels]
+      .some(value => typeof value === 'string' && value.toLowerCase().includes(search));
+  }
   const page = Math.min(requestedPage, Math.max(1, Math.ceil(data?.count / pageSize)));
   if (!Array.isArray(data?.items) || !Number.isSafeInteger(data.count) || data.count < 0 ||
       data.page !== page || data.pageSize !== pageSize || data.scope !== scope ||
@@ -32,7 +42,7 @@ export function requireEmailHistoryPage(data, scope, requestedPage = 1, query = 
         scope !== 'all' && item.organizationId !== (scope === 'system' ? 1 : Number(scope)) ||
         !statuses.includes(item.status) || !types.some(type => type.value === item.deliveryClass) ||
         item.canRetry === true && (item.status !== 'failed' || !item.version?.trim?.()) ||
-        reference && item.id !== reference || status && item.status !== status || type && item.deliveryClass !== type ||
+        reference && item.id !== reference || status && item.status !== status || type && item.deliveryClass !== type || !matchesSearch(item) ||
         from && !(Date.parse(item.createdUtc) >= Date.parse(from)) || before && !(Date.parse(item.createdUtc) < Date.parse(before)))) {
     throw new Error('Email history returned an unreadable response. Refresh operations to try again.');
   }
@@ -223,6 +233,10 @@ export function createEmailHistory({ root, sessionIdentity, request = authorized
   listen(dom.prev, 'click', () => { if (!dom.prev.disabled) { page--; changed(); void refresh({ focusButton: dom.prev }); } });
   listen(dom.next, 'click', () => { if (!dom.next.disabled) { page++; changed(); void refresh({ focusButton: dom.next }); } });
   return { route, setRoute, refresh, render, revision: () => revision, failure: () => failure, hasInvalidFilters: () => invalidFilters,
+    isReviewCurrent(reviewedRevision) {
+      return Boolean(projection) && reviewedRevision === revision && ['from', 'through'].every(field =>
+        !dom[field].validity.badInput && dom[field].value === filters[field]);
+    },
     setBlocked(value) { if (blocked !== value) { blocked = value; render(); } },
     setStaff(staff) { owner = staff; setRoute(); },
     activate() { active = true; },

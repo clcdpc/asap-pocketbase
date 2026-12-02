@@ -68,7 +68,7 @@ public static class AdministrationEndpoints
             .RequireAuthorization();
         endpoints.MapGet("/api/asap/staff/audit", ListAuditAsync)
             .RequireAuthorization();
-        endpoints.MapPost("/api/asap/staff/workflow/run-now", RunWorkflowNowAsync)
+        endpoints.MapPost("/api/asap/staff/workflow/manual-runs", RunWorkflowNowAsync)
             .RequireAuthorization()
             .AddEndpointFilter<StaffAntiforgeryFilter>();
         endpoints.MapPost("/api/asap/staff/workflow/weekly-summary/run-now", RunWeeklySummaryNowAsync)
