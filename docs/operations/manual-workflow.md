@@ -1,6 +1,6 @@
 # Manual workflow replay
 
-**Run workflow now** sends a new UUID for each intentional run. SQL reserves that UUID for the authenticated staff ID, tenant, authentication email and effective organization before Hangfire is called. Each submission, including a replay, checks current staff authority and organization participation. A conflicting identity receives a conflict without the original job ID.
+**Run workflow now** sends a new UUID for each intentional run. A double-click starts one run even when Hangfire acknowledges it between clicks. SQL reserves that UUID for the authenticated staff ID, tenant, authentication email and effective organization before Hangfire is called. Each submission, including a replay, checks current staff authority and organization participation. A conflicting identity receives a conflict without the original job ID.
 
 | Interruption | Result of repeating the same authorized command |
 | --- | --- |
@@ -13,4 +13,4 @@ For an unresolved enqueue, compare the operation UUID with the Hangfire job argu
 
 **Run workflow now** posts only to `/api/asap/staff/workflow/manual-runs`, which requires the UUID. Earlier servers never handled that route. A command saved against the old `run-now` route stays visible for investigation even if it contains a UUID, since an earlier server could have ignored it.
 
-**Refresh operations** reviews the queue, active libraries and email history. Changing a history filter or page, partially entering a date, or changing the libraries in an aggregate command invalidates its approval. An uncertain email retry also requires an exact read of the original row. If the row has advanced or lost retry eligibility, Operations shows the observed state and retains the unconfirmed command.
+**Refresh operations** reviews the queue, active libraries and email history. Changing a history filter or page, partially entering a date, or changing the libraries in an aggregate command invalidates its approval. An uncertain email retry requires the original SQL row version and an exact read of that row. A later scoped history read can revoke approval if it sees the row advance or lose eligibility. Operations shows the observed state and retains the unconfirmed command.

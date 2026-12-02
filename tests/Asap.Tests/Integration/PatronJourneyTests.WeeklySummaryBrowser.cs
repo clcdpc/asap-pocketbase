@@ -25,6 +25,7 @@ public sealed partial class PatronJourneyTests
         var storage = factory.Services.GetRequiredService<JobStorage>();
         var jobs = factory.Services.GetRequiredService<IBackgroundJobClient>();
         var jobIds = new List<string>();
+        var priorWorkflowJobs = ReadOperationalAuthorityEnqueuedJobIds(storage, "asap-workflow");
         var root = Path.GetDirectoryName(TestArtifactPaths.FindRepositoryFile("Asap.sln"))!;
         var artifacts = Path.Combine(root, ".artifacts", "browser", $"weekly-summary-{Guid.NewGuid():N}");
         Directory.CreateDirectory(artifacts);
@@ -50,6 +51,8 @@ public sealed partial class PatronJourneyTests
             Assert.AreEqual(0, report.RootElement.GetProperty("externalRequests").GetInt32());
             Assert.AreEqual(0, report.RootElement.GetProperty("pageErrors").GetArrayLength());
             Assert.AreEqual(4, report.RootElement.GetProperty("states").GetArrayLength());
+            Assert.HasCount(2, ReadOperationalAuthorityEnqueuedJobIds(storage, "asap-workflow").Except(priorWorkflowJobs).ToArray(),
+                "A fast double-click and a subsequent deliberate click enqueue two manual workflow jobs.");
             var posts = report.RootElement.GetProperty("posts").EnumerateArray().ToArray();
             Assert.HasCount(8, posts, "Six distinct super-admin runs (one retried) and one ordinary-admin run.");
             Assert.AreEqual(7, posts.Select(item => item.GetProperty("operationId").GetString()).Distinct().Count());
@@ -73,6 +76,11 @@ public sealed partial class PatronJourneyTests
         }
         finally
         {
+            foreach (var jobId in ReadOperationalAuthorityEnqueuedJobIds(storage, "asap-workflow").Except(priorWorkflowJobs))
+            {
+                jobIds.Add(jobId);
+                await ExecuteNonQueryAsync("DELETE FROM asap.ManualWorkflowRun WHERE JobId=@jobId", ("@jobId", jobId));
+            }
             DeleteHangfireJobs(jobs, jobIds);
             await DeactivateCorrectiveStaffAsync(admin.Id);
         }

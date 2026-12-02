@@ -59,7 +59,7 @@ async function verify(mode) {
         return response(200, emailHistoryPage({ items: [{
           id: '9007199254740993', organizationId: 2, status: 'failed', deliveryClass: 'business_event',
           lastErrorCode: 'mail_not_configured', canRetry: true,
-          createdUtc: '2026-09-14T12:00:00Z', version: 'email-version'
+          createdUtc: '2026-09-14T12:00:00Z', version: 'AAAAAAAAAAE='
         }] }, url));
       }
       if (url.includes('/email-readiness')) return response(200, {});

@@ -30,6 +30,14 @@ const pageOf25 = url => page(url, Array.from({ length: 25 }, (_, i) =>
       assert.doesNotThrow(() => requireEmailHistoryPage(searchable, '2', 1, new URLSearchParams({ search })));
     }
     assert.throws(() => requireEmailHistoryPage(searchable, '2', 1, new URLSearchParams({ search: 'started; Recipient' })), /unreadable/);
+    for (const codes of [{ lastErrorCode: null }, { lastErrorCode: 'recipient_invalid' }, { lastErrorCode: 'invented_code' }]) {
+      const contradictory = { ...row('71'), ...codes, detailLabels: ['Pre-send cancelled; send not started'] };
+      assert.throws(() => requireEmailHistoryPage({ ...data, items: [contradictory] }, '2', 1,
+        new URLSearchParams({ search: 'Pre-send cancelled' })), /unreadable/);
+    }
+    for (const version of ['email-v1', 'AQ==', 'AAAAAAAAAAE']) {
+      assert.throws(() => requireEmailHistoryPage({ ...data, items: [{ ...row('71'), version }] }, '2'), /unreadable/);
+    }
     assert.doesNotThrow(() => requireEmailHistoryPage({ ...data, count: 0, items: [] }, '2', 1, new URLSearchParams('search=absent')));
     assert.throws(() => requireEmailHistoryPage({ ...data, count: 50, items: Array.from({ length: 25 }, (_, i) => row(String(i + 1))) },
       '2', 2), /unreadable/);

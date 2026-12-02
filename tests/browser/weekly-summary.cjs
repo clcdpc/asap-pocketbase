@@ -97,6 +97,31 @@ async function main() {
     await page.locator('#refresh-operations:not([disabled])').waitFor();
     assert.equal(await page.locator('#operations-scope').inputValue(), scope, 'Settings scope cannot redirect the run');
 
+    const manual = page.locator('#run-workflow-now'), manualIds = [];
+    page.on('request', request => {
+      const url = new URL(request.url());
+      if (request.method() === 'POST' && url.pathname === '/api/asap/staff/workflow/manual-runs') {
+        manualIds.push(url.searchParams.get('operationId'));
+      }
+    });
+    await manual.evaluate(node => node.addEventListener('click', event => {
+      (window.manualClicks ||= []).push({ detail: event.detail, trusted: event.isTrusted });
+    }));
+    await manual.click();
+    await page.locator('#app-status').filter({ hasText: 'Workflow run queued.' }).waitFor();
+    assert.equal(await manual.isEnabled(), true);
+    await manual.hover();
+    await page.mouse.down({ clickCount: 2 }); await page.mouse.up({ clickCount: 2 });
+    assert.equal(await manual.isEnabled(), true, 'the second click must not start another manual submission');
+    await page.waitForLoadState('networkidle');
+    assert.deepEqual(await page.evaluate(() => window.manualClicks), [{ detail: 1, trusted: true }, { detail: 2, trusted: true }]);
+    assert.equal(manualIds.length, 1, 'the second click after a fast manual acknowledgement must not start another batch');
+    await Promise.all([page.waitForResponse('**/workflow/manual-runs?*'), manual.click()]);
+    await page.locator('#run-workflow-now:not([disabled])').waitFor();
+    await page.waitForLoadState('networkidle');
+    assert.equal(manualIds.length, 2);
+    assert.equal(new Set(manualIds).size, 2, 'a separate manual gesture starts a new run');
+
     held = { dispatched: deferred(), release: deferred() }; mode = 'hold';
     await run.dblclick(); await held.dispatched.promise;
     assert.equal(report.posts.length, 1, 'pending native double-click queues one operation');

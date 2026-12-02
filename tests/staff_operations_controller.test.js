@@ -79,7 +79,8 @@ async function loadOperationsController(load) {
         if (url.pathname.endsWith('/email-operations') && exact && fault === 'exact history row') {
           return { items: [{ id: '71', organizationId: 1 }] };
         }
-        if (url.searchParams.has('search') && fault === 'wrong search') return { items: [{ id: '71', organizationId: 1 }] };
+        if (url.searchParams.has('search') && fault === 'wrong search') return { items: [{
+          id: '71', organizationId: 1, lastErrorCode: null, suppressionReason: null, detailLabels: ['changed'] }] };
         return { items: [] };
       } });
     controller.setStaff(owner); controller.activate({ section: 'workflow', runScope: '3' });
@@ -201,8 +202,8 @@ async function loadOperationsController(load) {
       const identity = createSessionIdentity(), owner = identity.accept(actor('row-retry'));
       const organizationId = scenario === 'system row' ? 1 : 3;
       const row = { id: '71', organizationId, status: 'failed', deliveryClass: 'business_event',
-        lastErrorCode: 'mail_not_configured', canRetry: true, version: 'email-v1' };
-      let active = true, posts = 0, exactRow = row, filtered = false;
+        lastErrorCode: 'mail_not_configured', canRetry: true, version: 'AAAAAAAAAAE=' };
+      let active = true, posts = 0, exactRow = row, filtered = false, laterRow = null;
       const paths = [];
       const options = { root: get('#operations-view'), sessionIdentity: identity, announce() {}, onScopeChange() {},
         onReceipt() {}, clearReceipt() {}, request: async (path, init = {}) => {
@@ -210,6 +211,7 @@ async function loadOperationsController(load) {
           if (init.method === 'POST') { posts++; throw new Error('Acknowledgement lost'); }
           if (path.endsWith('/organizations')) return { data: organizationCatalog.filter(item => item.id !== 3 || active) };
           if (path.includes('reference=71')) return { items: exactRow ? [exactRow] : [] };
+          if (laterRow && path.includes('/email-operations?organizationId=')) return { items: [laterRow] };
           return { items: path.includes('/email-operations') && !filtered ? [row] : [] };
         } };
       const open = () => {
@@ -246,8 +248,17 @@ async function loadOperationsController(load) {
       assert.ok(paths.includes(`/api/asap/staff/email-operations?scope=${scenario === 'legacy all-library record' ? 'all' : saved.scope}&reference=71`));
       assert.equal(get('#operations-outcome button')?.textContent, 'Retry same operation');
       const recorded = storage.getItem(key);
-      for (const observed of [null, { ...row, status: 'sent', canRetry: false, version: 'email-v2' },
-        { ...row, version: 'email-v2' }, { ...row, canRetry: false }]) {
+      const approved = get('#operations-outcome button');
+      laterRow = { ...row, status: 'sent', canRetry: false, version: 'AAAAAAAAAAI=' };
+      await controller.refresh();
+      assert.equal(get('#operations-outcome button'), null, 'the later scoped page saw the original row advance');
+      assert.match(get('#operations-outcome').textContent, /Email 71 is sent/);
+      approved.click(); await settle();
+      assert.equal(posts, 1);
+      assert.equal(storage.getItem(key), recorded);
+      laterRow = null;
+      for (const observed of [null, { ...row, status: 'sent', canRetry: false, version: 'AAAAAAAAAAI=' },
+        { ...row, version: 'AAAAAAAAAAI=' }, { ...row, canRetry: false }]) {
         const prior = get('#operations-outcome button');
         exactRow = observed;
         await controller.refresh();
@@ -258,6 +269,16 @@ async function loadOperationsController(load) {
         assert.equal(posts, 1);
         assert.equal(storage.getItem(key), recorded);
       }
+      assert.equal(posts, 1);
+      controller.dispose();
+      const malformed = JSON.stringify({ ...JSON.parse(recorded), body: { version: 'broken-version' } });
+      storage.setItem(key, malformed);
+      exactRow = { ...row, version: 'broken-version' };
+      controller = open();
+      await controller.refresh();
+      assert.equal(get('#operations-outcome button'), null, 'matching malformed versions cannot authorize retry');
+      assert.equal(get('#run-workflow-now').disabled, true);
+      assert.equal(storage.getItem(key), malformed);
       assert.equal(posts, 1);
       controller.dispose();
     });
@@ -568,7 +589,7 @@ async function loadOperationsController(load) {
             ? { ...item, isActive: !retired || scenario !== 'inactive' } : item) };
           if (retired && scenario === 'exact review unavailable' && path.endsWith('organizationId=3')) throw new Error('Exact review unavailable');
           if (path.includes('reference=71')) return { items: [{ id: '71', organizationId: 3, status: 'failed',
-            deliveryClass: 'business_event', canRetry: true, version: 'email-v1' }] };
+            deliveryClass: 'business_event', canRetry: true, version: 'AAAAAAAAAAE=' }] };
           return { items: [] };
         } });
       controller.setStaff(identity.preferences()); controller.activate();
@@ -580,7 +601,7 @@ async function loadOperationsController(load) {
       await new Promise(resolve => setImmediate(resolve));
       await controller.run(scenario === 'email body' ? '/api/asap/staff/email-operations/71/retry'
         : '/api/asap/staff/workflow/weekly-summary/run-now?force=true', 'Retained operation', null,
-        scenario === 'email body' ? { version: 'email-v1' } : undefined);
+        scenario === 'email body' ? { version: 'AAAAAAAAAAE=' } : undefined);
       const key = `asap.staff.operation.tenant-a.a.${encodeURIComponent(identity.actor().key)}`;
       const captured = JSON.parse(window.sessionStorage.getItem(key));
       assert.equal(captured.scope, '3'); assert.equal(posts[0].init.signal, undefined);
@@ -665,7 +686,7 @@ async function loadOperationsController(load) {
           if (init.method === 'POST') { posts.push({ path: requestPath, init }); throw new Error('Response lost'); }
           reads.push(requestPath);
           if (requestPath.includes('reference=71')) return { items: [{ id: '71', organizationId: 3, status: 'failed',
-            deliveryClass: 'business_event', canRetry: true, version: 'captured-v1' }] };
+            deliveryClass: 'business_event', canRetry: true, version: 'AAAAAAAAAAE=' }] };
           return requestPath.endsWith('/organizations') ? { data: organizationCatalog } : { items: [] };
         } };
       const first = createOperationsController(options); first.setStaff(owner); first.activate();
@@ -675,7 +696,7 @@ async function loadOperationsController(load) {
         'trusted choices preserve the captured library scope for exact review');
       get('#operations-scope').value = '3'; get('#operations-scope').dispatchEvent(new dom.window.Event('change'));
       await new Promise(resolve => setImmediate(resolve));
-      const body = path.endsWith('/retry') ? { version: 'captured-v1' } : undefined;
+      const body = path.endsWith('/retry') ? { version: 'AAAAAAAAAAE=' } : undefined;
       await first.run(path, 'Captured operation', null, body); first.dispose();
       const key = `asap.staff.operation.${sameIdActor.tenantId}.${sameIdActor.id}.${encodeURIComponent(actorKey(sameIdActor))}`;
       const raw = dom.window.sessionStorage.getItem(key), captured = JSON.parse(raw);
@@ -833,7 +854,7 @@ async function loadOperationsController(load) {
     // The shared email-test controller owns the new visible action; this entry
     // retains the generic legacy acknowledgement/recovery contract.
     { legacyTest: true, path: '/api/asap/staff/email-operations/test', message: 'Test email' },
-    { retry: true, path: '/api/asap/staff/email-operations/71/retry', message: 'Email retry 71', body: { version: 'email-v1' } }
+    { retry: true, path: '/api/asap/staff/email-operations/71/retry', message: 'Email retry 71', body: { version: 'AAAAAAAAAAE=' } }
   ];
   for (const command of status200Commands) {
     await fixture(async ({ load, get, dom }) => {
@@ -853,7 +874,7 @@ async function loadOperationsController(load) {
           }
           if (path.endsWith('/organizations')) return { data: organizationCatalog };
           if (path.includes('/email-operations')) return { items: [
-            { id: '71', organizationId: 3, status: 'failed', deliveryClass: 'operational_test', version: 'email-v1',
+            { id: '71', organizationId: 3, status: 'failed', deliveryClass: 'operational_test', version: 'AAAAAAAAAAE=',
               lastErrorCode: 'mail_not_configured', canRetry: true }
           ] };
           return { items: [] };
@@ -923,21 +944,21 @@ async function loadOperationsController(load) {
     { name: 'email test result missing its version', path: '/api/asap/staff/email-operations/test',
       result: { code: 'queued', data: { id: '9007199254740993', dispatchDelayed: false } } },
     { name: 'email replay missing its prior status', path: '/api/asap/staff/email-operations/test',
-      result: { code: 'queued', data: { id: '9007199254740993', version: 'email-v2', replayed: true } } },
+      result: { code: 'queued', data: { id: '9007199254740993', version: 'AAAAAAAAAAI=', replayed: true } } },
     { name: 'email retry result with a different bigint id', path: '/api/asap/staff/email-operations/9007199254740993/retry',
-      body: { version: 'email-v1' },
-      result: { code: 'queued', data: { id: '9007199254740992', version: 'email-v2', dispatchDelayed: false } } },
+      body: { version: 'AAAAAAAAAAE=' },
+      result: { code: 'queued', data: { id: '9007199254740992', version: 'AAAAAAAAAAI=', dispatchDelayed: false } } },
     { name: 'email test result with a zero bigint id', path: '/api/asap/staff/email-operations/test',
-      result: { code: 'queued', data: { id: '0', code: null, dispatchDelayed: false, version: 'email-v2' } } },
+      result: { code: 'queued', data: { id: '0', code: null, dispatchDelayed: false, version: 'AAAAAAAAAAI=' } } },
     { name: 'email test result with a noncanonical bigint id', path: '/api/asap/staff/email-operations/test',
-      result: { code: 'queued', data: { id: '01', code: null, dispatchDelayed: false, version: 'email-v2' } } },
+      result: { code: 'queued', data: { id: '01', code: null, dispatchDelayed: false, version: 'AAAAAAAAAAI=' } } },
     { name: 'email test result with an overflowing bigint id', path: '/api/asap/staff/email-operations/test',
-      result: { code: 'queued', data: { id: '9223372036854775808', code: null, dispatchDelayed: false, version: 'email-v2' } } },
+      result: { code: 'queued', data: { id: '9223372036854775808', code: null, dispatchDelayed: false, version: 'AAAAAAAAAAI=' } } },
     { name: 'email test result with a numeric id', path: '/api/asap/staff/email-operations/test',
-      result: { code: 'queued', data: { id: 42, code: null, dispatchDelayed: false, version: 'email-v2' } } },
+      result: { code: 'queued', data: { id: 42, code: null, dispatchDelayed: false, version: 'AAAAAAAAAAI=' } } },
     { name: 'email retry with an overflowing path and matching result id',
-      path: '/api/asap/staff/email-operations/9223372036854775808/retry', body: { version: 'email-v1' },
-      result: { code: 'queued', data: { id: '9223372036854775808', version: 'email-v2', dispatchDelayed: false } } }
+      path: '/api/asap/staff/email-operations/9223372036854775808/retry', body: { version: 'AAAAAAAAAAE=' },
+      result: { code: 'queued', data: { id: '9223372036854775808', version: 'AAAAAAAAAAI=', dispatchDelayed: false } } }
   ];
   for (const invalid of invalidAcknowledgements) {
     await fixture(async ({ load, get, dom }) => {
@@ -953,7 +974,7 @@ async function loadOperationsController(load) {
           if (path.endsWith('/organizations')) return { data: organizationCatalog };
           if (path.includes('/email-operations')) return { items: [
             { id: '9007199254740993', status: 'failed', deliveryClass: 'business_event',
-              lastErrorCode: 'mail_not_configured', canRetry: true, version: 'email-v1' }
+              lastErrorCode: 'mail_not_configured', canRetry: true, version: 'AAAAAAAAAAE=' }
           ] };
           return { items: [] };
         } });
@@ -980,7 +1001,7 @@ async function loadOperationsController(load) {
       }
       if (invalid.path.endsWith('/retry')) {
         assert.equal(posts[0].path, invalid.path);
-        assert.equal(posts[0].init.body.version, 'email-v1');
+        assert.equal(posts[0].init.body.version, 'AAAAAAAAAAE=');
       }
       await controller.run(invalid.path, invalid.name, null, invalid.body);
       assert.equal(posts.length, 1, `${invalid.name}: a malformed response cannot cause a blind second POST`);

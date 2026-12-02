@@ -23,6 +23,7 @@
   </ItemGroup>
   <ItemGroup>
     <Content Remove="Frontend\**\*" />
+    <EmbeddedResource Include="Frontend\staff\js\email-history-details.json" LogicalName="Asap.EmailHistoryDetails.json" />
     <Content Update="Development.local.json" CopyToOutputDirectory="Never" CopyToPublishDirectory="Never" />
     <Content Include="..\..\scripts\hangfire\1.8.25\**\*"
              Link="Database\Hangfire\1.8.25\%(RecursiveDir)%(Filename)%(Extension)"

@@ -2,7 +2,8 @@ import { authorizedJson, isAbortError } from './http.js';
 import { createLatestLoad } from '../../shared/latest-load.js';
 import { historyDateBounds, listenHistoryDate } from './history-date-bounds.js';
 import { element, dateTime } from './ui.js';
-import { emailOperationStatusLabel } from './email-test.js';
+import { emailOperationStatusLabel, emailRowVersionBytes } from './email-test.js';
+import historyDetails from './email-history-details.json' with { type: 'json' };
 
 const fields = ['search', 'scope', 'status', 'type', 'from', 'through', 'sort'];
 const statuses = ['pending', 'sending', 'sent', 'failed', 'suppressed'];
@@ -19,18 +20,19 @@ export function emailHistoryDateBounds(from, through, controls) {
   return historyDateBounds(from, through, 'Created', 'Created From', controls);
 }
 
-export function requireEmailHistoryPage(data, scope, requestedPage = 1, query = new URLSearchParams()) {
+function readHistoryPage(data, scope, requestedPage = 1, query = new URLSearchParams()) {
   const reference = query.get('reference'), status = query.get('status'), type = query.get('type');
   const from = query.get('fromUtc'), before = query.get('beforeUtc');
   const search = query.get('search')?.trim().toLowerCase();
   function matchesSearch(row) {
-    if (!search || row.id === search) return true;
+    if (!search) return true;
     const typeLabel = types.find(type => type.value === row.deliveryClass)?.label;
-    const codes = [row.lastErrorCode, row.suppressionReason].filter(Boolean);
-    // Older responses have one display string. With one distinct code the whole string is its label.
-    const labels = row.detailLabels ?? (new Set(codes).size === 1 ? [row.detailLabel] : []);
-    return Array.isArray(labels) && [row.deliveryClass, typeLabel, ...codes, ...labels]
-      .some(value => typeof value === 'string' && value.toLowerCase().includes(search));
+    const codes = [row.lastErrorCode, row.suppressionReason].filter(code => code != null);
+    if (codes.some(code => typeof code !== 'string' || !Object.hasOwn(historyDetails, code))) return false;
+    const labels = [...new Set(codes.map(code => historyDetails[code]))];
+    if (row.detailLabels !== undefined && (!Array.isArray(row.detailLabels) || row.detailLabels.length !== labels.length ||
+        row.detailLabels.some((label, index) => label !== labels[index]))) return false;
+    return row.id === search || [row.deliveryClass, typeLabel, ...codes, ...labels].some(value => value.toLowerCase().includes(search));
   }
   const page = Math.min(requestedPage, Math.max(1, Math.ceil(data?.count / pageSize)));
   if (!Array.isArray(data?.items) || !Number.isSafeInteger(data.count) || data.count < 0 ||
@@ -41,11 +43,23 @@ export function requireEmailHistoryPage(data, scope, requestedPage = 1, query = 
         item.organizationId < 1 || item.organizationId > 2147483647 ||
         scope !== 'all' && item.organizationId !== (scope === 'system' ? 1 : Number(scope)) ||
         !statuses.includes(item.status) || !types.some(type => type.value === item.deliveryClass) ||
-        item.canRetry === true && (item.status !== 'failed' || !item.version?.trim?.()) ||
+        item.canRetry === true && item.status !== 'failed' ||
         reference && item.id !== reference || status && item.status !== status || type && item.deliveryClass !== type || !matchesSearch(item) ||
         from && !(Date.parse(item.createdUtc) >= Date.parse(from)) || before && !(Date.parse(item.createdUtc) < Date.parse(before)))) {
     throw new Error('Email history returned an unreadable response. Refresh operations to try again.');
   }
+  return data;
+}
+
+function retryVersionError(data) {
+  return data.items.some(row => row.canRetry === true && emailRowVersionBytes(row.version) === null)
+    ? new Error('Email history returned an unreadable retry version. Refresh operations to try again.') : null;
+}
+
+export function requireEmailHistoryPage(data, scope, page, query) {
+  readHistoryPage(data, scope, page, query);
+  const error = retryVersionError(data);
+  if (error) throw error;
   return data;
 }
 
@@ -122,7 +136,7 @@ export function createEmailHistory({ root, sessionIdentity, request = authorized
     head.append(headings);
     for (const listed of data.items) {
       const row = selectSnapshot(listed), tr = element('tr');
-      const action = row.status === 'failed' && row.canRetry === true
+      const action = !failure && row.status === 'failed' && row.canRetry === true
         ? element('button', { className: 'secondary-button', type: 'button', text: 'Retry', disabled: blocked, 'data-email-retry-id': row.id })
         : element('span', { text: 'No action' });
       if (action.tagName === 'BUTTON') action.addEventListener('click', () => {
@@ -185,7 +199,9 @@ export function createEmailHistory({ root, sessionIdentity, request = authorized
       const [listed] = await Promise.allSettled([request(`/api/asap/staff/email-operations?${query}`, { signal: load.signal }), waitFor]);
       if (!current()) return false;
       if (listed.status === 'rejected') throw listed.reason;
-      const data = requireEmailHistoryPage(listed.value, filters.scope, page, query);
+      const data = readHistoryPage(listed.value, filters.scope, page, query);
+      // Saved-email status can still render from its independent exact read.
+      failure = retryVersionError(data);
       page = data.page;
       projection = { data, owner: capturedOwner, query: JSON.stringify(route()) };
       render();
@@ -194,9 +210,9 @@ export function createEmailHistory({ root, sessionIdentity, request = authorized
       dom.prev.disabled = page <= 1; dom.next.disabled = page * pageSize >= data.count;
       scopeChoices(data.libraries || []);
       choices(dom.type, [{ value: '', label: 'All types' }, ...types], filters.type);
-      dom['history-status'].textContent = data.librariesTruncated ? 'Some library choices are omitted. An existing library link can still select its authorized scope.' : '';
+      dom['history-status'].textContent = failure?.message || (data.librariesTruncated ? 'Some library choices are omitted. An existing library link can still select its authorized scope.' : '');
       if (captured !== JSON.stringify(route())) changed();
-      return true;
+      return !failure;
     } catch (error) {
       if (current() && !isAbortError(error) && error.status !== 401) {
         if (!invalidFilters) failure = error;
@@ -234,7 +250,7 @@ export function createEmailHistory({ root, sessionIdentity, request = authorized
   listen(dom.next, 'click', () => { if (!dom.next.disabled) { page++; changed(); void refresh({ focusButton: dom.next }); } });
   return { route, setRoute, refresh, render, revision: () => revision, failure: () => failure, hasInvalidFilters: () => invalidFilters,
     isReviewCurrent(reviewedRevision) {
-      return Boolean(projection) && reviewedRevision === revision && ['from', 'through'].every(field =>
+      return Boolean(projection) && !failure && reviewedRevision === revision && ['from', 'through'].every(field =>
         !dom[field].validity.badInput && dom[field].value === filters[field]);
     },
     setBlocked(value) { if (blocked !== value) { blocked = value; render(); } },

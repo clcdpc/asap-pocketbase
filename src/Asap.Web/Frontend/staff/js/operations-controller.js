@@ -528,18 +528,21 @@ export function createOperationsController({ root, sessionIdentity, announce, on
           retained.actorKey === sessionIdentity.actor().key && hasReviewScope(retained.scope, owner)) {
         const reviewedLibraries = libraries;
         const reference = retained.path.endsWith('/retry') && retained.path.split('/').at(-2);
-        const row = reference ? (await readHistoryPage(`?scope=${retained.scope}&reference=${reference}`, retained.scope, load.signal)).items[0] : null;
+        let row = reference ? (await readHistoryPage(`?scope=${retained.scope}&reference=${reference}`, retained.scope, load.signal)).items[0] : null;
         // Older row retries recorded the aggregate view. The exact row identifies its library.
         const scope = row ? emailRowScope(row) : retained.scope;
         const currentReview = () => currentLoad() && state.operationMutation === retained &&
           reviewedLibraries === libraries && emailHistory.isReviewCurrent(historyRevision) && hasReviewScope(scope, owner);
         if (!currentReview()) return false;
         const exactQuery = operationsQuery(scope);
-        await Promise.all([
+        const [, scopedHistory] = await Promise.all([
           scope !== requestedScope && readQueue(scope, load.signal),
-          scope !== emailHistory.route().scope && readHistoryPage(exactQuery, scope, load.signal)
+          scope !== emailHistory.route().scope ? readHistoryPage(exactQuery, scope, load.signal) : null
         ]);
         if (!currentReview()) return false;
+        // A later scoped page can revoke the exact lookup's proof. Absence from that page is normal.
+        const laterRow = row && scopedHistory?.items.find(item => item.id === reference);
+        if (laterRow && (laterRow.canRetry !== true || laterRow.version !== retained.body.version)) row = laterRow;
         retained.reviewEvidence = Object.freeze({ operation: retained, owner, scope, actorKey: retained.actorKey,
           queueRevision: reviewedQueueRevision, historyRevision, row });
         if (retained.path === '/api/asap/staff/email-operations/test') await reviewLegacyEmailTest(retained);
@@ -577,7 +580,8 @@ export function createOperationsController({ root, sessionIdentity, announce, on
       workflowReplay: path === manualWorkflow || undefined,
       operationId: window.crypto.randomUUID(), storageKey: operationStorageKey(), actorKey: sessionIdentity.actor().key,
       body });
-    if (!supportedOperation(operation) || path === legacyWorkflow) return;
+    if (!supportedOperation(operation) || path === legacyWorkflow ||
+        path.endsWith('/retry') && emailRowVersionBytes(operation.body?.version) === null) return;
     path = operation.path;
     message = operation.message;
     const dispatchReview = retry?.reviewEvidence;
@@ -681,18 +685,14 @@ export function createOperationsController({ root, sessionIdentity, announce, on
       if (state.section === 'audit') void audit.refresh();
     });
   }
-  listen(dom.runWorkflowNow, 'click', () => runOperation(manualWorkflow, 'Workflow run'));
-  listen(dom.runWeeklyNow, 'click', event => {
-    // Native click counts identify one double-click gesture even when the first
-    // request completes before its second click. A later single click is new work.
-    if (event.detail > 1) return;
-    void runOperation('/api/asap/staff/workflow/weekly-summary/run-now?force=true', 'Weekly summary');
-  });
-  listen(dom.runWeeklyNow, 'keydown', event => {
-    // Enter can synthesize another click on every repeated keydown after a fast
-    // acknowledgement re-enables the button. One held key is still one gesture.
-    if (event.repeat && (event.key === 'Enter' || event.key === ' ')) event.preventDefault();
-  });
+  for (const [button, path, message] of [[dom.runWorkflowNow, manualWorkflow, 'Workflow run'],
+    [dom.runWeeklyNow, '/api/asap/staff/workflow/weekly-summary/run-now?force=true', 'Weekly summary']]) {
+    // A fast acknowledgement can re-enable the button during the same pointer or keyboard gesture.
+    listen(button, 'click', event => { if (event.detail <= 1) void runOperation(path, message); });
+    listen(button, 'keydown', event => {
+      if (event.repeat && (event.key === 'Enter' || event.key === ' ')) event.preventDefault();
+    });
+  }
   listen(dom.refreshOperations, 'click', () => loadOperations());
   return {
     setStaff, setLibraries, currentRoute, currentScope: () => state.readinessScope,
