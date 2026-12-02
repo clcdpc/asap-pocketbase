@@ -1210,7 +1210,8 @@ async function loadOperationsController(load) {
           if (/\/email-operations\/(test|9007199254740993)\?/.test(path)) {
             if (pause) { pause = false; oldStarted(); return new Promise(resolve => { resolveOld = resolve; }); }
             return { code: 'ok', data: { id: '9007199254740993', organizationId: recovery.organizationId,
-              status, lastErrorCode: 'provider_timeout', deliveryMode: 'postmark', version: 'AAAAAAAAAAE=' } };
+              status, lastErrorCode: status === 'failed' ? 'provider_timeout' : null,
+              deliveryMode: 'postmark', version: status === 'failed' ? 'AAAAAAAAAAE=' : 'AAAAAAAAAAI=' } };
           }
           return { items: [] }; // The bounded log deliberately contains no matching row.
         } });
@@ -1403,7 +1404,8 @@ async function loadOperationsController(load) {
     const calls = [];
     let queued = false, included = false, status = 'pending';
     const exact = () => ({ id: currentId, organizationId: 1, status, deliveryClass: 'operational_test',
-      createdUtc, deliveryMode: 'postmark', version: 'AAAAAAAAAAE=', lastErrorCode: status === 'failed' ? 'mail_not_configured' : null,
+       createdUtc, deliveryMode: 'postmark', version: status === 'failed' ? 'AAAAAAAAAAI=' : 'AAAAAAAAAAE=',
+       lastErrorCode: status === 'failed' ? 'mail_not_configured' : null,
       canRetry: true }); // Exact-read responses never provide retry authority.
     const controller = createOperationsController({ root: get('#operations-view'), sessionIdentity: identity,
       announce() {}, onScopeChange() {}, onReceipt() {}, clearReceipt() {}, request: async (path, init = {}) => {
@@ -1414,7 +1416,7 @@ async function loadOperationsController(load) {
         if (url.pathname.endsWith(`/email-operations/${currentId}`)) return { code: 'ok', data: exact() };
         if (url.pathname.endsWith('/email-operations')) {
           const show = queued && included && url.searchParams.get('scope') === 'all' && identity.preferences() === owner;
-          return { items: show ? [{ ...exact(), version: 'AAAAAAAAAAE=', canRetry: status === 'failed' }, ...failures.slice(0, 24)] : failures };
+          return { items: show ? [{ ...exact(), canRetry: status === 'failed' }, ...failures.slice(0, 24)] : failures };
         }
         return { items: [] };
       } });
