@@ -1,6 +1,7 @@
 using System.Data;
 using System.Net;
 using System.Text.Json;
+using Asap.Web.Features.Analytics;
 using Asap.Web.Features.Staff;
 using Asap.Web.Infrastructure.Data;
 using Microsoft.Data.SqlClient;
@@ -177,6 +178,132 @@ public sealed partial class PatronJourneyTests
         {
             await CleanupAnalyticsFixtureAsync(organizationA, organizationB, ordinaryRow?.Id ?? 0, suffix);
             timeProvider.SetUtcNow(originalNow);
+        }
+    }
+
+    [TestMethod]
+    [DataRow(false)]
+    [DataRow(true)]
+    public async Task AnalyticsBreakdownsKeepBothRequestTypesAsReadByTheHeadline(bool allLibraries)
+    {
+        var (organization, _) = await AllocateAnalyticsOrganizationsAsync();
+        var admin = await ReadConfiguredSuperAdminAsync();
+        using var client = factory!.CreateClient();
+        AddTestingStaffHeaders(client, admin.Id, admin.EntraTenantId, admin.AuthenticationEmail);
+        var originalNow = timeProvider!.GetUtcNow();
+        timeProvider.SetUtcNow(new DateTimeOffset(2026, 9, 15, 16, 0, 0, TimeSpan.Zero));
+        var libraryPath = $"/api/asap/staff/analytics?range=last30&scope={organization}";
+        var path = allLibraries ? "/api/asap/staff/analytics?range=last30&scope=all" : libraryPath;
+        await using var writer = new SqlConnection(databaseConnectionString);
+        await writer.OpenAsync();
+        await using var write = writer.CreateCommand();
+        write.Parameters.Add("@org", SqlDbType.Int).Value = organization;
+        try
+        {
+            write.CommandText = """
+                INSERT INTO [asap].[Organization]
+                    ([Id], [DisplayName], [Abbreviation], [OrganizationCodeId], [ParentOrganizationId], [IsActive])
+                VALUES (@org, N'Analytics transitions', N'AT', 2, 1, 1);
+                """;
+            await write.ExecuteNonQueryAsync();
+            using var empty = await ReadAnalyticsReportAsync(client, libraryPath);
+            AssertAnalyticsSummary(empty.RootElement, new(0, 0, 0, 0, 0));
+            Assert.IsTrue(empty.RootElement.GetProperty("stageCounts").EnumerateObject().All(p => p.Value.GetInt64() == 0));
+            var emptyAging = empty.RootElement.GetProperty("aging");
+            Assert.AreEqual(0L, emptyAging.GetProperty("openOlderThanThreshold").GetInt64());
+            Assert.IsTrue(emptyAging.GetProperty("averageAgeByStage").EnumerateArray().All(stage =>
+                stage.GetProperty("count").GetInt64() == 0 && stage.GetProperty("averageAgeDays").GetDouble() == 0));
+
+            write.CommandText = """
+                INSERT INTO [asap].[TitleRequest]
+                    ([LibraryOrganizationId], [Barcode], [Title], [AutoHold], [MaterialFormatId], [Status], [CreatedUtc], [UpdatedUtc])
+                SELECT @org, N'transition', N'Title', 0, [Id], N'suggestion', '20260701', '20260701'
+                FROM [asap].[MaterialFormat] WHERE [OwnerOrganizationId] = 1 AND [Code] = N'book';
+                INSERT INTO [asap].[AdditionalCopyRequest] ([LibraryOrganizationId], [BibId], [Title], [Status], [CreatedUtc], [UpdatedUtc])
+                VALUES (@org, 111, N'Copy', N'open', '20260701', '20260701');
+                """;
+            Assert.AreEqual(2, await write.ExecuteNonQueryAsync());
+            using var before = await ReadAnalyticsReportAsync(client, path);
+
+            await using var report = new SqlConnection(databaseConnectionString);
+            await report.OpenAsync();
+            await using var read = report.CreateCommand();
+            read.CommandText = "EXEC sys.sp_set_session_context N'library', @org;";
+            read.Parameters.Add("@org", SqlDbType.Int).Value = allLibraries ? DBNull.Value : organization;
+            await read.ExecuteNonQueryAsync();
+            read.Parameters.Clear();
+            // Parameterless batches keep the report's temp table in this session across the writer's commit.
+            const string parameters = """
+                DECLARE @scopeOrganizationId int = CONVERT(int, SESSION_CONTEXT(N'library')),
+                        @rangeStartUtc datetime2 = '2026-08-17T04:00:00', @rangeEndExclusiveUtc datetime2 = '2026-09-16T04:00:00',
+                        @nowUtc datetime2 = '2026-09-15T16:00:00';
+                """;
+            read.CommandText = parameters + "\n" + AnalyticsService.SummarySql;
+            long headlineOpen;
+            await using (var headline = await read.ExecuteReaderAsync())
+            {
+                Assert.IsTrue(await headline.ReadAsync());
+                headlineOpen = headline.GetInt64(1);
+            }
+            Assert.AreEqual(before.RootElement.GetProperty("summary").GetProperty("openRequests").GetInt64(), headlineOpen);
+
+            write.CommandText = """
+                UPDATE [asap].[TitleRequest] SET [Status] = N'closed', [CloseReason] = N'manual',
+                    [UpdatedUtc] = '20260915', [IsbnCheckStatus] = N'error_max_retries' WHERE [LibraryOrganizationId] = @org;
+                UPDATE [asap].[AdditionalCopyRequest] SET [Status] = N'closed', [ClosedUtc] = '20260915',
+                    [UpdatedUtc] = '20260915' WHERE [LibraryOrganizationId] = @org;
+                """;
+            Assert.AreEqual(2, await write.ExecuteNonQueryAsync());
+            read.CommandText = parameters + "\n" + AnalyticsService.BreakdownsSql;
+            await using var rows = await read.ExecuteReaderAsync();
+            long openStages = 0;
+            while (await rows.ReadAsync())
+            {
+                var stage = rows.GetString(0);
+                Assert.AreEqual(before.RootElement.GetProperty("stageCounts").GetProperty(stage).GetInt64(), rows.GetInt64(1), stage);
+                if (stage != "closed")
+                {
+                    openStages += rows.GetInt64(1);
+                }
+            }
+            Assert.AreEqual(headlineOpen, openStages);
+            await rows.NextResultAsync();
+            var reasons = ReadClosedReasons(before.RootElement);
+            while (await rows.ReadAsync())
+            {
+                Assert.IsTrue(reasons.Remove(rows.GetString(0), out var count));
+                Assert.AreEqual(count, rows.GetInt64(1));
+            }
+            Assert.IsEmpty(reasons);
+            await rows.NextResultAsync();
+            long agingTotal = 0;
+            while (await rows.ReadAsync())
+            {
+                Assert.AreEqual(before.RootElement.GetProperty("stageCounts").GetProperty(rows.GetString(0)).GetInt64(), rows.GetInt64(1));
+                agingTotal += rows.GetInt64(1);
+            }
+            Assert.AreEqual(headlineOpen, agingTotal);
+            await rows.NextResultAsync();
+            Assert.IsTrue(await rows.ReadAsync());
+            var older = before.RootElement.GetProperty("aging").GetProperty("openOlderThanThreshold").GetInt64();
+            Assert.AreEqual(older, rows.GetInt64(0));
+            await rows.NextResultAsync();
+            Assert.IsTrue(await rows.ReadAsync());
+            Assert.AreEqual(before.RootElement.GetProperty("exceptions").GetProperty("identifierFailures").GetInt64(), rows.GetInt64(1));
+
+            using var after = await ReadAnalyticsReportAsync(client, path);
+            Assert.AreEqual(headlineOpen - 2, after.RootElement.GetProperty("summary").GetProperty("openRequests").GetInt64());
+            Assert.AreEqual(older - 2, after.RootElement.GetProperty("aging").GetProperty("openOlderThanThreshold").GetInt64());
+        }
+        finally
+        {
+            timeProvider.SetUtcNow(originalNow);
+            write.CommandText = """
+                DELETE FROM [asap].[AdditionalCopyRequest] WHERE [LibraryOrganizationId] = @org;
+                DELETE FROM [asap].[TitleRequest] WHERE [LibraryOrganizationId] = @org;
+                DELETE FROM [asap].[Organization] WHERE [Id] = @org;
+                """;
+            await write.ExecuteNonQueryAsync();
         }
     }
 

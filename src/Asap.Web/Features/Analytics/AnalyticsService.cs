@@ -108,60 +108,31 @@ public sealed class AnalyticsService(
         "additional_copies"
     ];
 
-    private const string AnalyticsSql = """
-        ;WITH ScopedTitleRequests AS
+    internal const string SummarySql = """
+        SELECT r.[TitleRequestId], r.[Status], r.[CloseReason], r.[IsbnCheckStatus], r.[CreatedUtc], r.[UpdatedUtc]
+        INTO #ScopedRequests
+        FROM
         (
-            SELECT
-                r.[Id],
-                r.[LibraryOrganizationId],
-                r.[Status],
-                r.[CloseReason],
-                r.[IsbnCheckStatus],
-                r.[CreatedUtc],
-                r.[UpdatedUtc]
-            FROM [asap].[TitleRequest] AS r
-            INNER JOIN [asap].[Organization] AS o ON o.[Id] = r.[LibraryOrganizationId]
-                AND o.[Id] > 1
-                AND o.[OrganizationCodeId] = 2
-            WHERE @scopeOrganizationId IS NULL
-               OR r.[LibraryOrganizationId] = @scopeOrganizationId
-        ),
-        ScopedRequests AS
-        (
-            SELECT
-                N'title' AS [RequestType],
-                r.[Id],
-                r.[LibraryOrganizationId],
-                r.[Status],
-                r.[CloseReason],
-                r.[CreatedUtc],
-                r.[UpdatedUtc]
-            FROM ScopedTitleRequests AS r
+            SELECT [LibraryOrganizationId], [Id] AS [TitleRequestId], [Status], [CloseReason],
+                   [IsbnCheckStatus], [CreatedUtc], [UpdatedUtc]
+            FROM [asap].[TitleRequest]
             UNION ALL
-            SELECT
-                N'additional_copy' AS [RequestType],
-                r.[Id],
-                r.[LibraryOrganizationId],
-                CASE WHEN r.[Status] = N'closed' THEN N'closed' ELSE N'additional_copies' END,
-                CAST(NULL AS nvarchar(64)),
-                r.[CreatedUtc],
-                r.[UpdatedUtc]
-            FROM [asap].[AdditionalCopyRequest] AS r
-            INNER JOIN [asap].[Organization] AS o ON o.[Id] = r.[LibraryOrganizationId]
-                AND o.[Id] > 1
-                AND o.[OrganizationCodeId] = 2
-            WHERE @scopeOrganizationId IS NULL
-               OR r.[LibraryOrganizationId] = @scopeOrganizationId
-        ),
-        FirstHolds AS
+            SELECT [LibraryOrganizationId], NULL,
+                   CASE WHEN [Status] = N'closed' THEN N'closed' ELSE N'additional_copies' END,
+                   NULL, NULL, [CreatedUtc], [UpdatedUtc]
+            FROM [asap].[AdditionalCopyRequest]
+        ) AS r
+        INNER JOIN [asap].[Organization] AS o ON o.[Id] = r.[LibraryOrganizationId]
+        WHERE o.[Id] > 1 AND o.[OrganizationCodeId] = 2
+          AND (@scopeOrganizationId IS NULL OR r.[LibraryOrganizationId] = @scopeOrganizationId);
+
+        WITH FirstHolds AS
         (
-            SELECT
-                r.[Id],
-                MIN(e.[CreatedUtc]) AS [FirstHoldUtc]
-            FROM ScopedTitleRequests AS r
-            INNER JOIN [asap].[TitleRequestEvent] AS e ON e.[TitleRequestId] = r.[Id]
-                AND e.[EventType] = N'hold_placed'
-            GROUP BY r.[Id]
+            SELECT e.[TitleRequestId], MIN(e.[CreatedUtc]) AS [FirstHoldUtc]
+            FROM #ScopedRequests AS r
+            INNER JOIN [asap].[TitleRequestEvent] AS e ON e.[TitleRequestId] = r.[TitleRequestId]
+            WHERE e.[EventType] = N'hold_placed'
+            GROUP BY e.[TitleRequestId]
         )
         SELECT
             COALESCE(SUM(CASE WHEN r.[CreatedUtc] >= @rangeStartUtc AND r.[CreatedUtc] < @rangeEndExclusiveUtc THEN CONVERT(bigint, 1) ELSE CONVERT(bigint, 0) END), CONVERT(bigint, 0)) AS [NewSuggestions],
@@ -178,30 +149,11 @@ public sealed class AnalyticsService(
                 END
                 ELSE NULL
             END), 0.0) AS [AverageDaysToHold]
-        FROM ScopedRequests AS r
-        LEFT JOIN FirstHolds AS h ON h.[Id] = r.[Id] AND r.[RequestType] = N'title';
+        FROM #ScopedRequests AS r
+        LEFT JOIN FirstHolds AS h ON h.[TitleRequestId] = r.[TitleRequestId];
+        """;
 
-        ;WITH ScopedTitleRequests AS
-        (
-            SELECT r.[Id], r.[LibraryOrganizationId], r.[Status], r.[CreatedUtc], r.[UpdatedUtc]
-            FROM [asap].[TitleRequest] AS r
-            INNER JOIN [asap].[Organization] AS o ON o.[Id] = r.[LibraryOrganizationId]
-                AND o.[Id] > 1
-                AND o.[OrganizationCodeId] = 2
-            WHERE @scopeOrganizationId IS NULL OR r.[LibraryOrganizationId] = @scopeOrganizationId
-        ),
-        ScopedRequests AS
-        (
-            SELECT r.[Status]
-            FROM ScopedTitleRequests AS r
-            UNION ALL
-            SELECT CASE WHEN r.[Status] = N'closed' THEN N'closed' ELSE N'additional_copies' END
-            FROM [asap].[AdditionalCopyRequest] AS r
-            INNER JOIN [asap].[Organization] AS o ON o.[Id] = r.[LibraryOrganizationId]
-                AND o.[Id] > 1
-                AND o.[OrganizationCodeId] = 2
-            WHERE @scopeOrganizationId IS NULL OR r.[LibraryOrganizationId] = @scopeOrganizationId
-        )
+    internal const string BreakdownsSql = """
         SELECT stages.[Stage], COALESCE(COUNT_BIG(r.[Status]), CONVERT(bigint, 0)) AS [Count]
         FROM (VALUES
             (N'suggestion'),
@@ -210,53 +162,19 @@ public sealed class AnalyticsService(
             (N'hold_placed'),
             (N'closed'),
             (N'additional_copies')) AS stages([Stage])
-        LEFT JOIN ScopedRequests AS r ON r.[Status] = stages.[Stage]
+        LEFT JOIN #ScopedRequests AS r ON r.[Status] = stages.[Stage]
         GROUP BY stages.[Stage];
 
-        ;WITH ScopedRequests AS
-        (
-            SELECT r.[Status], r.[CloseReason], r.[UpdatedUtc]
-            FROM [asap].[TitleRequest] AS r
-            INNER JOIN [asap].[Organization] AS o ON o.[Id] = r.[LibraryOrganizationId]
-                AND o.[Id] > 1
-                AND o.[OrganizationCodeId] = 2
-            WHERE @scopeOrganizationId IS NULL OR r.[LibraryOrganizationId] = @scopeOrganizationId
-            UNION ALL
-            SELECT CASE WHEN r.[Status] = N'closed' THEN N'closed' ELSE N'additional_copies' END,
-                   CAST(NULL AS nvarchar(64)), r.[UpdatedUtc]
-            FROM [asap].[AdditionalCopyRequest] AS r
-            INNER JOIN [asap].[Organization] AS o ON o.[Id] = r.[LibraryOrganizationId]
-                AND o.[Id] > 1
-                AND o.[OrganizationCodeId] = 2
-            WHERE @scopeOrganizationId IS NULL OR r.[LibraryOrganizationId] = @scopeOrganizationId
-        )
         SELECT
             COALESCE(NULLIF(LTRIM(RTRIM(r.[CloseReason])), N''), N'unrecorded') AS [Reason],
             COUNT_BIG(*) AS [Count]
-        FROM ScopedRequests AS r
+        FROM #ScopedRequests AS r
         WHERE r.[Status] = N'closed'
           AND r.[UpdatedUtc] >= @rangeStartUtc
           AND r.[UpdatedUtc] < @rangeEndExclusiveUtc
         GROUP BY COALESCE(NULLIF(LTRIM(RTRIM(r.[CloseReason])), N''), N'unrecorded')
         ORDER BY [Reason];
 
-        ;WITH ScopedRequests AS
-        (
-            SELECT r.[Status], r.[CreatedUtc]
-            FROM [asap].[TitleRequest] AS r
-            INNER JOIN [asap].[Organization] AS o ON o.[Id] = r.[LibraryOrganizationId]
-                AND o.[Id] > 1
-                AND o.[OrganizationCodeId] = 2
-            WHERE @scopeOrganizationId IS NULL OR r.[LibraryOrganizationId] = @scopeOrganizationId
-            UNION ALL
-            SELECT CASE WHEN r.[Status] = N'closed' THEN N'closed' ELSE N'additional_copies' END,
-                   r.[CreatedUtc]
-            FROM [asap].[AdditionalCopyRequest] AS r
-            INNER JOIN [asap].[Organization] AS o ON o.[Id] = r.[LibraryOrganizationId]
-                AND o.[Id] > 1
-                AND o.[OrganizationCodeId] = 2
-            WHERE @scopeOrganizationId IS NULL OR r.[LibraryOrganizationId] = @scopeOrganizationId
-        )
         SELECT
             stages.[Stage],
             COALESCE(COUNT_BIG(r.[Status]), CONVERT(bigint, 0)) AS [Count],
@@ -271,56 +189,30 @@ public sealed class AnalyticsService(
             (N'pending_hold'),
             (N'hold_placed'),
             (N'additional_copies')) AS stages([Stage])
-        LEFT JOIN ScopedRequests AS r ON r.[Status] = stages.[Stage]
+        LEFT JOIN #ScopedRequests AS r ON r.[Status] = stages.[Stage]
         GROUP BY stages.[Stage];
 
-        ;WITH ScopedRequests AS
-        (
-            SELECT r.[Status], r.[CreatedUtc]
-            FROM [asap].[TitleRequest] AS r
-            INNER JOIN [asap].[Organization] AS o ON o.[Id] = r.[LibraryOrganizationId]
-                AND o.[Id] > 1
-                AND o.[OrganizationCodeId] = 2
-            WHERE @scopeOrganizationId IS NULL OR r.[LibraryOrganizationId] = @scopeOrganizationId
-            UNION ALL
-            SELECT CASE WHEN r.[Status] = N'closed' THEN N'closed' ELSE N'additional_copies' END,
-                   r.[CreatedUtc]
-            FROM [asap].[AdditionalCopyRequest] AS r
-            INNER JOIN [asap].[Organization] AS o ON o.[Id] = r.[LibraryOrganizationId]
-                AND o.[Id] > 1
-                AND o.[OrganizationCodeId] = 2
-            WHERE @scopeOrganizationId IS NULL OR r.[LibraryOrganizationId] = @scopeOrganizationId
-        )
         SELECT COUNT_BIG(*)
-        FROM ScopedRequests AS r
+        FROM #ScopedRequests AS r
         WHERE r.[Status] <> N'closed'
           AND r.[CreatedUtc] < DATEADD(day, -30, @nowUtc);
 
-        ;WITH ScopedTitleRequests AS
-        (
-            SELECT r.[Id], r.[IsbnCheckStatus]
-            FROM [asap].[TitleRequest] AS r
-            INNER JOIN [asap].[Organization] AS o ON o.[Id] = r.[LibraryOrganizationId]
-                AND o.[Id] > 1
-                AND o.[OrganizationCodeId] = 2
-            WHERE @scopeOrganizationId IS NULL OR r.[LibraryOrganizationId] = @scopeOrganizationId
-        )
         SELECT
             COALESCE((
                 SELECT COUNT_BIG(*)
-                FROM ScopedTitleRequests AS r
+                FROM #ScopedRequests AS r
                 WHERE EXISTS
                 (
                     SELECT 1
                     FROM [asap].[TitleRequestWorkflowTag] AS link
                     INNER JOIN [asap].[WorkflowTag] AS tag ON tag.[Id] = link.[WorkflowTagId]
-                    WHERE link.[TitleRequestId] = r.[Id]
+                    WHERE link.[TitleRequestId] = r.[TitleRequestId]
                       AND LTRIM(RTRIM(tag.[Label])) COLLATE Latin1_General_100_CI_AS LIKE N'hold failed%'
                 )
             ), CONVERT(bigint, 0)) AS [HoldFailures],
             COALESCE((
                 SELECT COUNT_BIG(*)
-                FROM ScopedTitleRequests AS r
+                FROM #ScopedRequests AS r
                 WHERE r.[IsbnCheckStatus] = N'error_max_retries'
             ), CONVERT(bigint, 0)) AS [IdentifierFailures];
         """;
@@ -359,7 +251,7 @@ public sealed class AnalyticsService(
         await context.Database.OpenConnectionAsync(cancellationToken);
         var connection = (SqlConnection)context.Database.GetDbConnection();
         await using var command = connection.CreateCommand();
-        command.CommandText = AnalyticsSql;
+        command.CommandText = SummarySql + "\n" + BreakdownsSql;
         AddParameter(command, "@scopeOrganizationId", SqlDbType.Int, (object?)resolvedScope.OrganizationId ?? DBNull.Value);
         AddParameter(command, "@rangeStartUtc", SqlDbType.DateTime2, resolvedRange.StartUtc);
         AddParameter(command, "@rangeEndExclusiveUtc", SqlDbType.DateTime2, resolvedRange.EndExclusiveUtc);
