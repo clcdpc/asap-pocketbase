@@ -105,24 +105,15 @@ export function createEmailTestController({ root, context, request = authorizedJ
   }
   function store(value) {
     try {
-      const stored = { ...value };
-      if (value.versionConflict) {
-        // Drop derived fields to fit the conflict in the existing storage slot.
-        delete stored.storageKey;
-        delete stored.pending;
-        delete stored.retired;
-      }
-      window.sessionStorage.setItem(value.storageKey, JSON.stringify(stored));
+      const { storageKey, ...fields } = value;
+      // The conflict fits in the existing slot when the key is stored only once.
+      window.sessionStorage.setItem(storageKey, JSON.stringify(value.versionConflict ? fields : value));
       return true;
     } catch { return false; }
   }
   function restore(value) {
     try {
       const parsed = JSON.parse(window.sessionStorage.getItem(storageKey(value)) || 'null');
-      if (parsed?.versionConflict === true) {
-        parsed.pending = observationPending(parsed);
-        parsed.retired = false;
-      }
       return parsed && uuid(parsed.operationId) && (!parsed.id || canonicalId(parsed.id))
         ? { ...parsed, storageKey: storageKey(value) } : null;
     } catch { return null; }
