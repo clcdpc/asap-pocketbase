@@ -422,7 +422,7 @@ def portable_fixture(directory):
     for file in declaration["portable"]:
         path = directory / file
         path.parent.mkdir(exist_ok=True)
-        path.write_text("require('node:assert/strict').equal(1, 1);")
+        path.write_text("require('node:assert/strict').ok(process.env.NODE_TEST_CONTEXT, 'Expected node --test');")
     return declaration["portable"]
 
 
@@ -546,6 +546,7 @@ class FrontendSafetyTests(unittest.TestCase):
             with self.assertRaises(reuse.EvidenceError):
                 reuse.execution_results("frontend", selected, tests)
             (tests / "acceptance/runner.test.cjs").write_text("require('node:assert/strict').equal(1, 2);")
+            env["NODE_TEST_CONTEXT"] = "child-v8"  # An inherited context must not skip the failing file.
             self.assertNotEqual(run().returncode, 0)
             with self.assertRaises(reuse.EvidenceError):
                 reuse.execution_results("frontend", selected, tests)

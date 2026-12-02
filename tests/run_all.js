@@ -26,11 +26,12 @@ function terminate(child, force, taskkillMs) {
   catch (error) { if (error.code === "ESRCH") return true; throw error; }
 }
 
-function runFile(file, { signal, ...overrides } = {}) {
+function runFile(file, { signal, nodeTest = false, ...overrides } = {}) {
   const budget = { ...limits, ...overrides };
   return new Promise((resolve) => {
     const started = process.hrtime.bigint();
-    const child = cp.spawn(process.execPath, [file], {
+    const child = cp.spawn(process.execPath, nodeTest ? ["--test", file] : [file], {
+      env: nodeTest ? { ...process.env, NODE_TEST_CONTEXT: undefined } : process.env,
       shell: false, windowsHide: true, detached: process.platform !== "win32",
       stdio: ["ignore", "pipe", "pipe"]
     });
@@ -156,7 +157,7 @@ async function main() {
     for (const file of [...files.filter(file => safetyFiles.includes(file)), ...files.filter(file => !safetyFiles.includes(file))]) {
       if (controller.signal.aborted || cleanupFailed) break;
       console.log("START " + file);
-      const result = await runFile(path.join(testDir, file), { signal: controller.signal });
+      const result = await runFile(path.join(testDir, file), { signal: controller.signal, nodeTest: portable.includes(file) });
       outcomes.set(file, { file, ...result });
       cleanupFailed = !result.cleanup_succeeded;
     }
