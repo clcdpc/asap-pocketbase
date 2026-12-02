@@ -124,7 +124,9 @@ public sealed class AnalyticsService(
         ) AS r
         INNER JOIN [asap].[Organization] AS o ON o.[Id] = r.[LibraryOrganizationId]
         WHERE o.[Id] > 1 AND o.[OrganizationCodeId] = 2
-          AND (@scopeOrganizationId IS NULL OR r.[LibraryOrganizationId] = @scopeOrganizationId);
+          AND (@scopeOrganizationId IS NULL OR r.[LibraryOrganizationId] = @scopeOrganizationId)
+        -- A single writer avoids parallel bulk-insert extent reservations in tempdb.
+        OPTION (MAXDOP 1);
 
         WITH FirstHolds AS
         (
