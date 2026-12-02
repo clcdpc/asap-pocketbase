@@ -120,7 +120,7 @@ function operationResult(url) {
       items: [
         { id: '70', status: 'failed', deliveryClass: 'operational_test', lastErrorCode: '<unsafe-error>', canRetry: false, suppressionReason: null, createdUtc: '2026-09-14T12:00:00Z', version: 'unknown-version' },
         { id: '71', status: 'failed', deliveryClass: 'business_event', lastErrorCode: 'mail_not_configured', suppressionReason: null, createdUtc: '2026-09-14T11:59:00Z', version: 'missing-proof-version' },
-        { id: '9007199254740993', status: 'failed', deliveryClass: 'operational_test', lastErrorCode: 'mail_not_configured', canRetry: true, suppressionReason: null, createdUtc: '2026-09-14T11:58:00Z', version: 'email-version' },
+        { id: '9007199254740993', organizationId: 2, status: 'failed', deliveryClass: 'operational_test', lastErrorCode: 'mail_not_configured', canRetry: true, suppressionReason: null, createdUtc: '2026-09-14T11:58:00Z', version: 'email-version' },
         { id: '73', status: 'failed', deliveryClass: 'business_event', lastErrorCode: 'mail_not_configured', canRetry: false, suppressionReason: null, createdUtc: '2026-09-14T11:57:00Z', version: 'dispatch-marker-version' },
         { id: '42', status: 'sent', deliveryMode: 'postmark', deliveryClass: 'business_event', lastErrorCode: null, suppressionReason: null, createdUtc: '2026-09-14T11:00:00Z', version: 'sent-version' },
         { id: '43', status: 'sent', deliveryMode: 'file', deliveryClass: 'operational_test', createdUtc: '2026-09-14T10:59:00Z' },

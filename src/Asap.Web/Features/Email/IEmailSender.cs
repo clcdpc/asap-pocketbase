@@ -7,11 +7,24 @@ public interface IEmailSender
         CancellationToken cancellationToken);
 
     Task<EmailSendResult> SendAsync(EmailEnvelope envelope, CancellationToken cancellationToken);
+
+    async Task<EmailDeliveryAttempt> PrepareDeliveryAsync(EmailEnvelope envelope, CancellationToken cancellationToken) =>
+        new(await CheckReadinessAsync(envelope.OrganizationId, cancellationToken), ct => SendAsync(envelope, ct));
 }
+
+public sealed record EmailDeliveryAttempt(
+    EmailTransportReadiness Readiness,
+    Func<CancellationToken, Task<EmailSendResult>> SendAsync,
+    bool TestConfigurationChanged = false);
 
 // Expected transport/configuration failures are normalized at the email adapter boundary.
 public sealed class EmailOperationalException(string message, Exception? innerException = null)
     : Exception(message, innerException);
+
+internal sealed class InvalidEmailAddressException(string reason) : FormatException(reason)
+{
+    public string Reason { get; } = reason;
+}
 
 public sealed record EmailTransportReadiness(bool IsConfigured, bool IsLiveDelivery = true)
 {
@@ -38,13 +51,17 @@ public sealed record EmailEnvelope(
 {
     public string? TestConfigurationVersion { get; init; }
     public string? IntendedDeliveryMode { get; init; }
+    internal Func<bool>? ProviderStartDeadlineExceeded { get; init; }
 }
 
 public enum EmailSendOutcome
 {
     Sent,
     NotConfigured,
-    ConfigurationChanged
+    ConfigurationChanged,
+    PreSendCheckUnavailable,
+    StartDeadlineExceeded,
+    PreSendCancelled
 }
 
 public sealed record EmailSendResult(EmailSendOutcome Outcome, string? ProviderMessageId)

@@ -14,12 +14,59 @@ const response = (rows = [row('9007199254740995')], extra = {}) => ({ code: 'ok'
 (async () => {
   const priorTimezone = process.env.TZ; process.env.TZ = 'America/New_York';
   try {
-    await fixture(async ({ load }) => {
-      const { auditDateBounds } = await load('administration-audit');
-      assert.deepEqual(auditDateBounds('2026-03-08', '2026-03-08'), { fromUtc: '2026-03-08T05:00:00.000Z', beforeUtc: '2026-03-09T04:00:00.000Z' });
-      assert.deepEqual(auditDateBounds('2026-11-01', '2026-11-01'), { fromUtc: '2026-11-01T04:00:00.000Z', beforeUtc: '2026-11-02T05:00:00.000Z' });
-      assert.throws(() => auditDateBounds('2026-02-30', ''), /valid/);
-      assert.throws(() => auditDateBounds('2026-11-02', '2026-11-01'), /before/);
+    await fixture(async ({ load, get }) => {
+      const { auditDateBounds, createAdministrationAudit } = await load('administration-audit');
+      const { emailHistoryDateBounds, createEmailHistory } = await load('email-history');
+      const { createSessionIdentity } = await load('session-identity');
+      for (const [bounds, create, status, label] of [
+        [auditDateBounds, createAdministrationAudit, '#audit-status', 'audit'],
+        [emailHistoryDateBounds, createEmailHistory, '#email-history-status', 'Created']
+      ]) {
+        process.env.TZ = 'America/New_York';
+        assert.deepEqual(bounds('', ''), { fromUtc: null, beforeUtc: null });
+        assert.deepEqual(bounds('2024-02-29', '2024-02-29'), { fromUtc: '2024-02-29T05:00:00.000Z', beforeUtc: '2024-03-01T05:00:00.000Z' });
+        assert.deepEqual(bounds('2026-03-08', '2026-03-08'), { fromUtc: '2026-03-08T05:00:00.000Z', beforeUtc: '2026-03-09T04:00:00.000Z' });
+        assert.deepEqual(bounds('2026-11-01', '2026-11-01'), { fromUtc: '2026-11-01T04:00:00.000Z', beforeUtc: '2026-11-02T05:00:00.000Z' });
+        const identity = createSessionIdentity();
+        let reads = 0;
+        const history = create({ root: get('#operations-view'), sessionIdentity: identity, request: () => { reads++; } });
+        history.setStaff(identity.accept(staff())); history.activate();
+        for (const [from, through, error] of [
+          ['2026-2-01', '', `Choose valid ${label} dates.`],
+          ['2026-02-29', '', `Choose valid ${label} dates.`],
+          ['2026-11-02', '2026-11-01', 'From must be on or before Through.'],
+          ['', '9999-12-31', `Choose ${label} dates within the supported range.`],
+          ['0001-01-01', '', `Choose ${label} dates within the supported range.`]
+        ]) {
+          if (from === '0001-01-01') process.env.TZ = 'Etc/GMT-14';
+          history.setRoute({ from, through });
+          assert.equal(await history.refresh(), false);
+          assert.ok(get(status).textContent.includes(error));
+        }
+        process.env.TZ = 'Pacific/Apia';
+        for (const [from, through] of [['2011-12-30', ''], ['', '2011-12-30']]) {
+          history.setRoute({ from, through });
+          assert.equal(await history.refresh(), false);
+          assert.ok(get(status).textContent.includes(`Choose valid ${label} dates.`));
+        }
+        assert.equal(reads, 0);
+        assert.deepEqual(bounds('2011-12-29', '2011-12-29'), { fromUtc: '2011-12-29T10:00:00.000Z', beforeUtc: '2011-12-30T10:00:00.000Z' });
+        assert.deepEqual(bounds('2011-12-31', '2011-12-31'), { fromUtc: '2011-12-30T10:00:00.000Z', beforeUtc: '2011-12-31T10:00:00.000Z' });
+        process.env.TZ = 'America/Sao_Paulo';
+        assert.deepEqual(bounds('2018-11-04', '2018-11-04'), { fromUtc: '2018-11-04T03:00:00.000Z', beforeUtc: '2018-11-05T02:00:00.000Z' });
+        process.env.TZ = 'America/Toronto';
+        assert.equal(bounds('1919-03-31', '').fromUtc, '1919-03-31T04:30:00.000Z');
+        assert.equal(bounds('', '1919-03-30').beforeUtc, '1919-03-31T04:30:00.000Z');
+        process.env.TZ = 'America/St_Johns';
+        for (const [from, through] of [['2009-11-01', ''], ['', '2009-10-31'], ['2009-11-01', '2009-11-01']]) {
+          history.setRoute({ from, through });
+          assert.equal(await history.refresh(), false);
+          assert.ok(get(status).textContent.includes('continuous time range'));
+        }
+        assert.equal(reads, 0);
+        assert.deepEqual(bounds('2009-10-31', '2009-11-01'), { fromUtc: '2009-10-31T02:30:00.000Z', beforeUtc: '2009-11-02T03:30:00.000Z' });
+        history.dispose();
+      }
     });
   } finally { if (priorTimezone === undefined) delete process.env.TZ; else process.env.TZ = priorTimezone; }
 

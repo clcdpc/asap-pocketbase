@@ -75,10 +75,18 @@ public sealed class EmailOutboxJobs(
             return;
         }
 
-        EmailTransportReadiness readiness;
+        var startDeadline = claim.DeadlineStartedUtc + runtimeOptions.ProviderStartDeadline;
+        var envelope = new EmailEnvelope(claim.Id, claim.OrganizationId, claim.BusinessKey, claim.ToAddress,
+            claim.FromAddress, claim.FromName, claim.Subject, claim.BodyText, claim.BodyHtml)
+        {
+            TestConfigurationVersion = claim.TestConfigurationVersion,
+            IntendedDeliveryMode = claim.IntendedDeliveryMode,
+            ProviderStartDeadlineExceeded = () => timeProvider.GetUtcNow().UtcDateTime > startDeadline
+        };
+        EmailDeliveryAttempt attempt;
         try
         {
-            readiness = await emailSender.CheckReadinessAsync(claim.OrganizationId, cancellationToken);
+            attempt = await emailSender.PrepareDeliveryAsync(envelope, cancellationToken);
             cancellationToken.ThrowIfCancellationRequested();
         }
         catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
@@ -91,7 +99,13 @@ public sealed class EmailOutboxJobs(
             await ReleaseCancelledPreSendClaimAsync(claim);
             throw;
         }
-        catch (Exception exception) when (exception is System.Data.Common.DbException or EmailOperationalException ||
+        catch (InvalidEmailAddressException exception)
+        {
+            await SuppressAsync(claim, exception.Reason, cancellationToken);
+            return;
+        }
+        catch (Exception exception) when (exception is System.Data.Common.DbException or EmailOperationalException
+            or InvalidOperationException { InnerException: System.Data.Common.DbException } ||
             exception is OperationCanceledException && !cancellationToken.IsCancellationRequested)
         {
             logger.LogWarning("Email outbox {OutboxId} readiness check failed ({FailureType}).",
@@ -99,6 +113,7 @@ public sealed class EmailOutboxJobs(
             await ReleasePreSendFailureAsync(claim, "mail_readiness_unavailable", cancellationToken);
             return;
         }
+        var readiness = attempt.Readiness;
         if (!readiness.IsConfigured)
         {
             await FailNotConfiguredAsync(claim);
@@ -110,17 +125,12 @@ public sealed class EmailOutboxJobs(
             await SuppressAsync(claim, "test_delivery_mode_changed", cancellationToken);
             return;
         }
-        claim = claim with { AttemptDeliveryMode = readiness.DeliveryMode };
-
-        if (timeProvider.GetUtcNow().UtcDateTime - claim.DeadlineStartedUtc > runtimeOptions.ProviderStartDeadline)
+        if (attempt.TestConfigurationChanged)
         {
-            await RecordAmbiguousFailureAsync(
-                claim,
-                "provider_start_deadline_exceeded",
-                "Transport did not start within the post-claim deadline.",
-                cancellationToken);
+            await SuppressAsync(claim, "test_configuration_changed", cancellationToken);
             return;
         }
+        claim = claim with { AttemptDeliveryMode = readiness.DeliveryMode };
 
         var providerClaim = await TryBeginProviderSendAsync(claim, cancellationToken);
         if (providerClaim is null)
@@ -134,22 +144,7 @@ public sealed class EmailOutboxJobs(
         {
             using var timeout = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
             timeout.CancelAfter(runtimeOptions.ProviderCallTimeout);
-            result = await emailSender.SendAsync(
-                new EmailEnvelope(
-                    claim.Id,
-                    claim.OrganizationId,
-                    claim.BusinessKey,
-                    claim.ToAddress,
-                    claim.FromAddress,
-                    claim.FromName,
-                    claim.Subject,
-                    claim.BodyText,
-                    claim.BodyHtml)
-                {
-                    TestConfigurationVersion = claim.TestConfigurationVersion,
-                    IntendedDeliveryMode = claim.IntendedDeliveryMode
-                },
-                timeout.Token);
+            result = await attempt.SendAsync(timeout.Token);
         }
         catch (OperationCanceledException exception) when (!cancellationToken.IsCancellationRequested)
         {
@@ -179,6 +174,15 @@ public sealed class EmailOutboxJobs(
             throw;
         }
 
+        if (result.Outcome is EmailSendOutcome.PreSendCheckUnavailable or EmailSendOutcome.StartDeadlineExceeded or EmailSendOutcome.PreSendCancelled)
+        {
+            var reason = cancellationToken.IsCancellationRequested || result.Outcome == EmailSendOutcome.PreSendCancelled ? "pre_send_cancelled" :
+                result.Outcome == EmailSendOutcome.StartDeadlineExceeded ? "provider_start_deadline_exceeded" : "mail_readiness_unavailable";
+            using var bookkeeping = new CancellationTokenSource(SqlBookkeepingTimeout);
+            await ReleasePreSendFailureAsync(claim, reason, bookkeeping.Token, afterIntent: true);
+            cancellationToken.ThrowIfCancellationRequested();
+            return;
+        }
         if (result.Outcome == EmailSendOutcome.NotConfigured)
         {
             await FailNotConfiguredAsync(claim);
@@ -514,6 +518,7 @@ public sealed class EmailOutboxJobs(
             SET [Status] = N'suppressed',
                 [SuppressionReason] = @detail,
                 [SuppressedUtc] = @now,
+                [AttemptDeliveryMode] = NULL,
                 [LastErrorCode] = NULL,
                 [LastErrorDetail] = NULL,
                 [NextAttemptUtc] = NULL,
@@ -567,7 +572,8 @@ public sealed class EmailOutboxJobs(
     private async Task ReleasePreSendFailureAsync(
         ClaimedEmail claim,
         string errorCode,
-        CancellationToken cancellationToken)
+        CancellationToken cancellationToken,
+        bool afterIntent = false)
     {
         await using var connection = new SqlConnection(connectionString);
         await connection.OpenAsync(cancellationToken);
@@ -578,19 +584,22 @@ public sealed class EmailOutboxJobs(
             UPDATE [asap].[EmailOutbox]
             SET [Status] = N'pending',
                 [AttemptCount] = [AttemptCount] - 1,
+                [AttemptDeliveryMode] = NULL,
                 [NextAttemptUtc] = DATEADD(minute, 1, @now),
                 [SendingStartedUtc] = NULL,
                 [LeaseId] = NULL,
                 [LeaseExpiresUtc] = NULL,
                 [LastErrorCode] = @errorCode,
-                [LastErrorDetail] = N'The email transport readiness check did not complete.'
+                [LastErrorDetail] = N'The email transport did not start submission.'
             WHERE [Id] = @id AND [Status] = N'sending'
               AND [LeaseId] = @leaseId AND [RowVersion] = @rowVersion
-              AND [LastErrorCode] = N'pre_send_check_pending';
+              AND ((@afterIntent = 0 AND [LastErrorCode] = N'pre_send_check_pending')
+                OR (@afterIntent = 1 AND [LastErrorCode] IS NULL));
             """,
             connection, transaction);
         command.Parameters.Add("@now", SqlDbType.DateTime2).Value = timeProvider.GetUtcNow().UtcDateTime;
         command.Parameters.Add("@errorCode", SqlDbType.NVarChar, 100).Value = errorCode;
+        command.Parameters.Add("@afterIntent", SqlDbType.Bit).Value = afterIntent;
         AddFence(command, claim);
         var affected = await command.ExecuteNonQueryAsync(cancellationToken);
         if (affected != 1)
@@ -740,6 +749,15 @@ public sealed class EmailOutboxJobs(
                 "send_intent", null, claim.AttemptDeliveryMode, timeProvider.GetUtcNow().UtcDateTime, cancellationToken);
         }
 
+        // Even the fenced UPDATE can wait on a lock. Publish intent only if
+        // the budget still holds after all writes, including its audit event.
+        if (timeProvider.GetUtcNow().UtcDateTime - claim.DeadlineStartedUtc > runtimeOptions.ProviderStartDeadline)
+        {
+            await transaction.RollbackAsync(cancellationToken);
+            await RecordAmbiguousFailureAsync(claim, "provider_start_deadline_exceeded",
+                "Transport did not start within the post-claim deadline.", cancellationToken);
+            return null;
+        }
         await transaction.CommitAsync(cancellationToken);
         return claim with { RowVersion = version };
     }

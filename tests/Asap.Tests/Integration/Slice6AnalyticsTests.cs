@@ -53,7 +53,8 @@ public sealed partial class PatronJourneyTests
             Assert.AreEqual(HttpStatusCode.OK, selected.StatusCode, await selected.Content.ReadAsStringAsync());
             using var selectedBody = JsonDocument.Parse(await selected.Content.ReadAsStringAsync());
             AssertAnalyticsScope(selectedBody.RootElement, organizationA, "library");
-            AssertAnalyticsSummary(selectedBody.RootElement, new(8, 8, 3, 2, 1.5));
+            // The open August 16 suggestion precedes the August 17 reporting boundary.
+            AssertAnalyticsSummary(selectedBody.RootElement, new(7, 8, 3, 2, 1.5));
             AssertStageCounts(selectedBody.RootElement, new
             {
                 suggestion = 4L,
@@ -417,7 +418,7 @@ public sealed partial class PatronJourneyTests
     {
         var beforeSummary = before.GetProperty("summary");
         var afterSummary = after.GetProperty("summary");
-        Assert.AreEqual(beforeSummary.GetProperty("newSuggestions").GetInt64() + 11,
+        Assert.AreEqual(beforeSummary.GetProperty("newSuggestions").GetInt64() + 10,
             afterSummary.GetProperty("newSuggestions").GetInt64());
         Assert.AreEqual(beforeSummary.GetProperty("openRequests").GetInt64() + 10,
             afterSummary.GetProperty("openRequests").GetInt64());

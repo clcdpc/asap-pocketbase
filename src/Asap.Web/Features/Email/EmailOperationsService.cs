@@ -395,7 +395,9 @@ public sealed partial class EmailOperationsService(
             return new EmailOperationResult("stale_version");
         }
 
-        if (!IsCertifiedForRetry(row.Status, row.LastErrorCode, row.ProviderMessageId, row.SendingStartedUtc,
+        var target = context.Organizations.Local.Single(item => item.Id == snapshot.OrganizationId);
+        if (!OrganizationAuthority.IsActiveScope(target) ||
+            !IsCertifiedForRetry(row.Status, row.LastErrorCode, row.ProviderMessageId, row.SendingStartedUtc,
                 row.LeaseId, row.LeaseExpiresUtc, row.NextAttemptUtc))
         {
             return new EmailOperationResult("email_not_retryable");

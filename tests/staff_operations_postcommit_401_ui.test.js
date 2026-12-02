@@ -52,12 +52,12 @@ async function verify(mode) {
         });
       }
       if (url.endsWith('/api/asap/staff/organizations')) {
-        return response(200, [{ id: 2, name: 'Library Two' }]);
+        return response(200, [{ id: 2, name: 'Library Two', organizationCodeId: 2, isActive: true }]);
       }
       if (url.includes('/workflow/queues')) return response(200, { items: [] });
       if (url.includes('/email-operations') && options.method !== 'POST') {
         return response(200, emailHistoryPage({ items: [{
-          id: '9007199254740993', status: 'failed', deliveryClass: 'business_event',
+          id: '9007199254740993', organizationId: 2, status: 'failed', deliveryClass: 'business_event',
           lastErrorCode: 'mail_not_configured', canRetry: true,
           createdUtc: '2026-09-14T12:00:00Z', version: 'email-version'
         }] }, url));

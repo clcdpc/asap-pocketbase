@@ -2,6 +2,7 @@ using System.Data.Common;
 using System.Diagnostics;
 using System.Globalization;
 using System.Net;
+using System.Net.Http.Json;
 using System.Text.Json;
 using Asap.Web.Features.Email;
 using Asap.Web.Features.Staff;
@@ -21,6 +22,49 @@ public sealed partial class PatronJourneyTests
     private const long EmailHistoryHighId = 9_007_199_254_741_993;
     private const string EmailHistoryMarker = "i459-history-private";
     private const string EmailHistoryRange = "fromUtc=2030-01-01T00%3A00%3A00Z&beforeUtc=2030-01-03T00%3A00%3A00Z";
+
+    [TestMethod]
+    public async Task InactiveLibraryEmailRemainsInHistoryAndCannotBeRetriedWithItsActiveVersion()
+    {
+        var actor = await ReadConfiguredSuperAdminAsync();
+        using var client = await CreateAuthenticatedStaffClientAsync(factory!, actor);
+        var contexts = ActivityContexts();
+        await EnsureSlice5IsolatedLibraryAsync(contexts, EmailHistoryLibrary);
+        await using var context = await contexts.CreateDbContextAsync();
+        var library = await context.Organizations.SingleAsync(item => item.Id == EmailHistoryLibrary);
+        var row = EmailHistoryRow(EmailHistoryLibrary, 18, timeProvider!.GetUtcNow().UtcDateTime, actor);
+        context.EmailOutbox.Add(row);
+        await context.SaveChangesAsync();
+        try
+        {
+            var query = $"scope=all&reference={row.Id}";
+            using var before = await EmailHistoryGetAsync(client, query);
+            var offered = before.RootElement.GetProperty("items")[0];
+            Assert.IsTrue(offered.GetProperty("canRetry").GetBoolean());
+            var version = offered.GetProperty("version").GetString();
+
+            library.IsActive = false;
+            await context.SaveChangesAsync();
+            using var after = await EmailHistoryGetAsync(client, query);
+            var history = after.RootElement.GetProperty("items")[0];
+            Assert.AreEqual(offered.GetProperty("id").GetString(), history.GetProperty("id").GetString());
+            Assert.IsFalse(history.GetProperty("canRetry").GetBoolean());
+            using var retry = await client.PostAsJsonAsync($"/api/asap/staff/email-operations/{row.Id}/retry", new { version });
+            Assert.AreEqual(HttpStatusCode.Conflict, retry.StatusCode);
+            using var error = JsonDocument.Parse(await retry.Content.ReadAsStringAsync());
+            Assert.AreEqual("email_not_retryable", error.RootElement.GetProperty("code").GetString());
+            await context.Entry(row).ReloadAsync();
+            Assert.AreEqual("failed", row.Status);
+            Assert.AreEqual(version, StaffVersion.Encode(row.RowVersion));
+            AssertEmailHistoryReadOnly();
+        }
+        finally
+        {
+            library.IsActive = true;
+            context.Remove(row);
+            await context.SaveChangesAsync();
+        }
+    }
 
     [TestMethod]
     public async Task EmailHistoryPagesFullScopeInBothDirectionsAndKeepsExactReferences()

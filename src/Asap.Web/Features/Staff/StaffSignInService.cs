@@ -23,22 +23,16 @@ public sealed class StaffSignInService(IDbContextFactory<AsapDbContext> contextF
         }
 
         await using var context = await contextFactory.CreateDbContextAsync(cancellationToken);
-        var staff = await context.StaffUsers.SingleOrDefaultAsync(item => item.Id == staffUserId &&
-            item.IsActive && item.NormalizedUserPrincipalName == normalizedEmail, cancellationToken);
-        if (staff is null)
-        {
-            return;
-        }
-
         var normalizedDisplayName = Clean(displayName);
-        staff.EntraTenantId = tenantId;
-        staff.EntraObjectId = objectId;
-        if (normalizedDisplayName is not null)
-        {
-            staff.DisplayName = normalizedDisplayName;
-        }
-        staff.LastLoginUtc = timeProvider.GetUtcNow().UtcDateTime;
-        await context.SaveChangesAsync(cancellationToken);
+        var now = timeProvider.GetUtcNow().UtcDateTime;
+        await context.StaffUsers
+            .Where(item => item.Id == staffUserId && item.IsActive && item.NormalizedUserPrincipalName == normalizedEmail)
+            .ExecuteUpdateAsync(update => update
+                .SetProperty(item => item.EntraTenantId, tenantId)
+                .SetProperty(item => item.EntraObjectId, objectId)
+                .SetProperty(item => item.DisplayName, item => normalizedDisplayName ?? item.DisplayName)
+                .SetProperty(item => item.LastLoginUtc,
+                    item => item.LastLoginUtc > now ? item.LastLoginUtc : now), cancellationToken);
     }
 
     private static string? Clean(string? value) =>

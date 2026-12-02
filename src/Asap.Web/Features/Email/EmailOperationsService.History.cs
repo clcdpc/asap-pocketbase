@@ -38,6 +38,7 @@ public sealed partial class EmailOperationsService
         ["recipient_domain_not_allowed"] = "Recipient domain not allowed",
         ["recipient_authorization_changed"] = "Recipient authorization changed",
         ["sender_missing"] = "Sender address missing",
+        ["sender_invalid"] = "Sender address invalid",
         ["staff_url_missing"] = "Staff application address missing",
         ["template_missing"] = "Email template missing",
         ["template_hidden"] = "Email template hidden",
@@ -173,6 +174,7 @@ public sealed partial class EmailOperationsService
             .Select(item => new
             {
                 item.Id, item.OrganizationId, item.Status, item.DeliveryClass, item.RecipientAddressKind,
+                OrganizationIsActive = context.Organizations.Any(org => org.Id == item.OrganizationId && org.IsActive),
                 item.AttemptCount, item.LastErrorCode, item.SuppressionReason, item.CreatedUtc, item.SentUtc,
                 item.RowVersion, item.ProviderMessageId, item.AttemptDeliveryMode,
                 item.SendingStartedUtc, item.LeaseId, item.LeaseExpiresUtc, item.NextAttemptUtc
@@ -190,7 +192,7 @@ public sealed partial class EmailOperationsService
             DateTime.SpecifyKind(item.CreatedUtc, DateTimeKind.Utc),
             item.SentUtc.HasValue ? DateTime.SpecifyKind(item.SentUtc.Value, DateTimeKind.Utc) : null,
             StaffVersion.Encode(item.RowVersion),
-            IsCertifiedForRetry(item.Status, item.LastErrorCode, item.ProviderMessageId, item.SendingStartedUtc,
+            item.OrganizationIsActive && IsCertifiedForRetry(item.Status, item.LastErrorCode, item.ProviderMessageId, item.SendingStartedUtc,
                 item.LeaseId, item.LeaseExpiresUtc, item.NextAttemptUtc),
             HistoryDeliveryMode(item.AttemptDeliveryMode, item.ProviderMessageId),
             HistoryTypes.Single(type => type.Value == item.DeliveryClass).Label,

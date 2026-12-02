@@ -1,5 +1,6 @@
 import { authorizedJson, isAbortError } from './http.js';
 import { createLatestLoad } from '../../shared/latest-load.js';
+import { historyDateBounds, listenHistoryDate } from './history-date-bounds.js';
 import { element, dateTime } from './ui.js';
 import { emailOperationStatusLabel } from './email-test.js';
 
@@ -10,26 +11,21 @@ const types = [{ value: 'business_event', label: 'Business event' },
   { value: 'operational_test', label: 'Operational test' }];
 const canonicalId = value => typeof value === 'string' && /^[1-9]\d*$/.test(value) &&
   (value.length < 19 || value.length === 19 && value <= '9223372036854775807');
+const pageSize = 25;
 const validScope = value => ['all', 'system'].includes(value) ||
   /^[1-9]\d{0,9}$/.test(value || '') && Number(value) > 1 && Number(value) <= 2147483647;
 
-// Browser-local calendar days intentionally differ from Analytics' configured
-// business timezone. Construct each midnight independently for 23/25-hour days.
-export function emailHistoryDateBounds(from, through) {
-  function midnight(value, next = false) {
-    if (!value) return null;
-    if (!/^\d{4}-\d{2}-\d{2}$/.test(value)) throw new Error('Choose valid Created dates.');
-    const [year, month, day] = value.split('-').map(Number);
-    const check = new Date(0); check.setUTCFullYear(year, month - 1, day);
-    if (year < 1 || check.getUTCFullYear() !== year || check.getUTCMonth() !== month - 1 || check.getUTCDate() !== day) {
-      throw new Error('Choose valid Created dates.');
-    }
-    const local = new Date(0); local.setFullYear(year, month - 1, day + (next ? 1 : 0)); local.setHours(0, 0, 0, 0);
-    if (local.getUTCFullYear() < 1 || local.getUTCFullYear() > 9999) throw new Error('Choose Created dates within the supported range.');
-    return local.toISOString();
+export function emailHistoryDateBounds(from, through, controls) {
+  return historyDateBounds(from, through, 'Created', 'Created From', controls);
+}
+
+export function requireEmailHistoryPage(data, scope, requestedPage = 1) {
+  if (!Array.isArray(data?.items) || !Number.isSafeInteger(data.count) || data.count < data.items.length ||
+      !Number.isSafeInteger(data.page) || data.page < 1 || data.page > requestedPage || data.pageSize !== pageSize ||
+      data.items.length > pageSize || data.scope !== scope || data.items.some(item => !canonicalId(item?.id))) {
+    throw new Error('Email history returned an unreadable response. Refresh operations to try again.');
   }
-  if (from && through && from > through) throw new Error('Created From must be on or before Through.');
-  return { fromUtc: midnight(from), beforeUtc: midnight(through, true) };
+  return data;
 }
 
 export function createEmailHistory({ root, sessionIdentity, request = authorizedJson, onRouteChange = () => {},
@@ -41,7 +37,8 @@ export function createEmailHistory({ root, sessionIdentity, request = authorized
   dom.scope = get('view-scope'); dom.results = get('operations-table');
   const reads = createLatestLoad(), events = new window.AbortController();
   let owner = null, active = false, disposed = false, searchTimer = null, page = 1, blocked = false, projection = null, failure = null;
-  const pageSize = 25;
+  let invalidFilters = false;
+  let revision = 0;
   const defaults = () => ({ search: '', scope: sessionIdentity.preferences()?.role === 'super_admin' ? 'all'
     : String(sessionIdentity.preferences()?.organizationId || ''), status: '', type: '', from: '', through: '', sort: 'newest', reference: '' });
   let filters = defaults();
@@ -62,7 +59,8 @@ export function createEmailHistory({ root, sessionIdentity, request = authorized
     dom.scope.disabled = sessionIdentity.preferences()?.role !== 'super_admin';
   }
   function clearProjection(message = 'Email history has not been loaded for this context.') {
-    reads.begin('history').abort(); projection = null; failure = null;
+    revision++;
+    reads.begin('history').abort(); projection = null; failure = null; invalidFilters = false;
     dom.results.replaceChildren(element('p', { className: 'operations-empty', text: message }));
     dom.results.removeAttribute('aria-busy'); dom.count.textContent = ''; dom.page.textContent = '';
     dom['history-status'].textContent = ''; dom['history-status'].classList.remove('error');
@@ -72,6 +70,9 @@ export function createEmailHistory({ root, sessionIdentity, request = authorized
   function sync() {
     for (const field of fields.filter(field => field !== 'scope')) dom[field].value = filters[field];
     scopeChoices();
+    syncReference();
+  }
+  function syncReference() {
     dom['reference-context'].hidden = !filters.reference;
     dom['reference-value'].textContent = filters.reference ? `Showing exact email operation ${filters.reference}.` : '';
   }
@@ -152,20 +153,17 @@ export function createEmailHistory({ root, sessionIdentity, request = authorized
     const load = reads.begin('history'), capturedOwner = owner, captured = JSON.stringify(route());
     const current = () => load.isCurrent() && !disposed && active && sessionIdentity.isCurrent(capturedOwner) && captured === JSON.stringify(route());
     dom['history-status'].textContent = 'Loading email history…'; dom.results.setAttribute('aria-busy', 'true');
+    invalidFilters = true;
     try {
       const query = new URLSearchParams({ scope: filters.scope, sort: filters.sort, page: String(page), pageSize: String(pageSize) });
       if (filters.search.length > 200) throw new Error('Search must contain at most 200 characters.');
       for (const [key, value] of Object.entries({ search: filters.search.trim(), status: filters.status, type: filters.type,
-        reference: filters.reference, ...emailHistoryDateBounds(filters.from, filters.through) })) if (value) query.set(key, value);
+        reference: filters.reference, ...emailHistoryDateBounds(filters.from, filters.through, dom) })) if (value) query.set(key, value);
+      invalidFilters = false;
       const [listed] = await Promise.allSettled([request(`/api/asap/staff/email-operations?${query}`, { signal: load.signal }), waitFor]);
       if (!current()) return false;
       if (listed.status === 'rejected') throw listed.reason;
-      const data = listed.value;
-      if (!Array.isArray(data?.items) || !Number.isSafeInteger(data.count) || data.count < data.items.length ||
-          !Number.isSafeInteger(data.page) || data.page < 1 || data.page > page || data.pageSize !== pageSize ||
-          data.items.length > pageSize || data.scope !== filters.scope || data.items.some(item => !canonicalId(item.id))) {
-        throw new Error('Email history returned an unreadable response. Refresh operations to try again.');
-      }
+      const data = requireEmailHistoryPage(listed.value, filters.scope, page);
       page = data.page;
       projection = { data, owner: capturedOwner, query: JSON.stringify(route()) };
       render();
@@ -179,7 +177,7 @@ export function createEmailHistory({ root, sessionIdentity, request = authorized
       return true;
     } catch (error) {
       if (current() && !isAbortError(error) && error.status !== 401) {
-        failure = error;
+        if (!invalidFilters) failure = error;
         dom.results.replaceChildren(element('p', { className: 'operations-empty', text: 'Email history is unavailable.' }));
         dom['history-status'].textContent = error.message || 'Email history could not be loaded. Refresh operations to try again.';
         dom['history-status'].classList.add('error');
@@ -197,17 +195,22 @@ export function createEmailHistory({ root, sessionIdentity, request = authorized
     }
   }
   const listen = (node, event, handler) => node.addEventListener(event, handler, { signal: events.signal });
-  for (const field of fields) listen(dom[field], field === 'search' ? 'input' : 'change', () => {
+  function filterChanged(field) {
+    if (dom[field].validity.badInput) { void refresh(); return; }
     filters[field] = dom[field].value; page = 1; window.clearTimeout(searchTimer); clearProjection(); changed();
     if (field === 'search') searchTimer = window.setTimeout(() => void refresh(), 250);
     else void refresh();
-  });
+  }
+  for (const field of fields) {
+    if (field === 'from' || field === 'through') listenHistoryDate(dom[field], () => filterChanged(field), events.signal);
+    else listen(dom[field], field === 'search' ? 'input' : 'change', () => filterChanged(field));
+  }
   listen(dom.filters, 'submit', event => { event.preventDefault(); void refresh(); });
   listen(dom.clear, 'click', () => { setRoute(); changed(); void refresh(); });
-  listen(dom['reference-clear'], 'click', () => { filters.reference = ''; page = 1; clearProjection(); sync(); changed(); void refresh(); dom.search.focus(); });
+  listen(dom['reference-clear'], 'click', () => { filters.reference = ''; page = 1; clearProjection(); syncReference(); changed(); void refresh(); dom.search.focus(); });
   listen(dom.prev, 'click', () => { if (!dom.prev.disabled) { page--; changed(); void refresh({ focusButton: dom.prev }); } });
   listen(dom.next, 'click', () => { if (!dom.next.disabled) { page++; changed(); void refresh({ focusButton: dom.next }); } });
-  return { route, setRoute, refresh, render, failure: () => failure,
+  return { route, setRoute, refresh, render, revision: () => revision, failure: () => failure, hasInvalidFilters: () => invalidFilters,
     setBlocked(value) { if (blocked !== value) { blocked = value; render(); } },
     setStaff(staff) { owner = staff; setRoute(); },
     activate() { active = true; },

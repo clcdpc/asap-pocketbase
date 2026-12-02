@@ -371,10 +371,11 @@ public sealed partial class PatronJourneyTests
             cancelled.Cancel();
             await Assert.ThrowsAsync<OperationCanceledException>(async () =>
                 await sender.CheckReadinessAsync(2, cancelled.Token));
-            var result = await sender.SendAsync(new EmailEnvelope(1, 2, null,
-                "admin@example.org", "library@example.org", "Library Notices", "Test", "Body", null),
-                CancellationToken.None);
+            var envelope = new EmailEnvelope(1, 2, null,
+                "admin@example.org", "library@example.org", "Library Notices", "Test", "Body", null);
+            var result = await sender.SendAsync(envelope, CancellationToken.None);
             Assert.AreEqual("provider-id", result.ProviderMessageId);
+            Assert.AreEqual("postmark", result.DeliveryMode);
             Assert.AreEqual("system-test-token", observedToken);
             using (var body = JsonDocument.Parse(observedBody!))
             {
@@ -383,6 +384,14 @@ public sealed partial class PatronJourneyTests
                 Assert.AreEqual("library@example.org", from.Address);
                 Assert.AreEqual("admin@example.org", body.RootElement.GetProperty("To").GetString());
             }
+
+            deliveryType = "Sandbox";
+            observedBody = null;
+            var sandbox = await sender.SendAsync(envelope, CancellationToken.None);
+            Assert.IsNotNull(observedBody);
+            Assert.AreEqual(EmailSendOutcome.Sent, sandbox.Outcome);
+            Assert.AreEqual("provider-id", sandbox.ProviderMessageId);
+            Assert.AreEqual("postmark_sandbox", sandbox.DeliveryMode);
 
             system.ProtectedServerToken = null;
             await context.SaveChangesAsync();

@@ -3,6 +3,7 @@ const assert = require('node:assert/strict');
 const fs = require('node:fs/promises');
 const path = require('node:path');
 const { chromium } = require('playwright');
+const { checkIncompleteDates } = require('./history-date-input.cjs');
 const { decideConfirmation, rejectNativeDialogs } = require('./confirmation.cjs');
 
 async function main() {
@@ -198,6 +199,9 @@ async function main() {
         data = await auditRead(page, () => page.locator('#audit-through').fill('2026-11-01')); assert.equal(data.count, 2);
         assert.equal(report.auditReads.at(-1).fromUtc, '2026-11-01T04:00:00.000Z');
         assert.equal(report.auditReads.at(-1).beforeUtc, '2026-11-02T05:00:00.000Z');
+        if (width === 1440 && theme === 'light') {
+          await checkIncompleteDates(page, 'audit', page.locator('#audit-status'), '/api/asap/staff/audit', action => auditRead(page, action));
+        }
         await page.reload({ waitUntil: 'networkidle' }); await settled(page);
         assert.equal(await page.locator('#audit-from').inputValue(), '2026-11-01');
         assert.match(await page.locator('#audit-count').textContent(), /2 matching entries/);

@@ -24,6 +24,23 @@ public sealed class FileEmailSender : IEmailSender
         return Task.FromResult(EmailTransportReadiness.LocalCapture);
     }
 
+    public async Task<EmailDeliveryAttempt> PrepareDeliveryAsync(EmailEnvelope envelope, CancellationToken cancellationToken)
+    {
+        var readiness = await CheckReadinessAsync(envelope.OrganizationId, cancellationToken);
+        return new(readiness, async ct =>
+        {
+            try
+            {
+                return await SendAsync(envelope, ct);
+            }
+            catch (OperationCanceledException) when (ct.IsCancellationRequested)
+            {
+                // All cancellable work precedes the move that publishes the capture.
+                return new(EmailSendOutcome.PreSendCancelled, null);
+            }
+        });
+    }
+
     public async Task<EmailSendResult> SendAsync(
         EmailEnvelope envelope,
         CancellationToken cancellationToken)
@@ -33,6 +50,11 @@ public sealed class FileEmailSender : IEmailSender
         if (envelope.IntendedDeliveryMode is not null && envelope.IntendedDeliveryMode != "file")
         {
             return EmailSendResult.ConfigurationChanged;
+        }
+
+        if (envelope.ProviderStartDeadlineExceeded?.Invoke() == true)
+        {
+            return new(EmailSendOutcome.StartDeadlineExceeded, null);
         }
 
         Directory.CreateDirectory(outputDirectory);

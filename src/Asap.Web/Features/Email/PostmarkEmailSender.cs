@@ -1,3 +1,4 @@
+using System.Data.Common;
 using System.Net;
 using System.Net.Mail;
 using System.Text;
@@ -20,33 +21,39 @@ public sealed class PostmarkEmailSender(
 
     public async Task<EmailTransportReadiness> CheckReadinessAsync(
         int organizationId,
-        CancellationToken cancellationToken)
+        CancellationToken cancellationToken) =>
+        (await ReadServerAsync(cancellationToken)).Readiness;
+
+    private async Task<(string? Token, EmailTransportReadiness Readiness)> ReadServerAsync(CancellationToken cancellationToken)
+    {
+        string? token;
+        try
+        {
+            token = await ReadSystemTokenAsync(cancellationToken);
+        }
+        catch (InvalidOperationException exception) when (exception.InnerException is DbException)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            throw new EmailOperationalException("Postmark readiness could not be checked.", exception);
+        }
+        return (token, token is null ? EmailTransportReadiness.NotConfigured : await CheckProviderReadinessAsync(token, cancellationToken));
+    }
+
+    private async Task<EmailTransportReadiness> CheckProviderReadinessAsync(string token, CancellationToken cancellationToken)
     {
         try
         {
-            return await CheckProviderReadinessAsync(cancellationToken);
+            return await ReadProviderModeAsync(token, cancellationToken);
         }
-        catch (Exception exception) when (exception is HttpRequestException or JsonException ||
+        catch (Exception exception) when (exception is HttpRequestException or IOException or JsonException ||
             exception is OperationCanceledException && !cancellationToken.IsCancellationRequested)
         {
             throw new EmailOperationalException("Postmark readiness could not be checked.", exception);
         }
     }
 
-    private async Task<EmailTransportReadiness> CheckProviderReadinessAsync(CancellationToken cancellationToken)
+    private async Task<EmailTransportReadiness> ReadProviderModeAsync(string token, CancellationToken cancellationToken)
     {
-        var token = await ReadSystemTokenAsync(cancellationToken);
-        if (token is null)
-        {
-            return EmailTransportReadiness.NotConfigured;
-        }
-
-        return await CheckProviderReadinessAsync(token, cancellationToken);
-    }
-
-    private async Task<EmailTransportReadiness> CheckProviderReadinessAsync(string token, CancellationToken cancellationToken)
-    {
-
         using var timeout = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
         timeout.CancelAfter(TimeSpan.FromSeconds(8));
         using var request = new HttpRequestMessage(HttpMethod.Get, ServerUri);
@@ -87,52 +94,89 @@ public sealed class PostmarkEmailSender(
     public async Task<EmailSendResult> SendAsync(EmailEnvelope envelope, CancellationToken cancellationToken)
     {
         ArgumentNullException.ThrowIfNull(envelope);
-        string? token;
+        var attempt = await PrepareDeliveryAsync(envelope, cancellationToken);
+        var result = await attempt.SendAsync(cancellationToken);
+        if (result.Outcome is EmailSendOutcome.PreSendCheckUnavailable or EmailSendOutcome.PreSendCancelled)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+        }
+        return result;
+    }
+
+    public async Task<EmailDeliveryAttempt> PrepareDeliveryAsync(EmailEnvelope envelope, CancellationToken cancellationToken)
+    {
+        var (token, readiness) = await ReadServerAsync(cancellationToken);
+        if (token is null || !readiness.IsConfigured)
+        {
+            return new(readiness, _ => Task.FromResult(EmailSendResult.NotConfigured));
+        }
         if (envelope.TestConfigurationVersion is not null)
         {
-            // Read the versions and the protected token together. The final mode
-            // check and POST use this same token, even if settings change later.
             await using var context = await contextFactory.CreateDbContextAsync(cancellationToken);
             var saved = await EmailTestConfiguration.ReadAsync(context, envelope.OrganizationId, cancellationToken);
             if (!string.Equals(saved.Version, envelope.TestConfigurationVersion, StringComparison.Ordinal))
             {
-                return EmailSendResult.ConfigurationChanged;
+                return ConfigurationChanged(readiness);
             }
-            token = UnprotectToken(saved.ProtectedSystemToken);
-            if (token is not null)
+            if (envelope.IntendedDeliveryMode != "postmark" || !readiness.IsLiveDelivery ||
+                await CheckProviderReadinessAsync(token, cancellationToken) is not { IsConfigured: true, IsLiveDelivery: true })
             {
-                var mode = await CheckProviderReadinessAsync(token, cancellationToken);
-                if (envelope.IntendedDeliveryMode != "postmark" || !mode.IsConfigured || !mode.IsLiveDelivery)
-                {
-                    return EmailSendResult.ConfigurationChanged;
-                }
-                var current = await EmailTestConfiguration.ReadAsync(context, envelope.OrganizationId, cancellationToken);
-                if (!string.Equals(current.Version, envelope.TestConfigurationVersion, StringComparison.Ordinal))
-                {
-                    return EmailSendResult.ConfigurationChanged;
-                }
+                return ConfigurationChanged(readiness);
             }
-        }
-        else
-        {
-            token = await ReadSystemTokenAsync(cancellationToken);
-        }
-        if (token is null)
-        {
-            return EmailSendResult.NotConfigured;
         }
 
-        var from = string.IsNullOrWhiteSpace(envelope.FromName)
-            ? new MailAddress(envelope.FromAddress).Address
-            : new MailAddress(envelope.FromAddress, envelope.FromName).ToString();
+        if (!MailAddress.TryCreate(envelope.FromAddress, envelope.FromName, out var from))
+        {
+            throw new InvalidEmailAddressException("sender_invalid");
+        }
+        if (!MailAddress.TryCreate(envelope.ToAddress, out var to))
+        {
+            throw new InvalidEmailAddressException("recipient_invalid");
+        }
         var body = JsonSerializer.Serialize(new
         {
-            From = from,
-            To = new MailAddress(envelope.ToAddress).Address,
+            From = string.IsNullOrWhiteSpace(envelope.FromName) ? from.Address : from.ToString(),
+            To = to.Address,
             envelope.Subject,
             TextBody = envelope.BodyText,
             HtmlBody = envelope.BodyHtml
         });
+        return new(readiness, ct => SendPreparedAsync(envelope, body, token, readiness, ct));
+    }
+
+    private static EmailDeliveryAttempt ConfigurationChanged(EmailTransportReadiness readiness) =>
+        new(readiness, _ => Task.FromResult(EmailSendResult.ConfigurationChanged), TestConfigurationChanged: true);
+
+    private async Task<EmailSendResult> SendPreparedAsync(EmailEnvelope envelope, string body, string token,
+        EmailTransportReadiness readiness, CancellationToken cancellationToken)
+    {
+        if (cancellationToken.IsCancellationRequested)
+        {
+            return new(EmailSendOutcome.PreSendCancelled, null);
+        }
+        if (envelope.TestConfigurationVersion is not null)
+        {
+            try
+            {
+                await using var context = await contextFactory.CreateDbContextAsync(cancellationToken);
+                var current = await EmailTestConfiguration.ReadAsync(context, envelope.OrganizationId, cancellationToken);
+                if (current.Version != envelope.TestConfigurationVersion)
+                {
+                    return EmailSendResult.ConfigurationChanged;
+                }
+                cancellationToken.ThrowIfCancellationRequested();
+            }
+            catch (Exception exception) when (exception is DbException or OperationCanceledException
+                or InvalidOperationException { InnerException: DbException })
+            {
+                // Only this local check can attest that submission hasn't started.
+                return new(EmailSendOutcome.PreSendCheckUnavailable, null);
+            }
+        }
+        if (envelope.ProviderStartDeadlineExceeded?.Invoke() == true)
+        {
+            return new(EmailSendOutcome.StartDeadlineExceeded, null);
+        }
         using var request = new HttpRequestMessage(HttpMethod.Post, SendUri)
         {
             Content = new StringContent(body, Encoding.UTF8, "application/json")
@@ -165,7 +209,7 @@ public sealed class PostmarkEmailSender(
 
                 return new EmailSendResult(messageId.GetString()!)
                 {
-                    DeliveryMode = envelope.TestConfigurationVersion is null ? null : "postmark"
+                    DeliveryMode = readiness.DeliveryMode
                 };
             }
             finally

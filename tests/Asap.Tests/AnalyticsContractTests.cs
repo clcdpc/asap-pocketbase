@@ -23,8 +23,27 @@ public sealed class AnalyticsContractTests
 
         var unknown = AssertDateRange("unknown", now);
         Assert.AreEqual("last30", unknown.Key);
-        Assert.AreEqual(new DateTime(2026, 10, 3, 4, 0, 0, DateTimeKind.Utc), unknown.StartUtc);
+        Assert.AreEqual(new DateTime(2026, 10, 4, 4, 0, 0, DateTimeKind.Utc), unknown.StartUtc);
         Assert.AreEqual(new DateTime(2026, 11, 3, 5, 0, 0, DateTimeKind.Utc), unknown.EndExclusiveUtc);
+    }
+
+    [TestMethod]
+    [DataRow("last30", 30, 3, 9, 5, 4)]
+    [DataRow("last90", 90, 3, 9, 5, 4)]
+    [DataRow("last30", 30, 11, 2, 4, 5)]
+    [DataRow("last90", 90, 11, 2, 4, 5)]
+    public void RollingDatesIncludeExactlyTheRequestedBusinessDays(string key, int days, int month, int day,
+        int startUtcHour, int endUtcHour)
+    {
+        var today = new DateOnly(2026, month, day);
+        var tomorrow = today.AddDays(1);
+        // At 01:00 UTC the business date is still today in New York.
+        var now = tomorrow.ToDateTime(new TimeOnly(1, 0), DateTimeKind.Utc);
+        var range = AssertDateRange(key, now);
+        Assert.AreEqual(today, range.EndDate);
+        Assert.AreEqual(days, range.EndDate.DayNumber - range.StartDate.DayNumber + 1);
+        Assert.AreEqual(tomorrow.AddDays(-days).ToDateTime(new TimeOnly(startUtcHour, 0), DateTimeKind.Utc), range.StartUtc);
+        Assert.AreEqual(tomorrow.ToDateTime(new TimeOnly(endUtcHour, 0), DateTimeKind.Utc), range.EndExclusiveUtc);
     }
 
     [TestMethod]

@@ -18,6 +18,243 @@ public sealed partial class PatronJourneyTests
     private const string AcceptedCleanupMessageId = "9cb60d5b-ff51-4bb2-8ee5-2becf4132c48";
 
     [TestMethod]
+    public async Task FileCaptureCancelledAfterIntentReleasesClaimAndRetriesOnce()
+    {
+        var seeded = await SeedSensitiveOutboxAsync("file-cancel-before-capture");
+        var output = Path.Combine(temporaryDirectory, $"capture-{Guid.NewGuid():N}");
+        using var caller = new CancellationTokenSource();
+        await using var context = await ActivityContexts().CreateDbContextAsync();
+        var clock = timeProvider!.GetUtcNow();
+        var file = new FileEmailSender(output, timeProvider);
+        var sender = new SavedEmailDispatchChangeSender(file, async () =>
+        {
+            var intent = await context.EmailOutbox.AsNoTracking().SingleAsync(item => item.Id == seeded.OutboxId);
+            Assert.AreEqual("sending", intent.Status);
+            Assert.AreEqual("file", intent.AttemptDeliveryMode);
+            Assert.IsNull(intent.LastErrorCode);
+            caller.Cancel();
+        });
+        var jobs = CreateEmailOutboxJobs(sender, EmailOutboxRuntimeOptions.Default);
+        await Assert.ThrowsExactlyAsync<OperationCanceledException>(() => jobs.DeliverAsync(seeded.OutboxId, caller.Token));
+        var row = await context.EmailOutbox.SingleAsync(item => item.Id == seeded.OutboxId);
+        Assert.IsFalse(Directory.Exists(output));
+        Assert.AreEqual("pending", row.Status);
+        Assert.AreEqual("pre_send_cancelled", row.LastErrorCode);
+        Assert.AreEqual(0, row.AttemptCount);
+        Assert.AreEqual(clock.UtcDateTime.AddMinutes(1), row.NextAttemptUtc);
+        Assert.IsNull(row.LeaseId);
+        Assert.IsNull(row.AttemptDeliveryMode);
+        Assert.IsNull(row.ProviderMessageId);
+
+        var retry = CreateEmailOutboxJobs(file, EmailOutboxRuntimeOptions.Default);
+        try
+        {
+            timeProvider.SetUtcNow(clock.AddMinutes(1));
+            await retry.DeliverAsync(row.Id, CancellationToken.None);
+            await retry.DeliverAsync(row.Id, CancellationToken.None);
+            await context.Entry(row).ReloadAsync();
+            Assert.AreEqual("sent", row.Status);
+            Assert.AreEqual(1, row.AttemptCount);
+            Assert.AreEqual("file", row.AttemptDeliveryMode);
+            StringAssert.StartsWith(row.ProviderMessageId, "file:");
+            Assert.HasCount(1, Directory.GetFiles(output));
+        }
+        finally
+        {
+            timeProvider.SetUtcNow(clock);
+        }
+    }
+
+    [TestMethod]
+    public async Task PostmarkBusinessEmailCancelledAtDispatchIsReleasedBeforeSubmission()
+    {
+        var contexts = ActivityContexts();
+        var protector = factory!.Services.GetRequiredService<IntegrationCredentialProtector>();
+        var confirmation = await CreateActivityConfirmationAsync();
+        var settings = await ConfigureEmailOutcomePostmarkAsync(contexts, protector);
+        var now = timeProvider!.GetUtcNow();
+        try
+        {
+            var handler = new SavedEmailPostmarkHandler();
+            using var client = new HttpClient(handler);
+            var postmark = new PostmarkEmailSender(contexts, protector, new EmailOutcomeHttpClientFactory(client),
+                NullLogger<PostmarkEmailSender>.Instance);
+            using var caller = new CancellationTokenSource();
+            var sender = new SavedEmailDispatchChangeSender(postmark, () =>
+            {
+                caller.Cancel();
+                return Task.CompletedTask;
+            });
+            var jobs = CreateEmailOutboxJobs(sender, EmailOutboxRuntimeOptions.Default);
+            await Assert.ThrowsExactlyAsync<OperationCanceledException>(() => jobs.DeliverAsync(confirmation.OutboxId, caller.Token));
+            await using var context = await contexts.CreateDbContextAsync();
+            var row = await context.EmailOutbox.SingleAsync(item => item.Id == confirmation.OutboxId);
+            Assert.AreEqual(1, handler.ReadinessCalls);
+            Assert.HasCount(0, handler.Sends);
+            Assert.AreEqual("pending", row.Status);
+            Assert.AreEqual("pre_send_cancelled", row.LastErrorCode);
+            Assert.AreEqual(now.UtcDateTime.AddMinutes(1), row.NextAttemptUtc);
+            Assert.AreEqual(0, row.AttemptCount);
+            Assert.IsNull(row.LeaseId);
+            Assert.IsNull(row.AttemptDeliveryMode);
+            Assert.IsNull(row.ProviderMessageId);
+            var events = await ActivityEventsAsync(row.Id);
+            CollectionAssert.AreEqual(new[] { "queued", "claimed", "send_intent", "pre_send_released" },
+                events.Select(item => item.EventType).ToArray());
+
+            timeProvider.SetUtcNow(now.AddMinutes(1));
+            var retry = CreateEmailOutboxJobs(postmark, EmailOutboxRuntimeOptions.Default);
+            await retry.DeliverAsync(row.Id, CancellationToken.None);
+            await retry.DeliverAsync(row.Id, CancellationToken.None);
+            await context.Entry(row).ReloadAsync();
+            Assert.AreEqual("sent", row.Status);
+            Assert.AreEqual(1, row.AttemptCount);
+            Assert.HasCount(1, handler.Sends);
+        }
+        finally
+        {
+            timeProvider.SetUtcNow(now);
+            await RestoreEmailOutcomePostmarkAsync(contexts, settings);
+            await DeletePostCommitSuggestionAsync(confirmation.Title, null);
+        }
+    }
+
+    [TestMethod]
+    public async Task PostmarkInvalidSenderIsSuppressedBeforeSendIntent()
+    {
+        var contexts = ActivityContexts();
+        var protector = factory!.Services.GetRequiredService<IntegrationCredentialProtector>();
+        var confirmation = await CreateActivityConfirmationAsync();
+        var settings = await ConfigureEmailOutcomePostmarkAsync(contexts, protector);
+        try
+        {
+            await using var context = await contexts.CreateDbContextAsync();
+            var row = await context.EmailOutbox.SingleAsync(item => item.Id == confirmation.OutboxId);
+            row.FromAddress = "invalid-sender";
+            await context.SaveChangesAsync();
+            var handler = new SavedEmailPostmarkHandler();
+            using var client = new HttpClient(handler);
+            var sender = new PostmarkEmailSender(contexts, protector, new EmailOutcomeHttpClientFactory(client),
+                NullLogger<PostmarkEmailSender>.Instance);
+            await CreateEmailOutboxJobs(sender, EmailOutboxRuntimeOptions.Default).DeliverAsync(row.Id, CancellationToken.None);
+            await context.Entry(row).ReloadAsync();
+            Assert.HasCount(0, handler.Sends);
+            Assert.AreEqual("suppressed", row.Status);
+            Assert.AreEqual("sender_invalid", row.SuppressionReason);
+            Assert.IsNull(row.AttemptDeliveryMode);
+            Assert.IsNull(row.ProviderMessageId);
+            var events = await ActivityEventsAsync(row.Id);
+            CollectionAssert.AreEqual(new[] { "queued", "claimed", "suppressed" }, events.Select(item => item.EventType).ToArray());
+            Assert.AreEqual("sender_invalid", events[^1].ReasonCode);
+        }
+        finally
+        {
+            await RestoreEmailOutcomePostmarkAsync(contexts, settings);
+            await DeletePostCommitSuggestionAsync(confirmation.Title, null);
+        }
+    }
+
+    [TestMethod]
+    public async Task OutboxDeadlineExpiresWhileSendIntentWaitsOnSqlLock()
+    {
+        var confirmation = await CreateActivityConfirmationAsync();
+        var now = timeProvider!.GetUtcNow();
+        try
+        {
+            await using var blocker = new SqlConnection(databaseConnectionString);
+            await blocker.OpenAsync();
+            await using var transaction = (SqlTransaction)await blocker.BeginTransactionAsync();
+            var sender = new ActivityEmailSender { OnReadiness = async ct =>
+            {
+                // A shared lock allows the evidence read but blocks the intent UPDATE.
+                await using var read = new SqlCommand("SELECT [Id] FROM [asap].[EmailOutbox] WITH (HOLDLOCK, ROWLOCK) WHERE [Id] = @id", blocker, transaction);
+                read.Parameters.AddWithValue("@id", confirmation.OutboxId);
+                await read.ExecuteScalarAsync(ct);
+                return EmailTransportReadiness.Configured;
+            } };
+            var jobs = CreateEmailOutboxJobs(sender, EmailOutboxRuntimeOptions.Default);
+            var delivery = jobs.DeliverAsync(confirmation.OutboxId, TestContext.CancellationToken);
+            try
+            {
+                await WaitForCorrectiveSqlBlockAsync(blocker.ServerProcessId, TestContext.CancellationToken);
+                timeProvider.SetUtcNow(now.Add(EmailOutboxRuntimeOptions.Default.ProviderStartDeadline).AddSeconds(1));
+            }
+            finally
+            {
+                await transaction.RollbackAsync();
+                await delivery;
+            }
+            Assert.AreEqual(0, sender.SendCount);
+            var state = await ReadOutboxStateAsync(confirmation.OutboxId);
+            Assert.AreEqual("provider_start_deadline_exceeded", state.LastErrorCode);
+            var events = await ActivityEventsAsync(confirmation.OutboxId);
+            CollectionAssert.AreEqual(new[] { "queued", "claimed", "pre_send_deferred" }, events.Select(item => item.EventType).ToArray());
+        }
+        finally
+        {
+            timeProvider.SetUtcNow(now);
+            await DeletePostCommitSuggestionAsync(confirmation.Title, null);
+        }
+    }
+
+    [TestMethod]
+    [DataRow("Live", "Sandbox", "postmark", "provider_accepted")]
+    [DataRow("Sandbox", "Live", "postmark_sandbox", "non_delivery")]
+    public async Task PostmarkTokenRotationPreservesTheCheckedServerAndDeliveryEvidence(
+        string initialMode, string rotatedMode, string expectedMode, string expectedEvent)
+    {
+        var contexts = factory!.Services.GetRequiredService<IDbContextFactory<AsapDbContext>>();
+        var protector = factory.Services.GetRequiredService<IntegrationCredentialProtector>();
+        var confirmation = await CreateActivityConfirmationAsync();
+        var settings = await ConfigureEmailOutcomePostmarkAsync(contexts, protector);
+        try
+        {
+            const string rotatedToken = "rotated-test-token";
+            var requests = new List<(HttpMethod Method, string Token)>();
+            using var client = new HttpClient(new EmailOutcomePostmarkHandler(async (request, ct) =>
+            {
+                var token = request.Headers.GetValues("X-Postmark-Server-Token").Single();
+                requests.Add((request.Method, token));
+                if (request.Method == HttpMethod.Get)
+                {
+                    var mode = token == rotatedToken ? rotatedMode : initialMode;
+                    await using var edit = await contexts.CreateDbContextAsync(ct);
+                    var system = await edit.EmailSettings.SingleAsync(item => item.OrganizationId == 1, ct);
+                    system.ProtectedServerToken = protector.Protect(rotatedToken);
+                    await edit.SaveChangesAsync(ct);
+                    return new HttpResponseMessage(HttpStatusCode.OK)
+                    {
+                        Content = new StringContent($$"""{"ID":42,"DeliveryType":"{{mode}}"}""")
+                    };
+                }
+                return new HttpResponseMessage(HttpStatusCode.OK)
+                {
+                    Content = new StringContent("""{"ErrorCode":0,"MessageID":"accepted-test-email"}""")
+                };
+            }));
+            var sender = new PostmarkEmailSender(contexts, protector, new EmailOutcomeHttpClientFactory(client),
+                NullLogger<PostmarkEmailSender>.Instance);
+            await CreateEmailOutboxJobs(sender, EmailOutboxRuntimeOptions.Default).DeliverAsync(confirmation.OutboxId, CancellationToken.None);
+            Assert.HasCount(2, requests);
+            Assert.AreEqual(HttpMethod.Get, requests[0].Method);
+            Assert.AreNotEqual(rotatedToken, requests[0].Token);
+            Assert.AreEqual((HttpMethod.Post, requests[0].Token), requests[1]);
+            await using var context = await contexts.CreateDbContextAsync();
+            var row = await context.EmailOutbox.SingleAsync(item => item.Id == confirmation.OutboxId);
+            Assert.AreEqual("sent", row.Status);
+            Assert.AreEqual(expectedMode, row.AttemptDeliveryMode);
+            var events = await ActivityEventsAsync(row.Id);
+            Assert.AreEqual(expectedMode, events.Single(item => item.EventType == "send_intent").DeliveryMode);
+            Assert.AreEqual(expectedMode, events.Single(item => item.EventType == expectedEvent).DeliveryMode);
+        }
+        finally
+        {
+            await RestoreEmailOutcomePostmarkAsync(contexts, settings);
+            await DeletePostCommitSuggestionAsync(confirmation.Title, null);
+        }
+    }
+
+    [TestMethod]
     [DataRow("response_content", false)]
     [DataRow("response_content", true)]
     [DataRow("response_stream", false)]
@@ -165,6 +402,13 @@ public sealed partial class PatronJourneyTests
 
         using var client = new HttpClient(new EmailOutcomePostmarkHandler((request, _) =>
         {
+            if (request.Method == HttpMethod.Get && request.RequestUri?.AbsolutePath == "/server")
+            {
+                return Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK)
+                {
+                    Content = new StringContent("""{"ID":42,"DeliveryType":"Live"}""")
+                });
+            }
             if (request.Method == HttpMethod.Post && request.RequestUri?.AbsolutePath == "/email")
             {
                 Interlocked.Increment(ref postCount);
