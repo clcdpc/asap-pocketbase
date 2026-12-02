@@ -249,6 +249,25 @@ try {
         if ($validated.Application.LogPath -cne $sibling -or (Test-Path -LiteralPath $sibling)) {
             throw 'Preflight must preserve the configured sibling log path without creating it.'
         }
+        if ($IsWindows) {
+            $child = New-Item -ItemType Directory -Force -Path (Join-Path $webRoot 'site')
+            $sentinel = Join-Path $child.FullName 'retained.txt'
+            [IO.File]::WriteAllText($sentinel, 'retained')
+            $junction = New-Item -ItemType Junction -Path (Join-Path $fixtureRoot 'linked-web') -Target $webRoot
+            try {
+                foreach ($deploymentPath in @($junction.FullName, (Join-Path $junction.FullName 'site'))) {
+                    Assert-ThrowsLike {
+                        Read-ExternalConfiguration -ApplicationConfigPath $externalPath -DeploymentPath $deploymentPath
+                    } '*physical paths without links*'
+                }
+                if ([IO.File]::ReadAllText($sentinel) -cne 'retained') {
+                    throw 'Postmark preflight must preserve the junction target.'
+                }
+            }
+            finally {
+                $junction.Delete()
+            }
+        }
     }
     $DeploymentTarget = 'Dev'
 

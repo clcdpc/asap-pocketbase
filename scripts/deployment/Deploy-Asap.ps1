@@ -740,6 +740,7 @@ function Read-ExternalConfiguration {
         throw 'Application.LogPath must be outside the replaceable web path.'
     }
 
+    $physicalPaths = @($DeploymentPath)
     $email = $configuration.PSObject.Properties['EmailSafety']
     $mode = if ($email -and $email.Value) { $email.Value.PSObject.Properties['DeliveryMode'] }
     if (-not $mode -or $mode.Value -cne 'postmark') {
@@ -754,12 +755,12 @@ function Read-ExternalConfiguration {
         if (-not (Test-Path -LiteralPath $capture.Value -PathType Container)) {
             throw 'The commissioned EmailSafety.CapturePath directory is unavailable.'
         }
-        # A junction in either path can make two apparent siblings overlap.
-        foreach ($path in @($capture.Value, $DeploymentPath)) {
-            for ($dir = [IO.DirectoryInfo]::new($path); $null -ne $dir; $dir = $dir.Parent) {
-                if ($dir.Attributes -band [IO.FileAttributes]::ReparsePoint) {
-                    throw 'EmailSafety.CapturePath and the web directory require physical paths without links.'
-                }
+        $physicalPaths += $capture.Value
+    }
+    foreach ($path in $physicalPaths) {
+        for ($dir = [IO.DirectoryInfo]::new($path); $null -ne $dir; $dir = $dir.Parent) {
+            if ($dir.Attributes -band [IO.FileAttributes]::ReparsePoint) {
+                throw "Deployment directories require physical paths without links. Found a link at '$($dir.FullName)'."
             }
         }
     }
