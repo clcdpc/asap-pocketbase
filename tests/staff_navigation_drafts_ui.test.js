@@ -1453,6 +1453,31 @@ test('reload preserves an unresolved operation and retries only its recorded ide
   }, { retainedOperation: { path: '/api/asap/staff/workflow/weekly-summary/run-now?force=true',
     message: 'Weekly summary', scope: '3', operationId: '33333333-3333-4333-8333-333333333333' } }));
 
+test('direct reload guards a lost Operations journal until the original command can be saved', () =>
+  fixture('?stage=operations', async ui => {
+    await until(() => ui.get('#operations-outcome button'), 'the retained command has been reviewed');
+    const storage = ui.dom.window.sessionStorage, key = operationStorageKey(ui.readStaff());
+    const original = JSON.parse(storage.getItem(key));
+    storage.removeItem(key);
+    const prototype = ui.dom.window.Storage.prototype, setItem = prototype.setItem;
+    prototype.setItem = function (name, value) {
+      if (name === key) throw new Error('Journal write unavailable');
+      return setItem.call(this, name, value);
+    };
+    try {
+      const unload = new ui.dom.window.Event('beforeunload', { cancelable: true });
+      ui.dom.window.dispatchEvent(unload);
+      assert.equal(unload.defaultPrevented, true);
+      assert.match(ui.get('#operations-outcome').textContent, /original operation could not be saved/);
+    } finally { prototype.setItem = setItem; }
+    const unload = new ui.dom.window.Event('beforeunload', { cancelable: true });
+    ui.dom.window.dispatchEvent(unload);
+    assert.equal(unload.defaultPrevented, false);
+    assert.deepEqual(JSON.parse(storage.getItem(key)), original);
+    assert.equal(ui.calls.filter(call => call.init.method === 'POST').length, 0);
+  }, { retainedOperation: { path: '/api/asap/staff/workflow/manual-runs', workflowReplay: true,
+    message: 'Workflow run', scope: '3', operationId: '33333333-3333-4333-8333-333333333333' } }));
+
 for (const [component, change] of [['email', { authenticationEmail: 'replacement@example.org' }],
   ['role', { role: 'admin' }], ['organization', { organizationId: 3 }]]) {
   for (const legacy of [true, false]) {

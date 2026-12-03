@@ -42,6 +42,10 @@ export function createOperationsController({ root, sessionIdentity, announce, on
     const row = currentEmailSnapshot(listed);
     return row.canRetry && !hasReviewScope(emailRowScope(row), sessionIdentity.preferences()) ? { ...row, canRetry: false } : row;
   },
+    onRows: rows => {
+      const reference = retryReference(state.operationMutation);
+      if (reference) observeRetryEvidence(rows.find(row => row.id === reference));
+    },
     onRetry: retryEmail, isVisible: () => state.section === 'email',
     onInvalidate: () => {
       if (state.operationMutation?.reviewEvidence) {
@@ -74,6 +78,7 @@ export function createOperationsController({ root, sessionIdentity, announce, on
   }
   const emailTest = createEmailTestController({ root: root.querySelector('#operations-email-test'), request,
     onSubmitted: () => loadOperations({ silent: true }),
+    onObservation: observeRetryEvidence,
     focusRecovery: () => (dom.refreshOperations.disabled ? dom.emailOperationsTable : dom.refreshOperations).focus(),
     context: () => ({ ownerKey: sessionIdentity.actor()?.key, version: sessionIdentity.preferences()?.version,
       organizationId: Number(state.emailTestScope),
@@ -229,13 +234,32 @@ export function createOperationsController({ root, sessionIdentity, announce, on
     return latest === exact && matching.every(row => row.canRetry === true) ? exact : { ...latest, canRetry: false };
   }
 
-  function retainRetryRevocation(operation, row) {
-    if (!row || operation.scope !== 'all' && emailRowScope(row) !== operation.scope) return;
+  function retryReference(operation) {
+    return operation?.path.endsWith('/retry') ? operation.path.split('/').at(-2) : null;
+  }
+
+  function retainRetryRevocation(operation, row, conflict = false) {
+    if (!row || row.id !== retryReference(operation) ||
+        operation.scope !== 'all' && emailRowScope(row) !== operation.scope) return;
     const version = emailRowVersionBytes(row.version), submitted = emailRowVersionBytes(operation.body.version);
     if (version === null || submitted === null || version < submitted) return;
     // Partial reads can revoke approval. They can't establish fresh approval.
-    if (version > submitted || row.status !== 'failed' || row.lastErrorCode !== 'mail_not_configured') {
-      rememberEmailReview(operation, row, version === submitted);
+    if (conflict || version > submitted || row.status !== 'failed' || row.lastErrorCode !== 'mail_not_configured') {
+      rememberEmailReview(operation, row, conflict || version === submitted);
+    }
+  }
+
+  function observeRetryEvidence(row, conflict = false) {
+    const operation = state.operationMutation;
+    if (!row || !operation || !sessionIdentity.isCurrent(operation.owner) ||
+        operation.scope === 'all' && !hasReviewScope(emailRowScope(row), operation.owner)) return;
+    try {
+      retainRetryRevocation(operation, row, conflict);
+    } finally {
+      if (operation.reviewEvidence && !matchesRememberedReview(operation.reviewEvidence.row, operation.reviewedEmail)) {
+        clearReview(operation);
+        updateOperationControls();
+      }
     }
   }
 
@@ -385,6 +409,30 @@ export function createOperationsController({ root, sessionIdentity, announce, on
       state.operationMutation.uncertain = true;
     }
     return settled ? null : raw;
+  }
+
+  function inspectDeparture() {
+    const operation = state.operationMutation;
+    if (!disposed && operation && sessionIdentity.isCurrent(operation.owner) &&
+        (operation.uncertain || operation.inFlight || operation.settlement || operation.journalWriteFailed)) {
+      const wasBlocked = operation.journalWriteFailed;
+      try {
+        readOperationJournal(operation.owner, { returning: true });
+        const raw = window.sessionStorage.getItem(operation.storageKey), journal = JSON.parse(raw);
+        const replacement = state.operationMutation;
+        operation.journalWriteFailed = !(journalEntry(operation, raw, journal) ||
+          replacement !== operation && replacement?.operationId === operation.operationId ||
+          operationReceipts(journal).some(receipt => receiptId(receipt) === operation.operationId));
+      } catch {
+        operation.journalWriteFailed = true;
+      }
+      if (wasBlocked !== operation.journalWriteFailed || operation !== state.operationMutation) updateOperationControls();
+    }
+    const blocked = Boolean(operation?.journalWriteFailed && operation === state.operationMutation);
+    return { owner: active ? state.operationsScope : null, dirty: false,
+      blocked: disposed || blocked || active && !emailTest.retainForDeparture(),
+      message: blocked ? 'Restore session storage and refresh Operations before leaving the unresolved command.'
+        : 'Restore session storage before leaving the unresolved test email.' };
   }
 
   const receiptId = receipt => typeof receipt === 'string' ? receipt : receipt?.operationId;
@@ -682,7 +730,7 @@ export function createOperationsController({ root, sessionIdentity, announce, on
     const currentLoad = () => load.isCurrent() && sessionIdentity.isCurrent(owner) &&
       requestedScope === state.operationsScope && requestedTestScope === state.emailTestScope;
     const retained = state.operationMutation;
-    const reference = retained?.path.endsWith('/retry') && retained.path.split('/').at(-2);
+    const reference = retryReference(retained);
     if (retained?.uncertain) { clearReview(retained); updateOperationControls(); }
     // Only the control being disabled owns this handoff. Background reads must
     // leave unrelated focus alone; a current keyboard refresh returns here only
@@ -739,13 +787,7 @@ export function createOperationsController({ root, sessionIdentity, announce, on
       ]);
       if (reconciledScope && load.isCurrent() && sessionIdentity.isCurrent(owner)) return loadOperations(options);
       if (!currentLoad()) return false;
-      const currentHistoryReview = () => currentLoad() && state.operationMutation === retained &&
-        emailHistory.isReviewCurrent(historyRevision) && sessionIdentity.isCurrent(retained.owner);
       const visible = reference && emailHistory.visibleRow(reference);
-      if (visible && currentHistoryReview() && pair.value?.listed.value &&
-          (retained.scope !== 'all' || hasReviewScope(emailRowScope(visible), owner))) {
-        retainRetryRevocation(retained, visible);
-      }
       if (catalog.status === 'rejected') throw catalog.reason;
       if (queues.status === 'rejected') throw queues.reason;
       renderOperations({ queue: queues.value });
@@ -1055,10 +1097,7 @@ export function createOperationsController({ root, sessionIdentity, announce, on
     deactivate() { active = false; audit.deactivate(); emailHistory.deactivate(); emailTest.invalidate(); testSnapshot = null; clearOperations(); reads.begin('operations').abort(); },
     invalidate() { audit.invalidate(); emailTest.invalidate(); testSnapshot = null; clearOperations(); reads.begin('operations').abort(); },
     refresh: loadOperations, run: runOperation,
-    inspectDeparture: () => ({ owner: active ? state.operationsScope : null, dirty: false,
-      blocked: disposed || state.operationMutation?.journalWriteFailed || active && !emailTest.retainForDeparture(),
-      message: state.operationMutation?.journalWriteFailed ? 'Restore session storage and refresh Operations before leaving the unresolved command.'
-        : 'Restore session storage before leaving the unresolved test email.' }),
+    inspectDeparture,
     signedOut() { active = false; setStaff(null); },
     dispose() { disposed = true; active = false; audit.dispose(); emailHistory.dispose(); emailTest.dispose(); events.abort(); reads.begin('operations').abort(); }
   };

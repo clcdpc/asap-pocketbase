@@ -78,7 +78,7 @@ export function requireEmailHistoryPage(data, scope, page, query) {
 }
 
 export function createEmailHistory({ root, sessionIdentity, request = authorizedJson, onRouteChange = () => {},
-  selectSnapshot = row => row, onRetry = () => {}, onInvalidate = () => {}, isVisible = () => true }) {
+  selectSnapshot = row => row, onRetry = () => {}, onInvalidate = () => {}, onRows = () => {}, isVisible = () => true }) {
   const get = id => root.querySelector(`#email-${id}`);
   const dom = Object.fromEntries(['search', 'status', 'type', 'from', 'through', 'sort', 'filters', 'clear',
     'history-status', 'count', 'page', 'prev', 'next', 'timezone', 'reference-context', 'reference-value', 'reference-clear']
@@ -216,6 +216,7 @@ export function createEmailHistory({ root, sessionIdentity, request = authorized
       const data = readHistoryPage(listed.value, filters.scope, page, query);
       // Saved-email status can still render from its independent exact read.
       failure = retryVersionError(data);
+      if (!failure) onRows(data.items);
       page = data.page;
       projection = { data, owner: capturedOwner, query: JSON.stringify(route()) };
       render();

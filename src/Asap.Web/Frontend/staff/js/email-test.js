@@ -130,7 +130,7 @@ export function emailTestStatusMessage(row) {
 // Both Settings and Operations use this same outbox intent and observer. A
 // persisted operation is never POSTed again after an uncertain acknowledgement.
 export function createEmailTestController({ root, context, request = authorizedJson, onOperations = () => {},
-  onSubmitted = () => {}, focusRecovery = () => {}, pollInterval = 2000, observationLimit = 60000, acknowledgementDuration = 6000 }) {
+  onSubmitted = () => {}, onObservation = () => {}, focusRecovery = () => {}, pollInterval = 2000, observationLimit = 60000, acknowledgementDuration = 6000 }) {
   const dom = Object.fromEntries(['context', 'send', 'retire', 'history', 'result', 'operations']
     .map(name => [name, root.querySelector(`[data-email-test="${name}"]`)]));
   const events = new window.AbortController();
@@ -400,9 +400,13 @@ export function createEmailTestController({ root, context, request = authorizedJ
           throw new Error('The test-email status is older than its remembered result.');
         }
         versionConflict = !isProvisional(observed) && conflictsWithRememberedObservation(row, observed);
-        if (versionConflict) throw new Error('The test-email status conflicts with its remembered result.');
+        if (versionConflict) {
+          onObservation(row, true);
+          throw new Error('The test-email status conflicts with its remembered result.');
+        }
       }
-      acceptObservation(owner, observed, row, signal);
+      try { acceptObservation(owner, observed, row, signal); }
+      finally { onObservation(row); }
       // Table reads may outlast an automatic poll. Resolve the latest validated
       // observation at render time, still bound to this original request.
       return snapshot => {

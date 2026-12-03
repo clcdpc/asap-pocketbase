@@ -72,6 +72,92 @@ async function loadOperationsController(load) {
   } };
 }
 (async () => {
+  for (const scenario of ['history filter', 'exact test lookup', 'reload after journal loss', 'reload while storage is unavailable']) {
+    await fixture(async ({ load, get, dom }) => {
+      const { createSessionIdentity } = await load('session-identity');
+      const { createOperationsController } = await loadOperationsController(load);
+      const identity = createSessionIdentity(), owner = identity.accept(actor('round-two-review'));
+      const storage = dom.window.sessionStorage;
+      const testId = '130e5f99-b59c-4e39-9718-bec1e7e5d94d';
+      const testKey = `asap.staff.email-test.${encodeURIComponent(identity.actor().key)}.3`;
+      const row = { id: '71', organizationId: 3, deliveryClass: 'operational_test', status: 'failed',
+        lastErrorCode: 'mail_not_configured', canRetry: true, version: 'AAAAAAAAAAE=' };
+      const sent = { ...row, status: 'sent', lastErrorCode: null, canRetry: false, deliveryMode: 'postmark', sentUtc,
+        version: 'AAAAAAAAAAI=' };
+      let visible = row, testRow = row, posts = 0;
+      const usesExactTest = scenario === 'exact test lookup';
+      if (usesExactTest) storage.setItem(testKey, JSON.stringify({ operationId: testId, id: row.id,
+        status: row.status, lastErrorCode: row.lastErrorCode, version: row.version, pending: false }));
+      const open = testScope => {
+        const controller = createOperationsController({ root: get('#operations-view'), sessionIdentity: identity,
+          announce() {}, onScopeChange() {}, onReceipt() {}, clearReceipt() {}, request: async (path, init) => {
+            if (init?.method === 'POST') { posts++; throw new Error('Acknowledgement lost'); }
+            const url = new URL(path, 'https://localhost');
+            if (url.pathname.endsWith('/organizations')) return { data: organizationCatalog };
+            if (url.pathname.endsWith('/email-operations/71')) return { code: 'ok', data: { ...testRow, operationId: testId } };
+            if (url.pathname.endsWith('/email-operations')) {
+              return { items: [url.searchParams.has('reference') ? row : visible] };
+            }
+            return { items: [] };
+          } });
+        controller.setStaff(owner); controller.activate({ section: 'email', testScope, email: { scope: '3' } });
+        return controller;
+      };
+      let controller = open(usesExactTest ? '3' : '1');
+      await controller.refresh();
+      get('[data-email-retry-id="71"]').click(); await settle();
+      await controller.refresh();
+      const key = Object.keys(storage).find(name => name.startsWith('asap.staff.operation.'));
+      const pending = JSON.parse(storage.getItem(key));
+      const retry = get('#operations-outcome button');
+      assert.equal(retry?.textContent, 'Retry same operation');
+      if (scenario === 'history filter' || usesExactTest) {
+        if (usesExactTest) {
+          testRow = sent;
+          await controller.refresh();
+          assert.equal(JSON.parse(storage.getItem(testKey)).version, sent.version);
+        } else {
+          visible = sent;
+          const status = get('#email-status');
+          status.value = 'sent'; status.dispatchEvent(new dom.window.Event('change')); await settle();
+          assert.match(get('#email-operations-table').textContent, /Provider accepted/);
+          assert.equal(JSON.parse(storage.getItem(key)).reviewedEmail.version, sent.version);
+          visible = row;
+          status.value = ''; status.dispatchEvent(new dom.window.Event('change')); await settle();
+        }
+        assert.equal(JSON.parse(storage.getItem(key)).reviewedEmail.version, sent.version);
+        retry.click(); await settle();
+        assert.equal(get('#operations-outcome button'), null);
+        controller.dispose(); controller = open('1');
+        assert.equal(await controller.refresh(), false);
+        assert.equal(get('#operations-outcome button'), null);
+        assert.equal(JSON.parse(storage.getItem(key)).operationId, pending.operationId);
+      } else {
+        storage.removeItem(key);
+        const prototype = dom.window.Storage.prototype, setItem = prototype.setItem;
+        if (scenario === 'reload while storage is unavailable') {
+          prototype.setItem = function (name, value) {
+            if (name === key) throw new Error('Journal write unavailable');
+            return setItem.call(this, name, value);
+          };
+          try {
+            const departure = controller.inspectDeparture();
+            assert.equal(departure.blocked, true);
+            assert.match(departure.message, /restore session storage/i);
+            assert.match(get('#operations-outcome').textContent, /original operation could not be saved/);
+          } finally { prototype.setItem = setItem; }
+        }
+        assert.equal(controller.inspectDeparture().blocked, false);
+        assert.deepEqual(JSON.parse(storage.getItem(key)), pending);
+        controller.dispose(); controller = open('1'); await controller.refresh();
+        assert.equal(get('#operations-outcome button')?.textContent, 'Retry same operation');
+        assert.equal(JSON.parse(storage.getItem(key)).operationId, pending.operationId);
+      }
+      assert.equal(posts, 1);
+      controller.dispose();
+    });
+  }
+
   for (const outcome of ['receipt write failed', 'response lost', 'replacement after failed write', 'replacement during settlement']) await fixture(async ({ load, get, dom }) => {
     const { createSessionIdentity } = await load('session-identity');
     const { createOperationsController } = await loadOperationsController(load);
