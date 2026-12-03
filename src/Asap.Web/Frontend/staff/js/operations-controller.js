@@ -184,6 +184,9 @@ export function createOperationsController({ root, sessionIdentity, announce, on
     Object.defineProperty(operation, 'storageValue', { value: value.storageValue, writable: true });
     Object.defineProperty(operation, 'reviewedEmail', { value: value.reviewedEmail, writable: true });
     Object.defineProperty(operation, 'waitingForJournal', { value: false, writable: true });
+    Object.defineProperty(operation, 'inFlight', { value: false, writable: true });
+    Object.defineProperty(operation, 'journalWriteFailed', { value: false, writable: true });
+    Object.defineProperty(operation, 'settlementReview', { value: null, writable: true });
     return operation;
   }
 
@@ -217,8 +220,23 @@ export function createOperationsController({ root, sessionIdentity, announce, on
     }
     const latest = observations.reduce((newest, row) => version(row) > version(newest) ? row : newest);
     const matching = observations.filter(row => row.version === latest.version);
-    rememberEmailReview(operation, latest, matching.some(row => retryObservationsConflict(row, latest)));
+    const remembered = rememberEmailReview(operation, latest, matching.some(row => retryObservationsConflict(row, latest)));
+    if (!matchesRememberedReview(latest, remembered)) {
+      throw new Error(latest.version === remembered.version
+        ? 'Email history disagrees about the original retry. Refresh Operations to review it again.'
+        : 'Email history is older than the last reviewed result. Refresh Operations to try again.');
+    }
     return latest === exact && matching.every(row => row.canRetry === true) ? exact : { ...latest, canRetry: false };
+  }
+
+  function retainRetryRevocation(operation, row) {
+    if (!row || operation.scope !== 'all' && emailRowScope(row) !== operation.scope) return;
+    const version = emailRowVersionBytes(row.version), submitted = emailRowVersionBytes(operation.body.version);
+    if (version === null || submitted === null || version < submitted) return;
+    // Partial reads can revoke approval. They can't establish fresh approval.
+    if (version > submitted || row.status !== 'failed' || row.lastErrorCode !== 'mail_not_configured') {
+      rememberEmailReview(operation, row, version === submitted);
+    }
   }
 
   function hasCurrentReview(operation, dispatchReview = null) {
@@ -343,21 +361,24 @@ export function createOperationsController({ root, sessionIdentity, announce, on
       return state.operationMutation?.storageValue ?? null;
     }
     // Keep reviewing the older command on a restored page. The journal still fences dispatch.
-    if (current?.storageKey === key && current === state.operationMutation && current.uncertain && (returning || current.waitingForJournal)) {
+    if (current?.storageKey === key && current === state.operationMutation && (current.uncertain || current.inFlight) &&
+        (returning || current.waitingForJournal)) {
       current.waitingForJournal = canArchiveWithPending(current, retained);
       if (current.waitingForJournal) {
         const deferred = deferredOperations(retained);
         if (!deferred.some(entry => entry.operationId === current.operationId)) {
-          window.sessionStorage.setItem(key, JSON.stringify({ ...retained, deferred: [...deferred, operationRecord(current)] }));
+          retainOperationJournal(current, { ...retained, deferred: [...deferred, operationRecord(current)] });
+        } else {
+          current.journalWriteFailed = false;
         }
         return raw;
       }
       if (raw === null || settled) {
-        const restored = JSON.stringify(withJournal(operationRecord(current), receipts, []));
-        window.sessionStorage.setItem(key, restored);
+        const restored = retainOperationJournal(current, withJournal(operationRecord(current), receipts, []));
         current.storageValue = restored;
         return restored;
       }
+      if (sameDispatch) current.journalWriteFailed = false;
     }
     if (raw !== null && !sameDispatch && supportedOperation(retained) && retained.actorKey === sessionIdentity.actor()?.key) {
       state.operationMutation = captureOperation({ ...retained, storageKey: key, storageValue: raw });
@@ -388,6 +409,17 @@ export function createOperationsController({ root, sessionIdentity, announce, on
     const { receipts, deferred, ...record } = JSON.parse(operation.storageValue);
     return { ...record, reviewedEmail: operation.reviewedEmail };
   }
+  function retainOperationJournal(operation, value) {
+    const raw = JSON.stringify(value);
+    try {
+      window.sessionStorage.setItem(operation.storageKey, raw);
+      operation.journalWriteFailed = false;
+      return raw;
+    } catch (error) {
+      operation.journalWriteFailed = true;
+      throw error;
+    }
+  }
 
   function matchesRememberedReview(row, remembered) {
     if (!row || !remembered) return true;
@@ -395,37 +427,39 @@ export function createOperationsController({ root, sessionIdentity, announce, on
     return previousVersion === null || version !== null && (version > previousVersion ||
       version === previousVersion && !remembered.conflict && !retryObservationsConflict(row, remembered));
   }
-  function rememberEmailReview(operation, row, conflict) {
-    const raw = window.sessionStorage.getItem(operation.storageKey), retained = JSON.parse(raw);
-    const deferred = deferredOperations(retained);
+  function journalEntry(operation, raw, retained) {
     const ownsDispatch = sameOperationDispatch(raw, operation.storageValue);
-    const parked = deferred.find(entry => entry.operationId === operation.operationId && entry.recordId === JSON.parse(operation.storageValue)?.recordId);
-    const saved = (ownsDispatch ? retained : parked)?.reviewedEmail;
-    const version = emailRowVersionBytes(row.version);
-    const localVersion = emailRowVersionBytes(operation.reviewedEmail?.version);
-    const savedVersion = emailRowVersionBytes(saved?.version);
-    if (savedVersion !== null && (localVersion === null || savedVersion > localVersion || savedVersion === localVersion && saved.conflict)) {
-      operation.reviewedEmail = saved;
+    if (ownsDispatch) return retained;
+    const recordId = JSON.parse(operation.storageValue)?.recordId;
+    return deferredOperations(retained).find(entry => entry.operationId === operation.operationId && entry.recordId === recordId);
+  }
+  function mergeEmailReview(previous, next) {
+    const previousVersion = emailRowVersionBytes(previous?.version), nextVersion = emailRowVersionBytes(next?.version);
+    if (nextVersion === null || previousVersion !== null && nextVersion < previousVersion) return previous;
+    if (previousVersion === null || nextVersion > previousVersion) return next;
+    if (previous.conflict) return previous;
+    if (next.conflict || retryObservationsConflict(next, previous) || retryObservationsConflict(previous, next)) {
+      return { ...previous, conflict: true };
     }
-    const previous = operation.reviewedEmail, previousVersion = emailRowVersionBytes(previous?.version);
-    if (previousVersion !== null && version < previousVersion) {
-      throw new Error('Email history is older than the last reviewed result. Refresh Operations to try again.');
-    }
-    const disagrees = conflict || version === previousVersion && !matchesRememberedReview(row, previous);
-    if (version !== previousVersion || disagrees && !previous.conflict) {
-      const { version, organizationId, status, lastErrorCode, deliveryMode, sentUtc, suppressionReason } = row;
-      operation.reviewedEmail = { version, organizationId, status, lastErrorCode, deliveryMode, sentUtc, suppressionReason,
-        conflict: disagrees || undefined };
-    }
-    if (JSON.stringify(operation.reviewedEmail) !== JSON.stringify(saved)) {
-      if (ownsDispatch) {
+    return previous;
+  }
+  function rememberEmailReview(operation, row, conflict = false) {
+    const raw = window.sessionStorage.getItem(operation.storageKey), retained = JSON.parse(raw);
+    const entry = journalEntry(operation, raw, retained);
+    const saved = entry?.reviewedEmail;
+    const { version, organizationId, status, lastErrorCode, deliveryMode, sentUtc, suppressionReason } = row;
+    const observed = { version, organizationId, status, lastErrorCode, deliveryMode, sentUtc, suppressionReason,
+      conflict: conflict || undefined };
+    operation.reviewedEmail = mergeEmailReview(mergeEmailReview(saved, operation.reviewedEmail), observed);
+    if (entry && JSON.stringify(operation.reviewedEmail) !== JSON.stringify(saved)) {
+      if (entry === retained) {
         window.sessionStorage.setItem(operation.storageKey, JSON.stringify({ ...retained, reviewedEmail: operation.reviewedEmail }));
-      } else if (parked) {
-        const updated = deferred.map(entry => entry === parked ? { ...entry, reviewedEmail: operation.reviewedEmail } : entry);
+      } else {
+        const updated = deferredOperations(retained).map(item => item === entry ? { ...entry, reviewedEmail: operation.reviewedEmail } : item);
         window.sessionStorage.setItem(operation.storageKey, JSON.stringify({ ...retained, deferred: updated }));
       }
     }
-    if (disagrees) throw new Error('Email history disagrees about the original retry. Refresh Operations to review it again.');
+    return operation.reviewedEmail;
   }
 
   function sameOperationDispatch(raw, original) {
@@ -452,6 +486,17 @@ export function createOperationsController({ root, sessionIdentity, announce, on
       const receipts = operationReceipts(retained);
       const deferred = deferredOperations(retained).filter(entry => entry.operationId !== operation.operationId);
       const alreadySaved = receipts.some(saved => receiptId(saved) === operation.operationId);
+      const reviewed = operation.settlementReview;
+      if (!alreadySaved && reviewed && (!matchesRememberedReview(reviewed, operation.reviewedEmail) ||
+          !matchesRememberedReview(reviewed, journalEntry(operation, raw, retained)?.reviewedEmail))) {
+        operation.settlement = null;
+        operation.settlementReview = null;
+        clearReview(operation);
+        if (!disposed && active && sessionIdentity.isCurrent(operation.owner)) {
+          announce('Email history changed. Refresh Operations to review the original retry again.', 'warning');
+        }
+        return false;
+      }
       if (raw !== null && !sameOperationDispatch(raw, operation.storageValue) && !isTerminalJournal(retained, receipts)) {
         const canArchive = canArchiveWithPending(operation, retained);
         if (canArchive && !alreadySaved) {
@@ -491,8 +536,12 @@ export function createOperationsController({ root, sessionIdentity, announce, on
     emailHistory.setBlocked(locked);
     emailTest.sync();
     const notice = dom.outcome;
-    notice.hidden = !operation?.uncertain && !operation?.settlement;
+    notice.hidden = !operation?.uncertain && !operation?.settlement && !operation?.journalWriteFailed;
     notice.replaceChildren();
+    if (operation?.journalWriteFailed) {
+      notice.append(element('p', { text: 'The original operation could not be saved. Keep this page open, restore session storage, and refresh Operations.' }));
+      return;
+    }
     if (operation?.settlement) {
       notice.append(element('p', { text: 'The operation has been reviewed. Restore session storage and refresh Operations to save its receipt.' }));
       return;
@@ -517,6 +566,7 @@ export function createOperationsController({ root, sessionIdentity, announce, on
         const restoreFocus = document.activeElement === event.currentTarget;
         const receipt = { operationId: operation.operationId, emailId: row.id, submittedVersion: operation.body.version,
           observedVersion: row.version, status: row.status };
+        operation.settlementReview = row;
         const saved = clearOperation(operation, receipt);
         updateOperationControls();
         if (restoreFocus) dom.refreshOperations.focus();
@@ -615,7 +665,7 @@ export function createOperationsController({ root, sessionIdentity, announce, on
   async function loadOperations(options = {}) {
     if (disposed || !sessionIdentity.preferences() || (sessionIdentity.preferences().role !== 'admin' && sessionIdentity.preferences().role !== 'super_admin')) return false;
     const owner = sessionIdentity.preferences();
-    if (state.operationMutation?.settlement || state.operationMutation?.uncertain) {
+    if (state.operationMutation?.settlement || state.operationMutation?.uncertain || state.operationMutation?.journalWriteFailed) {
       try { readOperationJournal(owner, { returning: true }); } catch { /* Keep the known outcome in memory. */ }
       updateOperationControls();
     }
@@ -632,6 +682,7 @@ export function createOperationsController({ root, sessionIdentity, announce, on
     const currentLoad = () => load.isCurrent() && sessionIdentity.isCurrent(owner) &&
       requestedScope === state.operationsScope && requestedTestScope === state.emailTestScope;
     const retained = state.operationMutation;
+    const reference = retained?.path.endsWith('/retry') && retained.path.split('/').at(-2);
     if (retained?.uncertain) { clearReview(retained); updateOperationControls(); }
     // Only the control being disabled owns this handoff. Background reads must
     // leave unrelated focus alone; a current keyboard refresh returns here only
@@ -688,6 +739,13 @@ export function createOperationsController({ root, sessionIdentity, announce, on
       ]);
       if (reconciledScope && load.isCurrent() && sessionIdentity.isCurrent(owner)) return loadOperations(options);
       if (!currentLoad()) return false;
+      const currentHistoryReview = () => currentLoad() && state.operationMutation === retained &&
+        emailHistory.isReviewCurrent(historyRevision) && sessionIdentity.isCurrent(retained.owner);
+      const visible = reference && emailHistory.visibleRow(reference);
+      if (visible && currentHistoryReview() && pair.value?.listed.value &&
+          (retained.scope !== 'all' || hasReviewScope(emailRowScope(visible), owner))) {
+        retainRetryRevocation(retained, visible);
+      }
       if (catalog.status === 'rejected') throw catalog.reason;
       if (queues.status === 'rejected') throw queues.reason;
       renderOperations({ queue: queues.value });
@@ -702,21 +760,24 @@ export function createOperationsController({ root, sessionIdentity, announce, on
           retained?.uncertain && state.operationMutation === retained && sessionIdentity.isCurrent(retained.owner) &&
           retained.actorKey === sessionIdentity.actor().key && hasReviewScope(retained.scope, owner)) {
         const reviewedLibraries = libraries;
-        const reference = retained.path.endsWith('/retry') && retained.path.split('/').at(-2);
         const exact = reference ? (await readHistoryPage(`?scope=${retained.scope}&reference=${reference}`, retained.scope, load.signal)).items[0] : null;
         // Older row retries recorded the aggregate view. The exact row identifies its library.
         const scope = exact ? emailRowScope(exact) : retained.scope;
         const currentReview = () => currentLoad() && state.operationMutation === retained &&
           reviewedLibraries === libraries && emailHistory.isReviewCurrent(historyRevision) && hasReviewScope(scope, owner);
         if (!currentReview()) return false;
-        const visible = exact && emailHistory.visibleRow(reference);
+        if (exact) retainRetryRevocation(retained, exact);
         const exactQuery = operationsQuery(scope);
-        const [, scopedHistory] = await Promise.all([
+        const [scopedQueue, scopedHistory] = await Promise.allSettled([
           scope !== requestedScope && readQueue(scope, load.signal),
           scope !== emailHistory.route().scope ? readHistoryPage(exactQuery, scope, load.signal) : null
         ]);
         if (!currentReview()) return false;
-        const row = exact && reconcileRetriedRow(retained, exact, visible, scopedHistory?.items.find(item => item.id === reference));
+        const scopedRow = exact && scopedHistory.value?.items.find(item => item.id === reference);
+        if (scopedRow) retainRetryRevocation(retained, scopedRow);
+        if (scopedQueue.status === 'rejected') throw scopedQueue.reason;
+        if (scopedHistory.status === 'rejected') throw scopedHistory.reason;
+        const row = exact && reconcileRetriedRow(retained, exact, visible, scopedRow);
         retained.reviewEvidence = Object.freeze({ operation: retained, owner, scope, actorKey: retained.actorKey,
           queueRevision: reviewedQueueRevision, historyRevision, row });
         if (retained.path === '/api/asap/staff/email-operations/test') await reviewLegacyEmailTest(retained);
@@ -809,6 +870,7 @@ export function createOperationsController({ root, sessionIdentity, announce, on
             throw new Error('The operation changed before it was sent. Refresh Operations to review current work.');
           }
           dispatched = true;
+          operation.inFlight = true;
         } });
       if (!hasConfirmedResult(result, operation)) throw unconfirmedResponseError();
       committedMessage = result.data?.replayed ? `${message} was already recorded as ${result.data.status}. Review email operation ${result.data.id}.`
@@ -854,7 +916,7 @@ export function createOperationsController({ root, sessionIdentity, announce, on
           : uncertain ? `${message} outcome is unconfirmed. Refresh Operations to review it before retrying.`
           : error.message || 'The operation was not queued.', uncertain ? 'warning' : 'error');
       }
-    }
+    } finally { operation.inFlight = false; }
   }
 
   async function retryEmail(row) {
@@ -994,8 +1056,9 @@ export function createOperationsController({ root, sessionIdentity, announce, on
     invalidate() { audit.invalidate(); emailTest.invalidate(); testSnapshot = null; clearOperations(); reads.begin('operations').abort(); },
     refresh: loadOperations, run: runOperation,
     inspectDeparture: () => ({ owner: active ? state.operationsScope : null, dirty: false,
-      blocked: disposed || active && !emailTest.retainForDeparture(),
-      message: 'Restore session storage before leaving the unresolved test email.' }),
+      blocked: disposed || state.operationMutation?.journalWriteFailed || active && !emailTest.retainForDeparture(),
+      message: state.operationMutation?.journalWriteFailed ? 'Restore session storage and refresh Operations before leaving the unresolved command.'
+        : 'Restore session storage before leaving the unresolved test email.' }),
     signedOut() { active = false; setStaff(null); },
     dispose() { disposed = true; active = false; audit.dispose(); emailHistory.dispose(); emailTest.dispose(); events.abort(); reads.begin('operations').abort(); }
   };

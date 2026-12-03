@@ -9,7 +9,8 @@ const fixture = journey => staffFixture(async ({ load, ...env }) => {
       return module.createEmailTestController({ ...options, request: async (path, init) => {
         const result = await options.request(path, init);
         const operationId = new URL(path, 'https://localhost').searchParams.get('operationId');
-        return operationId && result?.data ? { ...result, data: { operationId, ...result.data } } : result;
+        return operationId && result?.data ? { ...result, data: { operationId,
+          ...(init?.method !== 'POST' && { deliveryClass: 'operational_test' }), ...result.data } } : result;
       } });
     } };
   };
@@ -308,6 +309,15 @@ const recoveryFixture = journey => fixture(async environment => {
     await controller.send();
     assert.equal(posts, 0);
     exact.lastErrorCode = null;
+    for (const deliveryClass of ['business_event', null]) {
+      exact.deliveryClass = deliveryClass;
+      await controller.refresh();
+      assert.equal(send.disabled, true, 'a non-test row cannot resolve the original request');
+      assert.equal(JSON.parse(dom.window.sessionStorage.getItem(key)).version, previous.version);
+      await controller.send();
+      assert.equal(posts, 0);
+    }
+    exact.deliveryClass = 'operational_test';
     await controller.refresh();
     assert.equal(send.disabled, false);
     assert.equal(JSON.parse(dom.window.sessionStorage.getItem(key)).version, exact.version);
@@ -1282,7 +1292,7 @@ const recoveryFixture = journey => fixture(async environment => {
     } });
     controller.sync(); await settle();
     const row = { id: accepted.data.id, organizationId: 2, operationId, status: 'failed', lastErrorCode: 'mail_not_configured',
-      deliveryMode: 'postmark', version: 'AAAAAAAAAAE=' };
+      deliveryClass: 'operational_test', deliveryMode: 'postmark', version: 'AAAAAAAAAAE=' };
     const before = dom.window.sessionStorage.getItem(key);
     exact = row;
     assert.equal(await controller.recover(2, operationId, () => true), null, 'older adoption cannot clear a newer remembered guard');

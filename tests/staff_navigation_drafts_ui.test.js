@@ -493,7 +493,7 @@ for (const settingsScope of ['system', '2']) {
           assert.equal(parsed.searchParams.get('operationId'), operationId);
           assert.equal(parsed.searchParams.get('organizationId'), String(organizationId));
           return response(200, { code: 'ok', data: { id: '9007199254740993', organizationId, operationId,
-            status: 'failed', lastErrorCode: 'provider_timeout', deliveryMode: 'postmark', version: 'AAAAAAAAAAE=' } });
+            status: 'failed', lastErrorCode: 'provider_timeout', deliveryClass: 'operational_test', deliveryMode: 'postmark', version: 'AAAAAAAAAAE=' } });
         }
       });
       if (settingsScope !== 'system') {
@@ -661,7 +661,7 @@ test('email operations navigation blocks Settings scope changes until the origin
   let finishRead, exactReads = 0, settingsSaved = false;
   const heldRead = new Promise(resolve => { finishRead = resolve; });
   const exact = lastErrorCode => response(200, { code: 'ok', data: { id, organizationId: 1, operationId,
-    status: original.status, version: original.version, lastErrorCode } });
+    status: original.status, version: original.version, deliveryClass: 'operational_test', lastErrorCode } });
   await fixture('?stage=settings&settingsScope=system#settings-smtp', async ui => {
     await until(() => exactReads === 1, 'Settings starts the exact read');
     const storage = ui.dom.window.sessionStorage;

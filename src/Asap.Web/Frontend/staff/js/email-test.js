@@ -73,8 +73,9 @@ export function hasValidEmailSentResult(row) {
 
 function isTestObservation(row, organizationId) {
   return canonicalId(row?.id) && emailRowVersionBytes(row.version) !== null && row.organizationId === organizationId &&
-    emailStatuses.includes(row.status) && hasValidEmailSentResult(row) &&
-    (row.status !== 'suppressed' || typeof row.suppressionReason === 'string' && Boolean(row.suppressionReason.trim()));
+    row.deliveryClass === 'operational_test' && emailStatuses.includes(row.status) && hasValidEmailSentResult(row) &&
+    (row.status === 'suppressed' ? typeof row.suppressionReason === 'string' && Boolean(row.suppressionReason.trim())
+      : row.suppressionReason == null);
 }
 
 function sameRecoveryRecord(record, stored) {

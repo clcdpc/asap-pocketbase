@@ -145,7 +145,7 @@ function operationResult(url) {
       if (/\/email-operations\/9007199254740995\?/.test(url) && options.method !== 'POST') {
         return response(200, { code: 'ok', data: { id: '9007199254740995', organizationId: 2,
           operationId: new URL(url, 'https://localhost').searchParams.get('operationId'),
-          status: 'sent', sentUtc: '2026-09-14T11:01:00Z', deliveryMode: 'postmark', version: 'AAAAAAAAAAI=' } });
+          status: 'sent', sentUtc: '2026-09-14T11:01:00Z', deliveryClass: 'operational_test', deliveryMode: 'postmark', version: 'AAAAAAAAAAI=' } });
       }
       if (url.endsWith('/api/asap/staff/organizations')) return response(200, { code: 'ok', data: organizations });
       if (url.includes('/workflow/queues')) {

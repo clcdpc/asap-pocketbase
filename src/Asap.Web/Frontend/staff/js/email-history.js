@@ -57,7 +57,7 @@ function readHistoryPage(data, scope, requestedPage = 1, query = new URLSearchPa
         Object.hasOwn(item, 'versionConflict') ||
         !hasValidEmailSentResult(item) ||
         typeof item.canRetry !== 'boolean' ||
-        item.canRetry === true && (item.status !== 'failed' || item.lastErrorCode !== 'mail_not_configured') ||
+        item.canRetry && (item.status !== 'failed' || item.lastErrorCode !== 'mail_not_configured' || item.suppressionReason != null) ||
         reference && item.id !== reference || status && item.status !== status || type && item.deliveryClass !== type || !matchesReview(item) ||
         from && !(Date.parse(item.createdUtc) >= Date.parse(from)) || before && !(Date.parse(item.createdUtc) < Date.parse(before)))) {
     throw new Error('Email history returned an unreadable response. Refresh operations to try again.');
