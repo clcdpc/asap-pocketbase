@@ -526,7 +526,7 @@ async function verifyPolarisSettings(page, width, scope, scan, report) {
             await decideConfirmation(page, () => page.locator('#settings-discard').click(), dialog => dialog.accept());
           }
           await page.waitForFunction(() => !document.getElementById('settings-form').inert &&
-            !document.getElementById('settings-refresh').disabled && document.getElementById('settings-save-title').textContent === 'No changes');
+            !document.getElementById('settings-refresh').disabled && document.getElementById('settings-save-title').textContent === 'No unsaved changes');
         };
         const auditPickerVariants = async state => {
 
@@ -687,6 +687,17 @@ async function verifyPolarisSettings(page, width, scope, scan, report) {
                 await page.locator(`#settings-nav-${panel}`).click();
                 if (panel === 'staff') await page.locator('#staff-refresh:not([disabled])').waitFor();
                 const state = `audit-${scope}-${config.name}-${panel}`;
+                assert.equal(await page.locator('#settings-save-title').innerText(), 'No unsaved changes', state);
+                assert.equal(await page.locator('#settings-save-detail').isVisible(), false, state);
+                if (panel === 'workflow') {
+                  assert.equal(await page.getByRole('checkbox', { name: 'Let eligible patrons use cards from other libraries', exact: true }).isVisible(), true);
+                  assert.equal(await page.locator('#cross-library-login-help').innerText(), 'Requests follow this library’s rules.');
+                  assert.equal(await page.getByRole('checkbox', { name: 'Let patrons decline automatic holds', exact: true }).isVisible(), true);
+                }
+                if (panel === 'smtp') {
+                  const testEmail = page.getByRole('group', { name: 'Test email', exact: true });
+                  assert.equal(await testEmail.getByText('Send a test using the saved email settings.', { exact: true }).isVisible(), true);
+                }
                 await auditSpacing(state);
                 if (panel === 'workflow' && ['desktop', '390', 'css-200'].includes(config.name)) {
                   await auditPickerVariants(state);
@@ -865,7 +876,7 @@ async function verifyPolarisSettings(page, width, scope, scan, report) {
             const changed = originalStaffUrl !== expectedCandidate;
             assert.equal(await page.locator('#settings-save').isEnabled(), changed,
               `${width}px/${scope}: applying the candidate updates only a changed draft`);
-            assert.equal(await page.locator('#settings-save-title').textContent(), changed ? 'Unsaved changes' : 'No changes');
+            assert.equal(await page.locator('#settings-save-title').textContent(), changed ? 'Unsaved changes' : 'No unsaved changes');
             assert.match(await staffUrlPreview.textContent(), changed
               ? /Staff URL draft updated/ : /Staff URL already matches/);
             await scan(`settings-current-address-${scope}`);

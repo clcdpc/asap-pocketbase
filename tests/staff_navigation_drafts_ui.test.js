@@ -2844,7 +2844,7 @@ for (const commit of ['library save', 'system save', 'library reset']) {
       const beforeReturn = reloads; failRefresh = false;
       ui.get('[data-view="settings"]').click();
       await until(() => reloads > beforeReturn && !ui.get('#settings-form').inert, 'returning to Settings reviews the confirmed commit');
-      assert.equal(ui.get('#settings-save-title').textContent, 'No changes');
+      assert.equal(ui.get('#settings-save-title').textContent, 'No unsaved changes');
     }));
 }
 

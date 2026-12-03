@@ -60,7 +60,7 @@ async function diagnosticFixture(journey) {
         : outcome === 'unavailable' ? /Polaris is unavailable/ : /test could not be completed/);
       assert.equal(controller.hasPendingMutation(), false); assert.equal(controller.hasUnconfirmedOutcome(), false);
       assert.equal(controller.inspectDeparture().blocked, false); assert.equal(controller.inspectDeparture().dirty, false);
-      assert.equal(get('#settings-save-title').textContent, 'No changes');
+      assert.equal(get('#settings-save-title').textContent, 'No unsaved changes');
       assert.equal(commits.length, 0); assert.equal(receipts.length, 0);
       assert.equal(controller.suspend(), true, 'diagnostic failure does not guard departure');
       const priorReads = requests.length;

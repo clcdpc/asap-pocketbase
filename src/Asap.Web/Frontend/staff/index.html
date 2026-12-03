@@ -209,10 +209,11 @@
           <label>
             <span id="weekly-email-label">Additional weekly summary email (optional)</span>
             <input id="weekly-email" type="email" autocomplete="email" aria-labelledby="weekly-email-label" aria-describedby="weekly-email-help">
-            <small id="weekly-email-help">When enabled and eligible, weekly summaries go to your primary notification email. A distinct additional address receives a copy; leave blank for primary only. Turning off weekly summaries prevents both copies.</small>
+            <small id="weekly-email-help">Add a second email address to receive a copy.</small>
           </label>
           <label class="check-field"><input id="new-patron-request-email-enabled" type="checkbox"> <span>Email me when a new patron purchase request is submitted.</span></label>
-          <label class="check-field"><input id="weekly-enabled" type="checkbox"> <span>Receive weekly action summary</span></label>
+          <label class="check-field"><input id="weekly-enabled" type="checkbox" aria-describedby="weekly-enabled-help"> <span>Receive weekly action summary</span></label>
+          <small id="weekly-enabled-help">Turning this off stops delivery to both addresses.</small>
           <label class="check-field"><input id="purchase-default" type="checkbox"> <span>Send purchase reminder by default</span></label>
           <label class="check-field"><input id="additional-copy-default" type="checkbox"> <span>Send additional-copy reminder by default</span></label>
           <label class="check-field"><input id="mine-default" type="checkbox"> <span>Show mine + unclaimed by default</span></label>
@@ -348,7 +349,7 @@
         <div id="settings-draft-blockers" class="settings-draft-blockers settings-callout" hidden></div>
         <div id="settings-system-context" class="settings-callout" hidden>
           <strong id="settings-library-context-title"></strong>
-          <p id="settings-library-context-guidance"></p>
+          <p id="settings-library-context-guidance">Change settings marked System only at System level.</p>
           <button id="settings-switch-system" class="secondary-button" type="button" hidden>Switch to System level</button>
         </div>
         <!-- Polaris mutations make the form inert; keep their live announcements outside it. -->
@@ -490,10 +491,10 @@
               </fieldset>
               <fieldset id="settings-email-test" class="settings-fieldset" data-settings-ignore="true">
                 <legend>Test email</legend>
-                <p>Send a test message using the saved settings for this scope.</p>
+                <p id="settings-email-test-help">Send a test using the saved email settings.</p>
                 <div data-email-test="context"></div>
                 <div class="form-actions">
-                  <button data-email-test="send" class="secondary-button" type="button">Send test email</button>
+                  <button data-email-test="send" class="secondary-button" type="button" aria-describedby="settings-email-test-help">Send test email</button>
                   <button data-email-test="operations" class="secondary-button" type="button">View email operations</button>
                 </div>
                 <p data-email-test="result" class="settings-result" role="status" aria-live="polite" hidden></p>
@@ -566,9 +567,9 @@
                       </div>
                     </div>
                   </div>
-                  <label class="settings-field check-field" data-setting-section="workflow" data-setting-key="allowAnyRegisteredCardLogin"><input id="allow-any-registered-card-login" type="checkbox"><span>Allow any registered card login</span></label>
-                  <p class="settings-callout wide">When enabled, an eligible patron from another library can use this portal. Their suggestion follows this portal library's settings and workflow, not their home library's. <a id="cross-library-public-url" href="#" hidden>Open this library's patron portal</a></p>
-                  <label class="settings-field check-field" data-setting-section="workflow" data-setting-key="allowPatronAutoholdOptOut"><input id="allow-patron-autohold-opt-out" type="checkbox"><span>Allow patron auto-hold opt out</span></label>
+                  <label class="settings-field check-field" data-setting-section="workflow" data-setting-key="allowAnyRegisteredCardLogin"><input id="allow-any-registered-card-login" type="checkbox" aria-describedby="cross-library-login-help"><span>Let eligible patrons use cards from other libraries</span></label>
+                  <p class="settings-callout wide"><span id="cross-library-login-help">Requests follow this library’s rules.</span> <a id="cross-library-public-url" href="#" hidden>Open this library's patron portal</a></p>
+                  <label class="settings-field check-field" data-setting-section="workflow" data-setting-key="allowPatronAutoholdOptOut"><input id="allow-patron-autohold-opt-out" type="checkbox"><span>Let patrons decline automatic holds</span></label>
                   <label class="settings-field check-field" data-setting-section="workflow" data-setting-key="autoPromote"><input id="auto-promote" type="checkbox"><span>Automatically promote approved purchases when an eligible catalog match is found</span></label>
                   <div class="settings-field wide">
                     <label for="excluded-promotion-toms">Excluded TOMs for automatic promotion</label>
@@ -798,8 +799,7 @@
                 </section>
                 <section class="settings-template-audience" aria-labelledby="staff-email-templates-title">
                   <h3 id="staff-email-templates-title">Staff email templates</h3>
-                  <p>Business notifications for new patron requests, assignments, purchase reminders, additional-copy tasks, and weekly summaries. The diagnostic test email remains a fixed transport check.</p>
-                  <p>Patron name ({{name}}), first name ({{firstName}}), last name ({{lastName}}), and barcode ({{barcode}}) do not apply to staff templates. Use {{recipientName}} for the staff recipient.</p>
+                  <p>Edit the emails ASAP sends to staff.</p>
                   <div class="settings-template-list">
                     <fieldset class="settings-fieldset settings-template" data-template-key="staff_title_assignment" data-template-prefix="staff-title-assignment" data-template-audience="staff">
                       <legend>Title request assigned</legend>
@@ -838,8 +838,8 @@
 
             <div class="settings-save-bar">
               <div>
-                <strong id="settings-save-title">No changes</strong>
-                <span id="settings-save-detail">Everything in this settings context is saved.</span>
+                <strong id="settings-save-title">No unsaved changes</strong>
+                <span id="settings-save-detail"></span>
               </div>
               <div class="form-actions settings-inline-actions">
                 <button id="settings-discard" class="secondary-button" type="button" hidden>Discard changes</button>

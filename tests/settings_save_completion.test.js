@@ -203,6 +203,7 @@ async function flush() {
     await controller.activate();
 
     const saveBar = document.querySelector('.settings-save-bar');
+    const saveDetail = document.getElementById('settings-save-detail');
     const save = document.getElementById('settings-save');
     const discard = document.getElementById('settings-discard');
     const reset = document.getElementById('settings-reset');
@@ -216,6 +217,7 @@ async function flush() {
     note.dispatchEvent(new dom.window.Event('input', { bubbles: true }));
     assert.strictEqual(saveBar.classList.contains('attention'), true);
     assert.strictEqual(save.disabled, false);
+    assert.strictEqual(saveDetail.textContent, 'Changes are local until you save this settings context.');
     assert.strictEqual(discard.hidden, false);
     assert.strictEqual(reset.hidden, false);
     assert.strictEqual(reset.disabled, false);
@@ -230,10 +232,11 @@ async function flush() {
     assert.strictEqual(settingsRequests, 2, document.getElementById('settings-message').textContent);
     assert.strictEqual(document.getElementById('settings-version').value, 'after-save');
     assert.strictEqual(document.getElementById('settings-save').disabled, true);
-    assert.strictEqual(document.getElementById('settings-save-title').textContent, 'No changes');
+    assert.strictEqual(document.getElementById('settings-save-title').textContent, 'No unsaved changes');
+    assert.strictEqual(saveDetail.textContent, '');
     assert.strictEqual(controller.isDirty(), false);
     assert.deepStrictEqual(savingRefreshes, [{
-      dirty: false, title: 'No changes', attention: true,
+      dirty: false, title: 'No unsaved changes', attention: true,
       saveDisabled: true, discardHidden: true, resetDisabled: true
     }], 'an active save must retain attention after reload clears dirty and awaiting-reload state');
     assert.strictEqual(saveBar.classList.contains('attention'), false);
@@ -252,6 +255,7 @@ async function flush() {
     assert.strictEqual(committedCount, 2);
     assert.deepStrictEqual(configurationCommits, ['2', '2'], 'source commit invalidates configuration even when presentation refresh fails');
     assert.strictEqual(document.getElementById('settings-save-title').textContent, 'Saved; reload needed');
+    assert.strictEqual(saveDetail.textContent, 'The save committed. Reload current settings before editing again.');
     assert.strictEqual(document.getElementById('settings-save').disabled, true);
     assert.match(document.getElementById('settings-message').textContent, /Settings saved, but/);
     assert.strictEqual(controller.isDirty(), false);
@@ -264,7 +268,7 @@ async function flush() {
     refreshFailureStatus = 0;
     document.getElementById('settings-refresh').click();
     for (let attempt = 0; attempt < 20 &&
-      document.getElementById('settings-save-title').textContent !== 'No changes'; attempt++) await flush();
+      document.getElementById('settings-save-title').textContent !== 'No unsaved changes'; attempt++) await flush();
     assert.strictEqual(document.getElementById('settings-version').value, 'after-save-2');
     assert.strictEqual(saveBar.classList.contains('attention'), false);
     assert.strictEqual(save.disabled, true);

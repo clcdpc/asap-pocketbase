@@ -125,7 +125,7 @@ async function useSystemValue(page, field, group = false) {
 async function discardSettingsDraft(page) {
   if (!await page.locator('#settings-save').isEnabled()) return;
   await decideConfirmation(page, () => page.locator('#settings-discard').click(), dialog => dialog.accept());
-  await page.waitForFunction(() => document.getElementById('settings-save-title').textContent === 'No changes' && !document.getElementById('settings-form').inert);
+  await page.waitForFunction(() => document.getElementById('settings-save-title').textContent === 'No unsaved changes' && !document.getElementById('settings-form').inert);
 }
 
 async function verifyFormatRuleDraftNames(page) {
@@ -843,7 +843,7 @@ async function runCampaign2Editor(page, axeSource, args, report, saveSettings, r
   };
   const assertLibraryContext = async () => {
     assert.match(await page.locator('#settings-system-context').textContent(), /Campaign 2 library/);
-    assert.match(await page.locator('#settings-system-context').textContent(), /apply to every library/);
+    assert.equal(await page.locator('#settings-library-context-guidance').innerText(), 'Change settings marked System only at System level.');
     assert.equal(await page.locator('#settings-nav-polaris .settings-scope-badge').isVisible(), true);
     await page.locator('#settings-nav-polaris').click();
     assert.match(await page.locator('#settings-polaris .settings-scope-explanation').first().textContent(), /Campaign 2 library/);

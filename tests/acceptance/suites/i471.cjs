@@ -46,12 +46,12 @@ async function save(t) {
   const response = t.page.waitForResponse(isSave);
   await t.page.locator('#settings-save').click();
   assert.equal((await response).status(), 200, 'The real Settings transaction succeeds');
-  await t.page.waitForFunction(() => document.getElementById('settings-save-title').textContent === 'No changes' &&
+  await t.page.waitForFunction(() => document.getElementById('settings-save-title').textContent === 'No unsaved changes' &&
     !document.getElementById('settings-form').inert);
 }
 async function discard(t) {
   await decideConfirmation(t.page, () => t.page.locator('#settings-discard').click(), dialog => dialog.accept());
-  await t.page.waitForFunction(() => document.getElementById('settings-save-title').textContent === 'No changes' &&
+  await t.page.waitForFunction(() => document.getElementById('settings-save-title').textContent === 'No unsaved changes' &&
     !document.getElementById('settings-form').inert);
 }
 async function sql(t, scope) {
@@ -327,7 +327,7 @@ const scenarios = [
     await t.page.locator('#settings-message').filter({ hasText: 'These settings changed elsewhere. Review the refreshed values before saving again.' }).waitFor();
     await ready(t.page, scope);
     assert.equal(await field.inputValue(), 'Synthetic concurrent winner'); assert.equal(await t.page.locator('#settings-save').isDisabled(), true);
-    assert.equal(await t.page.locator('#settings-save-title').textContent(), 'No changes');
+    assert.equal(await t.page.locator('#settings-save-title').textContent(), 'No unsaved changes');
     assert.equal((await read(t, scope)).version, winner.version); assert.equal((await sql(t, scope)).audits, committed.audits);
     await checkpoint(t.page, t.directory, t.id + '-blocked');
     await field.fill('Synthetic explicit retry'); await save(t);

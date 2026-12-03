@@ -1120,7 +1120,7 @@ export function createSettingsController({
     dom.discard.hidden = !dirty;
     dom.saveTitle.textContent = state.outcomeUncertain ? 'Outcome uncertain; reload needed'
       : state.conflict ? 'Conflict; edits retained'
-      : state.awaitingReload ? 'Saved; reload needed' : dirty ? 'Unsaved changes' : 'No changes';
+      : state.awaitingReload ? 'Saved; reload needed' : dirty ? 'Unsaved changes' : 'No unsaved changes';
     dom.saveDetail.textContent = state.outcomeUncertain
       ? 'The request may have committed. Reload current settings before retrying.'
       : state.conflict
@@ -1131,7 +1131,7 @@ export function createSettingsController({
       ? 'The organization list is unavailable or incomplete. Reload settings before saving.'
       : dirty
       ? settingsDirty ? 'Changes are local until you save this settings context.' : 'Save changes in each staff editor, or cancel the edits.'
-      : 'Everything in this settings context is saved.';
+      : '';
     dom.reset.hidden = isSystem();
     dom.reset.disabled = state.conflict || state.awaitingReload || Boolean(state.pendingMutation);
     for (const row of staffRows.values()) row.sync();
@@ -1909,9 +1909,6 @@ export function createSettingsController({
     suggestionLimitPlaceholders.refresh();
     dom.systemContext.hidden = isSystem();
     root.querySelector('#settings-library-context-title').textContent = `Editing ${data.organization?.name || 'this library'} settings`;
-    root.querySelector('#settings-library-context-guidance').textContent =
-      'Library-specific settings can be changed here. Settings marked System only apply to every library and can only be changed at System level.' +
-      (state.staff?.role === 'super_admin' ? '' : ' System-only settings are managed centrally.');
     dom.switchSystem.hidden = state.staff?.role !== 'super_admin';
     dom.clearLogo.textContent = isSystem() ? 'Clear system image' : 'Clear image (use inherited image)';
     renderBrandingPreview();

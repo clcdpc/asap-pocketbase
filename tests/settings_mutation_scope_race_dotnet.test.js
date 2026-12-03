@@ -250,7 +250,7 @@ async function flush() {
         document.getElementById('settings-refresh').click();
         for (let attempt = 0; attempt < 12 && controller.isDirty(); attempt++) await flush();
         assert.strictEqual(controller.isDirty(), false, 'explicit discard and reload resolves the conflict');
-        assert.strictEqual(document.getElementById('settings-save-title').textContent, 'No changes');
+        assert.strictEqual(document.getElementById('settings-save-title').textContent, 'No unsaved changes');
       }
 
       const announcementsBeforeSwitch = announcements.length;

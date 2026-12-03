@@ -568,7 +568,7 @@ module.exports.verifyRoster = async function verifyStaffRosterNativeZoom({ baseU
       await add.press('Enter'); assert.equal(await createEmail.inputValue(), 'native.create.draft@example.org');
       await page.locator('#staff-add-cancel').click();
       await row.getByRole('button', { name: 'Cancel', exact: true }).click();
-      assert.equal(await page.locator('#settings-save-title').textContent(), 'No changes');
+      assert.equal(await page.locator('#settings-save-title').textContent(), 'No unsaved changes');
     } finally { await context.close(); }
   }
   assert.deepEqual(errors, []); assert.deepEqual(externalRequests, []);

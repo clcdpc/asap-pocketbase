@@ -456,7 +456,7 @@ async function flush() {
     currentAddressButton.dispatchEvent(new dom.window.MouseEvent('click', { bubbles: true }));
     assert.strictEqual(staffUrl.value, originalStaffUrl, 'A library administrator cannot apply the system URL suggestion.');
     assert.match(document.getElementById('settings-library-context-title').textContent, /Editing Library Two settings/);
-    assert.match(document.getElementById('settings-library-context-guidance').textContent, /apply to every library/);
+    assert.equal(document.getElementById('settings-library-context-guidance').textContent, 'Change settings marked System only at System level.');
     assert.strictEqual(document.getElementById('settings-switch-system').hidden, true);
     assert.strictEqual(document.querySelector('#settings-nav-polaris .settings-scope-badge').hidden, false);
     assert.strictEqual(document.querySelector('#settings-nav-smtp .settings-scope-badge'), null);
@@ -525,7 +525,7 @@ async function flush() {
     assert.ok(settingsRequests.every(url => url === '/api/asap/staff/settings?orgId=2'));
 
     for (let attempt = 0; attempt < 20 &&
-      document.getElementById('settings-save-title').textContent !== 'No changes'; attempt++) await flush();
+      document.getElementById('settings-save-title').textContent !== 'No unsaved changes'; attempt++) await flush();
     assert.strictEqual(overridden('outstandingTimeoutEnabled'), false);
     assert.strictEqual(outstandingEnabled.checked, true);
     assert.strictEqual(outstandingEnabled.disabled, false);
@@ -568,7 +568,7 @@ async function flush() {
     assert.strictEqual(saveBodies[1].workflow.commonAuthorsEnabled, true);
 
     for (let attempt = 0; attempt < 20 &&
-      document.getElementById('settings-save-title').textContent !== 'No changes'; attempt++) await flush();
+      document.getElementById('settings-save-title').textContent !== 'No unsaved changes'; attempt++) await flush();
     assert.strictEqual(commonAuthorsEnabled.checked, true);
     assert.strictEqual(commonAuthorsOptions.hidden, false);
     assert.strictEqual(creatorsInherited(), true);
@@ -587,7 +587,7 @@ async function flush() {
     assert.deepStrictEqual(saveBodies[2].workflow.commonAuthorsList, systemCommonCreators,
       'A Library list can be made explicitly editable before testing focused row refresh.');
     for (let attempt = 0; attempt < 20 &&
-      document.getElementById('settings-save-title').textContent !== 'No changes'; attempt++) await flush();
+      document.getElementById('settings-save-title').textContent !== 'No unsaved changes'; attempt++) await flush();
     assert.strictEqual(creatorsInherited(), false);
 
     systemCommonAuthorsEnabled = null;
