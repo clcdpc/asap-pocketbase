@@ -157,7 +157,7 @@ public sealed partial class PatronJourneyTests
             FROM sys.dm_exec_requests AS requests
             CROSS APPLY sys.dm_exec_sql_text(requests.[sql_handle]) AS sql
             WHERE requests.[database_id] = DB_ID() AND requests.[blocking_session_id] = @blocker
-              AND CHARINDEX(N'ScopedTitleRequests', sql.[text]) > 0
+              AND CHARINDEX(N'#ScopedRequests', sql.[text]) > 0
               AND CHARINDEX(N'@rangeEndExclusiveUtc', sql.[text]) > 0;
             """;
         command.Parameters.Add("@blocker", SqlDbType.Int).Value = blockerId;
@@ -188,7 +188,7 @@ public sealed partial class PatronJourneyTests
             SELECT COUNT(*) FROM sys.dm_exec_requests AS requests
             CROSS APPLY sys.dm_exec_sql_text(requests.[sql_handle]) AS sql
             WHERE requests.[database_id] = DB_ID() AND requests.[session_id] = @session
-              AND CHARINDEX(N'ScopedTitleRequests', sql.[text]) > 0
+              AND CHARINDEX(N'#ScopedRequests', sql.[text]) > 0
               AND CHARINDEX(N'@rangeEndExclusiveUtc', sql.[text]) > 0;
             """;
         command.Parameters.Add("@session", SqlDbType.Int).Value = session;
