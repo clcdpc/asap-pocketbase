@@ -56,6 +56,7 @@ function readHistoryPage(data, scope, requestedPage = 1, query = new URLSearchPa
         !statuses.includes(item.status) || !types.some(type => type.value === item.deliveryClass) ||
         Object.hasOwn(item, 'versionConflict') ||
         !hasValidEmailSentResult(item) ||
+        typeof item.canRetry !== 'boolean' ||
         item.canRetry === true && (item.status !== 'failed' || item.lastErrorCode !== 'mail_not_configured') ||
         reference && item.id !== reference || status && item.status !== status || type && item.deliveryClass !== type || !matchesReview(item) ||
         from && !(Date.parse(item.createdUtc) >= Date.parse(from)) || before && !(Date.parse(item.createdUtc) < Date.parse(before)))) {

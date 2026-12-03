@@ -79,13 +79,15 @@ function isTestObservation(row, organizationId) {
 
 function sameRecoveryRecord(record, stored) {
   return record === stored || Boolean(record && stored &&
-    ['operationId', 'id', 'provisional', 'rowWasFound', 'pending', 'status', 'lastErrorCode', 'version', 'versionConflict', 'retired', 'rejected', 'unconfirmed']
+    ['operationId', 'id', 'provisional', 'rowWasFound', 'pending', 'status', 'lastErrorCode', 'deliveryMode',
+      'version', 'versionConflict', 'retired', 'rejected', 'unconfirmed']
       .every(field => record[field] === stored[field]));
 }
 
 export function emailObservationsConflict(row, observed) {
   return row.version === observed.version && Boolean(observed.status) &&
-    (row.status !== observed.status || failureCode(row) !== failureCode(observed));
+    (row.status !== observed.status || failureCode(row) !== failureCode(observed) ||
+      row.status === 'sent' && observed.deliveryMode != null && row.deliveryMode !== observed.deliveryMode);
 }
 
 function conflictsWithRememberedObservation(row, observed) {
@@ -327,6 +329,7 @@ export function createEmailTestController({ root, context, request = authorizedJ
   }
   function acceptObservation(owner, observed, row, signal) {
     const result = { id: row.id, status: row.status, lastErrorCode: failureCode(row), version: row.version,
+      deliveryMode: row.status === 'sent' ? row.deliveryMode : undefined,
       retired: false, unconfirmed: false, pending: observationPending(row) };
     const replacesHint = observed.id && (observed.id !== row.id || isProvisional(observed));
     if (replacesHint) {
@@ -628,6 +631,7 @@ export function createEmailTestController({ root, context, request = authorizedJ
           !isProvisional(prior) && conflictsWithRememberedObservation(row, prior)) return null;
     }
     const recovered = { storageKey: storageKey(target), operationId, id: row.id, status: row.status, lastErrorCode: failureCode(row), version: row.version,
+      deliveryMode: row.status === 'sent' ? row.deliveryMode : undefined,
       unconfirmed: false,
       pending: observationPending(row) };
     if (!store(recovered)) return null;

@@ -414,10 +414,14 @@ const recoveryFixture = journey => fixture(async environment => {
     assert.equal(result.textContent, '');
     status = { ...status, deliveryMode: 'file' };
     await controller.refresh();
+    assert.match(result.textContent, /outcome is unconfirmed/);
+    assert.equal(button.disabled, true, 'equal versions cannot disagree about live delivery');
+    status.version = 'AAAAAAAAAAI=';
+    await controller.refresh();
     assert.match(result.textContent, /local test message.*No email was sent/);
     const failures = ['provider_timeout', 'provider_cancelled', 'transport_failure', 'ambiguous_expired_lease', 'provider-timeout'];
     for (const [index, code] of failures.entries()) {
-      status = { ...status, status: 'failed', sentUtc: null, lastErrorCode: code, version: Buffer.from([0, 0, 0, 0, 0, 0, 0, index + 2]).toString('base64') };
+      status = { ...status, status: 'failed', sentUtc: null, lastErrorCode: code, version: Buffer.from([0, 0, 0, 0, 0, 0, 0, index + 3]).toString('base64') };
       await controller.refresh();
       assert.match(result.textContent, /Acceptance is unconfirmed/);
       assert.equal(button.disabled, true, 'an uncertain provider outcome cannot silently authorize a fresh test');
