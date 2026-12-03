@@ -83,9 +83,13 @@ public static partial class StaffEmailTemplateCatalog
     private static readonly StaffEmailPlaceholderDefinition TaskIdPlaceholder =
         new("taskId", "Additional-copy task ID", "Additional-copy task ID, preserved as text.", "9007199254740994");
 
+    internal static IReadOnlyList<StaffResearchLink> ExampleResearchLinks { get; } =
+        [new("Search the catalog", "https://catalog.example.org/search?q=Example%20title"),
+         new("Search WorldCat", "https://www.worldcat.org/search?q=Example%20title")];
+
     private static readonly StaffEmailPlaceholderDefinition ResearchLinksPlaceholder =
         new("researchLinks", "Catalog and research links", "Available searches for this title at the request's library. Insert on its own line to omit it when empty.",
-            "Search the catalog: https://catalog.example.org/search?q=Example%20title\nSearch WorldCat: https://www.worldcat.org/search?q=Example%20title");
+            string.Join("\n", ExampleResearchLinks.Select(link => $"{link.Label}: {link.Url}")));
 
     private static readonly StaffEmailPlaceholderDefinition[] TitleAssignmentPlaceholders =
         RequestPlaceholders.Concat([ResearchLinksPlaceholder, RequestUrlPlaceholder("suggestion", "9007199254740993")]).ToArray();

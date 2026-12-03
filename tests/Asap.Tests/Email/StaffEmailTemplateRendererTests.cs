@@ -16,7 +16,7 @@ public sealed class StaffEmailTemplateRendererTests
         var stock = BuiltInEmailTemplateExpectations.Staff.Single(item => item.Key == key);
         var template = new EffectiveStaffEmailTemplate(key, stock.Subject, stock.Body, false);
         const string title = "Café & <Book> / #? O'Brien!";
-        const string encoded = "Caf%C3%A9%20%26%20%3CBook%3E%20%2F%20%23%3F%20O%27Brien%21";
+        const string encoded = "Caf%C3%A9%20%26%20%3CBook%3E%20%2F%20%23%3F%20O%27Brien!";
         var providers = new EffectiveExternalSearchProvider[]
         {
             new(2, "both", true, "Both", "https://both.test/?title={{title}}&id={{identifier}}", 10),
@@ -27,7 +27,7 @@ public sealed class StaffEmailTemplateRendererTests
             new(6, "empty-label", true, " ", "https://empty.test/", 50)
         };
         var links = StaffSearchProvider.Resolve(providers, title, null);
-        var catalog = "https://catalog.test/t/" + encoded;
+        var catalog = "https://catalog.test/t/" + encoded.Replace("%27", "'");
         var local = "https://local.test/?q=" + encoded;
         CollectionAssert.AreEqual(new[] { new StaffResearchLink("Search the catalog", catalog),
             new StaffResearchLink("Search <Local> & partners", local + "&lang=en") }, links.ToArray());
@@ -35,7 +35,7 @@ public sealed class StaffEmailTemplateRendererTests
             "Local", "17", null, "suggestion", null, title, null, "Print", links);
         var mail = StaffEmailTemplateRenderer.RenderRequest(template, request);
         StringAssert.Contains(mail.BodyText, $"Title: {title}\nSearch the catalog: {catalog}\nSearch <Local> & partners: {local}&lang=en\nFormat: Print");
-        StringAssert.Contains(mail.BodyHtml, $"<a href=\"{catalog}\">Search the catalog</a> · <a href=\"{local}&amp;lang=en\">Search &lt;Local&gt; &amp; partners</a><br>Format: Print");
+        StringAssert.Contains(mail.BodyHtml, $"<a href=\"{System.Text.Encodings.Web.HtmlEncoder.Default.Encode(catalog)}\">Search the catalog</a> · <a href=\"{local}&amp;lang=en\">Search &lt;Local&gt; &amp; partners</a><br>Format: Print");
         StringAssert.Contains(mail.BodyHtml, "<a href=\"https://staff.example.org/staff/?request=17&amp;stage=suggestion&amp;scope=2\">View request in ASAP</a>");
         var empty = StaffEmailTemplateRenderer.RenderRequest(template, request with { ResearchLinks = [] });
         StringAssert.Contains(empty.BodyText, $"Title: {title}\nFormat: Print");

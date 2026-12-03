@@ -33,8 +33,8 @@ public sealed partial record StaffSearchProvider(string Key, string Label, strin
         string? title, string? identifier)
     {
         var links = new List<StaffResearchLink>();
-        var encodedTitle = Uri.EscapeDataString(title?.Trim() ?? string.Empty);
-        var encodedId = Uri.EscapeDataString(identifier?.Trim() ?? string.Empty);
+        var encodedTitle = EncodeLookupValue(title);
+        var encodedId = EncodeLookupValue(identifier);
         foreach (var provider in Enabled(providers))
         {
             var pattern = provider.UrlTemplate;
@@ -46,11 +46,17 @@ public sealed partial record StaffSearchProvider(string Key, string Label, strin
             var expanded = pattern.Replace("{{title}}", encodedTitle).Replace("{{identifier}}", encodedId);
             if (Uri.TryCreate(expanded, UriKind.Absolute, out var url))
             {
-                links.Add(new(provider.Key == CatalogKey ? "Search the catalog" : provider.Label, url.AbsoluteUri));
+                // The browser's HTTP(S) URL serializer escapes apostrophes in the query only.
+                var href = url.GetLeftPart(UriPartial.Path) + url.Query.Replace("'", "%27") + url.Fragment;
+                links.Add(new(provider.Key == CatalogKey ? "Search the catalog" : provider.Label, href));
             }
         }
         return links;
     }
+
+    // Match encodeURIComponent in the live staff editor, including its five extra unescaped characters.
+    private static string EncodeLookupValue(string? value) => Uri.EscapeDataString(value?.Trim() ?? string.Empty)
+        .Replace("%21", "!").Replace("%27", "'").Replace("%28", "(").Replace("%29", ")").Replace("%2A", "*");
 }
 
 // Staff-only read metadata. Patron IDs come from the pinned request identity or

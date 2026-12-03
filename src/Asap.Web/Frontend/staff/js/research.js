@@ -39,7 +39,7 @@ export function selectedStaffBibId(selection, requestId, bibId) {
   return selectedId;
 }
 
-export function researchUrl(template, values, requiredToken = '', encode = encodeURIComponent) {
+export function researchUrl(template, values, requiredToken = '') {
   const pattern = String(template || '').trim();
   if (!/^https?:\/\/[^/\\\s?#]/i.test(pattern) || pattern.includes('\\') || /[\u0000-\u001f\u007f-\u009f]/.test(pattern) ||
       (requiredToken && !pattern.includes(`{{${requiredToken}}}`))) return '';
@@ -50,7 +50,7 @@ export function researchUrl(template, values, requiredToken = '', encode = encod
       invalid = true;
       return '';
     }
-    return encode(value);
+    return encodeURIComponent(value);
   });
   if (invalid || /\{\{|\}\}/.test(result)) return '';
   try {
@@ -104,9 +104,7 @@ export function externalResearchLinks(request, research, draft = {}) {
     if (provider.isEnabled === false || !provider.label?.trim()) continue;
     const template = String(provider.urlTemplate || '');
     if (/[{}]/.test(template.replace(/\{\{(?:title|identifier)\}\}/g, ''))) continue;
-    // Match Uri.EscapeDataString for bibliography in either a path or a query.
-    const url = researchUrl(template, values, '', value => encodeURIComponent(value)
-      .replace(/[!'()*]/g, character => '%' + character.charCodeAt(0).toString(16).toUpperCase()));
+    const url = researchUrl(template, values);
     if (url) links.push({ label: provider.label, url });
   }
   return links;

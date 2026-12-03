@@ -120,7 +120,7 @@ public sealed partial class PatronJourneyTests
                 INSERT INTO asap.ExternalSearchProviderOverride (LibraryOrganizationId, ExternalSearchProviderId, IsEnabled, UrlTemplate)
                 SELECT library.Id, provider.Id, 1, library.UrlTemplate
                 FROM (VALUES (2, 'https://local.example.org/search?q={{title}}'),
-                             (@foreign, 'https://foreign.example.org/titles/{{title}}')) library(Id, UrlTemplate)
+                             (@foreign, 'https://foreign.example.org/titles?q={{title}}')) library(Id, UrlTemplate)
                 CROSS JOIN asap.ExternalSearchProvider provider WHERE provider.ProviderKey = 'catalog_title_search';
                 """, ("@foreign", foreignLibraryId));
             var accepted = await service.CreateForStaffAsync(actor, 2,
@@ -139,7 +139,7 @@ public sealed partial class PatronJourneyTests
             var foreignProviders = await PatronConfigurationService.LoadExternalSearchProvidersAsync(context,
                 [foreignLibraryId], TestContext.CancellationToken);
             Assert.IsTrue(StaffSearchProvider.Resolve(foreignProviders[foreignLibraryId], persistedTitle, null)
-                .Contains(new StaffResearchLink("Search the catalog", $"https://foreign.example.org/titles/{encodedTitle}")));
+                .Contains(new StaffResearchLink("Search the catalog", $"https://foreign.example.org/titles?q={encodedTitle}")));
             foreach (var recipient in new[] { super.Id, submitter.Id, subscribed.Id })
             {
                 Assert.IsTrue(rows.ContainsKey(recipient), $"Eligible recipient {recipient} must receive a request-specific row.");

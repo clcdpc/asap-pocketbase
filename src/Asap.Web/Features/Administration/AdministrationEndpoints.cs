@@ -207,9 +207,7 @@ public static class AdministrationEndpoints
         return Results.Json(StaffEmailTemplateRenderer.RenderRequest(template, new StaffEmailRequestValues(
             2, staffUrl, "Casey Staff", "Morgan Staff", "Casey Staff", "Library Two", requestId, isTask ? taskId : null,
             input.TemplateKey == StaffEmailTemplateCatalog.PurchaseReminder ? RequestStatus.OutstandingPurchase : RequestStatus.Suggestion,
-            isTask ? "123456" : null, "Example title", null, "Print",
-            [new("Search the catalog", "https://catalog.example.org/search?q=Example%20title"),
-             new("Search WorldCat", "https://www.worldcat.org/search?q=Example%20title")])));
+            isTask ? "123456" : null, "Example title", null, "Print", StaffEmailTemplateCatalog.ExampleResearchLinks)));
     }
 
     private static async Task<IResult> SaveLogoAsync(
