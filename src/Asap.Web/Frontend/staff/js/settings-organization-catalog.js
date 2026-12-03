@@ -4,28 +4,34 @@ export function isLibraryOrganization(organization) {
   return Number(organization?.id) > 1 && Number(organization?.organizationCodeId) === 2;
 }
 
-export function validateOrganizationCatalog(response, scope, settingsData, superAdmin) {
+export function organizationCatalogRows(response) {
   const values = response?.data ?? response;
-  if (!Array.isArray(values) || values.length === 0) {
-    throw new Error('The organization list is incomplete. Reload settings before saving.');
+  if (!Array.isArray(values) || values.length === 0 || response?.code !== undefined && response.code !== 'ok') {
+    throw new Error('The organization list is incomplete. Refresh to try again.');
   }
   const ids = new Set();
   const rows = [];
   for (const value of values) {
     if (!value || typeof value !== 'object' || Array.isArray(value) ||
-        !Number.isSafeInteger(value.id) || value.id < 1 || ids.has(value.id) ||
+        !Number.isSafeInteger(value.id) || value.id < 1 || value.id > 2147483647 || ids.has(value.id) ||
         typeof value.name !== 'string' || !value.name.trim() ||
         !Object.prototype.hasOwnProperty.call(value, 'organizationCodeId') ||
         value.organizationCodeId !== null && !Number.isSafeInteger(value.organizationCodeId) ||
         !Object.prototype.hasOwnProperty.call(value, 'parentOrganizationId') ||
         value.parentOrganizationId !== null && !Number.isSafeInteger(value.parentOrganizationId) ||
         typeof value.isActive !== 'boolean' || typeof value.version !== 'string' || !value.version.trim()) {
-      throw new Error('The organization list is malformed or incomplete. Reload settings before saving.');
+      throw new Error('The organization list is malformed or incomplete. Refresh to try again.');
     }
     ids.add(value.id);
     rows.push(value);
   }
 
+  return rows;
+}
+
+export function validateOrganizationCatalog(response, scope, settingsData, superAdmin) {
+  const rows = organizationCatalogRows(response);
+  const ids = new Set(rows.map(row => row.id));
   if (superAdmin) {
     if (!ids.has(1)) {
       throw new Error('The organization list is missing the system organization. Reload settings before saving.');

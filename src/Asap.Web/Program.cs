@@ -142,6 +142,7 @@ if (externalConfiguration is not null)
     builder.Services.AddSingleton<WorkflowProcessingGuard>();
     builder.Services.AddSingleton<QueueProgressService>();
     builder.Services.AddSingleton<WorkflowProcessingService>();
+    builder.Services.AddSingleton<ManualWorkflowRuns>();
     builder.Services.AddTransient<BackgroundWorkflowJobs>();
     builder.Services.AddSingleton<HoldPlacementService>();
     builder.Services.AddStaffAuthentication(externalConfiguration, builder.Environment);

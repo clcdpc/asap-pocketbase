@@ -1,5 +1,6 @@
 using System.Data;
 using System.Globalization;
+using System.Text.Json;
 using Asap.Web.Features.Staff;
 using Asap.Web.Infrastructure.Data;
 using Microsoft.Data.SqlClient;
@@ -30,34 +31,15 @@ public sealed partial class EmailOperationsService
 
     // These are application-owned codes, never provider text. Unknown historical
     // values remain private and cannot affect search results or matching counts.
-    private static readonly IReadOnlyDictionary<string, string> HistoryDetails = new Dictionary<string, string>(StringComparer.Ordinal)
+    private static readonly IReadOnlyDictionary<string, string> HistoryDetails = LoadHistoryDetails();
+
+    private static Dictionary<string, string> LoadHistoryDetails()
     {
-        ["recipient_missing"] = "Recipient not recorded",
-        ["recipient_invalid"] = "Recipient address invalid",
-        ["recipient_missing_or_invalid"] = "Recipient address missing or invalid",
-        ["recipient_domain_not_allowed"] = "Recipient domain not allowed",
-        ["recipient_authorization_changed"] = "Recipient authorization changed",
-        ["sender_missing"] = "Sender address missing",
-        ["sender_invalid"] = "Sender address invalid",
-        ["staff_url_missing"] = "Staff application address missing",
-        ["template_missing"] = "Email template missing",
-        ["template_hidden"] = "Email template hidden",
-        ["mail_not_configured"] = "Email transport not configured",
-        ["mail_readiness_unavailable"] = "Email readiness unavailable; send not started",
-        ["pre_send_check_pending"] = "Pre-send check pending",
-        ["pre_send_cancelled"] = "Pre-send cancelled; send not started",
-        ["provider_timeout"] = "Provider timed out; acceptance unconfirmed",
-        ["provider_cancelled"] = "Provider call cancelled; acceptance unconfirmed",
-        ["transport_failure"] = "Transport failed; acceptance unconfirmed",
-        ["ambiguous_expired_lease"] = "Expired lease; acceptance unconfirmed",
-        ["provider_start_deadline_exceeded"] = "Provider start deadline exceeded; send not started",
-        ["test_configuration_changed"] = "Saved test configuration changed",
-        ["test_delivery_mode_changed"] = "Test delivery mode changed",
-        ["patron_refresh_unavailable"] = "Current patron information unavailable",
-        ["patron_identity_unverified"] = "Patron identity unverified",
-        ["native_patron_identity_mismatch"] = "Recorded patron identity changed",
-        ["native_patron_identity_unavailable"] = "Recorded patron identity unavailable"
-    };
+        using var resource = typeof(EmailOperationsService).Assembly.GetManifestResourceStream("Asap.EmailHistoryDetails.json")
+            ?? throw new InvalidOperationException("Missing email history detail labels.");
+        return JsonSerializer.Deserialize<Dictionary<string, string>>(resource)
+            ?? throw new InvalidOperationException("Empty email history detail labels.");
+    }
 
     public async Task<EmailOperationResult> ListAsync(
         CurrentStaff actor, EmailOperationsQuery input, CancellationToken cancellationToken)
@@ -175,6 +157,8 @@ public sealed partial class EmailOperationsService
             {
                 item.Id, item.OrganizationId, item.Status, item.DeliveryClass, item.RecipientAddressKind,
                 OrganizationIsActive = context.Organizations.Any(org => org.Id == item.OrganizationId && org.IsActive),
+                OrganizationVersion = context.Organizations.Where(org => org.Id == item.OrganizationId)
+                    .Select(org => org.RowVersion).First(),
                 item.AttemptCount, item.LastErrorCode, item.SuppressionReason, item.CreatedUtc, item.SentUtc,
                 item.RowVersion, item.ProviderMessageId, item.AttemptDeliveryMode,
                 item.SendingStartedUtc, item.LeaseId, item.LeaseExpiresUtc, item.NextAttemptUtc
@@ -192,11 +176,13 @@ public sealed partial class EmailOperationsService
             DateTime.SpecifyKind(item.CreatedUtc, DateTimeKind.Utc),
             item.SentUtc.HasValue ? DateTime.SpecifyKind(item.SentUtc.Value, DateTimeKind.Utc) : null,
             StaffVersion.Encode(item.RowVersion),
+            StaffVersion.Encode(item.OrganizationVersion),
             item.OrganizationIsActive && IsCertifiedForRetry(item.Status, item.LastErrorCode, item.ProviderMessageId, item.SendingStartedUtc,
                 item.LeaseId, item.LeaseExpiresUtc, item.NextAttemptUtc),
             HistoryDeliveryMode(item.AttemptDeliveryMode, item.ProviderMessageId),
             HistoryTypes.Single(type => type.Value == item.DeliveryClass).Label,
-            HistoryDetailLabel(item.LastErrorCode, item.SuppressionReason))).ToArray(),
+            HistoryDetailLabel(item.LastErrorCode, item.SuppressionReason),
+            SearchableDetailLabels(item.LastErrorCode, item.SuppressionReason))).ToArray(),
             count, page, input.PageSize, input.Scope.ToTransportValue(), libraries.Take(500).ToArray(), libraries.Count > 500, HistoryTypes));
     }
 
@@ -207,10 +193,13 @@ public sealed partial class EmailOperationsService
         return canonical is not null && HistoryDetails.ContainsKey(canonical) ? canonical : null;
     }
 
+    private static string[] SearchableDetailLabels(string? error, string? suppression) =>
+        new[] { SafeHistoryCode(error), SafeHistoryCode(suppression) }.Where(code => code is not null)
+            .Select(code => HistoryDetails[code!]).Distinct().ToArray();
+
     internal static string? HistoryDetailLabel(string? error, string? suppression)
     {
-        var labels = new[] { SafeHistoryCode(error), SafeHistoryCode(suppression) }.Where(code => code is not null)
-            .Select(code => HistoryDetails[code!]).Distinct().ToArray();
+        var labels = SearchableDetailLabels(error, suppression);
         return labels.Length > 0 ? string.Join("; ", labels) :
             error is not null || suppression is not null ? "Recorded detail unavailable" : null;
     }

@@ -21,7 +21,8 @@ public static class FrontendStaticFiles
                      path.StartsWithSegments("/shared")) &&
                     (extension.Equals(".html", StringComparison.OrdinalIgnoreCase) ||
                      extension.Equals(".js", StringComparison.OrdinalIgnoreCase) ||
-                     extension.Equals(".css", StringComparison.OrdinalIgnoreCase)))
+                     extension.Equals(".css", StringComparison.OrdinalIgnoreCase) ||
+                     path.Equals("/staff/js/email-history-details.json", StringComparison.OrdinalIgnoreCase)))
                 {
                     // Relative ES module imports have independent cache entries.
                     // Keep validators/304s, but require a server check on every use.

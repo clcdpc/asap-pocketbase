@@ -1,14 +1,61 @@
 const assert = require('node:assert/strict');
-const { fixture, emailHistoryPage } = require('./helpers/staff-controller.cjs');
+const { fixture, emailHistoryPage, organizationCatalog, queuePage } = require('./helpers/staff-controller.cjs');
 const settle = async () => { for (let i = 0; i < 10; i++) await new Promise(resolve => setImmediate(resolve)); };
 const staff = () => ({ id: '7', tenantId: 'tenant', authenticationEmail: 'admin@example.org', role: 'super_admin', organizationId: 1, version: 'v1' });
 const libraries = [{ id: 2, name: 'Library Two' }, { id: 3, name: 'Library Three' }];
 const row = id => ({ id, organizationId: 2, status: 'failed', deliveryClass: 'business_event',
-  typeLabel: 'Business event <b>recorded</b>', detailLabel: '<img src=x onerror=alert(1)>', lastErrorCode: 'mail_not_configured',
+  lastErrorCode: 'mail_not_configured',
   createdUtc: '2026-11-01T06:30:00.1234567Z', canRetry: true, version: 'AAAAAAAAAAE=' });
 const page = (url, items, extra = {}) => emailHistoryPage({ items, libraries, ...extra }, url);
+const pageOf25 = url => page(url, Array.from({ length: 25 }, (_, i) =>
+  row(String(25 * Number(new URL(url, 'https://localhost').searchParams.get('page')) + 24 - i))), { count: 60 });
 
 (async () => {
+  await fixture(async ({ load }) => {
+    const { requireEmailHistoryPage } = await load('email-history');
+    const data = { scope: '2', page: 1, pageSize: 25, count: 1, items: [row('71')] };
+    for (const patch of [{ scope: 'all' }, { page: 2 }, { pageSize: 50 }, { count: 26 }, { count: -1 },
+      { count: 2, items: [row('71'), row('71')] }, { items: [row('071')] },
+      { items: [{ ...row('71'), organizationId: 1 }] }, { items: [{ ...row('71'), organizationId: null }] }]) {
+      assert.throws(() => requireEmailHistoryPage({ ...data, ...patch }, '2'), /unreadable/);
+    }
+    for (const query of ['reference=72', 'status=sent', 'type=operational_test', 'beforeUtc=2026-10-01T00:00:00Z',
+      'search=unrelated', 'search=071', 'search=7']) {
+      assert.throws(() => requireEmailHistoryPage(data, '2', 1, new URLSearchParams(query)), /unreadable/);
+    }
+    const labels = ['Pre-send cancelled; send not started', 'Recipient address invalid'];
+    const searchable = { ...data, items: [{ ...row('71'), canRetry: false, lastErrorCode: 'pre_send_cancelled',
+      suppressionReason: 'recipient_invalid', detailLabels: labels, detailLabel: labels.join('; ') }] };
+    for (const search of ['71', 'BUSINESS_E', 'ness event', 'CANCELLED; SEND', 'address invalid', 'IENT_INVALID', 'pre_send']) {
+      assert.doesNotThrow(() => requireEmailHistoryPage(searchable, '2', 1, new URLSearchParams({ search })));
+    }
+    assert.throws(() => requireEmailHistoryPage(searchable, '2', 1, new URLSearchParams({ search: 'started; Recipient' })), /unreadable/);
+    for (const codes of [{ lastErrorCode: null }, { lastErrorCode: 'recipient_invalid' }, { lastErrorCode: 'invented_code' }]) {
+      const contradictory = { ...row('71'), ...codes, canRetry: false, detailLabels: ['Pre-send cancelled; send not started'] };
+      assert.throws(() => requireEmailHistoryPage({ ...data, items: [contradictory] }, '2', 1,
+        new URLSearchParams({ search: 'Pre-send cancelled' })), /unreadable/);
+    }
+    for (const version of ['email-v1', 'AQ==', 'AAAAAAAAAAE']) {
+      assert.throws(() => requireEmailHistoryPage({ ...data, items: [{ ...row('71'), version }] }, '2'), /unreadable/);
+    }
+    for (const patch of [{ sentUtc: '2026-11-01T06:30:00.000Z' }, { status: 'sent', canRetry: false, sentUtc: null },
+      { versionConflict: true }, { createdUtc: '2026-02-30T06:01:00Z' }, { typeLabel: 'Operational test' },
+      { detailLabel: 'Provider accepted' }]) {
+      const impossible = { ...data, items: [{ ...row('71'), ...patch }] };
+      for (const query of ['', 'reference=71']) {
+        assert.throws(() => requireEmailHistoryPage(impossible, '2', 1, new URLSearchParams(query)), /unreadable/);
+      }
+    }
+    const earlier = { ...row('9007199254740993'), createdUtc: '2026-11-01T06:30:00.1234566Z' };
+    const newer = row('9007199254740994');
+    assert.throws(() => requireEmailHistoryPage({ ...data, count: 2, items: [earlier, newer] }, '2'), /unreadable/);
+    assert.doesNotThrow(() => requireEmailHistoryPage({ ...data, count: 2, items: [newer, earlier] }, '2'));
+    assert.throws(() => requireEmailHistoryPage({ ...data, count: 2, items: [{ ...earlier, createdUtc: newer.createdUtc }, newer] }, '2'), /unreadable/);
+    assert.doesNotThrow(() => requireEmailHistoryPage({ ...data, count: 0, items: [] }, '2', 1, new URLSearchParams('search=absent')));
+    assert.throws(() => requireEmailHistoryPage({ ...data, count: 50, items: Array.from({ length: 25 }, (_, i) => row(String(i + 1))) },
+      '2', 2), /unreadable/);
+    assert.doesNotThrow(() => requireEmailHistoryPage({ ...data, count: 0, items: [] }, '2', 3, new URLSearchParams('reference=71')));
+  });
   const priorTimezone = process.env.TZ;
   process.env.TZ = 'America/New_York';
   try {
@@ -47,13 +94,15 @@ const page = (url, items, extra = {}) => emailHistoryPage({ items, libraries, ..
     const { createEmailHistory } = await load('email-history');
     const identity = createSessionIdentity(), owner = identity.accept(staff());
     const reads = [], routes = [], retries = [];
-    const rows = Array.from({ length: 60 }, (_, index) => row((9007199254740993n + BigInt(index)).toString()));
+    const rows = Array.from({ length: 60 }, (_, index) => ({ ...row((9007199254740993n + BigInt(index)).toString()),
+      createdUtc: new Date(Date.UTC(2026, 10, 1, 12, -index)).toISOString() }));
     const history = createEmailHistory({ root: get('#operations-view'), sessionIdentity: identity,
       onRouteChange: () => routes.push(history.route()), onRetry: value => retries.push(value), request: async (url, init) => {
         reads.push({ url: new URL(url, 'https://localhost'), init });
         const query = reads.at(-1).url.searchParams;
         if (query.get('search') === 'missing') return page(url, [], { page: 1 });
         if (query.get('search') === 'failure') throw new Error('History dependency failed');
+        if (query.get('reference') || query.get('scope') === 'system') return page(url, [], { page: 1 });
         const accepted = Math.min(Number(query.get('page')), 3);
         return page(url, rows.slice((accepted - 1) * 25, accepted * 25), { count: rows.length, page: accepted });
       } });
@@ -87,10 +136,11 @@ const page = (url, items, extra = {}) => emailHistoryPage({ items, libraries, ..
     const cleared = reads.at(-1).url.searchParams;
     assert.equal(cleared.get('scope'), 'all'); assert.equal(cleared.get('sort'), 'newest'); assert.equal(cleared.get('page'), '1');
     for (const field of ['search', 'status', 'type', 'fromUtc', 'beforeUtc', 'reference']) assert.equal(cleared.has(field), false, field);
-    history.setRoute({ scope: '2', page: '999', reference: '9223372036854775807' }); await history.refresh();
-    assert.equal(reads.at(-1).url.searchParams.get('reference'), '9223372036854775807');
+    history.setRoute({ scope: '2', page: '999' }); await history.refresh();
     assert.equal(history.route().page, 3, 'accepted server page clamping becomes current route state');
     assert.equal(routes.at(-1).page, 3);
+    history.setRoute({ scope: '2', reference: '9223372036854775807' }); await history.refresh();
+    assert.equal(reads.at(-1).url.searchParams.get('reference'), '9223372036854775807');
     assert.equal(get('#email-reference-context').hidden, false);
     assert.match(get('#email-reference-value').textContent, /9223372036854775807/);
     get('#email-reference-clear').click(); await settle();
@@ -143,7 +193,7 @@ const page = (url, items, extra = {}) => emailHistoryPage({ items, libraries, ..
     let held = null, release;
     const history = createEmailHistory({ root: get('#operations-view'), sessionIdentity: identity, request: async url => {
       if (held) { const wait = held; held = null; await wait; }
-      return page(url, [row('9007199254740993')], { count: 60 });
+      return pageOf25(url);
     } });
     history.setStaff(owner); history.activate(); await history.refresh();
     held = new Promise(resolve => { release = resolve; });
@@ -166,7 +216,7 @@ const page = (url, items, extra = {}) => emailHistoryPage({ items, libraries, ..
     const pending = [];
     let first = true;
     const history = createEmailHistory({ root: get('#operations-view'), sessionIdentity: identity, request: async (url, init) => {
-      if (first) { first = false; return page(url, [row('9007199254740993')], { count: 60 }); }
+      if (first) { first = false; return pageOf25(url); }
       return new Promise((resolve, reject) => pending.push({ url, init, resolve, reject }));
     } });
     history.setStaff(owner); history.activate(); await history.refresh();
@@ -175,7 +225,7 @@ const page = (url, items, extra = {}) => emailHistoryPage({ items, libraries, ..
     get('#email-view-scope').value = 'system'; get('#email-view-scope').dispatchEvent(new dom.window.Event('change'));
     assert.equal(pending[0].init.signal.aborted, true);
     assert.equal(new URL(pending[1].url, 'https://localhost').searchParams.get('page'), '1');
-    pending[1].resolve(page(pending[1].url, [row('9223372036854775807')])); await settle();
+    pending[1].resolve(page(pending[1].url, [{ ...row('9223372036854775807'), organizationId: 1 }])); await settle();
     pending[0].resolve(page(pending[0].url, [row('9007199254740995')], { count: 60 })); await settle();
     assert.equal(get('#email-view-scope').value, 'system');
     assert.match(get('#email-page').textContent, /Page 1/);
@@ -216,10 +266,11 @@ const page = (url, items, extra = {}) => emailHistoryPage({ items, libraries, ..
       announce() {}, onScopeChange() {}, onReceipt() {}, clearReceipt() {}, request: async (path, init = {}) => {
         if (init.method === 'POST') { posts.push(path); throw new Error('History must never send.'); }
         reads.push(path); const url = new URL(path, 'https://localhost');
-        if (url.pathname.endsWith('/organizations')) return { data: libraries.map(item => ({ ...item, organizationCodeId: 2, isActive: true })) };
+        if (url.pathname.endsWith('/organizations')) return { data: organizationCatalog(libraries) };
+        if (url.pathname.endsWith('/workflow/queues')) return queuePage(path);
         if (url.pathname.endsWith('/test-context')) return { code: 'ok', data: { organizationId: Number(url.searchParams.get('organizationId')),
           scopeName: 'Saved scope', recipient: 'admin@example.org', fromAddress: 'saved@example.org', deliveryMode: 'postmark', state: 'ready', configurationVersion: 'A'.repeat(64) } };
-        if (url.pathname.endsWith(`/email-operations/${id}`)) return { code: 'ok', data: { id, organizationId: 2, deliveryClass: 'operational_test',
+        if (url.pathname.endsWith(`/email-operations/${id}`)) return { code: 'ok', data: { id, organizationId: 2, operationId, deliveryClass: 'operational_test',
           status: 'failed', lastErrorCode: 'provider_timeout', version: 'AAAAAAAAAAI=' } };
         if (url.pathname.endsWith('/email-operations')) return page(path, []);
         return { items: [] };
@@ -267,7 +318,8 @@ const page = (url, items, extra = {}) => emailHistoryPage({ items, libraries, ..
       announce() {}, onScopeChange() {}, onReceipt() {}, clearReceipt() {}, request: async (path, init = {}) => {
         if (init.method === 'POST') { posts++; throw new Error('No dispatch allowed.'); }
         const url = new URL(path, 'https://localhost');
-        if (url.pathname.endsWith('/organizations')) return { data: [] };
+        if (url.pathname.endsWith('/organizations')) return { data: organizationCatalog() };
+        if (url.pathname.endsWith('/workflow/queues')) return queuePage(path);
         if (url.pathname.endsWith('/test-context')) return { code: 'ok', data: { organizationId: 1, scopeName: 'System',
           deliveryMode: 'postmark', state: 'ready', configurationVersion: 'A'.repeat(64) } };
         if (url.pathname.endsWith(`/email-operations/${id}`)) throw Object.assign(new Error('Exact status unavailable'), { status: 503 });
@@ -280,6 +332,128 @@ const page = (url, items, extra = {}) => emailHistoryPage({ items, libraries, ..
     assert.equal(get('#email-operations-table button'), null, 'an unreadable exact lookup cannot restore remembered retry permission from a stale certified list row');
     assert.match(get('#email-count').textContent, /1 matching operation/);
     assert.equal(posts, 0);
+    controller.dispose();
+  });
+  for (const scenario of ['exact conflict', 'visible timeout', 'padded failure code',
+    'full storage', 'write failure', 'history conflict flag']) await fixture(async ({ load, get, dom }) => {
+    const { createSessionIdentity } = await load('session-identity');
+    const { createOperationsController } = await load('operations-controller');
+    const identity = createSessionIdentity(), owner = identity.accept(staff());
+    const id = '71', operationId = '130e5f99-b59c-4e39-9718-bec1e7e5d94d';
+    const key = `asap.staff.email-test.${encodeURIComponent(identity.actor().key)}.1`;
+    const storage = dom.window.sessionStorage;
+    storage.setItem(key, JSON.stringify({ operationId, id, status: 'pending', pending: true }));
+    let code = scenario === 'exact conflict' ? 'provider_timeout' : 'mail_not_configured';
+    let listedCode = ['exact conflict', 'visible timeout'].includes(scenario) ? 'provider_timeout' : 'mail_not_configured';
+    let version = 'AAAAAAAAAAE=', posts = 0;
+    const options = { root: get('#operations-view'), sessionIdentity: identity,
+      announce() {}, onScopeChange() {}, onReceipt() {}, clearReceipt() {}, request: async (path, init = {}) => {
+        if (init.method === 'POST') { posts++; throw new Error('No dispatch allowed.'); }
+        const url = new URL(path, 'https://localhost');
+        if (url.pathname.endsWith('/organizations')) return { data: organizationCatalog(libraries) };
+        if (url.pathname.endsWith('/workflow/queues')) return queuePage(path);
+        if (url.pathname.endsWith('/test-context')) return { code: 'ok', data: { organizationId: 1, scopeName: 'System',
+          deliveryMode: 'postmark', state: 'ready', configurationVersion: 'A'.repeat(64) } };
+        const listed = { ...row(id), organizationId: 1, deliveryClass: 'operational_test', version,
+          lastErrorCode: listedCode, canRetry: listedCode === 'mail_not_configured' };
+        if (url.pathname.endsWith(`/email-operations/${id}`)) return { code: 'ok', data: { ...listed, operationId, lastErrorCode: code } };
+        return page(path, [scenario === 'history conflict flag' ? { ...listed, versionConflict: true } : listed]);
+      } };
+    const open = () => {
+      const controller = createOperationsController(options);
+      controller.setStaff(owner); controller.activate();
+      return controller;
+    };
+    let controller = open(); await controller.refresh();
+    if (scenario === 'history conflict flag') {
+      assert.match(get('#email-history-status').textContent, /unreadable response/);
+      assert.equal(get('#email-operations-table button'), null);
+      assert.equal(posts, 0);
+      controller.dispose();
+      return;
+    }
+    if (scenario === 'full storage' || scenario === 'write failure') {
+      assert.equal(get('#send-test-email').disabled, false);
+      assert.ok(get('#email-operations-table button'));
+      const storagePrototype = dom.window.Storage.prototype, setItem = storagePrototype.setItem;
+      if (scenario === 'full storage') {
+        let low = 0, high = 5_000_000;
+        while (low < high) {
+          const size = Math.ceil((low + high) / 2);
+          try { storage.setItem('filler', 'x'.repeat(size)); low = size; }
+          catch (error) { assert.equal(error.name, 'QuotaExceededError'); high = size - 1; }
+        }
+        assert.throws(() => storage.setItem('extra-key', 'x'), { name: 'QuotaExceededError' });
+      } else {
+        storagePrototype.setItem = function (name, value) {
+          if (name === key && JSON.parse(value).versionConflict) throw new Error('Conflict write unavailable');
+          return setItem.call(this, name, value);
+        };
+      }
+      try {
+        listedCode = 'provider_timeout';
+        await controller.refresh();
+        assert.equal(get('#send-test-email').disabled, true);
+        assert.equal(get('#email-operations-table button'), null);
+        get('#send-test-email').click();
+        assert.equal(posts, 0);
+        if (scenario === 'write failure') {
+          assert.equal(JSON.parse(storage.getItem(key)).unconfirmed, false);
+          assert.equal(controller.inspectDeparture().blocked, true);
+          const scope = get('#email-test-scope');
+          scope.value = '2';
+          scope.dispatchEvent(new dom.window.Event('change'));
+          assert.equal(scope.value, '1', 'a stored record without the conflict cannot authorize a scope change');
+          assert.equal(await controller.openEmailScope(2), false);
+          listedCode = 'mail_not_configured';
+          await controller.refresh();
+          assert.equal(get('#send-test-email').disabled, true);
+          get('#send-test-email').click();
+          assert.equal(posts, 0);
+          storagePrototype.setItem = setItem;
+          assert.equal(controller.inspectDeparture().blocked, false);
+          await controller.openEmailScope(2);
+          assert.equal(scope.value, '2', 'scope can change once the conflict has been written');
+          assert.equal(JSON.parse(storage.getItem(key)).versionConflict, true);
+          controller.dispose();
+          return;
+        }
+        assert.equal(JSON.parse(storage.getItem(key)).versionConflict, true);
+        storage.removeItem('filler');
+        // A later list agreeing with the old exact result cannot resolve a known conflict.
+        listedCode = 'mail_not_configured';
+      } finally { storagePrototype.setItem = setItem; }
+    }
+    if (scenario === 'padded failure code') {
+      assert.ok(get('#email-operations-table button'));
+      code = 'mail_not_configured ';
+      await controller.refresh();
+      assert.equal(JSON.parse(storage.getItem(key)).lastErrorCode, 'mail_not_configured');
+      assert.equal(JSON.parse(storage.getItem(key)).unconfirmed, false);
+      assert.equal(get('#send-test-email').disabled, false);
+      assert.ok(get('#email-operations-table button'), 'padding does not invalidate retry evidence');
+      controller.dispose();
+      return;
+    }
+    if (scenario === 'exact conflict') {
+      assert.equal(JSON.parse(storage.getItem(key)).lastErrorCode, 'provider_timeout');
+      code = 'mail_not_configured';
+      await controller.refresh();
+      assert.equal(JSON.parse(storage.getItem(key)).lastErrorCode, 'provider_timeout');
+    }
+    assert.equal(JSON.parse(storage.getItem(key)).unconfirmed, true);
+    assert.match(get('#email-operations-table').textContent, /Acceptance unconfirmed/);
+    controller.dispose();
+    controller = open(); await controller.refresh();
+    assert.equal(get('#send-test-email').disabled, true);
+    assert.equal(get('#email-operations-table button'), null);
+    get('#send-test-email').click();
+    assert.equal(posts, 0);
+    version = 'AAAAAAAAAAI=';
+    listedCode = 'mail_not_configured';
+    await controller.refresh();
+    assert.equal(JSON.parse(storage.getItem(key)).unconfirmed, false);
+    assert.ok(get('#email-operations-table button'), 'a newer consistent observation restores eligibility');
     controller.dispose();
   });
   console.log('Email history server queries, local dates, exact references, paging, epochs, focus and independent test recovery passed');

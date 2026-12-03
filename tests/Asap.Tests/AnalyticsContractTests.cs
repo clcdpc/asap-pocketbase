@@ -77,8 +77,8 @@ public sealed class AnalyticsContractTests
     [TestMethod]
     [DataRow("America/Sao_Paulo", "2018-11-04", "2018-11-04", "startDate")]
     [DataRow("America/Sao_Paulo", "2018-11-03", "2018-11-03", "endDate")]
-    [DataRow("America/Havana", "2020-11-01", "2020-11-01", "startDate")]
-    [DataRow("America/Havana", "2020-10-31", "2020-10-31", "endDate")]
+    [DataRow("America/Havana", "2025-11-02", "2025-11-02", "startDate")]
+    [DataRow("America/Havana", "2025-11-01", "2025-11-01", "endDate")]
     public void CustomDatesRejectMissingOrAmbiguousBusinessMidnights(
         string timeZoneId,
         string startDate,

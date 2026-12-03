@@ -41,6 +41,8 @@ public sealed partial class PatronJourneyTests
             using var before = await EmailHistoryGetAsync(client, query);
             var offered = before.RootElement.GetProperty("items")[0];
             Assert.IsTrue(offered.GetProperty("canRetry").GetBoolean());
+            var activeVersion = offered.GetProperty("organizationVersion").GetString();
+            Assert.AreEqual(StaffVersion.Encode(library.RowVersion), activeVersion);
             var version = offered.GetProperty("version").GetString();
 
             library.IsActive = false;
@@ -48,6 +50,10 @@ public sealed partial class PatronJourneyTests
             using var after = await EmailHistoryGetAsync(client, query);
             var history = after.RootElement.GetProperty("items")[0];
             Assert.AreEqual(offered.GetProperty("id").GetString(), history.GetProperty("id").GetString());
+            Assert.AreEqual(version, history.GetProperty("version").GetString());
+            var inactiveVersion = history.GetProperty("organizationVersion").GetString();
+            Assert.AreEqual(StaffVersion.Encode(library.RowVersion), inactiveVersion);
+            Assert.AreNotEqual(activeVersion, inactiveVersion);
             Assert.IsFalse(history.GetProperty("canRetry").GetBoolean());
             using var retry = await client.PostAsJsonAsync($"/api/asap/staff/email-operations/{row.Id}/retry", new { version });
             Assert.AreEqual(HttpStatusCode.Conflict, retry.StatusCode);
@@ -56,6 +62,14 @@ public sealed partial class PatronJourneyTests
             await context.Entry(row).ReloadAsync();
             Assert.AreEqual("failed", row.Status);
             Assert.AreEqual(version, StaffVersion.Encode(row.RowVersion));
+            library.IsActive = true;
+            await context.SaveChangesAsync();
+            using var restored = await EmailHistoryGetAsync(client, query);
+            var available = restored.RootElement.GetProperty("items")[0];
+            Assert.AreEqual(version, available.GetProperty("version").GetString());
+            Assert.AreEqual(StaffVersion.Encode(library.RowVersion), available.GetProperty("organizationVersion").GetString());
+            Assert.AreNotEqual(inactiveVersion, available.GetProperty("organizationVersion").GetString());
+            Assert.IsTrue(available.GetProperty("canRetry").GetBoolean());
             AssertEmailHistoryReadOnly();
         }
         finally
@@ -151,6 +165,7 @@ public sealed partial class PatronJourneyTests
                 Assert.AreEqual(stored.Id.ToString(CultureInfo.InvariantCulture), row.GetProperty("id").GetString());
                 Assert.AreEqual("pre_send_cancelled", row.GetProperty("lastErrorCode").GetString());
                 Assert.AreEqual("Pre-send cancelled; send not started", row.GetProperty("detailLabel").GetString());
+                Assert.AreEqual("Pre-send cancelled; send not started", row.GetProperty("detailLabels").EnumerateArray().Single().GetString());
                 Assert.IsFalse(row.GetProperty("canRetry").GetBoolean());
                 Assert.IsFalse(row.TryGetProperty("lastErrorDetail", out _));
                 Assert.IsFalse(row.GetRawText().Contains(stored.LastErrorDetail!, StringComparison.Ordinal));
@@ -214,6 +229,7 @@ public sealed partial class PatronJourneyTests
             var row = unknownResult.RootElement.GetProperty("items")[0];
             Assert.AreEqual(JsonValueKind.Null, row.GetProperty("lastErrorCode").ValueKind);
             Assert.AreEqual("Recorded detail unavailable", row.GetProperty("detailLabel").GetString());
+            Assert.AreEqual(0, row.GetProperty("detailLabels").GetArrayLength());
             foreach (var field in new[] { "businessKey", "toAddress", "fromAddress", "subject", "bodyText", "bodyHtml", "lastErrorDetail", "providerMessageId" })
             {
                 Assert.IsFalse(row.TryGetProperty(field, out _), field);
