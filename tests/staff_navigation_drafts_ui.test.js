@@ -598,7 +598,7 @@ test('request email activity uses guarded reference navigation and preserves the
       }
       if (pathname.endsWith('/email-operations')) return response(200, { items: [{ id: reference, organizationId: 2,
         createdUtc: '2026-10-23T12:00:00.1234567Z', status: 'suppressed', deliveryClass: 'business_event',
-        typeLabel: 'Business event', detailLabel: 'Recipient domain not allowed', canRetry: false,
+        typeLabel: 'Business event', suppressionReason: 'recipient_domain_not_allowed', detailLabel: 'Recipient domain not allowed', canRetry: false,
         version: 'AAAAAAAAAAE=' }] });
     } });
 });
