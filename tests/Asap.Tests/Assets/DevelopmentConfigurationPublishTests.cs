@@ -38,6 +38,9 @@ public sealed class DevelopmentConfigurationPublishTests
             var web = Path.Combine(scratch.FullName, "src", "Asap.Web");
             const string privateFile = "Development.local.json";
             await File.WriteAllTextAsync(Path.Combine(web, privateFile), JsonSerializer.Serialize(TestConfigurationFactory.Create()), token);
+            var capture = Directory.CreateDirectory(Path.Combine(web, ".artifacts", "dev-email"));
+            const string capturedMessage = "fixture-message.html";
+            await File.WriteAllTextAsync(Path.Combine(capture.FullName, capturedMessage), "private fixture", token);
             var publish = Path.Combine(scratch.FullName, "publish");
             await FrontendPublishTests.RunAsync(web, token, "dotnet", "build", "Asap.Web.csproj", "-c", "Release");
             await FrontendPublishTests.RunAsync(web, token, "dotnet", "publish", "Asap.Web.csproj", "-c", "Release", "--no-build", "-o", publish);
@@ -45,6 +48,7 @@ public sealed class DevelopmentConfigurationPublishTests
             {
                 Assert.IsTrue(File.Exists(Path.Combine(output, "Development.local.example.json")), output);
                 Assert.IsEmpty(Directory.GetFiles(output, privateFile, SearchOption.AllDirectories), output);
+                Assert.IsEmpty(Directory.GetFiles(output, capturedMessage, SearchOption.AllDirectories), output);
             }
 
             var bootstrap = new ConfigurationBuilder().SetBasePath(web)

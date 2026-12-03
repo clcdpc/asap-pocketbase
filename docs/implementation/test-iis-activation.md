@@ -73,13 +73,14 @@ C:\ProgramData\clc-asap\
         application.json
         deployment.json
     DataProtection-Keys\
+    EmailCapture\
     Logs\
     Staging\
     Backups\
 ```
 
 The generated `application.json` comes from the readable operational template
-embedded in the bootstrap. The script substitutes the two paths derived from
+embedded in the bootstrap. The script substitutes the paths derived from
 `RootPath` before writing the file.
 
 It does not create the IIS deployment directory, IIS resources, identities,
@@ -155,6 +156,7 @@ the IIS site. Use narrow ACLs rather than broad inherited access.
 | `Config\deployment-state.json` and its unique `.tmp`/`.bak` siblings | None | Read, write, delete/rename; replacement sibling also needs WRITE_DAC |
 | `DataProtection-Keys` | Read, create, and modify | Read/traverse for preflight |
 | `Logs` | Create and modify | As required for diagnostics |
+| `EmailCapture` | Read and execute plus create files on this directory only. Grant write and delete on child files for temporary writes, rename and cleanup. | Read directory attributes and traverse for preflight |
 | `Staging` | None | Create, modify, and delete |
 | `Backups` | None | Create and modify |
 
@@ -167,6 +169,11 @@ The replacement file needs WRITE_DAC to preserve the existing receipt DACL;
 metadata/ACL merge errors remain fatal. The deployment script does not change
 host ACLs. `tests/test_deployment_receipts.ps1` verifies this layout with a native
 Windows disposable ACL fixture under the current deployment-like token.
+
+Protect the `EmailCapture` DACL before enabling capture. Remove inherited
+general-user access, retain administrator and SYSTEM control, and make the
+runtime file rights inheritable by files. Keep the directory outside every
+IIS site and virtual directory. Captured HTML includes addresses and message bodies.
 
 Restrict configuration-file modification to administrators. Grant the
 deployment identity permission to query the `ASAP` site and app pool and to
@@ -216,6 +223,7 @@ already replaced the Data Protection certificate-thumbprint placeholder. Keep:
   `C:\ProgramData\clc-asap\DataProtection-Keys`;
 - the Data Protection certificate thumbprint;
 - `LogPath` as `C:\ProgramData\clc-asap\Logs`;
+- `EmailSafety.CapturePath` as `C:\ProgramData\clc-asap\EmailCapture` for file capture;
 - nonproduction recipient-domain restrictions;
 - the `PatronLoginRateLimit` section with the template defaults unless a
   reviewed environment-specific policy requires different values;
@@ -225,6 +233,15 @@ This host-owned file may contain sensitive operational configuration. Never
 commit it or place it under `D:\Sites\ASAP`.
 Published `appsettings.json` already points `Asap:ConfigFile` to this exact
 path. Do not add an `Asap__ConfigFile` IIS environment variable.
+
+Before upgrading an existing DEVWEB host, rerun initialization to create
+`EmailCapture`, apply the ACL above and add `CapturePath` to the existing
+`EmailSafety` object in `application.json`. Stop the old pool while reviewing
+`D:\Sites\ASAP\.artifacts\dev-email`. If it contains messages, preserve them
+in operator-approved protected storage, verify the copy and clear the old
+directory before restarting or deploying. DEVWEB excludes the legacy capture
+directory from web backups and checks for messages after stopping the pool.
+Activation stops for operator action if any remain. Postmark mode needs no capture directory.
 
 The Data Protection certificate above remains required and is unrelated to
 Entra authentication credentials. ASAP's Entra login requires no client secret
@@ -564,7 +581,8 @@ After the workflow succeeds, verify:
 The Actions deployment summary shows Environment, Deployment, full Commit link,
 Source, Status, reason and run link. `Success` means activation, readiness and
 state recording completed. `Already deployed and healthy` means the exact
-recorded artifact passed readiness without a new activation. `SQL plan only`
+recorded artifact matched the installed web payload and passed readiness
+without a new activation. `SQL plan only`
 is diagnostic. `Skipped (superseded; no activation)` identifies stale automatic
 runs and leaves the last successful state untouched; a green safely-skipped
 job is not evidence of a new deployment. Read the state file on DEVWEB to
@@ -574,8 +592,12 @@ successful state is not proof that those files remain installed or healthy.
 
 Initial activation is already recorded above. A newer installation claim needs
 its own exact receipt with actual activation/readiness/state recording.
-Re-running the exact recorded artifact is
-idempotent when readiness is healthy. Backups are not automatically pruned.
+On an exact-release retry, a missing, modified or extra installed file sends
+DEVWEB through normal protected activation, including backup, replacement,
+readiness and receipt publication. External captures survive replacement.
+An installed filesystem link blocks verification and backup. Inspect the link
+and its target before removing the link and retrying deployment.
+Backups are not automatically pruned.
 
 ## Failure Behavior
 

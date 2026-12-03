@@ -29,6 +29,7 @@
   },
   "EmailSafety": {
     "DeliveryMode": "capture",
+    "CapturePath": "C:\\ProgramData\\clc-asap\\EmailCapture",
     "AllowedRecipientDomains": [
       "REPLACE-ALLOWED-DOMAIN"
     ]

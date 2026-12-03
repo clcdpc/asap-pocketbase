@@ -105,12 +105,12 @@ try {
   assert.strictEqual(initialize.status, 0, initialize.stderr || initialize.stdout);
   assert.match(initialize.stdout, /rerun this script with -DeploymentTarget Dev/i);
 
-  for (const directory of ['Config', 'DataProtection-Keys', 'Logs', 'Staging', 'Backups']) {
+  for (const directory of ['Config', 'DataProtection-Keys', 'EmailCapture', 'Logs', 'Staging', 'Backups']) {
     assert.ok(fs.statSync(path.join(hostRoot, directory)).isDirectory(), `${directory} should be initialized`);
   }
   assert.deepStrictEqual(
     fs.readdirSync(hostRoot).sort(),
-    ['Backups', 'Config', 'DataProtection-Keys', 'Logs', 'Staging'].sort(),
+    ['Backups', 'Config', 'DataProtection-Keys', 'EmailCapture', 'Logs', 'Staging'].sort(),
     'initialization should create only the ASAP-owned layout'
   );
   assert.ok(fs.statSync(path.join(hostRoot, 'Config', 'application.json')).isFile());
@@ -142,6 +142,8 @@ try {
   const normalizedGeneratedApplication = JSON.parse(JSON.stringify(generatedApplication));
   normalizedGeneratedApplication.Application.DataProtectionKeysPath = 'REPLACE-DATA-PROTECTION-KEYS-PATH';
   normalizedGeneratedApplication.Application.LogPath = 'REPLACE-LOG-PATH';
+  assert.equal(generatedApplication.EmailSafety.CapturePath, path.join(hostRoot, 'EmailCapture'));
+  normalizedGeneratedApplication.EmailSafety.CapturePath = 'C:\\ProgramData\\clc-asap\\EmailCapture';
   assert.deepStrictEqual(
     normalizedGeneratedApplication,
     documentedApplication,

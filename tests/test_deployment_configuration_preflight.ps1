@@ -22,6 +22,7 @@ $functionNames = @(
     'Test-StableReleaseLabel',
     'Get-FullPath',
     'Test-PathWithin',
+    'Get-WebPayloadItem',
     'Get-WebPayloadIdentity',
     'Test-DeploymentArchive',
     'Test-PublishedApplicationConfigPath',
@@ -155,6 +156,25 @@ try {
     }
     $external = @{ Environment = @{ IsNonProduction = $true }; Application = $application }
     [IO.File]::WriteAllText($externalPath, ($external | ConvertTo-Json -Depth 4))
+    $readConfig = { Read-ExternalConfiguration -ApplicationConfigPath $externalPath -DeploymentPath $webRoot }
+    Assert-ThrowsLike $readConfig '*EmailSafety.CapturePath*'
+    $external.EmailSafety = @{ DeliveryMode = 'capture' }
+    foreach ($capture in @($webRoot, (Join-Path $webRoot 'capture'), (Join-Path $externalRoot '../web/capture'),
+        'relative', (Join-Path $fixtureRoot 'missing'))) {
+        $external.EmailSafety.CapturePath = $capture
+        $external | ConvertTo-Json | Set-Content -LiteralPath $externalPath
+        Assert-ThrowsLike $readConfig '*EmailSafety.CapturePath*'
+    }
+    $capture = (New-Item -ItemType Directory -Path (Join-Path $fixtureRoot 'web-capture')).FullName
+    if ($IsWindows) {
+        $junction = New-Item -ItemType Junction -Path (Join-Path $fixtureRoot 'linked-web') -Target $webRoot
+        $external.EmailSafety.CapturePath = $junction.FullName
+        $external | ConvertTo-Json | Set-Content -LiteralPath $externalPath
+        Assert-ThrowsLike $readConfig '*physical paths without links*'
+        $junction.Delete()
+    }
+    $external.EmailSafety.CapturePath = $capture
+    $external | ConvertTo-Json | Set-Content -LiteralPath $externalPath
     $validated = Read-ExternalConfiguration -ApplicationConfigPath $externalPath -DeploymentPath $webRoot
     if ($validated.Environment.IsNonProduction -ne $true) {
         throw 'Preflight must retain the validated external configuration.'
@@ -175,6 +195,7 @@ try {
         -ExternalApplicationConfigPath $externalPath
 
     $DeploymentTarget = 'Production'
+    $external.EmailSafety = @{ DeliveryMode = 'postmark' }
     $connection = 'Server=fixture;Database=fixture;Integrated Security=True'
     $config = @{
         DeploymentTarget = 'Production'; DeploymentPath = $webRoot; StagingRoot = $externalRoot; BackupRoot = $externalRoot
@@ -227,6 +248,25 @@ try {
         $validated = & $readConfig
         if ($validated.Application.LogPath -cne $sibling -or (Test-Path -LiteralPath $sibling)) {
             throw 'Preflight must preserve the configured sibling log path without creating it.'
+        }
+        if ($IsWindows) {
+            $child = New-Item -ItemType Directory -Force -Path (Join-Path $webRoot 'site')
+            $sentinel = Join-Path $child.FullName 'retained.txt'
+            [IO.File]::WriteAllText($sentinel, 'retained')
+            $junction = New-Item -ItemType Junction -Path (Join-Path $fixtureRoot 'linked-web') -Target $webRoot
+            try {
+                foreach ($deploymentPath in @($junction.FullName, (Join-Path $junction.FullName 'site'))) {
+                    Assert-ThrowsLike {
+                        Read-ExternalConfiguration -ApplicationConfigPath $externalPath -DeploymentPath $deploymentPath
+                    } '*physical paths without links*'
+                }
+                if ([IO.File]::ReadAllText($sentinel) -cne 'retained') {
+                    throw 'Postmark preflight must preserve the junction target.'
+                }
+            }
+            finally {
+                $junction.Delete()
+            }
         }
     }
     $DeploymentTarget = 'Dev'

@@ -50,6 +50,21 @@ public static class ExternalConfigurationLoader
                 value,
                 allowSqlAuthenticationForTesting);
 
+            if (errors.Count == 0 && value.EmailSafety.DeliveryMode == "capture")
+            {
+                var path = value.EmailSafety.CapturePath;
+                if (path is null && allowFileWithinContentRoot)
+                {
+                    value.EmailSafety.CapturePath = Path.Combine(contentRootPath, ".artifacts", "dev-email");
+                }
+                else if (path is null || !Directory.Exists(path) ||
+                    IsWithin(path, contentRootPath) || IsWithin(contentRootPath, path) ||
+                    HasDirectoryLink(path) || HasDirectoryLink(contentRootPath))
+                {
+                    errors = ["email_capture_path_invalid"];
+                }
+            }
+
             return new ConfigurationLoadResult(
                 errors.Count == 0 ? value : null,
                 fullPath,
@@ -87,9 +102,21 @@ public static class ExternalConfigurationLoader
 
     private static bool IsWithin(string candidatePath, string directoryPath)
     {
-        var directory = Path.GetFullPath(directoryPath)
-            .TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar)
-            + Path.DirectorySeparatorChar;
-        return candidatePath.StartsWith(directory, StringComparison.OrdinalIgnoreCase);
+        var candidate = Path.TrimEndingDirectorySeparator(Path.GetFullPath(candidatePath));
+        var directory = Path.GetFullPath(directoryPath).TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar);
+        return candidate.Equals(directory, StringComparison.OrdinalIgnoreCase) ||
+            candidate.StartsWith(directory + Path.DirectorySeparatorChar, StringComparison.OrdinalIgnoreCase);
+    }
+
+    private static bool HasDirectoryLink(string path)
+    {
+        for (var directory = new DirectoryInfo(path); directory is not null; directory = directory.Parent)
+        {
+            if (directory.Attributes.HasFlag(FileAttributes.ReparsePoint))
+            {
+                return true;
+            }
+        }
+        return false;
     }
 }

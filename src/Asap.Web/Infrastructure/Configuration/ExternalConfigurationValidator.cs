@@ -75,6 +75,10 @@ public static partial class ExternalConfigurationValidator
         {
             errors.Add("email_delivery_mode_invalid");
         }
+        if (value.EmailSafety.DeliveryMode == "capture" && value.EmailSafety.CapturePath is { } capturePath)
+        {
+            ValidateAbsolutePath(capturePath, "email_capture_path_invalid", errors);
+        }
         ValidatePatronLoginRateLimit(value.PatronLoginRateLimit, errors);
         ValidateHangfire(value.Hangfire, errors);
 

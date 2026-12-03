@@ -385,6 +385,23 @@ function Resolve-ToolPath {
     return $command.Source
 }
 
+function Get-WebPayloadItem {
+    param([string] $Directory, [string] $SkipDirectory)
+
+    foreach ($item in Get-ChildItem -LiteralPath $Directory -Force) {
+        if ($item.Attributes -band [IO.FileAttributes]::ReparsePoint) {
+            throw "Web payload contains a filesystem link at '$($item.FullName)'. Inspect the link before deployment."
+        }
+        if ($item.PSIsContainer -and $item.FullName -eq $SkipDirectory) {
+            continue
+        }
+        $item
+        if ($item.PSIsContainer) {
+            Get-WebPayloadItem -Directory $item.FullName -SkipDirectory $SkipDirectory
+        }
+    }
+}
+
 function Get-WebPayloadIdentity {
     param(
         [Parameter(Mandatory = $true)]
@@ -392,7 +409,8 @@ function Get-WebPayloadIdentity {
     )
 
     $entries = @(
-        Get-ChildItem -LiteralPath $WebRoot -Recurse -File -Force |
+        Get-WebPayloadItem -Directory $WebRoot |
+            Where-Object { -not $_.PSIsContainer } |
             ForEach-Object {
                 [pscustomobject]@{
                     RelativePath = [System.IO.Path]::GetRelativePath($WebRoot, $_.FullName).Replace([System.IO.Path]::DirectorySeparatorChar, '/')
@@ -404,7 +422,8 @@ function Get-WebPayloadIdentity {
     )
 
     if ($entries.Count -eq 0) {
-        throw 'The deployment ZIP contains an empty web payload.'
+        # No qualified archive can match an empty installation.
+        return [pscustomobject]@{ Hash = ''; FileCount = 0; Bytes = 0 }
     }
 
     $identityText = ($entries | ForEach-Object { "$($_.RelativePath)|$($_.Length)|$($_.Hash)" }) -join "`n"
@@ -719,6 +738,31 @@ function Read-ExternalConfiguration {
     $null = Get-FullPath -Path $logPath.Value -Name 'Application.LogPath'
     if (Test-PathWithin -CandidatePath $logPath.Value -DirectoryPath $DeploymentPath) {
         throw 'Application.LogPath must be outside the replaceable web path.'
+    }
+
+    $physicalPaths = @($DeploymentPath)
+    $email = $configuration.PSObject.Properties['EmailSafety']
+    $mode = if ($email -and $email.Value) { $email.Value.PSObject.Properties['DeliveryMode'] }
+    if (-not $mode -or $mode.Value -cne 'postmark') {
+        $capture = if ($email -and $email.Value) { $email.Value.PSObject.Properties['CapturePath'] }
+        if (-not $capture -or $capture.Value -isnot [string] -or [string]::IsNullOrWhiteSpace($capture.Value)) {
+            throw 'Set EmailSafety.CapturePath to a protected external directory before deployment.'
+        }
+        $null = Get-FullPath -Path $capture.Value -Name 'EmailSafety.CapturePath'
+        if ((Test-PathWithin $capture.Value $DeploymentPath) -or (Test-PathWithin $DeploymentPath $capture.Value)) {
+            throw 'EmailSafety.CapturePath must be separate from the replaceable web path.'
+        }
+        if (-not (Test-Path -LiteralPath $capture.Value -PathType Container)) {
+            throw 'The commissioned EmailSafety.CapturePath directory is unavailable.'
+        }
+        $physicalPaths += $capture.Value
+    }
+    foreach ($path in $physicalPaths) {
+        for ($dir = [IO.DirectoryInfo]::new($path); $null -ne $dir; $dir = $dir.Parent) {
+            if ($dir.Attributes -band [IO.FileAttributes]::ReparsePoint) {
+                throw "Deployment directories require physical paths without links. Found a link at '$($dir.FullName)'."
+            }
+        }
     }
 
     return $configuration
@@ -1460,8 +1504,12 @@ function Backup-WebPayload {
     $timestamp = (Get-Date).ToUniversalTime().ToString('yyyyMMddTHHmmssfffZ')
     $backupPath = Join-Path $BackupRoot "deployment-$timestamp"
     New-Item -ItemType Directory -Force -Path $backupPath | Out-Null
-    foreach ($child in Get-ChildItem -LiteralPath $DeploymentPath -Force) {
-        Copy-Item -LiteralPath $child.FullName -Destination $backupPath -Recurse -Force
+    $legacyCapture = if ($DeploymentTarget -eq 'Dev') {
+        [IO.Path]::GetFullPath((Join-Path $DeploymentPath '.artifacts/dev-email'))
+    }
+    foreach ($item in Get-WebPayloadItem -Directory $DeploymentPath -SkipDirectory $legacyCapture) {
+        $destination = Join-Path $backupPath ([IO.Path]::GetRelativePath($DeploymentPath, $item.FullName))
+        Copy-Item -LiteralPath $item.FullName -Destination $destination -Force
     }
 
     return $backupPath
@@ -1623,6 +1671,12 @@ function Invoke-AsapDeployment {
     $mutationStarted = $false
     try {
         Stop-AsapAppPool -AppPoolName $Config.IisAppPoolName
+        if ($DeploymentTarget -eq 'Dev') {
+            $legacyCapture = Join-Path $Config.DeploymentPath '.artifacts/dev-email'
+            if ((Test-Path -LiteralPath $legacyCapture) -and (Get-ChildItem -LiteralPath $legacyCapture -Force | Select-Object -First 1)) {
+                throw 'Preserve existing .artifacts/dev-email messages in protected external storage before replacing the web directory.'
+            }
+        }
         if ($NeedsDacpac) {
             # A failed native process can have partially committed. Never infer
             # rollback or old-web compatibility from its exit code/message.
@@ -1852,16 +1906,18 @@ try {
         (Get-ManifestText -Manifest $state -Name 'deploymentZipSha256').Equals($archive.ZipHash, [StringComparison]::OrdinalIgnoreCase) -and
         (Get-ManifestText -Manifest $state -Name 'commitSha').Equals($ExpectedCommitSha, [StringComparison]::OrdinalIgnoreCase) -and
         (Get-ManifestText -Manifest $state -Name 'versionOrLabel').Equals($ExpectedDeploymentLabel, [StringComparison]::Ordinal)
-    if ($DeploymentTarget -eq 'Production' -and $matchesReceipt) {
+    $matchesPayload = $false
+    if ($matchesReceipt) {
         $installed = Get-WebPayloadIdentity -WebRoot $hostConfig.DeploymentPath
-        if ($installed.Hash -ne $archive.Manifest.webPayloadSha256 -or $needsDacpac) {
+        $matchesPayload = $installed.Hash -eq $archive.Manifest.webPayloadSha256
+        if ($DeploymentTarget -eq 'Production' -and (-not $matchesPayload -or $needsDacpac)) {
             throw 'The recorded production release does not match the installed payload or qualified package. Reconcile before retrying.'
         }
     }
-    if ($matchesReceipt -and ($DeploymentTarget -eq 'Dev' -or -not $needsHangfire) -and
+    if ($matchesPayload -and ($DeploymentTarget -eq 'Dev' -or -not $needsHangfire) -and
         (Test-Ready -Uri $hostConfig.ReadinessUrl -TimeoutSeconds $ReadinessTimeoutSeconds -PollSeconds $ReadinessPollSeconds)) {
         Write-Host 'The exact IIS artifact is already recorded and ready; deployment is idempotently complete.'
-        Write-DeploymentResult -Status 'already-deployed' -Reason 'Exact artifact is already recorded and healthy; no new activation.'
+        Write-DeploymentResult -Status 'already-deployed' -Reason 'Receipt and installed web payload match the qualified artifact. Readiness passed without a new activation.'
         exit 0
     }
 

@@ -1,4 +1,9 @@
 using Asap.Web.Features.Email;
+using Asap.Web.Infrastructure.Configuration;
+using Microsoft.Extensions.Configuration;
+using System.Security.AccessControl;
+using System.Security.Principal;
+using System.Text.Json;
 
 namespace Asap.Tests.Email;
 
@@ -31,6 +36,58 @@ public sealed class FileEmailSenderTests
 
         Assert.IsTrue(readiness.IsConfigured);
         Assert.IsFalse(Directory.Exists(temporaryDirectory));
+    }
+
+    [TestMethod]
+    public async Task ExternalCaptureSucceedsWithReadOnlyWebDirectory()
+    {
+        var web = Directory.CreateDirectory(Path.Combine(temporaryDirectory, "web"));
+        var capture = Directory.CreateDirectory(Path.Combine(temporaryDirectory, "EmailCapture"));
+        if (OperatingSystem.IsWindows())
+        {
+            using var identity = WindowsIdentity.GetCurrent();
+            var runtime = identity.User!;
+            var webAcl = new DirectorySecurity();
+            webAcl.SetAccessRuleProtection(isProtected: true, preserveInheritance: false);
+            webAcl.AddAccessRule(new FileSystemAccessRule(runtime, FileSystemRights.ReadAndExecute, AccessControlType.Allow));
+            web.SetAccessControl(webAcl);
+
+            var captureAcl = new DirectorySecurity();
+            captureAcl.SetAccessRuleProtection(isProtected: true, preserveInheritance: false);
+            captureAcl.AddAccessRule(new FileSystemAccessRule(runtime, FileSystemRights.ReadAndExecute | FileSystemRights.CreateFiles,
+                AccessControlType.Allow));
+            captureAcl.AddAccessRule(new FileSystemAccessRule(runtime, FileSystemRights.Write | FileSystemRights.Delete,
+                InheritanceFlags.ObjectInherit, PropagationFlags.InheritOnly, AccessControlType.Allow));
+            capture.SetAccessControl(captureAcl);
+            Assert.ThrowsExactly<UnauthorizedAccessException>(() => File.WriteAllText(Path.Combine(web.FullName, "probe"), "probe"));
+        }
+
+        var configuration = TestConfigurationFactory.Create();
+        configuration.EmailSafety.CapturePath = capture.FullName;
+        var configFile = Path.Combine(temporaryDirectory, "application.json");
+        File.WriteAllText(configFile, JsonSerializer.Serialize(configuration));
+        var bootstrap = new ConfigurationBuilder().AddInMemoryCollection(
+            new Dictionary<string, string?> { ["Asap:ConfigFile"] = configFile }).Build();
+        var loaded = ExternalConfigurationLoader.Load(bootstrap, web.FullName, allowFileWithinContentRoot: false);
+        Assert.IsTrue(loaded.IsValid, string.Join(", ", loaded.Errors));
+
+        var sender = new FileEmailSender(loaded.Value!.EmailSafety.CapturePath!, TimeProvider.System);
+        await sender.SendAsync(new EmailEnvelope(1, 1, null, "to@example.test", "from@example.test", null,
+            "subject", null, "<p>body</p>"), CancellationToken.None);
+
+        Assert.IsEmpty(web.GetFileSystemInfos());
+        var message = capture.GetFiles().Single();
+        Assert.AreEqual(".html", message.Extension);
+        if (OperatingSystem.IsWindows())
+        {
+            var rules = message.GetAccessControl().GetAccessRules(true, true, typeof(SecurityIdentifier));
+            using var identity = WindowsIdentity.GetCurrent();
+            Assert.IsGreaterThan(0, rules.Count);
+            foreach (FileSystemAccessRule rule in rules)
+            {
+                Assert.IsTrue(rule.IsInherited && rule.IdentityReference.Equals(identity.User));
+            }
+        }
     }
 
     [TestMethod]
