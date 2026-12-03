@@ -112,7 +112,7 @@ async function loadOperationsController(load) {
       await controller.refresh();
       const approval = get('#operations-outcome button');
       assert.equal(approval.textContent, 'Acknowledge newer email status');
-      row = { ...row, status: 'sent', sentUtc, version: 'AAAAAAAAAAM=' };
+      row = { ...row, status: 'sent', sentUtc, lastErrorCode: null, version: 'AAAAAAAAAAM=' };
       await controller.refresh(); approval.click();
       assert.equal(get('#run-workflow-now').disabled, true, 'a replaced review cannot settle the journal');
       if (precedingReceipts.length) storage.setItem(key, JSON.stringify(other));
@@ -129,7 +129,7 @@ async function loadOperationsController(load) {
     assert.equal(posts, 1, 'settlement never resends the email');
     controller.dispose();
   });
-  for (const scenario of ['append', 'failed append', 'Back before acknowledgement']) await fixture(async ({ load, get, dom }) => {
+  for (const scenario of ['append', 'failed append', 'Back before acknowledgement', 'Retry after Back']) await fixture(async ({ load, get, dom }) => {
     const { createSessionIdentity } = await load('session-identity');
     const { createOperationsController } = await loadOperationsController(load);
     const identity = createSessionIdentity(), owner = identity.accept(actor('pending-replacement'));
@@ -139,7 +139,9 @@ async function loadOperationsController(load) {
       if (init?.method === 'POST') {
         posts.push(path);
         if (path.endsWith('/retry')) {
-          row = { ...row, status: 'pending', version: 'AAAAAAAAAAI=', canRetry: false, lastErrorCode: null };
+          if (scenario !== 'Retry after Back') {
+            row = { ...row, status: 'pending', version: 'AAAAAAAAAAI=', canRetry: false, lastErrorCode: null };
+          }
           throw new Error('Acknowledgement lost');
         }
         return committedOperationResult(path);
@@ -154,7 +156,7 @@ async function loadOperationsController(load) {
     const storage = dom.window.sessionStorage, key = storage.key(0);
     const originalId = JSON.parse(storage.getItem(key)).operationId;
     let acknowledge = get('#operations-outcome button');
-    assert.equal(acknowledge.textContent, 'Acknowledge newer email status');
+    assert.equal(acknowledge.textContent, scenario === 'Retry after Back' ? 'Retry same operation' : 'Acknowledge newer email status');
 
     storage.removeItem(key);
     let continueDispatch;
@@ -164,6 +166,24 @@ async function loadOperationsController(load) {
     const running = replacement.run('/api/asap/staff/workflow/manual-runs', 'Another workflow run');
     const pending = JSON.parse(storage.getItem(key));
     assert.notEqual(pending.operationId, originalId);
+    if (scenario === 'Retry after Back') {
+      dom.window.dispatchEvent(new dom.window.PageTransitionEvent('pageshow', { persisted: true }));
+      await settle();
+      assert.equal(get('#operations-outcome button'), null);
+      acknowledge.click(); await settle();
+      assert.equal(posts.length, 1);
+      assert.match(get('#operations-outcome').textContent, /Email retry 71/);
+      assert.deepEqual(JSON.parse(storage.getItem(key)), pending);
+      continueDispatch(); await running;
+      await original.refresh();
+      const retry = get('#operations-outcome button');
+      assert.equal(retry?.textContent, 'Retry same operation');
+      retry.click(); await settle();
+      assert.equal(posts.length, 3);
+      assert.equal(JSON.parse(storage.getItem(key)).operationId, originalId);
+      original.dispose(); replacement.dispose();
+      return;
+    }
     if (scenario === 'Back before acknowledgement') {
       dom.window.dispatchEvent(new dom.window.PageTransitionEvent('pageshow', { persisted: true }));
       await settle();
@@ -520,7 +540,11 @@ async function loadOperationsController(load) {
         controller.activate({ section: 'email', runScope: 'all', email: { scope: 'all' } });
         filtered = true;
       }
-      laterRow = { ...row, status: 'sent', sentUtc, canRetry: false, version: 'AAAAAAAAAAI=' };
+      laterRow = { ...row, status: 'sent', sentUtc, lastErrorCode: 'provider_timeout', canRetry: false, version: 'AAAAAAAAAAI=' };
+      assert.equal(await controller.refresh(), false, 'a sent history row cannot also report a provider failure');
+      assert.equal(get('#operations-outcome button'), null);
+      assert.equal(storage.getItem(key), recorded);
+      laterRow.lastErrorCode = null;
       await controller.refresh();
       assert.equal(get('#operations-outcome button')?.textContent, 'Acknowledge newer email status', 'the later scoped page saw the original row advance');
       assert.match(get('#operations-outcome').textContent, /Email 71 is sent/);
@@ -529,7 +553,6 @@ async function loadOperationsController(load) {
       assert.equal(storage.getItem(key), recorded);
       if (scenario === 'library row') {
         exactRow = { ...row, status: 'failed', canRetry: false, lastErrorCode: 'provider_timeout', version: laterRow.version };
-        laterRow.lastErrorCode = null;
         const beforeConflict = get('#operations-outcome button');
         assert.equal(await controller.refresh(), false, 'matching row versions cannot disagree about delivery');
         assert.equal(get('#operations-outcome button'), null);
@@ -544,17 +567,25 @@ async function loadOperationsController(load) {
         assert.equal(storage.getItem(key), recorded);
       }
       laterRow = null;
+      const staleAcknowledgement = get('#operations-outcome button');
+      exactRow = row;
+      assert.equal(await controller.refresh(), false, 'an older refresh cannot revive retry approval');
+      assert.equal(get('#operations-outcome button'), null);
+      staleAcknowledgement.click();
+      assert.equal(storage.getItem(key), recorded);
+      assert.equal(posts, 1);
+
       exactRow = { ...row, lastErrorCode: 'provider_timeout', canRetry: true };
       assert.equal(await controller.refresh(), false, 'an ambiguous provider result contradicts retry certification');
       assert.equal(get('#operations-outcome button'), null);
       assert.equal(storage.getItem(key), recorded);
       assert.equal(posts, 1);
-      for (const observed of [null, { ...row, status: 'sent', sentUtc, canRetry: false, version: 'AAAAAAAAAAI=' },
-        { ...row, version: 'AAAAAAAAAAI=' }, { ...row, canRetry: false }]) {
+      for (const observed of [null, { ...row, status: 'sent', sentUtc, lastErrorCode: null, canRetry: false, version: 'AAAAAAAAAAQ=' },
+        { ...row, version: 'AAAAAAAAAAU=' }]) {
         const prior = get('#operations-outcome button');
         exactRow = observed;
         await controller.refresh();
-        assert.equal(get('#operations-outcome button')?.textContent, observed?.version === 'AAAAAAAAAAI=' ? 'Acknowledge newer email status' : undefined);
+        assert.equal(get('#operations-outcome button')?.textContent, observed ? 'Acknowledge newer email status' : undefined);
         assert.match(get('#operations-outcome').textContent, /outcome is unconfirmed/);
         assert.match(get('#operations-outcome').textContent, observed ? new RegExp('Email 71 is ' + observed.status) : /row was unavailable/);
         prior?.click(); await settle();

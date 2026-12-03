@@ -182,6 +182,8 @@ export function createOperationsController({ root, sessionIdentity, announce, on
     Object.defineProperty(operation, 'owner', { value: sessionIdentity.preferences() });
     Object.defineProperty(operation, 'reviewEvidence', { value: null, writable: true });
     Object.defineProperty(operation, 'storageValue', { value: value.storageValue, writable: true });
+    Object.defineProperty(operation, 'latestReviewedVersion', { value: null, writable: true });
+    Object.defineProperty(operation, 'waitingForJournal', { value: false, writable: true });
     return operation;
   }
 
@@ -227,7 +229,9 @@ export function createOperationsController({ root, sessionIdentity, announce, on
   }
 
   function canRetry(operation, dispatchReview = null) {
-    return hasCurrentReview(operation, dispatchReview) && rowRetryAvailable(operation, operation.reviewEvidence.row);
+    return hasCurrentReview(operation, dispatchReview) &&
+      (!operation.waitingForJournal || operation.path === '/api/asap/staff/email-operations/test') &&
+      rowRetryAvailable(operation, operation.reviewEvidence.row);
   }
 
   function reviewedNewerEmail(operation) {
@@ -336,7 +340,10 @@ export function createOperationsController({ root, sessionIdentity, announce, on
       return state.operationMutation?.storageValue ?? null;
     }
     // Keep reviewing the older command on a restored page. The journal still fences dispatch.
-    if (returning && current?.storageKey === key && current.uncertain && canArchiveWithPending(current, retained)) return raw;
+    if (current?.storageKey === key && current.uncertain && (returning || current.waitingForJournal)) {
+      current.waitingForJournal = canArchiveWithPending(current, retained);
+      if (current.waitingForJournal) return raw;
+    }
     if (raw !== null && !sameDispatch && supportedOperation(retained) && retained.actorKey === sessionIdentity.actor()?.key) {
       state.operationMutation = captureOperation({ ...retained, storageKey: key, storageValue: raw });
       state.operationMutation.uncertain = true;
@@ -531,7 +538,7 @@ export function createOperationsController({ root, sessionIdentity, announce, on
   async function loadOperations(options = {}) {
     if (disposed || !sessionIdentity.preferences() || (sessionIdentity.preferences().role !== 'admin' && sessionIdentity.preferences().role !== 'super_admin')) return false;
     const owner = sessionIdentity.preferences();
-    if (state.operationMutation?.settlement) {
+    if (state.operationMutation?.settlement || state.operationMutation?.waitingForJournal) {
       try { readOperationJournal(owner); } catch { /* Keep the known outcome in memory. */ }
       updateOperationControls();
     }
@@ -633,6 +640,13 @@ export function createOperationsController({ root, sessionIdentity, announce, on
         ]);
         if (!currentReview()) return false;
         const row = exact && reconcileRetriedRow(exact, visible, scopedHistory?.items.find(item => item.id === reference));
+        if (row) {
+          const version = emailRowVersionBytes(row.version);
+          if (retained.latestReviewedVersion !== null && version < retained.latestReviewedVersion) {
+            throw new Error('Email history is older than the last reviewed result. Refresh Operations to try again.');
+          }
+          retained.latestReviewedVersion = version;
+        }
         retained.reviewEvidence = Object.freeze({ operation: retained, owner, scope, actorKey: retained.actorKey,
           queueRevision: reviewedQueueRevision, historyRevision, row });
         if (retained.path === '/api/asap/staff/email-operations/test') await reviewLegacyEmailTest(retained);

@@ -615,7 +615,7 @@ test('email operations navigation guards the original terminal test while Settin
       if (pathname.endsWith(`/email-operations/${id}`)) {
         if (phase === 'settings') { settingsReads += 1; return settingsRead; }
         return response(200, { code: 'ok', data: { id, organizationId: 1, operationId,
-          status: phase === 'recover' ? 'sent' : 'failed', lastErrorCode: 'mail_not_configured',
+          status: phase === 'recover' ? 'sent' : 'failed', lastErrorCode: phase === 'recover' ? null : 'mail_not_configured',
           sentUtc: phase === 'recover' ? '2026-11-01T06:01:00Z' : null,
           deliveryClass: 'operational_test', deliveryMode: 'postmark', version: phase === 'recover' ? 'AAAAAAAAAAM=' : 'AAAAAAAAAAE=' } });
       }

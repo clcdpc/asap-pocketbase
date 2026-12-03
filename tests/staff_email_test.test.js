@@ -53,7 +53,8 @@ const recoveryFixture = journey => fixture(async environment => {
 });
 
 (async () => {
-  for (const wrongRow of [false, true]) await fixture(async ({ load, get, dom }) => {
+  for (const scenario of ['confirmed suppression', 'wrong row', 'conflicting provisional suppression']) await fixture(async ({ load, get, dom }) => {
+    const wrongRow = scenario === 'wrong row';
     const { createEmailTestController } = await load('email-test');
     const value = { ownerKey: 'wrong-suppression-row', organizationId: 2, active: true, ready: true };
     const root = get('#settings-email-test'), send = root.querySelector('[data-email-test="send"]');
@@ -78,7 +79,9 @@ const recoveryFixture = journey => fixture(async environment => {
     await controller.send();
     lookup.resolve({ code: 'ok', data: { organizationId: 2, deliveryMode: 'postmark', ...(wrongRow
       ? { id: '71', status: 'failed', lastErrorCode: 'provider_timeout', version: 'AAAAAAAAAAI=' }
-      : { id: '99', status: 'suppressed', suppressionReason: 'recipient_domain_not_allowed', version: 'AAAAAAAAAAE=' }) } });
+      : scenario === 'conflicting provisional suppression'
+        ? { id: '99', status: 'sent', sentUtc, version: 'AAAAAAAAAAE=' }
+        : { id: '99', status: 'suppressed', suppressionReason: 'recipient_domain_not_allowed', version: 'AAAAAAAAAAE=' }) } });
     await settle();
     const record = JSON.parse(dom.window.sessionStorage.getItem(key));
     assert.equal(record.id, wrongRow ? '71' : '99'); assert.equal(record.operationId, posts[0]);
@@ -86,6 +89,11 @@ const recoveryFixture = journey => fixture(async environment => {
     if (wrongRow) {
       assert.equal(record.lastErrorCode, 'provider_timeout');
       await controller.send();
+    } else if (scenario === 'conflicting provisional suppression') {
+      assert.equal(record.status, 'sent');
+      assert.equal(record.provisional, undefined);
+      await controller.refresh();
+      assert.equal(send.disabled, false);
     } else assert.match(root.querySelector('[data-email-test="result"]').textContent, /blocked by this environment/);
     assert.equal(posts.length, 1);
     controller.dispose();
@@ -293,6 +301,13 @@ const recoveryFixture = journey => fixture(async environment => {
       assert.equal(posts, 0);
     }
     exact.sentUtc = sentUtc;
+    exact.lastErrorCode = 'provider_timeout';
+    await controller.refresh();
+    assert.equal(send.disabled, true, 'a contradictory sent result cannot clear delivery uncertainty');
+    assert.equal(JSON.parse(dom.window.sessionStorage.getItem(key)).version, previous.version);
+    await controller.send();
+    assert.equal(posts, 0);
+    exact.lastErrorCode = null;
     await controller.refresh();
     assert.equal(send.disabled, false);
     assert.equal(JSON.parse(dom.window.sessionStorage.getItem(key)).version, exact.version);
@@ -534,7 +549,7 @@ const recoveryFixture = journey => fixture(async environment => {
     assert.equal(posts, 1, 'manual status refresh and panel restoration never POST the accepted intent again');
     controller.dispose();
   });
-  for (const provisional of [false, true]) await recoveryFixture(async ({ load, get, dom, advance }) => {
+  for (const receipt of ['lost', 'provisional', 'old queued', 'old suppressed']) await recoveryFixture(async ({ load, get, dom, advance }) => {
     const { createEmailTestController } = await load('email-test');
     const value = { ownerKey: 'never-recorded', organizationId: 2, active: true, ready: true, dirty: false, blocked: false };
     const root = get('#operations-email-test'), posts = [], lookups = [];
@@ -542,7 +557,7 @@ const recoveryFixture = journey => fixture(async environment => {
       if (path.includes('/test-context')) return saved(2);
       if (init.method === 'POST') {
         posts.push(path);
-        if (provisional) return { ...accepted, data: { ...accepted.data, id: '99' } };
+        if (receipt !== 'lost') return { ...accepted, data: { ...accepted.data, id: '99' } };
         throw new Error('Submission never reached the server');
       }
       lookups.push(path);
@@ -556,6 +571,16 @@ const recoveryFixture = journey => fixture(async environment => {
     assert.ok(posts[0].includes(original.operationId));
     await controller.refresh();
     assert.equal(root.querySelector('[data-email-test="send"]').disabled, true);
+    if (receipt.startsWith('old ')) {
+      const legacy = JSON.parse(dom.window.sessionStorage.getItem(storageKey));
+      delete legacy.provisional;
+      if (receipt === 'old suppressed') {
+        delete legacy.version;
+        legacy.status = 'suppressed';
+        legacy.pending = false;
+      }
+      dom.window.sessionStorage.setItem(storageKey, JSON.stringify(legacy));
+    }
     controller.dispose();
     controller = createEmailTestController(options); controller.sync(); await settle();
     assert.ok(lookups.every(path => path.includes(original.operationId)), 'recreation reconciles the original intent');
@@ -569,12 +594,13 @@ const recoveryFixture = journey => fixture(async environment => {
     const readsBeforeRetirement = lookups.length;
     retire.click(); await settle();
     const finalReads = lookups.slice(readsBeforeRetirement).map(path => new URL(path, 'https://localhost').pathname.split('/').at(-1));
-    assert.deepEqual(finalReads, provisional ? ['99', 'test'] : ['test'], 'retirement performs a final authoritative lookup');
+    assert.deepEqual(finalReads, receipt === 'lost' ? ['test'] : ['99', 'test'], 'retirement performs a final authoritative lookup');
     assert.equal(posts.length, 1, 'retirement itself never submits a test');
     assert.equal(root.querySelector('[data-email-test="send"]').disabled, false);
     const retired = JSON.parse(dom.window.sessionStorage.getItem(storageKey));
     assert.equal(retired.operationId, original.operationId);
     assert.equal(retired.retired, true);
+    assert.equal(retired.id, null, 'retirement retains the request ID without its unverified row hint');
     assert.match(root.querySelector('[data-email-test="history"]').textContent, new RegExp(original.operationId));
     controller.dispose();
     controller = createEmailTestController(options); controller.sync(); await settle();

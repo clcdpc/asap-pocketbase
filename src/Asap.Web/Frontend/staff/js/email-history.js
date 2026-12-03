@@ -2,7 +2,7 @@ import { authorizedJson, isAbortError } from './http.js';
 import { createLatestLoad } from '../../shared/latest-load.js';
 import { historyDateBounds, listenHistoryDate } from './history-date-bounds.js';
 import { element, dateTime } from './ui.js';
-import { emailOperationStatusLabel, emailRowVersionBytes, hasValidEmailSentTimestamp, utcTimestampKey } from './email-test.js';
+import { emailOperationStatusLabel, emailRowVersionBytes, hasValidEmailSentResult, utcTimestampKey } from './email-test.js';
 import historyDetails from './email-history-details.json' with { type: 'json' };
 
 const fields = ['search', 'scope', 'status', 'type', 'from', 'through', 'sort'];
@@ -55,7 +55,7 @@ function readHistoryPage(data, scope, requestedPage = 1, query = new URLSearchPa
         scope !== 'all' && item.organizationId !== (scope === 'system' ? 1 : Number(scope)) ||
         !statuses.includes(item.status) || !types.some(type => type.value === item.deliveryClass) ||
         Object.hasOwn(item, 'versionConflict') ||
-        !hasValidEmailSentTimestamp(item) ||
+        !hasValidEmailSentResult(item) ||
         item.canRetry === true && (item.status !== 'failed' || item.lastErrorCode !== 'mail_not_configured') ||
         reference && item.id !== reference || status && item.status !== status || type && item.deliveryClass !== type || !matchesReview(item) ||
         from && !(Date.parse(item.createdUtc) >= Date.parse(from)) || before && !(Date.parse(item.createdUtc) < Date.parse(before)))) {
