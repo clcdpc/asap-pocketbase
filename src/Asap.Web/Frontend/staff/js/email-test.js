@@ -337,6 +337,25 @@ export function createEmailTestController({ root, context, request = authorizedJ
     }
     render();
   }
+  async function lookupTest(organizationId, operationId, id, isCurrent, signal) {
+    const query = `organizationId=${organizationId}&operationId=${encodeURIComponent(operationId)}`;
+    const lookup = reference => request(`/api/asap/staff/email-operations/${reference}?${query}`, { signal });
+    let response, paired = Boolean(id);
+    try {
+      response = await lookup(paired ? encodeURIComponent(id) : 'test');
+    } catch (error) {
+      if (!paired || error.status !== 404 || error.response?.code !== 'not_found' || !isCurrent()) throw error;
+      // A row hint can be wrong even when the request itself exists.
+      paired = false;
+      response = await lookup('test');
+    }
+    const row = response?.data;
+    if (response?.code !== 'ok' || !isTestObservation(row, organizationId) ||
+        row.operationId !== operationId || paired && row.id !== id) {
+      throw new Error('The test-email status could not be confirmed.');
+    }
+    return row;
+  }
   async function observe(owner, manual = false, retireOnMissing = false, signal) {
     if (signal?.aborted || !current(owner) || !record || submitting || retiring && !retireOnMissing) return;
     if (manual) { deadline = Date.now() + observationLimit; latestObservation = null; }
@@ -349,25 +368,10 @@ export function createEmailTestController({ root, context, request = authorizedJ
     let versionConflict = false;
     reviewedRecord = observed;
     render();
-    const query = `organizationId=${owner.value.organizationId}&operationId=${encodeURIComponent(observed.operationId)}`;
-    const lookup = reference => request(`/api/asap/staff/email-operations/${reference}?${query}`, { signal: read.signal });
     const isCurrent = () => !read.signal.aborted && current(owner) && sequence === statusSequence && record === observed;
     try {
-      let response, recoveredByIntent = !observed.id;
-      try {
-        response = await lookup(recoveredByIntent ? 'test' : encodeURIComponent(observed.id));
-      } catch (error) {
-        if (!observed.id || error.status !== 404 || error.response?.code !== 'not_found' || !isCurrent()) throw error;
-        // A row hint can be wrong even when the request itself exists.
-        recoveredByIntent = true;
-        response = await lookup('test');
-      }
+      const row = await lookupTest(owner.value.organizationId, observed.operationId, observed.id, isCurrent, read.signal);
       if (!isCurrent() || reconcileStored(owner.value)) return;
-      const row = response?.data;
-      if (response?.code !== 'ok' || !isTestObservation(row, owner.value.organizationId) ||
-          row.operationId !== observed.operationId || !recoveredByIntent && row.id !== observed.id) {
-        throw new Error('The test-email status could not be confirmed.');
-      }
       if (!observed.id || observed.id === row.id) {
         const priorVersion = emailRowVersionBytes(observed.version);
         if (priorVersion !== null && emailRowVersionBytes(row.version) < priorVersion) throw new Error('The test-email status is older than its remembered result.');
@@ -496,12 +500,12 @@ export function createEmailTestController({ root, context, request = authorizedJ
         if (current(owner) && record === attempt) { submitting = false; reconcileStored(value); render(); }
         return;
       }
-      attempt.id = data.id; attempt.version = data.version; attempt.pending = response.code !== 'suppressed';
+      attempt.id = data.id; attempt.version = data.version;
       attempt.status = response.code === 'suppressed' ? 'suppressed' : undefined;
       updateStored(attempt);
       if (!current(owner) || record !== attempt) return;
       message(response.code === 'suppressed'
-        ? `${reasons[data.code] || 'The test was suppressed; no email was sent.'} Reference ${data.id}.`
+        ? pendingMessage(attempt)
         : `Test email queued for processing. View Email operations for its saved result. Reference ${data.id}.`, response.code === 'queued');
       deadline = Date.now() + observationLimit;
     } catch (error) {
@@ -578,27 +582,33 @@ export function createEmailTestController({ root, context, request = authorizedJ
     onOperations(value.organizationId, { ownerKey: value.ownerKey });
   }, { signal: events.signal });
   render();
-  function adopt(organizationId, operationId, row) {
+  async function recover(organizationId, operationId, isCurrent) {
     const value = context();
-    if (!value.ownerKey || !uuid(operationId) || !isTestObservation(row, organizationId) ||
-        row.operationId !== operationId) return false;
+    if (!value.ownerKey || !uuid(operationId)) return null;
     const target = { ...value, organizationId };
-    if (record?.storageKey === storageKey(target)) reconcileStored(target);
-    const prior = record?.storageKey === storageKey(target) ? record : restore(target);
-    if (isUnresolved(prior) && prior.operationId !== operationId) return false;
-    if (prior?.operationId === operationId && prior.id) {
-      if (prior.id !== row.id) return false;
+    const targetKey = storageKey(target);
+    function remembered() {
+      if (record?.storageKey !== targetKey) return restore(target);
+      reconcileStored(target);
+      return record;
+    }
+    const rememberedRecord = remembered();
+    const prior = rememberedRecord && { ...rememberedRecord };
+    if (isUnresolved(prior) && prior.operationId !== operationId) return null;
+    const row = await lookupTest(organizationId, operationId, prior?.operationId === operationId ? prior.id : null, isCurrent);
+    if (!isCurrent() || !sameRecoveryRecord(prior, remembered())) return null;
+    if (prior?.operationId === operationId && prior.id === row.id) {
       const version = emailRowVersionBytes(prior.version);
-      if (version !== null && emailRowVersionBytes(row.version) < version || conflictsWithRememberedObservation(row, prior)) return false;
+      if (version !== null && emailRowVersionBytes(row.version) < version || conflictsWithRememberedObservation(row, prior)) return null;
     }
     const recovered = { storageKey: storageKey(target), operationId, id: row.id, status: row.status, lastErrorCode: failureCode(row), version: row.version,
       unconfirmed: false,
       pending: observationPending(row) };
-    if (!store(recovered)) return false;
+    if (!store(recovered)) return null;
     if (value.organizationId === organizationId) {
       record = recovered; latestObservation = null; message(recovered.pending ? pendingMessage(recovered) : ''); render();
     }
-    return true;
+    return row;
   }
   async function refresh({ signal } = {}) {
     const value = context();
@@ -608,7 +618,7 @@ export function createEmailTestController({ root, context, request = authorizedJ
     if (!saved && !loading && !blockedMessage(value)) await loadContext(owner);
     if (!signal?.aborted && current(owner) && record && !record.rejected && !record.retired) return observe(owner, true, false, signal);
   }
-  return { sync, invalidate, send, adopt, refresh, retainForDeparture,
+  return { sync, invalidate, send, recover, refresh, retainForDeparture,
     currentReference() {
       const value = context();
       return value.active && key === currentKey(value) && record?.id

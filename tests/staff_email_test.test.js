@@ -53,6 +53,43 @@ const recoveryFixture = journey => fixture(async environment => {
 });
 
 (async () => {
+  for (const wrongRow of [false, true]) await fixture(async ({ load, get, dom }) => {
+    const { createEmailTestController } = await load('email-test');
+    const value = { ownerKey: 'wrong-suppression-row', organizationId: 2, active: true, ready: true };
+    const root = get('#settings-email-test'), send = root.querySelector('[data-email-test="send"]');
+    const key = 'asap.staff.email-test.wrong-suppression-row.2';
+    const lookup = deferred(), reads = [], posts = [];
+    const controller = createEmailTestController({ root, context: () => value, request: async (path, init) => {
+      const url = new URL(path, 'https://localhost');
+      if (url.pathname.endsWith('/test-context')) return saved(2);
+      if (init?.method === 'POST') {
+        posts.push(url.searchParams.get('operationId'));
+        return { code: 'suppressed', data: { ...accepted.data, id: '99', code: 'recipient_domain_not_allowed' } };
+      }
+      assert.equal(url.searchParams.get('operationId'), posts[0]);
+      reads.push(url.pathname.split('/').at(-1));
+      if (wrongRow && url.pathname.endsWith('/99')) throw notFound();
+      return lookup.promise;
+    } });
+    controller.sync(); await settle(); await controller.send(); await settle();
+    assert.deepEqual(reads, wrongRow ? ['99', 'test'] : ['99']);
+    assert.equal(send.disabled, true, 'suppression has to be verified before another test can be sent');
+    assert.equal(JSON.parse(dom.window.sessionStorage.getItem(key)).pending, true);
+    await controller.send();
+    lookup.resolve({ code: 'ok', data: { organizationId: 2, deliveryMode: 'postmark', ...(wrongRow
+      ? { id: '71', status: 'failed', lastErrorCode: 'provider_timeout', version: 'AAAAAAAAAAI=' }
+      : { id: '99', status: 'suppressed', suppressionReason: 'recipient_domain_not_allowed', version: 'AAAAAAAAAAE=' }) } });
+    await settle();
+    const record = JSON.parse(dom.window.sessionStorage.getItem(key));
+    assert.equal(record.id, wrongRow ? '71' : '99'); assert.equal(record.operationId, posts[0]);
+    assert.equal(send.disabled, wrongRow);
+    if (wrongRow) {
+      assert.equal(record.lastErrorCode, 'provider_timeout');
+      await controller.send();
+    } else assert.match(root.querySelector('[data-email-test="result"]').textContent, /blocked by this environment/);
+    assert.equal(posts.length, 1);
+    controller.dispose();
+  });
   for (const failure of ['lost acknowledgement', 'wrong row ID']) await fixture(async ({ load, get, dom }) => {
     const { createEmailTestController } = await load('email-test');
     const root = get('#operations-email-test'), send = root.querySelector('[data-email-test="send"]');
@@ -976,8 +1013,8 @@ const recoveryFixture = journey => fixture(async environment => {
         assert.equal(guarded.unconfirmed, true, 'unreadable status retains a Send guard across restoration');
         assert.equal(root.querySelector('[data-email-test="send"]').disabled, true);
         assert.match(root.querySelector('[data-email-test="result"]').textContent, /outcome is unconfirmed/);
-        assert.equal(controller.adopt(2, operationId, { id: accepted.data.id, organizationId: 2, operationId,
-          status: 'sent', sentUtc, deliveryMode: 'postmark', version }), false, 'legacy exact recovery also requires readable freshness evidence');
+        await assert.rejects(controller.recover(2, operationId, () => true), /could not be confirmed/,
+          'legacy exact recovery also requires readable freshness evidence');
         assert.equal(JSON.parse(dom.window.sessionStorage.getItem(key)).unconfirmed, true);
         assert.equal(await controller.refresh(), undefined, 'malformed observations cannot supply a presentation accessor');
         await controller.send(); assert.equal(posts, 0);
@@ -1200,29 +1237,36 @@ const recoveryFixture = journey => fixture(async environment => {
     const root = get('#operations-email-test');
     dom.window.sessionStorage.setItem(key, JSON.stringify({ operationId, id: accepted.data.id, status: 'failed',
       lastErrorCode: 'mail_not_configured', pending: false, unconfirmed: true, version: 'AAAAAAAAAAI=' }));
+    let exact;
     const controller = createEmailTestController({ root, context: () => value, request: async path => {
       if (path.includes('/test-context')) return saved(2);
+      if (exact) return { code: 'ok', data: exact };
       throw Object.assign(new Error('Unavailable'), { status: 503 });
     } });
     controller.sync(); await settle();
     const row = { id: accepted.data.id, organizationId: 2, operationId, status: 'failed', lastErrorCode: 'mail_not_configured',
       deliveryMode: 'postmark', version: 'AAAAAAAAAAE=' };
     const before = dom.window.sessionStorage.getItem(key);
-    assert.equal(controller.adopt(2, operationId, row), false, 'older adoption cannot clear a newer remembered guard');
-    assert.equal(controller.adopt(2, operationId, { ...row, id: '9007199254740995', version: 'AAAAAAAAAAM=' }), false,
-      'the original operation cannot change its acknowledged reference');
+    exact = row;
+    assert.equal(await controller.recover(2, operationId, () => true), null, 'older adoption cannot clear a newer remembered guard');
+    exact = { ...row, id: '9007199254740995', version: 'AAAAAAAAAAM=' };
+    await assert.rejects(controller.recover(2, operationId, () => true), /could not be confirmed/,
+      'a mismatching paired response cannot replace the acknowledged reference');
     const otherIntent = '2d52da70-c805-4e99-ac52-b2f30cab4120';
-    assert.equal(controller.adopt(2, otherIntent, { ...row, operationId: otherIntent, version: 'AAAAAAAAAAM=' }), false,
+    assert.equal(await controller.recover(2, otherIntent, () => true), null,
       'another operation cannot replace an unresolved remembered request');
-    assert.equal(controller.adopt(2, operationId, { ...row, operationId: undefined, version: 'AAAAAAAAAAM=' }), false,
+    exact = { ...row, operationId: undefined, version: 'AAAAAAAAAAM=' };
+    await assert.rejects(controller.recover(2, operationId, () => true), /could not be confirmed/,
       'a legacy outcome without the original request ID cannot settle the journal');
     assert.equal(dom.window.sessionStorage.getItem(key), before);
     assert.equal(root.querySelector('[data-email-test="send"]').disabled, true);
-    assert.equal(controller.adopt(2, operationId, { ...row, version: 'AAAAAAAAAAI=' }), true,
+    exact = { ...row, version: 'AAAAAAAAAAI=' };
+    assert.deepEqual(await controller.recover(2, operationId, () => true), exact,
       'equal valid evidence for the original reference can confirm its result');
     assert.equal(JSON.parse(dom.window.sessionStorage.getItem(key)).unconfirmed, false);
     assert.equal(root.querySelector('[data-email-test="send"]').disabled, false);
-    assert.equal(controller.adopt(2, operationId, { ...row, status: 'pending', version: 'AAAAAAAAAAM=' }), true);
+    exact = { ...row, status: 'pending', version: 'AAAAAAAAAAM=' };
+    assert.deepEqual(await controller.recover(2, operationId, () => true), exact);
     assert.equal(JSON.parse(dom.window.sessionStorage.getItem(key)).pending, true);
     assert.equal(root.querySelector('[data-email-test="send"]').disabled, true);
     controller.dispose();

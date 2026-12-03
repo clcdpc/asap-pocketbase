@@ -309,15 +309,17 @@ export function createOperationsController({ root, sessionIdentity, announce, on
     const current = state.operationMutation;
     const receipts = operationReceipts(retained);
     const settled = isTerminalJournal(retained, receipts);
+    const sameDispatch = sameOperationDispatch(raw, current?.storageValue);
     if (current?.storageKey === key && receipts.some(receipt => receiptId(receipt) === current.operationId)) {
       clearReceipt(current);
       state.operationMutation = null;
-    } else if (current?.storageKey === key && current.settlement && (raw === null || raw === current.storageValue || settled)) {
+    } else if (current?.storageKey === key && current.settlement &&
+        (raw === null || sameDispatch || settled || canArchiveWithPending(current, retained))) {
       if (!clearOperation(current)) return raw;
       clearReceipt(current);
-      return null;
+      return state.operationMutation?.storageValue ?? null;
     }
-    if (raw !== null && raw !== current?.storageValue && supportedOperation(retained) && retained.actorKey === sessionIdentity.actor()?.key) {
+    if (raw !== null && !sameDispatch && supportedOperation(retained) && retained.actorKey === sessionIdentity.actor()?.key) {
       state.operationMutation = captureOperation({ ...retained, storageKey: key, storageValue: raw });
       state.operationMutation.uncertain = true;
     }
@@ -333,6 +335,20 @@ export function createOperationsController({ root, sessionIdentity, announce, on
     return typeof value === 'string' ? receipts.length === 1
       : Array.isArray(value) && receipts.length > 0 && receipts.length === value.length;
   }
+  function sameOperationDispatch(raw, original) {
+    if (raw === original) return true;
+    if (!raw || !original) return false;
+    const { receipts, ...pending } = JSON.parse(raw) ?? {};
+    const previous = JSON.parse(original) ?? {};
+    if (!pending.recordId || previous.recordId !== pending.recordId) return false;
+    delete previous.receipts;
+    // Another page can append unrelated receipts without replacing this dispatch.
+    return JSON.stringify(pending) === JSON.stringify(previous) &&
+      !operationReceipts({ receipts }).some(receipt => receiptId(receipt) === pending.operationId);
+  }
+  function canArchiveWithPending(operation, retained) {
+    return supportedOperation(retained) && retained.actorKey === operation.actorKey && retained.operationId !== operation.operationId;
+  }
 
   function clearOperation(operation, receipt = operation.settlement || operation.operationId) {
     operation.settlement = receipt;
@@ -340,11 +356,17 @@ export function createOperationsController({ root, sessionIdentity, announce, on
       const raw = window.sessionStorage.getItem(operation.storageKey), retained = JSON.parse(raw);
       const receipts = operationReceipts(retained);
       const alreadySaved = receipts.some(saved => receiptId(saved) === operation.operationId);
-      if (raw !== null && raw !== operation.storageValue && !isTerminalJournal(retained, receipts)) {
+      if (raw !== null && !sameOperationDispatch(raw, operation.storageValue) && !isTerminalJournal(retained, receipts)) {
+        const canArchive = canArchiveWithPending(operation, retained);
+        if (canArchive && !alreadySaved) {
+          receipts.push(receipt);
+          window.sessionStorage.setItem(operation.storageKey, JSON.stringify({ ...retained, receipts }));
+        }
         if (!disposed && sessionIdentity.isCurrent(operation.owner) && supportedOperation(retained) && retained.actorKey === operation.actorKey) {
+          if (state.operationMutation === operation) state.operationMutation = null;
           readOperationJournal(operation.owner);
         }
-        return alreadySaved;
+        return canArchive || alreadySaved;
       }
       if (!alreadySaved) {
         receipts.push(receipt);
@@ -407,13 +429,15 @@ export function createOperationsController({ root, sessionIdentity, announce, on
   async function reviewLegacyEmailTest(operation) {
     if (!active || !canRetry(operation) || state.operationMutation !== operation) return false;
     const scope = operation.scope === 'all' ? 1 : Number(operation.scope);
+    const review = operation.reviewEvidence;
+    const isCurrent = () => operation.reviewEvidence === review && canRetry(operation);
     try {
-      const result = await request(`/api/asap/staff/email-operations/test?organizationId=${scope}&operationId=${encodeURIComponent(operation.operationId)}`);
-      if (!active || state.operationMutation !== operation || !sessionIdentity.isCurrent(operation.owner) || result?.code !== 'ok') return false;
-      if (!emailTest.adopt(scope, operation.operationId, result.data)) return false;
-      clearOperation(operation); clearReceipt(operation);
-      updateOperationControls(); announce(emailTestStatusMessage(result.data));
-      return true;
+      const row = await emailTest.recover(scope, operation.operationId, isCurrent);
+      if (!row || !isCurrent()) return false;
+      const saved = clearOperation(operation);
+      updateOperationControls();
+      if (saved) { clearReceipt(operation); announce(emailTestStatusMessage(row)); }
+      return saved;
     } catch (error) {
       if (active && sessionIdentity.isCurrent(operation.owner) && state.operationMutation === operation && !isAbortError(error)) {
         announce('The original test outcome is still unconfirmed. Refresh its status before requesting another test.', 'warning');
@@ -647,7 +671,7 @@ export function createOperationsController({ root, sessionIdentity, announce, on
         updateOperationControls();
         return;
       }
-      if (stored !== null && stored !== operation.storageValue) {
+      if (stored !== null && !sameOperationDispatch(stored, operation.storageValue)) {
         updateOperationControls();
         announce('Another operation has a recovery record in this tab. Review it before starting new work.', 'warning');
         return;
@@ -675,7 +699,7 @@ export function createOperationsController({ root, sessionIdentity, announce, on
       const result = await request(`${path}${query}${identityQuery}`, { method: 'POST', body: operation.body,
         beforeDispatch: () => {
           // Failure in this guard precedes fetch. An earlier uncertain dispatch still needs its journal.
-          if (window.sessionStorage.getItem(operation.storageKey) !== operation.storageValue ||
+          if (!sameOperationDispatch(window.sessionStorage.getItem(operation.storageKey), operation.storageValue) ||
               !sessionIdentity.isCurrent(owner) || state.operationMutation !== operation ||
               retry && !canRetry(operation, dispatchReview) ||
               listedRow && (!active || !hasReviewScope(scope, owner) || !emailHistory.isReviewCurrent(historyRevision) ||

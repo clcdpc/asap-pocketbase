@@ -129,6 +129,62 @@ async function loadOperationsController(load) {
     assert.equal(posts, 1, 'settlement never resends the email');
     controller.dispose();
   });
+  for (const denyAppend of [false, true]) await fixture(async ({ load, get, dom }) => {
+    const { createSessionIdentity } = await load('session-identity');
+    const { createOperationsController } = await loadOperationsController(load);
+    const identity = createSessionIdentity(), owner = identity.accept(actor('pending-replacement'));
+    let row = { id: '71', organizationId: 2, status: 'failed', version: 'AAAAAAAAAAE=', canRetry: true, lastErrorCode: 'mail_not_configured' };
+    const posts = [], root = get('#operations-view');
+    const options = { sessionIdentity: identity, announce() {}, onScopeChange() {}, onReceipt() {}, clearReceipt() {}, request: async (path, init) => {
+      if (init?.method === 'POST') {
+        posts.push(path);
+        if (path.endsWith('/retry')) {
+          row = { ...row, status: 'pending', version: 'AAAAAAAAAAI=', canRetry: false, lastErrorCode: null };
+          throw new Error('Acknowledgement lost');
+        }
+        return committedOperationResult(path);
+      }
+      if (path.endsWith('/organizations')) return { data: organizationCatalog };
+      return { items: path.includes('/email-operations?') ? [row] : [] };
+    } };
+    const original = createOperationsController({ ...options, root });
+    original.setStaff(owner); original.activate({ section: 'email', email: { scope: '2' } });
+    await original.refresh();
+    get('[data-email-retry-id="71"]').click(); await settle(); await original.refresh();
+    const storage = dom.window.sessionStorage, key = storage.key(0);
+    const originalId = JSON.parse(storage.getItem(key)).operationId;
+    const acknowledge = get('#operations-outcome button');
+    assert.equal(acknowledge.textContent, 'Acknowledge newer email status');
+
+    storage.removeItem(key);
+    let continueDispatch;
+    const paused = new Promise(resolve => { continueDispatch = resolve; });
+    const replacement = createOperationsController({ ...options, root: root.cloneNode(true), preflight: () => paused });
+    replacement.setStaff(owner); replacement.activate();
+    const running = replacement.run('/api/asap/staff/workflow/manual-runs', 'Another workflow run');
+    const pending = JSON.parse(storage.getItem(key));
+    assert.notEqual(pending.operationId, originalId);
+    const prototype = dom.window.Storage.prototype, setItem = prototype.setItem;
+    if (denyAppend) prototype.setItem = function (name, value) {
+      if (name === key && JSON.parse(value).receipts?.length) throw new Error('Receipt write unavailable');
+      return setItem.call(this, name, value);
+    };
+    try {
+      acknowledge.click();
+      if (denyAppend) {
+        assert.deepEqual(JSON.parse(storage.getItem(key)), pending);
+        assert.match(get('#operations-outcome').textContent, /save its receipt/);
+      }
+    } finally { prototype.setItem = setItem; }
+    if (denyAppend) await original.refresh();
+    const review = { operationId: originalId, emailId: '71', submittedVersion: 'AAAAAAAAAAE=', observedVersion: 'AAAAAAAAAAI=', status: 'pending' };
+    assert.deepEqual(JSON.parse(storage.getItem(key)), { ...pending, receipts: [review] });
+    assert.equal(get('#run-workflow-now').disabled, true, 'the replacement still owns the journal');
+    continueDispatch(); await running;
+    assert.equal(posts.length, 2, 'appending a receipt preserves the replacement dispatch fence');
+    assert.deepEqual(JSON.parse(storage.getItem(key)), [review, pending.operationId]);
+    original.dispose(); replacement.dispose();
+  });
   await fixture(async ({ load, get, dom }) => {
     const { createSessionIdentity } = await load('session-identity');
     const { createOperationsController } = await loadOperationsController(load);
@@ -1027,31 +1083,40 @@ async function loadOperationsController(load) {
       restored.dispose();
     }
   });
-  await fixture(async ({ load, get, dom }) => {
+  for (const wrongRow of [false, true]) await fixture(async ({ load, get, dom }) => {
     const { createSessionIdentity } = await load('session-identity');
     const { createOperationsController } = await loadOperationsController(load);
     const identity = createSessionIdentity(), owner = identity.accept(actor('legacy-test'));
     const operationId = 'db540bca-9621-42b7-a8f1-4b58bf7f99a9';
     const key = `asap.staff.operation.${owner.tenantId}.${owner.id}.${encodeURIComponent(identity.actor().key)}`;
+    const scopedKey = `asap.staff.email-test.${encodeURIComponent(identity.actor().key)}.3`;
     dom.window.sessionStorage.setItem(key, JSON.stringify({ operationId, actorKey: identity.actor().key,
       path: '/api/asap/staff/email-operations/test', scope: '3', message: 'Original test email' }));
-    let posts = 0, observed = 0;
+    if (wrongRow) dom.window.sessionStorage.setItem(scopedKey, JSON.stringify({ operationId, id: '99',
+      version: 'AAAAAAAAAAM=', pending: true }));
+    let posts = 0;
+    const observed = [];
     const controller = createOperationsController({ root: get('#operations-view'), sessionIdentity: identity,
       announce() {}, onScopeChange() {}, onReceipt() {}, clearReceipt() {}, request: async (path, init = {}) => {
         if (init.method === 'POST') { posts += 1; throw new Error('Legacy recovery must never POST.'); }
         if (path.endsWith('/organizations')) return { data: organizationCatalog };
-        if (path.includes('/email-operations/test?')) {
-          observed += 1;
-          assert.equal(new URL(path, 'https://localhost').searchParams.get('operationId'), operationId);
+        if (/\/email-operations\/(test|99)\?/.test(path)) {
+          const url = new URL(path, 'https://localhost');
+          observed.push(url.pathname.split('/').at(-1));
+          assert.equal(url.searchParams.get('organizationId'), '3');
+          assert.equal(url.searchParams.get('operationId'), operationId);
+          if (url.pathname.endsWith('/99')) throw Object.assign(new Error('Wrong row'), { status: 404, response: { code: 'not_found' } });
           return { code: 'ok', data: { id: '9223372036854775807', organizationId: 3, status: 'sent', sentUtc, deliveryMode: 'postmark', version: 'AAAAAAAAAAE=' } };
         }
         return { items: [] };
       } });
     controller.setStaff(owner); controller.activate(); await controller.refresh();
     assert.equal(posts, 0);
-    assert.equal(observed, 1, 'legacy recovery resolves its original click beyond the list projection');
+    assert.deepEqual(observed, wrongRow ? ['99', 'test'] : ['test'], 'legacy recovery resolves the original UUID in its library');
+    assert.equal(get('#email-test-scope').value, '1', 'legacy recovery keeps its own scope when the visible test is System');
+    assert.equal(get('#run-workflow-now').disabled, false);
     assert.equal(JSON.parse(dom.window.sessionStorage.getItem(key)), operationId);
-    const recovered = JSON.parse(dom.window.sessionStorage.getItem(`asap.staff.email-test.${encodeURIComponent(identity.actor().key)}.3`));
+    const recovered = JSON.parse(dom.window.sessionStorage.getItem(scopedKey));
     assert.equal(recovered.operationId, operationId);
     assert.equal(recovered.id, '9223372036854775807');
     assert.equal(recovered.pending, false);
