@@ -492,7 +492,7 @@ for (const settingsScope of ['system', '2']) {
         if (pathname.endsWith('/email-operations/test')) {
           assert.equal(parsed.searchParams.get('operationId'), operationId);
           assert.equal(parsed.searchParams.get('organizationId'), String(organizationId));
-          return response(200, { code: 'ok', data: { id: '9007199254740993', organizationId,
+          return response(200, { code: 'ok', data: { id: '9007199254740993', organizationId, operationId,
             status: 'failed', lastErrorCode: 'provider_timeout', deliveryMode: 'postmark', version: 'AAAAAAAAAAE=' } });
         }
       });
@@ -592,7 +592,7 @@ test('request email activity uses guarded reference navigation and preserves the
   }, { staff, request: { activity, notes: 'Saved note <b>text</b>. Email evidence belongs in Activity.' },
     storage: new Map([[storageKey, JSON.stringify(stored)]]), api: ({ pathname, parsed }) => {
       if (pathname.endsWith('/email-operations/test') && parsed.searchParams.get('operationId') === operationId) {
-        return response(200, { code: 'ok', data: { id: reference, organizationId: Number(scope), status: 'failed',
+        return response(200, { code: 'ok', data: { id: reference, organizationId: Number(scope), operationId, status: 'failed',
           lastErrorCode: 'provider_timeout', deliveryClass: 'operational_test', deliveryMode: 'postmark',
           version: 'AAAAAAAAAAE=' } });
       }
@@ -614,7 +614,7 @@ test('email operations navigation guards the original terminal test while Settin
       if (pathname.endsWith('/email-operations')) return list;
       if (pathname.endsWith(`/email-operations/${id}`)) {
         if (phase === 'settings') { settingsReads += 1; return settingsRead; }
-        return response(200, { code: 'ok', data: { id, organizationId: 1,
+        return response(200, { code: 'ok', data: { id, organizationId: 1, operationId,
           status: phase === 'recover' ? 'sent' : 'failed', lastErrorCode: 'mail_not_configured',
           sentUtc: phase === 'recover' ? '2026-11-01T06:01:00Z' : null,
           deliveryClass: 'operational_test', deliveryMode: 'postmark', version: phase === 'recover' ? 'AAAAAAAAAAM=' : 'AAAAAAAAAAE=' } });
@@ -660,7 +660,7 @@ test('email operations navigation blocks Settings scope changes until the origin
     pending: false, version: 'AAAAAAAAAAE=' };
   let finishRead, exactReads = 0, settingsSaved = false;
   const heldRead = new Promise(resolve => { finishRead = resolve; });
-  const exact = lastErrorCode => response(200, { code: 'ok', data: { id, organizationId: 1,
+  const exact = lastErrorCode => response(200, { code: 'ok', data: { id, organizationId: 1, operationId,
     status: original.status, version: original.version, lastErrorCode } });
   await fixture('?stage=settings&settingsScope=system#settings-smtp', async ui => {
     await until(() => exactReads === 1, 'Settings starts the exact read');
@@ -861,7 +861,7 @@ for (const writeFailure of [false, true]) {
       assert.equal(send.disabled, true); send.dispatchEvent(new ui.dom.window.Event('click')); await settle();
       assert.equal(ui.calls.filter(call => call.init.method === 'POST').length, 0);
       assert.equal(JSON.parse(ui.dom.window.sessionStorage.getItem(key)).operationId, operationId);
-      finishRestoredRead(response(200, { code: 'ok', data: { id, organizationId: 1, status: 'sent', deliveryClass: 'operational_test',
+      finishRestoredRead(response(200, { code: 'ok', data: { id, organizationId: 1, operationId, status: 'sent', deliveryClass: 'operational_test',
         sentUtc: '2026-11-01T06:01:00Z', deliveryMode: 'postmark', version: 'AAAAAAAAAAM=' } }));
       await until(() => send.disabled === false, 'fresh valid completion restores ordinary new-send permission');
       const record = JSON.parse(ui.dom.window.sessionStorage.getItem(key));

@@ -53,6 +53,58 @@ const recoveryFixture = journey => fixture(async environment => {
 });
 
 (async () => {
+  for (const failure of ['lost acknowledgement', 'wrong row ID']) await fixture(async ({ load, get, dom }) => {
+    const { createEmailTestController } = await load('email-test');
+    const root = get('#operations-email-test'), send = root.querySelector('[data-email-test="send"]');
+    const value = { ownerKey: 'intent-recovery', organizationId: 2, active: true, ready: true };
+    const key = 'asap.staff.email-test.intent-recovery.2';
+    let operationId, posts = 0, echo = false;
+    const reads = [];
+    const controller = createEmailTestController({ root, context: () => value, request: async (path, init) => {
+      const url = new URL(path, 'https://localhost');
+      if (path.includes('/test-context')) return saved(2);
+      if (init?.method === 'POST') {
+        posts++; operationId = url.searchParams.get('operationId');
+        if (failure === 'lost acknowledgement') throw Object.assign(new Error('Lost response'), { status: 503 });
+        return { ...accepted, data: { ...accepted.data, id: '99', version: 'AAAAAAAAAAM=' } };
+      }
+      reads.push(url.pathname.split('/').at(-1));
+      assert.equal(url.searchParams.get('operationId'), operationId);
+      if (url.pathname.endsWith('/99')) throw notFound();
+      return { code: 'ok', data: { id: '71', organizationId: 2, status: 'sent', sentUtc,
+        deliveryMode: 'postmark', version: 'AAAAAAAAAAI=', operationId: echo ? operationId : undefined } };
+    } });
+    controller.sync(); await settle(); await controller.send(); await settle();
+    if (failure === 'lost acknowledgement') await controller.refresh();
+    assert.equal(send.disabled, true, 'unbound status cannot settle a request');
+    const unresolved = JSON.parse(dom.window.sessionStorage.getItem(key));
+    assert.equal(unresolved.id, failure === 'wrong row ID' ? '99' : null);
+    assert.equal(unresolved.operationId, operationId);
+    await controller.send(); assert.equal(posts, 1);
+    echo = true;
+    if (failure === 'wrong row ID') {
+      const prototype = dom.window.Storage.prototype, setItem = prototype.setItem;
+      prototype.setItem = function (name, value) {
+        if (name === key && JSON.parse(value).id === '71') throw new Error('Write unavailable');
+        return setItem.call(this, name, value);
+      };
+      try {
+        await controller.refresh();
+        assert.equal(send.disabled, true);
+        assert.equal(JSON.parse(dom.window.sessionStorage.getItem(key)).id, '99');
+      } finally { prototype.setItem = setItem; }
+    }
+    await controller.refresh();
+    const recovered = JSON.parse(dom.window.sessionStorage.getItem(key));
+    assert.equal(recovered.id, '71');
+    assert.equal(recovered.operationId, operationId);
+    assert.equal(recovered.status, 'sent');
+    assert.equal(recovered.version, 'AAAAAAAAAAI=', 'the wrong row version cannot fence the original row');
+    assert.equal(send.disabled, false);
+    assert.deepEqual(reads, failure === 'wrong row ID' ? ['99', 'test', '99', 'test', '99', 'test'] : ['test', 'test']);
+    assert.equal(posts, 1);
+    controller.dispose();
+  });
   for (const failure of ['provider_timeout', 'unavailable']) await fixture(async ({ load, get, dom }) => {
     const { createEmailTestController } = await load('email-test');
     const root = get('#operations-email-test'), send = root.querySelector('[data-email-test="send"]');
@@ -924,7 +976,7 @@ const recoveryFixture = journey => fixture(async environment => {
         assert.equal(guarded.unconfirmed, true, 'unreadable status retains a Send guard across restoration');
         assert.equal(root.querySelector('[data-email-test="send"]').disabled, true);
         assert.match(root.querySelector('[data-email-test="result"]').textContent, /outcome is unconfirmed/);
-        assert.equal(controller.adopt(2, operationId, { id: accepted.data.id, organizationId: 2,
+        assert.equal(controller.adopt(2, operationId, { id: accepted.data.id, organizationId: 2, operationId,
           status: 'sent', sentUtc, deliveryMode: 'postmark', version }), false, 'legacy exact recovery also requires readable freshness evidence');
         assert.equal(JSON.parse(dom.window.sessionStorage.getItem(key)).unconfirmed, true);
         assert.equal(await controller.refresh(), undefined, 'malformed observations cannot supply a presentation accessor');
@@ -1153,14 +1205,17 @@ const recoveryFixture = journey => fixture(async environment => {
       throw Object.assign(new Error('Unavailable'), { status: 503 });
     } });
     controller.sync(); await settle();
-    const row = { id: accepted.data.id, organizationId: 2, status: 'failed', lastErrorCode: 'mail_not_configured',
+    const row = { id: accepted.data.id, organizationId: 2, operationId, status: 'failed', lastErrorCode: 'mail_not_configured',
       deliveryMode: 'postmark', version: 'AAAAAAAAAAE=' };
     const before = dom.window.sessionStorage.getItem(key);
     assert.equal(controller.adopt(2, operationId, row), false, 'older adoption cannot clear a newer remembered guard');
     assert.equal(controller.adopt(2, operationId, { ...row, id: '9007199254740995', version: 'AAAAAAAAAAM=' }), false,
       'the original operation cannot change its acknowledged reference');
-    assert.equal(controller.adopt(2, '2d52da70-c805-4e99-ac52-b2f30cab4120', { ...row, version: 'AAAAAAAAAAM=' }), false,
+    const otherIntent = '2d52da70-c805-4e99-ac52-b2f30cab4120';
+    assert.equal(controller.adopt(2, otherIntent, { ...row, operationId: otherIntent, version: 'AAAAAAAAAAM=' }), false,
       'another operation cannot replace an unresolved remembered request');
+    assert.equal(controller.adopt(2, operationId, { ...row, operationId: undefined, version: 'AAAAAAAAAAM=' }), false,
+      'a legacy outcome without the original request ID cannot settle the journal');
     assert.equal(dom.window.sessionStorage.getItem(key), before);
     assert.equal(root.querySelector('[data-email-test="send"]').disabled, true);
     assert.equal(controller.adopt(2, operationId, { ...row, version: 'AAAAAAAAAAI=' }), true,

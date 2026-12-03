@@ -72,19 +72,21 @@ async function loadOperationsController(load) {
   } };
 }
 (async () => {
-  for (const outcome of ['receipt write failed', 'response lost']) await fixture(async ({ load, get, dom }) => {
+  for (const outcome of ['receipt write failed', 'response lost', 'replacement after failed write', 'replacement during settlement']) await fixture(async ({ load, get, dom }) => {
     const { createSessionIdentity } = await load('session-identity');
     const { createOperationsController } = await loadOperationsController(load);
     const identity = createSessionIdentity(), owner = identity.accept(actor('email-retry-settlement'));
     const initial = { id: '71', organizationId: 2, status: 'failed', version: 'AAAAAAAAAAE=',
       canRetry: true, lastErrorCode: 'mail_not_configured' };
+    const writeFails = outcome === 'receipt write failed' || outcome === 'replacement after failed write';
+    const responseLost = outcome === 'response lost' || outcome === 'replacement during settlement';
     let row = initial, posts = 0;
     const controller = createOperationsController({ root: get('#operations-view'), sessionIdentity: identity,
       announce() {}, onScopeChange() {}, onReceipt() {}, clearReceipt() {}, request: async (path, init) => {
         if (init?.method === 'POST') {
           posts++;
           row = { ...row, status: 'pending', version: 'AAAAAAAAAAI=', canRetry: false, lastErrorCode: null };
-          if (outcome === 'response lost') throw new Error('Acknowledgement lost');
+          if (responseLost) throw new Error('Acknowledgement lost');
           return committedOperationResult(path);
         }
         if (path.endsWith('/organizations')) return { data: organizationCatalog };
@@ -93,7 +95,7 @@ async function loadOperationsController(load) {
     controller.setStaff(owner); controller.activate({ section: 'email', email: { scope: '2' } });
     await controller.refresh();
     const prototype = dom.window.Storage.prototype, setItem = prototype.setItem;
-    if (outcome === 'receipt write failed') prototype.setItem = function (name, value) {
+    if (writeFails) prototype.setItem = function (name, value) {
       if (name.startsWith('asap.staff.operation.') && typeof JSON.parse(value) === 'string') throw new Error('Write unavailable');
       return setItem.call(this, name, value);
     };
@@ -101,23 +103,27 @@ async function loadOperationsController(load) {
       get('[data-email-retry-id="71"]').click(); await settle();
       assert.equal(posts, 1);
       assert.equal(get('#run-workflow-now').disabled, true);
-      if (outcome === 'receipt write failed') assert.match(get('#operations-outcome').textContent, /save its receipt/);
+      if (writeFails) assert.match(get('#operations-outcome').textContent, /save its receipt/);
     } finally { prototype.setItem = setItem; }
     const storage = dom.window.sessionStorage, key = storage.key(0), original = JSON.parse(storage.getItem(key));
-    if (outcome === 'response lost') {
+    const other = '15d9c879-4763-459b-9418-600dea935598';
+    const precedingReceipts = outcome.startsWith('replacement') ? [other] : [];
+    if (responseLost) {
       await controller.refresh();
       const approval = get('#operations-outcome button');
       assert.equal(approval.textContent, 'Acknowledge newer email status');
       row = { ...row, status: 'sent', sentUtc, version: 'AAAAAAAAAAM=' };
       await controller.refresh(); approval.click();
       assert.equal(get('#run-workflow-now').disabled, true, 'a replaced review cannot settle the journal');
+      if (precedingReceipts.length) storage.setItem(key, JSON.stringify(other));
       get('#operations-outcome button').click();
       assert.equal(get('#run-workflow-now').disabled, false);
-      assert.deepEqual(JSON.parse(storage.getItem(key)), [{ operationId: original.operationId, emailId: row.id,
+      assert.deepEqual(JSON.parse(storage.getItem(key)), [...precedingReceipts, { operationId: original.operationId, emailId: row.id,
         submittedVersion: initial.version, observedVersion: row.version, status: 'sent' }]);
     } else {
+      if (precedingReceipts.length) storage.setItem(key, JSON.stringify(other));
       await controller.refresh();
-      assert.equal(JSON.parse(storage.getItem(key)), original.operationId);
+      assert.deepEqual(JSON.parse(storage.getItem(key)), precedingReceipts.length ? [...precedingReceipts, original.operationId] : original.operationId);
       assert.equal(get('#run-workflow-now').disabled, false);
     }
     assert.equal(posts, 1, 'settlement never resends the email');

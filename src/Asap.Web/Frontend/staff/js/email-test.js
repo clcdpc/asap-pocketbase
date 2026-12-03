@@ -68,7 +68,7 @@ function isTestObservation(row, organizationId) {
 
 function sameRecoveryRecord(record, stored) {
   return record === stored || Boolean(record && stored &&
-    ['operationId', 'id', 'pending', 'status', 'lastErrorCode', 'version', 'versionConflict', 'retired', 'rejected', 'unconfirmed', 'receiptBound']
+    ['operationId', 'id', 'pending', 'status', 'lastErrorCode', 'version', 'versionConflict', 'retired', 'rejected', 'unconfirmed']
       .every(field => record[field] === stored[field]));
 }
 
@@ -313,16 +313,18 @@ export function createEmailTestController({ root, context, request = authorizedJ
     }
   }
   function acceptObservation(owner, observed, row, signal) {
+    const result = { id: row.id, status: row.status, lastErrorCode: failureCode(row), version: row.version,
+      retired: false, unconfirmed: false, pending: observationPending(row) };
+    const correctedHint = observed.id && observed.id !== row.id;
+    if (correctedHint) {
+      const corrected = { ...observed, ...result };
+      delete corrected.versionConflict;
+      if (!updateStored(corrected)) throw new Error('The original test reference could not be retained.');
+    }
     absence = null;
-    observed.id = row.id;
-    observed.status = row.status;
-    observed.lastErrorCode = failureCode(row);
-    observed.version = row.version;
+    Object.assign(observed, result);
     delete observed.versionConflict;
-    observed.retired = false;
-    observed.unconfirmed = false;
-    observed.pending = observationPending(row);
-    updateStored(observed);
+    if (!correctedHint) updateStored(observed);
     latestObservation = { record: observed, row, signal };
     if (row.status === 'suppressed' || row.status === 'failed' || row.status === 'sent' && row.deliveryMode !== 'postmark') {
       message(emailTestStatusMessage(row));
@@ -347,20 +349,31 @@ export function createEmailTestController({ root, context, request = authorizedJ
     let versionConflict = false;
     reviewedRecord = observed;
     render();
-    const reference = observed.id ? encodeURIComponent(observed.id) : 'test';
-    const path = `/api/asap/staff/email-operations/${reference}?organizationId=${owner.value.organizationId}&operationId=${encodeURIComponent(observed.operationId)}`;
+    const query = `organizationId=${owner.value.organizationId}&operationId=${encodeURIComponent(observed.operationId)}`;
+    const lookup = reference => request(`/api/asap/staff/email-operations/${reference}?${query}`, { signal: read.signal });
+    const isCurrent = () => !read.signal.aborted && current(owner) && sequence === statusSequence && record === observed;
     try {
-      const response = await request(path, { signal: read.signal });
-      if (read.signal.aborted || !current(owner) || sequence !== statusSequence || record !== observed || reconcileStored(owner.value)) return;
+      let response, recoveredByIntent = !observed.id;
+      try {
+        response = await lookup(recoveredByIntent ? 'test' : encodeURIComponent(observed.id));
+      } catch (error) {
+        if (!observed.id || error.status !== 404 || error.response?.code !== 'not_found' || !isCurrent()) throw error;
+        // A row hint can be wrong even when the request itself exists.
+        recoveredByIntent = true;
+        response = await lookup('test');
+      }
+      if (!isCurrent() || reconcileStored(owner.value)) return;
       const row = response?.data;
       if (response?.code !== 'ok' || !isTestObservation(row, owner.value.organizationId) ||
-          (observed.receiptBound || row.operationId != null) && row.operationId !== observed.operationId || observed.id && row.id !== observed.id) {
+          row.operationId !== observed.operationId || !recoveredByIntent && row.id !== observed.id) {
         throw new Error('The test-email status could not be confirmed.');
       }
-      const priorVersion = emailRowVersionBytes(observed.version);
-      if (priorVersion !== null && emailRowVersionBytes(row.version) < priorVersion) throw new Error('The test-email status is older than its remembered result.');
-      versionConflict = conflictsWithRememberedObservation(row, observed);
-      if (versionConflict) throw new Error('The test-email status conflicts with its remembered result.');
+      if (!observed.id || observed.id === row.id) {
+        const priorVersion = emailRowVersionBytes(observed.version);
+        if (priorVersion !== null && emailRowVersionBytes(row.version) < priorVersion) throw new Error('The test-email status is older than its remembered result.');
+        versionConflict = conflictsWithRememberedObservation(row, observed);
+        if (versionConflict) throw new Error('The test-email status conflicts with its remembered result.');
+      }
       acceptObservation(owner, observed, row, signal);
       // Table reads may outlast an automatic poll. Resolve the latest validated
       // observation at render time, still bound to this original request.
@@ -385,7 +398,7 @@ export function createEmailTestController({ root, context, request = authorizedJ
         return observed.versionConflict ? { ...latestObservation.row, [emailVersionConflict]: true, canRetry: false } : latestObservation.row;
       };
     } catch (error) {
-      if (!read.signal.aborted && current(owner) && sequence === statusSequence && record === observed && !isAbortError(error)) {
+      if (isCurrent() && !isAbortError(error)) {
         latestObservation = null;
         if (reconcileStored(owner.value)) return;
         // An unreadable lookup cannot release a remembered terminal request:
@@ -485,7 +498,6 @@ export function createEmailTestController({ root, context, request = authorizedJ
       }
       attempt.id = data.id; attempt.version = data.version; attempt.pending = response.code !== 'suppressed';
       attempt.status = response.code === 'suppressed' ? 'suppressed' : undefined;
-      attempt.receiptBound = true;
       updateStored(attempt);
       if (!current(owner) || record !== attempt) return;
       message(response.code === 'suppressed'
@@ -569,7 +581,7 @@ export function createEmailTestController({ root, context, request = authorizedJ
   function adopt(organizationId, operationId, row) {
     const value = context();
     if (!value.ownerKey || !uuid(operationId) || !isTestObservation(row, organizationId) ||
-        row.operationId != null && row.operationId !== operationId) return false;
+        row.operationId !== operationId) return false;
     const target = { ...value, organizationId };
     if (record?.storageKey === storageKey(target)) reconcileStored(target);
     const prior = record?.storageKey === storageKey(target) ? record : restore(target);

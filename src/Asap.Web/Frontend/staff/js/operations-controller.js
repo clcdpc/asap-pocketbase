@@ -308,19 +308,19 @@ export function createOperationsController({ root, sessionIdentity, announce, on
     const raw = window.sessionStorage.getItem(key), retained = JSON.parse(raw);
     const current = state.operationMutation;
     const receipts = operationReceipts(retained);
+    const settled = isTerminalJournal(retained, receipts);
     if (current?.storageKey === key && receipts.some(receipt => receiptId(receipt) === current.operationId)) {
       clearReceipt(current);
       state.operationMutation = null;
-    }
-    if (current?.storageKey === key && current.settlement && (raw === null || raw === current.storageValue)) {
-      return clearOperation(current) ? null : raw;
+    } else if (current?.storageKey === key && current.settlement && (raw === null || raw === current.storageValue || settled)) {
+      if (!clearOperation(current)) return raw;
+      clearReceipt(current);
+      return null;
     }
     if (raw !== null && raw !== current?.storageValue && supportedOperation(retained) && retained.actorKey === sessionIdentity.actor()?.key) {
       state.operationMutation = captureOperation({ ...retained, storageKey: key, storageValue: raw });
       state.operationMutation.uncertain = true;
     }
-    const settled = typeof retained === 'string' ? receipts.length === 1
-      : Array.isArray(retained) && receipts.length > 0 && receipts.length === retained.length;
     return settled ? null : raw;
   }
 
@@ -329,20 +329,27 @@ export function createOperationsController({ root, sessionIdentity, announce, on
     const receipts = typeof value === 'string' ? [value] : Array.isArray(value) ? value : value?.receipts;
     return Array.isArray(receipts) ? receipts.filter(receipt => operationIdPattern.test(receiptId(receipt) || '')) : [];
   }
+  function isTerminalJournal(value, receipts) {
+    return typeof value === 'string' ? receipts.length === 1
+      : Array.isArray(value) && receipts.length > 0 && receipts.length === value.length;
+  }
 
   function clearOperation(operation, receipt = operation.settlement || operation.operationId) {
     operation.settlement = receipt;
     try {
-      const raw = window.sessionStorage.getItem(operation.storageKey);
-      if (raw !== null && raw !== operation.storageValue) {
-        if (state.operationMutation === operation) state.operationMutation = null;
-        if (!disposed && sessionIdentity.isCurrent(operation.owner)) {
+      const raw = window.sessionStorage.getItem(operation.storageKey), retained = JSON.parse(raw);
+      const receipts = operationReceipts(retained);
+      const alreadySaved = receipts.some(saved => receiptId(saved) === operation.operationId);
+      if (raw !== null && raw !== operation.storageValue && !isTerminalJournal(retained, receipts)) {
+        if (!disposed && sessionIdentity.isCurrent(operation.owner) && supportedOperation(retained) && retained.actorKey === operation.actorKey) {
           readOperationJournal(operation.owner);
         }
-        return operationReceipts(JSON.parse(raw)).some(saved => receiptId(saved) === operation.operationId);
+        return alreadySaved;
       }
-      const receipts = [...operationReceipts(JSON.parse(raw)), receipt];
-      window.sessionStorage.setItem(operation.storageKey, JSON.stringify(receipts.length === 1 && typeof receipt === 'string' ? receipt : receipts));
+      if (!alreadySaved) {
+        receipts.push(receipt);
+        window.sessionStorage.setItem(operation.storageKey, JSON.stringify(receipts.length === 1 && typeof receipt === 'string' ? receipt : receipts));
+      }
     } catch {
       // Keep the known settlement until a later refresh can write its receipt.
       return false;

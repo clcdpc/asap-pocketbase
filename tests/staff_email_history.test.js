@@ -270,7 +270,7 @@ const pageOf25 = url => page(url, Array.from({ length: 25 }, (_, i) =>
         if (url.pathname.endsWith('/workflow/queues')) return queuePage(path);
         if (url.pathname.endsWith('/test-context')) return { code: 'ok', data: { organizationId: Number(url.searchParams.get('organizationId')),
           scopeName: 'Saved scope', recipient: 'admin@example.org', fromAddress: 'saved@example.org', deliveryMode: 'postmark', state: 'ready', configurationVersion: 'A'.repeat(64) } };
-        if (url.pathname.endsWith(`/email-operations/${id}`)) return { code: 'ok', data: { id, organizationId: 2, deliveryClass: 'operational_test',
+        if (url.pathname.endsWith(`/email-operations/${id}`)) return { code: 'ok', data: { id, organizationId: 2, operationId, deliveryClass: 'operational_test',
           status: 'failed', lastErrorCode: 'provider_timeout', version: 'AAAAAAAAAAI=' } };
         if (url.pathname.endsWith('/email-operations')) return page(path, []);
         return { items: [] };
@@ -356,7 +356,7 @@ const pageOf25 = url => page(url, Array.from({ length: 25 }, (_, i) =>
           deliveryMode: 'postmark', state: 'ready', configurationVersion: 'A'.repeat(64) } };
         const listed = { ...row(id), organizationId: 1, deliveryClass: 'operational_test', version,
           lastErrorCode: listedCode, canRetry: listedCode === 'mail_not_configured' };
-        if (url.pathname.endsWith(`/email-operations/${id}`)) return { code: 'ok', data: { ...listed, lastErrorCode: code } };
+        if (url.pathname.endsWith(`/email-operations/${id}`)) return { code: 'ok', data: { ...listed, operationId, lastErrorCode: code } };
         return page(path, [scenario === 'history conflict flag' ? { ...listed, versionConflict: true } : listed]);
       } };
     const open = () => {
