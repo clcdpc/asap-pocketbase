@@ -1,5 +1,11 @@
 import { createCatalogQueue } from './catalog-queue.js';
 
+export function exactBibLookup(send, { requestId, libraryOrgId }, bibId, signal, includePatronHolds = false) {
+  return send('/api/asap/staff/bib-lookup', {
+    method: 'POST', body: { requestId, libraryOrgId, mode: 'bib', bibId, includePatronHolds }, signal
+  });
+}
+
 export function positivePolarisId(value) {
   if (typeof value === 'string') {
     const text = value.trim();
@@ -284,13 +290,6 @@ export function createPolarisLookup({ authorizedJson, isAbortError, announce, se
     if (detail.patronHasHold === true) badge('This patron already has a hold for this BIB');
   }
 
-  function exactLookup(current, bibId, signal, includePatronHolds = false) {
-    return authorizedJson('/api/asap/staff/bib-lookup', {
-      method: 'POST', body: { requestId: current.requestId, libraryOrgId: current.libraryOrgId,
-        mode: 'bib', bibId, includePatronHolds }, signal
-    });
-  }
-
   function matchingDetail(current, row, detail) {
     const requestId = current.requestId === null || current.requestId === undefined ? null : String(current.requestId);
     return detail?.bibId === row.bibId &&
@@ -385,7 +384,7 @@ export function createPolarisLookup({ authorizedJson, isAbortError, announce, se
           if (!id) throw new Error('Invalid catalog BIB');
           if (!cache.has(id)) {
             const known = exactDetail || accepted?.details.get(id);
-            cache.set(id, known || exactLookup(current, id, controller.signal));
+            cache.set(id, known || exactBibLookup(authorizedJson, current, id, controller.signal));
           }
           const detail = await cache.get(id);
           if (!active(current, token)) return;
@@ -418,7 +417,7 @@ export function createPolarisLookup({ authorizedJson, isAbortError, announce, se
     controller = new AbortController();
     status.textContent = `Verifying BIB ${row.bibId} and loading holdings...`;
     try {
-      const detail = existingDetail || await exactLookup(current, row.bibId, controller.signal, true);
+      const detail = existingDetail || await exactBibLookup(authorizedJson, current, row.bibId, controller.signal, true);
       if (!active(current, token) || !matchingDetail(current, row, detail)) return;
       const selected = {
         ...row, ...detail,

@@ -397,7 +397,7 @@ public static partial class TitleRequestEndpoints
                 contextFactory, cancellationToken);
             cancellationToken.ThrowIfCancellationRequested();
             return Results.Json(new { bibId, bib.Title, bib.Author,
-                bib.Publication, bib.Format, bib.Identifier, bib.Publisher,
+                bib.Publication, bib.Edition, bib.Format, bib.Identifier, bib.Publisher,
                 bib.MaterialTypeId,
                 libraryOrgId = scope.OrganizationId, requestId = scope.Request?.Id, version = scope.Request?.Version,
                 holdingsSummary = holdings, holdingsUnavailable, holdingsErrorCode,

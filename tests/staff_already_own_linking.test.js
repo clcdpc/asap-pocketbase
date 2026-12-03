@@ -15,6 +15,8 @@ async function setup(ui, initial = source) {
   identity.accept({ id: '20', role: 'staff', organizationId: 2 });
   const host = createDetailHost({ root: ui.get('#request-dialog') });
   let current = initial, mutate, failDetail = false;
+  let exact = body => ({ requestId: body.requestId, libraryOrgId: body.libraryOrgId, bibId: body.bibId,
+    title: 'Catalog title', version: current.version });
   let detailRead = null;
   const calls = [], lookups = [], announcements = [];
   const controller = createTitleDetailController({ host, sessionIdentity: identity,
@@ -26,6 +28,7 @@ async function setup(ui, initial = source) {
     getFocusReturn: () => null, refreshQueue: async () => true, queueSequence: () => 1,
     rememberOpened() {}, forgetUnavailable() {}, onReceipt() {}, clearReceipt() {}, request: async (path, init = {}) => {
       calls.push({ path, init });
+      if (path.endsWith('/bib-lookup')) return exact(init.body);
       if (init.method) return mutate(init.body);
       if (path.includes('research-configuration')) return {};
       if (path.includes('/title-requests/')) {
@@ -45,7 +48,8 @@ async function setup(ui, initial = source) {
     lookups.at(-1).apply({ bibId: 9001, title: 'Catalog title' }, { bibId: 9001, title: 'Catalog title' });
   };
   return { controller, identity, root, calls, lookups, announcements, button, input, change, apply,
-    posts: () => calls.filter(c => c.init.method),
+    posts: () => calls.filter(c => c.path.endsWith('/action')),
+    setExact: fn => { exact = fn; },
     setMutation: fn => { mutate = fn; }, setCurrent: next => { current = next; }, failDetail: yes => { failDetail = yes; },
     setDetailRead: fn => { detailRead = fn; },
     final: () => root.querySelector('.bib-link-panel .primary-button'),
@@ -54,7 +58,7 @@ async function setup(ui, initial = source) {
 }
 
 (async () => {
-  for (const bibid of [null, -2, 9001]) await fixture(async ui => {
+  for (const bibid of [null, -2]) await fixture(async ui => {
     const t = await setup(ui, { ...source, bibid });
     try {
       t.change('Title', 'Unsaved title'); t.change('Notes', 'Unsaved note');
@@ -87,6 +91,68 @@ async function setup(ui, initial = source) {
       assert.equal(t.controller.isDirty(), true);
       assert.match(t.root.querySelector('.bib-link-outcome').textContent, /Pending hold.*Other request edits remain unsaved/);
       assert.equal(t.root.querySelector('.bib-link-panel').hidden, true);
+    } finally { t.dispose(); }
+  });
+
+  for (const verified of [true, false]) await fixture(async ui => {
+    const t = await setup(ui, { ...source, bibid: 9001, bibidStaffVerified: verified, autohold: verified });
+    try {
+      let resolveLookup;
+      t.setExact(() => new Promise(resolve => { resolveLookup = resolve; }));
+      t.change('Notes', 'Draft before checking');
+      t.button('Already own').click();
+      const lookup = t.calls.at(-1);
+      assert.deepEqual(lookup.init.body, { requestId: source.id, libraryOrgId: 2, mode: 'bib', bibId: 9001, includePatronHolds: false });
+      const panel = t.root.querySelector('.action-choice');
+      assert.equal(panel.querySelector('[role=status]').textContent, 'Checking BIB ID in Polaris…');
+      assert.equal(panel.querySelector('[type=submit]'), null);
+      resolveLookup({ requestId: source.id, libraryOrgId: 2, version: 'v1', bibId: 9001,
+        title: 'Catalog <title>', author: verified ? 'Returned author' : null,
+        publication: verified ? '2026' : null, edition: 'Second edition' });
+      await settle();
+      assert.equal(panel.querySelector('h3').textContent, 'Confirm the catalog match');
+      assert.equal(panel.querySelector('[role=status]').textContent, 'Is this the right catalog record for this request?');
+      assert.equal(panel.querySelector('strong').textContent, 'Catalog <title>');
+      assert.equal(panel.querySelector('.polaris-metadata').textContent,
+        verified ? 'Author: Returned author · Publication: 2026 · BIB: 9001' : 'Edition: Second edition · BIB: 9001');
+      assert.equal(panel.querySelector('.form-actions').previousElementSibling.textContent, verified
+        ? 'Confirming records the Already own decision and moves this request to Pending hold. ASAP will try to place the hold automatically.'
+        : 'Confirming records the Already own decision and closes this request without placing a hold.');
+      const confirm = t.button(verified ? 'Confirm and move to Pending hold' : 'Confirm and close without a hold');
+      let commit;
+      t.setMutation(() => new Promise(resolve => { commit = resolve; }));
+      confirm.click(); confirm.click(); await settle();
+      assert.deepEqual(t.posts().map(call => call.init.body), [{ version: 'v1', action: 'alreadyOwn', bibid: 9001, staffSelectedBibId: 9001 }]);
+      commit({ committed: true, request: { ...source, bibid: 9001, bibidStaffVerified: true, autohold: verified,
+        version: 'v2', status: verified ? 'pending_hold' : 'closed' } });
+      await settle();
+      assert.equal(t.input('Notes').value, 'Draft before checking');
+      assert.match(t.root.querySelector('.bib-link-outcome').textContent, /Other request edits remain unsaved/);
+    } finally { t.dispose(); }
+  });
+
+  for (const change of ['new lookup', 'different request', 'BIB draft', 'signed out', 'new version']) await fixture(async ui => {
+    const t = await setup(ui, { ...source, bibid: 9001 });
+    try {
+      let finish;
+      t.setExact(() => new Promise(resolve => { finish = resolve; }));
+      t.button('Already own').click();
+      const old = t.root.querySelector('.action-choice');
+      if (change === 'new lookup') {
+        t.button('Cancel').click();
+        t.setExact(() => { throw failure(404, 'bib_not_found'); });
+        t.button('Already own').click(); await settle();
+      } else if (change === 'different request') await t.show({ ...source, id: '92', bibid: 9002 });
+      else if (change === 'BIB draft') t.change('BIB ID', '9002');
+      else if (change === 'signed out') t.controller.signedOut();
+      finish({ requestId: '91', libraryOrgId: 2, version: change === 'new version' ? 'v2' : 'v1',
+        bibId: 9001, title: 'Obsolete catalog result' });
+      await settle();
+      assert.doesNotMatch(t.root.textContent, /Obsolete catalog result/);
+      assert.equal(t.root.querySelector('.action-choice [type=submit]'), null);
+      if (change === 'new version') assert.match(old.textContent, /Reopen the request/);
+      else assert.equal(old.isConnected, false);
+      assert.equal(t.posts().length, 0);
     } finally { t.dispose(); }
   });
 

@@ -58,8 +58,10 @@ async function purchase(t, key, expected, reminder, duplicate = false) {
   const approval = createsTask ? 'Create additional-copy task' : 'Confirm purchase';
   let review = await choose(t.page, 'Purchase', approval);
   assert.equal(await confirmation(t.page).count(), 0);
-  assert.match(await review.innerText(), expected === 'outstanding_purchase' ? /Outstanding purchase/ :
-    expected === 'pending_hold' ? /Pending hold/ : /create a task in Additional copies.*then close this request without placing a hold/);
+  assert.equal(await review.locator('p').textContent(), expected === 'outstanding_purchase'
+    ? 'Purchase moves this request to Outstanding purchase. A reminder is optional.'
+    : createsTask ? 'This request already has a verified BIB ID. Confirming closes this request without placing a hold.'
+      : 'This request already has a verified BIB ID. Confirming moves it straight to Pending hold, where ASAP will try to place the hold automatically.');
   const checkbox = review.getByRole('checkbox', { name: createsTask ? 'Email me a purchase reminder' : 'Send purchase reminder', exact: true });
   if (expected !== 'pending_hold') {
     const session = await json(t.context, t.origin, '/api/asap/staff/session');
@@ -67,7 +69,6 @@ async function purchase(t, key, expected, reminder, duplicate = false) {
     await checkbox.setChecked(reminder);
   } else {
     assert.equal(await checkbox.count(), 0);
-    assert.match(await review.innerText(), /reminder does not apply/);
   }
   await reviewCheckpoint(t, review);
   await review.getByRole('button', { name: 'Cancel', exact: true }).click();

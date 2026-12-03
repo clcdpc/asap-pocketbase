@@ -587,8 +587,8 @@ public sealed partial class PolarisPatronProvider(
                     "Polaris returned an incomplete BIB validation response.");
             }
 
-            var publication = data.BibGetRows
-                .Where(row => string.Equals(row.Label, "Publication Date", StringComparison.OrdinalIgnoreCase))
+            string? BibField(string label) => data.BibGetRows
+                .Where(row => string.Equals(row.Label, label, StringComparison.OrdinalIgnoreCase))
                 .Select(row => Clean(row.Value))
                 .FirstOrDefault(value => value is not null);
             var material = (await PresentStaffMaterialsAsync(client,
@@ -598,11 +598,12 @@ public sealed partial class PolarisPatronProvider(
                 true,
                 Clean(data.Title),
                 Clean(data.Author?.FirstOrDefault()),
-                publication,
+                BibField("Publication Date"),
                 material.Format,
                 Clean(data.ISBN) ?? Clean(data.ISSN) ?? Clean(data.UPC?.FirstOrDefault()),
                 Clean(data.Publisher?.FirstOrDefault()))
             {
+                Edition = BibField("Edition"),
                 MaterialTypeId = material.MaterialTypeId,
                 PrimaryMaterialTypeId = primaryMaterial,
                 CatalogIdentifiers = data.BibGetRows.Where(row => row.Label?.Trim().ToUpperInvariant() is

@@ -498,6 +498,7 @@ public sealed partial class PolarisProtocolTests
               {"ElementID":2,"Label":"Publisher","Value":"Catalog publisher"},
               {"ElementID":6,"Label":"ISBN","Value":"9780000000001"},
               {"ElementID":17,"Label":"Format","Value":"Book"},
+              {"ElementID":4,"Label":"Edition","Value":"Second edition"},
               {"ElementID":1,"Label":"Publication Date","Value":"2026"}],
              "Title":"Catalog title","Author":["Catalog author"],"Publisher":["Catalog publisher"],
              "Format":"Book","ISBN":"9780000000001"}
@@ -510,6 +511,7 @@ public sealed partial class PolarisProtocolTests
         Assert.AreEqual("Catalog title", result.Title);
         Assert.AreEqual("Catalog author", result.Author);
         Assert.AreEqual("2026", result.Publication);
+        Assert.AreEqual("Second edition", result.Edition);
         Assert.AreEqual("Book", result.Format);
         Assert.AreEqual("9780000000001", result.Identifier);
         Assert.AreEqual("Catalog publisher", result.Publisher);

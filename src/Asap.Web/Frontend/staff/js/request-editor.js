@@ -207,7 +207,7 @@ export function createRequestEditor({ context, configuration, polarisLookup, ann
       };
       if (isCurrent()) polarisLookup.open(lookupContext);
     });
-    beginBibLink = (returnFocus = null, message = '') => {
+    beginBibLink = (returnFocus = null, message = '', openSearch = false) => {
       if (!form.isConnected || !isCurrent() || isPending() || !request.capabilities?.canChangeBib ||
           !request.capabilities?.allowedActions?.includes('alreadyOwn') || !linking && context.hasInlineAction() ||
           !linkNeedsReload && !admit({ consumes: draft })) return;
@@ -222,6 +222,7 @@ export function createRequestEditor({ context, configuration, polarisLookup, ann
       const focus = linkNeedsReload ? completeLink : searchButton;
       focus.scrollIntoView?.({ block: 'nearest' });
       focus.focus();
+      if (openSearch && !linkNeedsReload) searchButton.click();
     };
     cancelBibLink = () => {
       if (!linking || isPending()) return false;
@@ -479,6 +480,7 @@ export function createRequestEditor({ context, configuration, polarisLookup, ann
     build: () => buildEditForm(request, configuration),
     loadResearch: () => loadResearchConfiguration(request),
     isDirty: () => editorDirty, draft: () => editorDraft,
+    hasSavedBibInForm: () => positivePolarisId(editControls?.bib.value) === request.bibid,
     isAutomaticHoldDraftChanged: () => Boolean(editControls?.autohold?.checked) !== Boolean(request.autohold),
     requireAuthoritativeRefresh(message) {
       refreshRequiredMessage = message;

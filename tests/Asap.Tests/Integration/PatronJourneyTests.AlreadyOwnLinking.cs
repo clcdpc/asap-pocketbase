@@ -14,6 +14,8 @@ public sealed partial class PatronJourneyTests
     [DataRow(9001, false, true)]
     [DataRow(9001, true, true)]
     [DataRow(null, false, false)]
+    [DataRow(9001, false, false)]
+    [DataRow(9001, true, false)]
     public async Task AlreadyOwnLinkCommitsVerifiedAssociationAndPolicyWithoutOtherEdits(int? bibId, bool verified, bool autoHold)
     {
         await using var fixture = await SeedPolarisQueueAsync(autoHold: autoHold);
@@ -48,10 +50,12 @@ public sealed partial class PatronJourneyTests
     [DataRow("provider_outage", "bib_validation_unavailable")]
     [DataRow("revoke", "staff_scope_forbidden")]
     [DataRow("stale", "stale_version")]
+    [DataRow("autohold", "stale_version")]
     public async Task AlreadyOwnLinkRechecksValidationActorAndVersionBeforeAtomicWrite(string change, string expected)
     {
         await using var fixture = await SeedPolarisQueueAsync(autoHold: true);
-        await PrepareAlreadyOwnFixtureAsync(fixture);
+        var existingBib = change == "autohold" ? 9001 : (int?)null;
+        await PrepareAlreadyOwnFixtureAsync(fixture, existingBib);
         var command = AlreadyOwnLinkCommand(fixture.Source);
         if (change == "invalid_bib")
         {
@@ -73,6 +77,10 @@ public sealed partial class PatronJourneyTests
             {
                 (await context.TitleRequests.SingleAsync(item => item.Id == fixture.Source.Id)).Notes = "Concurrent saved note";
             }
+            else if (change == "autohold")
+            {
+                (await context.TitleRequests.SingleAsync(item => item.Id == fixture.Source.Id)).AutoHold = false;
+            }
             await context.SaveChangesAsync();
         });
         var service = QueueServiceWithContexts(fixture.Contexts, provider);
@@ -80,7 +88,8 @@ public sealed partial class PatronJourneyTests
         Assert.AreEqual(expected, result.Code);
         await using var verify = await fixture.Contexts.CreateDbContextAsync();
         var saved = await verify.TitleRequests.SingleAsync(item => item.Id == fixture.Source.Id);
-        Assert.IsNull(saved.BibId);
+        Assert.AreEqual(existingBib, saved.BibId);
+        Assert.IsFalse(saved.BibIdStaffVerified);
         Assert.AreEqual("suggestion", saved.Status);
         Assert.AreEqual(0, await verify.TitleRequestEvents.CountAsync(item => item.TitleRequestId == saved.Id));
         var notificationKey = $"staff-patron-action:already_owned:{saved.Id}:";
@@ -127,7 +136,7 @@ public sealed partial class PatronJourneyTests
         var fixtures = new[] { missing, invalid, stale, unknown, optout, existing, duplicate };
         foreach (var item in fixtures)
         {
-            await PrepareAlreadyOwnFixtureAsync(item, item == invalid || item == existing || item == duplicate ? 9001 : null,
+            await PrepareAlreadyOwnFixtureAsync(item, item == invalid || item == existing || item == optout || item == duplicate ? 9001 : null,
                 item == existing || item == duplicate);
         }
         await using (var seedDuplicate = await missing.Contexts.CreateDbContextAsync())
