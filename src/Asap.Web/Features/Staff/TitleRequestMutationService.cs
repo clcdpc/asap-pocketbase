@@ -886,6 +886,13 @@ public sealed partial class TitleRequestMutationService(
             .SingleOrDefaultAsync(cancellationToken);
         var template = await StaffEmailTemplateCatalog.LoadEffectiveAsync(
             context, request.LibraryOrganizationId, templateKey, cancellationToken);
+        IReadOnlyList<StaffResearchLink> researchLinks = [];
+        if (template is not null && templateKey == StaffEmailTemplateCatalog.TitleAssignment)
+        {
+            var providers = await PatronConfigurationService.LoadExternalSearchProvidersAsync(
+                context, [request.LibraryOrganizationId], cancellationToken);
+            researchLinks = StaffSearchProvider.Resolve(providers[request.LibraryOrganizationId], request.Title, request.Identifier);
+        }
         var rendered = template is null ? null : StaffEmailTemplateRenderer.RenderRequest(template,
             new StaffEmailRequestValues(
                 request.LibraryOrganizationId,
@@ -902,7 +909,7 @@ public sealed partial class TitleRequestMutationService(
                     : additionalCopy.BibId.ToString(CultureInfo.InvariantCulture),
                 additionalCopy is null ? request.Title : additionalCopy.Title,
                 additionalCopy is null ? request.Author : additionalCopy.Author,
-                additionalCopy?.FormatSnapshot ?? format));
+                additionalCopy?.FormatSnapshot ?? format, researchLinks));
         string? suppressionReason = null;
         if (!StaffEmail.TryNormalize(recipient.NotificationEmail, out var toAddress) || toAddress is null)
         {

@@ -58,6 +58,18 @@ public sealed partial class PatronJourneyTests
                 .Select(item => item.GetProperty("key").GetString()).ToArray();
             CollectionAssert.Contains(staffKeys, "recipientName");
             CollectionAssert.Contains(staffKeys, "requestUrl");
+            CollectionAssert.Contains(staffKeys, "researchLinks");
+            foreach (var key in new[] { StaffEmailTemplateCatalog.NewPatronRequest, StaffEmailTemplateCatalog.TitleAssignment })
+            {
+                using var response = await client.PostAsJsonAsync("/api/asap/staff/settings/email-preview",
+                    new { templateKey = key, subject = "Preview", body = "Title: {{title}}\n{{researchLinks}}" });
+                response.EnsureSuccessStatusCode();
+                using var preview = JsonDocument.Parse(await response.Content.ReadAsStringAsync());
+                StringAssert.Contains(preview.RootElement.GetProperty("bodyText").GetString()!,
+                    "Search the catalog: https://catalog.example.org/search?q=Example%20title");
+                StringAssert.Contains(preview.RootElement.GetProperty("bodyHtml").GetString()!,
+                    "<a href=\"https://www.worldcat.org/search?q=Example%20title\">Search WorldCat</a>");
+            }
             CollectionAssert.DoesNotContain(staffKeys, "name");
             CollectionAssert.DoesNotContain(staffKeys, "taskId");
             CollectionAssert.Contains(initialSystem.RootElement.GetProperty("templatePlaceholders").EnumerateArray()

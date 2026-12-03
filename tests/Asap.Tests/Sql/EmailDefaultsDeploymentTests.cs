@@ -137,6 +137,38 @@ public sealed partial class EmailDefaultsDeploymentTests
     }
 
     [TestMethod]
+    public async Task ResearchLinksUpgradeOnlyExactSuggestionTemplates()
+    {
+        var initial = (await ReadTemplatesAsync()).Where(row => row.Key is
+            StaffEmailTemplateCatalog.NewPatronRequest or StaffEmailTemplateCatalog.TitleAssignment).ToArray();
+        Assert.HasCount(2, initial);
+        await using var connection = new SqlConnection(target);
+        await connection.OpenAsync();
+        foreach (var customSubject in new[] { true, false })
+        {
+            foreach (var row in initial)
+            {
+                await using var update = new SqlCommand("""
+                    UPDATE asap.EmailTemplate SET SubjectTemplate = @subject, BodyTemplate = @body WHERE Id = @id;
+                    """, connection);
+                update.Parameters.AddWithValue("@subject", customSubject ? row.Subject + "!" : row.Subject);
+                update.Parameters.AddWithValue("@body", row.Body!.Replace("{{researchLinks}}\n", ""));
+                update.Parameters.AddWithValue("@id", row.Id);
+                await update.ExecuteNonQueryAsync();
+            }
+            var before = await ReadTemplatesAsync();
+            Deploy();
+            var after = await ReadTemplatesAsync();
+            foreach (var row in initial)
+            {
+                var result = after.Single(item => item.Id == row.Id);
+                Assert.AreEqual(customSubject ? before.Single(item => item.Id == row.Id) : row with { Version = result.Version },
+                    result, row.Key);
+            }
+        }
+    }
+
+    [TestMethod]
     public async Task RedeployRefreshesExactStockInPlaceAndPreservesLineageAndNearMatches()
     {
         const string priorSubject = "New purchase request: {{title}}";

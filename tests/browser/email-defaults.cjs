@@ -83,6 +83,10 @@ async function main() {
       assert.equal(await field(item.key).locator('input[type=text]').inputValue(), item.subject);
       assert.equal(await field(item.key).locator('textarea').inputValue(), item.body);
       const preview = await field(item.key).locator('.settings-template-preview-body').textContent();
+      if (['staff_title_assignment', 'staff_new_patron_request'].includes(item.key)) {
+        assert.match(preview, /Search the catalog: https:\/\/catalog\.example\.org\/search\?q=Example%20title/);
+        assert.match(preview, /Search WorldCat: https:\/\/www\.worldcat\.org\/search\?q=Example%20title/);
+      }
       if (item.key === 'staff_title_assignment') assert.match(preview, /request=9007199254740993&stage=suggestion&scope=2/);
       if (item.key === 'staff_purchase_reminder') assert.match(preview, /request=9007199254740993&stage=outstanding_purchase&scope=2/);
       if (item.key === 'staff_additional_copy_reminder' || item.key === 'staff_additional_copy_assignment') {
@@ -110,14 +114,15 @@ async function main() {
       const tokens = await picker.locator('[data-placeholder-key]')
         .evaluateAll(nodes => nodes.map(node => node.dataset.placeholderKey));
       assert.ok(tokens.includes('requestUrl'));
+      assert.ok(tokens.includes('researchLinks'));
       assert.ok(tokens.includes('recipientName'));
       assert.ok(!tokens.includes('name'));
       assert.ok(!tokens.includes('barcode'));
-      const requestUrlToken = picker.locator('[data-placeholder-key="requestUrl"]');
-      await requestUrlToken.focus();
-      await requestUrlToken.press('Enter');
+      const researchToken = picker.locator('[data-placeholder-key="researchLinks"]');
+      await researchToken.focus();
+      await researchToken.press('Enter');
       const body = assignment.locator('textarea');
-      assert.match(await body.inputValue(), /{{requestUrl}}/);
+      assert.equal((await body.inputValue()).split('{{researchLinks}}').length, 3);
       await body.fill(assignmentTemplate.body);
       await assignment.locator('input[type=text]').fill(assignmentTemplate.subject + ' — System');
     }

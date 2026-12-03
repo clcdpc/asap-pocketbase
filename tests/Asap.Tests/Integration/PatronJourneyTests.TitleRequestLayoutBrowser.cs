@@ -1,6 +1,7 @@
 using System.Globalization;
 using System.Text.Json;
 using Asap.Web.Features.Patron;
+using Asap.Web.Features.Staff;
 using Asap.Web.Infrastructure.Data;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.DependencyInjection;
@@ -32,6 +33,7 @@ public sealed partial class PatronJourneyTests
         var contexts = factory.Services.GetRequiredService<IDbContextFactory<AsapDbContext>>();
         long[] closedIds;
         long suggestionId;
+        IReadOnlyList<StaffResearchLink> emailLinks;
         await using (var setup = await contexts.CreateDbContextAsync())
         {
             var format = await setup.MaterialFormats.SingleAsync(item => item.OwnerOrganizationId == 1 && item.Code == "book");
@@ -106,8 +108,10 @@ public sealed partial class PatronJourneyTests
                 }
             }
             await setup.SaveChangesAsync();
-            suggestionId = await setup.TitleRequests.Where(item => item.LibraryOrganizationId == library && item.Status == "suggestion")
-                .Select(item => item.Id).SingleAsync();
+            var suggestion = setup.TitleRequests.Local.Single(item => item.Status == "suggestion");
+            suggestionId = suggestion.Id;
+            var providers = await PatronConfigurationService.LoadExternalSearchProvidersAsync(setup, [library], TestContext.CancellationToken);
+            emailLinks = StaffSearchProvider.Resolve(providers[library], suggestion.Title, suggestion.Identifier);
             closedIds = await setup.TitleRequests.Where(item => item.LibraryOrganizationId == library && item.Status == "closed")
                 .OrderBy(item => item.Id).Select(item => item.Id).ToArrayAsync();
         }
@@ -119,6 +123,7 @@ public sealed partial class PatronJourneyTests
         {
             library = library.ToString(CultureInfo.InvariantCulture),
             suggestionId = suggestionId.ToString(CultureInfo.InvariantCulture),
+            emailUrls = emailLinks.Select(link => link.Url),
             closedIds = closedIds.Select(id => id.ToString(CultureInfo.InvariantCulture)).ToArray(),
             super = new
             {

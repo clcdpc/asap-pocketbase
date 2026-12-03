@@ -26,7 +26,7 @@ internal static class BuiltInEmailTemplateExpectations
     internal static readonly Template[] Staff =
     [
         new("staff_title_assignment", "Title request assigned", "Title request assigned: {{title}}",
-            "Hello {{recipientName}},\n\nA title request at {{libraryName}} has been assigned to you.\n\nAssigned by: {{actorName}}\nAssignee: {{assigneeName}}\n\nTitle: {{title}}\nAuthor / creator: {{author}}\nFormat: {{format}}\nRequest ID: {{requestId}}\n\nView request in ASAP: {{requestUrl}}", 60),
+            "Hello {{recipientName}},\n\nA title request at {{libraryName}} has been assigned to you.\n\nAssigned by: {{actorName}}\nAssignee: {{assigneeName}}\n\nTitle: {{title}}\nAuthor / creator: {{author}}\n{{researchLinks}}\nFormat: {{format}}\nRequest ID: {{requestId}}\n\nView request in ASAP: {{requestUrl}}", 60),
         new("staff_purchase_reminder", "Purchase reminder", "Purchase reminder: {{title}}",
             "Hello {{recipientName}},\n\nPlease follow up on this purchase for {{libraryName}}.\n\nRequested by: {{actorName}}\nTitle: {{title}}\nAuthor / creator: {{author}}\nFormat: {{format}}\nBIB: {{bibId}}\nRequest ID: {{requestId}}\n\nView request in ASAP: {{requestUrl}}", 70),
         new("staff_additional_copy_reminder", "Additional-copy reminder", "Additional-copy reminder: {{title}}",
@@ -34,7 +34,7 @@ internal static class BuiltInEmailTemplateExpectations
         new("staff_additional_copy_assignment", "Additional-copy task assigned", "Additional-copy task assigned: {{title}}",
             "Hello {{recipientName}},\n\nAn additional-copy task at {{libraryName}} has been assigned to you.\n\nAssigned by: {{actorName}}\nAssignee: {{assigneeName}}\n\nTitle: {{title}}\nAuthor / creator: {{author}}\nFormat: {{format}}\nBIB: {{bibId}}\nTask ID: {{taskId}}\nRequest ID: {{requestId}}\n\nView additional-copy task in ASAP: {{requestUrl}}", 90),
         new("staff_new_patron_request", "New patron purchase request", "New purchase request — {{title}}",
-            "Hello {{recipientName}},\n\nA patron submitted a new purchase request to {{libraryName}}.\n\nTitle: {{title}}\nAuthor / creator: {{author}}\nFormat: {{format}}\nRequest ID: {{requestId}}\n\nView request in ASAP: {{requestUrl}}", 65),
+            "Hello {{recipientName}},\n\nA patron submitted a new purchase request to {{libraryName}}.\n\nTitle: {{title}}\nAuthor / creator: {{author}}\n{{researchLinks}}\nFormat: {{format}}\nRequest ID: {{requestId}}\n\nView request in ASAP: {{requestUrl}}", 65),
         new("staff_weekly_summary", "Weekly action summary", "Weekly ASAP summary: {{submissionCount}} new, {{purchaseCount}} awaiting BIBs, {{additionalCopyCount}} additional copies",
             "Hello {{recipientName}},\n\nHere is the weekly action summary for {{libraryName}}.\nBusiness period: {{periodStart}} through {{periodEnd}}\n\nNew submissions\nActive requests: {{submissionCount}}\nRecent items (up to five):\n{{submissionItems}}\nView new submissions: {{submissionQueueUrl}}\n\nPurchases awaiting BIBs\nActive requests: {{purchaseCount}}\nRecent items (up to five):\n{{purchaseItems}}\nView purchases awaiting BIBs: {{purchaseQueueUrl}}\n\nAdditional copies\nOpen tasks: {{additionalCopyCount}}\nRecent items (up to five):\n{{additionalCopyItems}}\nView Additional copies: {{additionalCopiesQueueUrl}}", 100)
     ];

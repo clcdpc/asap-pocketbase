@@ -517,6 +517,8 @@ async function verifyActionColumnSizingAndCleanFlows(page, fixture, artifacts) {
   await selectStage(page, 'suggestion');
   const row = page.locator(`#request-grid a[data-request-id="${fixture.suggestionId}"]`).locator('xpath=ancestor::tr');
   await row.locator('.request-row-actions[data-ready]').waitFor();
+  assert.deepEqual(await row.locator('.request-provider-links a').evaluateAll(links => links.map(link => link.href)),
+    fixture.emailUrls, 'The saved request opens the same searches from the staff queue and the email.');
   const table = page.locator('#request-grid table.gridjs-table');
   const wrapper = page.locator('#request-grid .gridjs-wrapper');
   const tableElement = await table.elementHandle();

@@ -111,11 +111,18 @@ public sealed partial class PatronJourneyTests
         Assert.AreEqual(StaffEligibilityOutcome.Allowed, submitterIdentity.Outcome);
         var actor = submitterIdentity.Staff!;
         var patron = AddPostCommitCancellationPatron();
-        var title = $"Scoped new request {Guid.NewGuid():N}";
+        var title = $"Café & O'Brien / Why? {Guid.NewGuid():N}";
         var dispatch = new RecordingOutboxDispatcher();
         var service = CreatePostCommitSuggestionService(patron.Provider, dispatch);
         try
         {
+            await ExecuteNonQueryAsync("""
+                INSERT INTO asap.ExternalSearchProviderOverride (LibraryOrganizationId, ExternalSearchProviderId, IsEnabled, UrlTemplate)
+                SELECT library.Id, provider.Id, 1, library.UrlTemplate
+                FROM (VALUES (2, 'https://local.example.org/search?q={{title}}'),
+                             (@foreign, 'https://foreign.example.org/titles/{{title}}')) library(Id, UrlTemplate)
+                CROSS JOIN asap.ExternalSearchProvider provider WHERE provider.ProviderKey = 'catalog_title_search';
+                """, ("@foreign", foreignLibraryId));
             var accepted = await service.CreateForStaffAsync(actor, 2,
                 ActivitySuggestion(patron.Barcode, title, confirmation: false), CancellationToken.None);
             Assert.AreEqual("not_requested", accepted.NotificationStatus,
@@ -125,8 +132,14 @@ public sealed partial class PatronJourneyTests
             var rows = await context.EmailOutbox.AsNoTracking()
                 .Where(item => item.TitleRequestId == accepted.Id && item.MessageKind == "new_patron_request")
                 .ToDictionaryAsync(item => item.RecipientStaffUserId!.Value);
-            var persistedTitle = await context.TitleRequests.AsNoTracking()
-                .Where(item => item.Id == accepted.Id).Select(item => item.Title).SingleAsync();
+            var request = await context.TitleRequests.AsNoTracking().SingleAsync(item => item.Id == accepted.Id);
+            var persistedTitle = request.Title;
+            var encodedTitle = Uri.EscapeDataString(persistedTitle);
+            var catalogUrl = $"https://local.example.org/search?q={encodedTitle}";
+            var foreignProviders = await PatronConfigurationService.LoadExternalSearchProvidersAsync(context,
+                [foreignLibraryId], TestContext.CancellationToken);
+            Assert.IsTrue(StaffSearchProvider.Resolve(foreignProviders[foreignLibraryId], persistedTitle, null)
+                .Contains(new StaffResearchLink("Search the catalog", $"https://foreign.example.org/titles/{encodedTitle}")));
             foreach (var recipient in new[] { super.Id, submitter.Id, subscribed.Id })
             {
                 Assert.IsTrue(rows.ContainsKey(recipient), $"Eligible recipient {recipient} must receive a request-specific row.");
@@ -142,6 +155,9 @@ public sealed partial class PatronJourneyTests
                 StringAssert.Contains(row.BodyText!, "\n\nA patron submitted a new purchase request to Test Library.");
                 StringAssert.Contains(row.BodyHtml!, "<br><br>Title:");
                 StringAssert.Contains(row.BodyText!, persistedTitle);
+                StringAssert.Contains(row.BodyText!, $"Search the catalog: {catalogUrl}");
+                StringAssert.Contains(row.BodyHtml!, $"<a href=\"{catalogUrl}\">Search the catalog</a>");
+                Assert.IsFalse(row.BodyText.Contains("foreign.example.org", StringComparison.Ordinal));
                 StringAssert.Contains(row.BodyText!, "Activity Author");
                 StringAssert.Contains(row.BodyText!, "Test Library");
                 Assert.IsFalse(row.BodyText!.Contains("Post Commit", StringComparison.Ordinal));
@@ -175,9 +191,20 @@ public sealed partial class PatronJourneyTests
             Assert.AreEqual("recipient_domain_not_allowed", rows[blockedDomain.Id].SuppressionReason);
             Assert.AreEqual("recipient_missing", rows[missingAddress.Id].SuppressionReason);
             Assert.AreEqual("recipient_invalid", rows[invalidAddress.Id].SuppressionReason);
+            var assignment = await factory.Services.GetRequiredService<TitleRequestMutationService>().AssignAsync(
+                actor, request.Id, new(StaffVersion.Encode(request.RowVersion), super.Id), TestContext.CancellationToken);
+            Assert.AreEqual("updated", assignment.Code);
+            var assignedMail = await context.EmailOutbox.AsNoTracking().SingleAsync(item => item.Id == assignment.DispatchOutboxIds!.Single());
+            Assert.AreEqual(super.Id, assignedMail.RecipientStaffUserId);
+            StringAssert.Contains(assignedMail.BodyHtml!, $"<a href=\"{catalogUrl}\">Search the catalog</a>");
+            StringAssert.Contains(assignedMail.BodyText!, $"Search the catalog: {catalogUrl}");
         }
         finally
         {
+            await ExecuteNonQueryAsync("""
+                DELETE FROM asap.ExternalSearchProviderOverride WHERE LibraryOrganizationId IN (2, @foreign)
+                AND ExternalSearchProviderId = (SELECT Id FROM asap.ExternalSearchProvider WHERE ProviderKey = 'catalog_title_search');
+                """, ("@foreign", foreignLibraryId));
             await DeletePostCommitSuggestionAsync(title, null);
             foreach (var row in new[] { submitter, subscribed, optedOut, inactive, foreign, blockedDomain, missingAddress, invalidAddress })
             {

@@ -211,9 +211,9 @@ const scenarios = [
       await openSettings(t);
       const before = await json(t.context, t.origin, '/api/asap/staff/settings?orgId=system');
       const rows = t.page.locator('#external-search-provider-editor .settings-provider-row');
-      assert.equal(await rows.count(), 4);
+      assert.equal(await rows.count(), 5);
       const identities = await rows.evaluateAll(nodes => nodes.map(n => [n.dataset.providerId, n.dataset.providerKey]));
-      await evidence(t, t.id + '-four', '#external-search-provider-help');
+      await evidence(t, t.id + '-five', '#external-search-provider-help');
       const longUrl = 'https://example.com/search?q={{title}}&context=' + 'long-value-'.repeat(50);
       await rows.first().getByLabel('Label', { exact: true }).fill('Draft provider');
       await rows.first().getByLabel('URL template', { exact: true }).fill(longUrl);
