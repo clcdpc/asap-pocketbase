@@ -447,8 +447,11 @@ test('registry contracts accept reorganized scenario source without historical G
   // A module-local scope changes declaration placement without changing the
   // exported scenario identities, classifications or executable callbacks.
   await fs.writeFile(suite, '(function () {\n' + source + '\n})();\n');
+  // Node 24 skips a nested test runner that inherits the parent's test context.
+  const { NODE_TEST_CONTEXT: parentTestContext, ...env } = process.env;
   const output = execFileSync(process.execPath, ['--test', '--test-name-pattern', '^registered suites match',
-    path.join(acceptance, 'runner.test.cjs')], { cwd: root, encoding: 'utf8', timeout: 15000 });
+    path.join(acceptance, 'runner.test.cjs')], { cwd: root, env, encoding: 'utf8', timeout: 15000 });
+  assert.equal(process.env.NODE_TEST_CONTEXT, parentTestContext);
   assert.match(output, /registered suites match discovered modules/);
   await assert.rejects(fs.stat(path.join(root, '.git')), { code: 'ENOENT' });
 });
