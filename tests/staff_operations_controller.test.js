@@ -72,6 +72,150 @@ async function loadOperationsController(load) {
   } };
 }
 (async () => {
+  await fixture(async ({ load, get, dom }) => {
+    const { createSessionIdentity } = await load('session-identity');
+    const { createOperationsController } = await loadOperationsController(load);
+    const identity = createSessionIdentity(), owner = identity.accept(actor('manual-retry-preflight'));
+    const storage = dom.window.sessionStorage, posts = [];
+    let pause, release;
+    const open = () => {
+      const controller = createOperationsController({ root: get('#operations-view'), sessionIdentity: identity,
+        announce() {}, onScopeChange() {}, onReceipt() {}, clearReceipt() {},
+        preflight: () => pause?.(), request: async (path, init) => {
+          if (init?.method === 'POST') {
+            posts.push(new URL(path, 'https://localhost').searchParams.get('operationId'));
+            if (posts.length === 1) throw new Error('Hangfire queued the run but its acknowledgement was lost');
+            return committedOperationResult(path);
+          }
+          return path.endsWith('/organizations') ? { data: organizationCatalog } : { items: [] };
+        } });
+      controller.setStaff(owner);
+      controller.activate();
+      return controller;
+    };
+    let controller = open();
+    await controller.refresh();
+    get('#run-workflow-now').click(); await settle();
+    await controller.refresh();
+    const key = storage.key(0), original = JSON.parse(storage.getItem(key));
+    const entered = new Promise(resolve => {
+      pause = () => new Promise(resume => { release = resume; resolve(); });
+    });
+    get('#operations-outcome button').click(); await entered;
+    const retry = JSON.parse(storage.getItem(key));
+    storage.removeItem(key);
+    const prototype = dom.window.Storage.prototype, setItem = prototype.setItem;
+    prototype.setItem = function (name, value) {
+      if (name === key) throw new Error('Journal storage unavailable');
+      return setItem.call(this, name, value);
+    };
+    try {
+      assert.equal(controller.inspectDeparture().blocked, true, 'reload must keep the original command during preflight');
+    } finally { prototype.setItem = setItem; }
+    assert.equal(controller.inspectDeparture().blocked, false);
+    assert.deepEqual(JSON.parse(storage.getItem(key)), retry);
+    controller.dispose();
+    pause = null;
+    controller = open();
+    await controller.refresh();
+    release(); await settle();
+    assert.equal(get('#run-workflow-now').disabled, true);
+    get('#operations-outcome button').click(); await settle();
+    assert.deepEqual(posts, [original.operationId, original.operationId]);
+    assert.equal(get('#run-workflow-now').disabled, false);
+    get('#run-workflow-now').click(); await settle();
+    assert.equal(posts.length, 3);
+    assert.notEqual(posts[2], original.operationId, 'an intentional new run still gets its own ID');
+    controller.dispose();
+  });
+
+  for (const source of ['history filter', 'exact test', 'same-version eligibility']) {
+    await fixture(async ({ load, get, dom }) => {
+      const { createSessionIdentity } = await load('session-identity');
+      const { createOperationsController } = await loadOperationsController(load);
+      const identity = createSessionIdentity(), owner = identity.accept(actor('durable-retry-evidence'));
+      const storage = dom.window.sessionStorage, writesFail = source !== 'same-version eligibility';
+      const testId = '130e5f99-b59c-4e39-9718-bec1e7e5d94d';
+      const row = { id: '71', organizationId: 3, deliveryClass: 'operational_test', status: 'failed',
+        lastErrorCode: 'mail_not_configured', canRetry: true, version: 'AAAAAAAAAAE=', organizationVersion: 'AAAAAAAAAAE=' };
+      const denied = { ...row, canRetry: false, organizationVersion: 'AAAAAAAAAAI=' };
+      const sent = { ...row, status: 'sent', lastErrorCode: null, canRetry: false, sentUtc, deliveryMode: 'postmark',
+        version: 'AAAAAAAAAAI=' };
+      let listed = row, exact = row, tested = row, posts = 0;
+      if (source === 'exact test') {
+        const testKey = `asap.staff.email-test.${encodeURIComponent(identity.actor().key)}.3`;
+        storage.setItem(testKey, JSON.stringify({ operationId: testId, id: row.id,
+          status: row.status, lastErrorCode: row.lastErrorCode, version: row.version, pending: false }));
+      }
+      const open = (testScope = '1') => {
+        const controller = createOperationsController({ root: get('#operations-view'), sessionIdentity: identity,
+          announce() {}, onScopeChange() {}, onReceipt() {}, clearReceipt() {}, request: async (path, init) => {
+            if (init?.method === 'POST') { posts++; throw new Error('Acknowledgement lost'); }
+            const url = new URL(path, 'https://localhost');
+            if (url.pathname.endsWith('/organizations')) return { data: organizationCatalog };
+            if (url.pathname.endsWith('/email-operations/71')) return { code: 'ok', data: tested };
+            if (url.pathname.endsWith('/email-operations')) return { items: [url.searchParams.has('reference') ? exact : listed] };
+            return { items: [] };
+          } });
+        controller.setStaff(owner);
+        controller.activate({ section: 'email', testScope, runScope: '3', email: { scope: '3' } });
+        return controller;
+      };
+      let controller = open(source === 'exact test' ? '3' : '1');
+      await controller.refresh();
+      get('[data-email-retry-id="71"]').click(); await settle();
+      await controller.refresh();
+      const key = Object.keys(storage).find(name => name.startsWith('asap.staff.operation.'));
+      const original = JSON.parse(storage.getItem(key)), staleRetry = get('#operations-outcome button');
+      const prototype = dom.window.Storage.prototype, setItem = prototype.setItem;
+      assert.equal(staleRetry?.textContent, 'Retry same operation');
+      if (writesFail) prototype.setItem = function (name, value) {
+        if (name === key) throw new Error('Journal storage unavailable');
+        return setItem.call(this, name, value);
+      };
+      try {
+        if (source === 'exact test') {
+          tested = sent;
+          await controller.refresh();
+        } else {
+          listed = writesFail ? sent : denied;
+          const status = get('#email-status');
+          status.value = listed.status;
+          status.dispatchEvent(new dom.window.Event('change')); await settle();
+        }
+        staleRetry.click(); await settle();
+        assert.equal(posts, 1);
+        if (writesFail) {
+          assert.deepEqual(JSON.parse(storage.getItem(key)), original);
+          assert.equal(controller.inspectDeparture().blocked, true, 'the old record cannot stand in for unsaved evidence');
+          assert.match(get('#operations-outcome').textContent, /original operation could not be saved/);
+        }
+      } finally { prototype.setItem = setItem; }
+      if (source === 'exact test') {
+        storage.setItem(key, JSON.stringify({ ...original, recordId: dom.window.crypto.randomUUID() }));
+      }
+      assert.equal(controller.inspectDeparture().blocked, false);
+      const saved = JSON.parse(storage.getItem(key));
+      assert.equal(saved.operationId, original.operationId);
+      assert.equal(saved.reviewedEmail.version, writesFail ? sent.version : row.version);
+      controller.dispose();
+      listed = row;
+      controller = open();
+      assert.equal(await controller.refresh(), false, 'older evidence cannot restore retry after reload');
+      assert.equal(get('#operations-outcome button'), null);
+      if (!writesFail) {
+        exact = listed = { ...row, organizationVersion: denied.organizationVersion };
+        assert.equal(await controller.refresh(), false, 'the same organization version cannot reverse a denial');
+        assert.equal(get('#operations-outcome button'), null);
+        exact = listed = { ...row, organizationVersion: 'AAAAAAAAAAM=' };
+        assert.equal(await controller.refresh(), true);
+        assert.equal(get('#operations-outcome button')?.textContent, 'Retry same operation');
+      }
+      assert.equal(posts, 1);
+      controller.dispose();
+    });
+  }
+
   for (const scenario of ['history filter', 'exact test lookup', 'reload after journal loss', 'reload while storage is unavailable']) {
     await fixture(async ({ load, get, dom }) => {
       const { createSessionIdentity } = await load('session-identity');

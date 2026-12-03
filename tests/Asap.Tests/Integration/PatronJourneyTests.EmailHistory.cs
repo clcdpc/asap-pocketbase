@@ -41,6 +41,8 @@ public sealed partial class PatronJourneyTests
             using var before = await EmailHistoryGetAsync(client, query);
             var offered = before.RootElement.GetProperty("items")[0];
             Assert.IsTrue(offered.GetProperty("canRetry").GetBoolean());
+            var activeVersion = offered.GetProperty("organizationVersion").GetString();
+            Assert.AreEqual(StaffVersion.Encode(library.RowVersion), activeVersion);
             var version = offered.GetProperty("version").GetString();
 
             library.IsActive = false;
@@ -48,6 +50,10 @@ public sealed partial class PatronJourneyTests
             using var after = await EmailHistoryGetAsync(client, query);
             var history = after.RootElement.GetProperty("items")[0];
             Assert.AreEqual(offered.GetProperty("id").GetString(), history.GetProperty("id").GetString());
+            Assert.AreEqual(version, history.GetProperty("version").GetString());
+            var inactiveVersion = history.GetProperty("organizationVersion").GetString();
+            Assert.AreEqual(StaffVersion.Encode(library.RowVersion), inactiveVersion);
+            Assert.AreNotEqual(activeVersion, inactiveVersion);
             Assert.IsFalse(history.GetProperty("canRetry").GetBoolean());
             using var retry = await client.PostAsJsonAsync($"/api/asap/staff/email-operations/{row.Id}/retry", new { version });
             Assert.AreEqual(HttpStatusCode.Conflict, retry.StatusCode);
@@ -56,6 +62,14 @@ public sealed partial class PatronJourneyTests
             await context.Entry(row).ReloadAsync();
             Assert.AreEqual("failed", row.Status);
             Assert.AreEqual(version, StaffVersion.Encode(row.RowVersion));
+            library.IsActive = true;
+            await context.SaveChangesAsync();
+            using var restored = await EmailHistoryGetAsync(client, query);
+            var available = restored.RootElement.GetProperty("items")[0];
+            Assert.AreEqual(version, available.GetProperty("version").GetString());
+            Assert.AreEqual(StaffVersion.Encode(library.RowVersion), available.GetProperty("organizationVersion").GetString());
+            Assert.AreNotEqual(inactiveVersion, available.GetProperty("organizationVersion").GetString());
+            Assert.IsTrue(available.GetProperty("canRetry").GetBoolean());
             AssertEmailHistoryReadOnly();
         }
         finally

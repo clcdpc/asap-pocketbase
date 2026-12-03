@@ -22,6 +22,7 @@ public sealed record EmailOperationItem(
     DateTime CreatedUtc,
     DateTime? SentUtc,
     string Version,
+    string OrganizationVersion,
     bool CanRetry,
     string DeliveryMode,
     string TypeLabel,
