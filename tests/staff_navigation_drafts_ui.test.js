@@ -651,6 +651,61 @@ test('email operations navigation guards the original terminal test while Settin
     assert.equal(JSON.parse(ui.dom.window.sessionStorage.getItem(key)).unconfirmed, false);
     assert.equal(ui.calls.filter(call => call.init.method === 'POST').length, 0);
   }));
+test('email operations navigation blocks Settings scope changes until the original conflict can be saved', async () => {
+  const staff = { id: '20', role: 'super_admin', organizationId: 1, tenantId: 'conflict-tenant',
+    authenticationEmail: 'conflict@example.org' };
+  const operationId = '130e5f99-b59c-4e39-9718-bec1e7e5d94d';
+  const key = `asap.staff.email-test.${encodeURIComponent(actorKey(staff))}.1`;
+  const original = { operationId, id, status: 'failed', lastErrorCode: 'mail_not_configured',
+    pending: false, version: 'AAAAAAAAAAE=' };
+  let finishRead, exactReads = 0;
+  const heldRead = new Promise(resolve => { finishRead = resolve; });
+  const exact = lastErrorCode => response(200, { code: 'ok', data: { id, organizationId: 1,
+    status: original.status, version: original.version, lastErrorCode } });
+  await fixture('?stage=settings&settingsScope=system#settings-smtp', async ui => {
+    await until(() => exactReads === 1, 'Settings starts the exact read');
+    const storage = ui.dom.window.sessionStorage;
+    const prototype = ui.dom.window.Storage.prototype, setItem = prototype.setItem;
+    prototype.setItem = function (name, value) {
+      if (name === key && JSON.parse(value).versionConflict) throw new Error('Conflict write unavailable');
+      return setItem.call(this, name, value);
+    };
+    const scope = ui.get('#settings-scope'), send = ui.get('#settings-email-test [data-email-test="send"]');
+    const feedback = ui.get('#settings-email-test [data-email-test="result"]');
+    function selectScope(value) {
+      scope.value = value;
+      scope.dispatchEvent(new ui.dom.window.Event('change'));
+    }
+    try {
+      finishRead(exact('provider_timeout'));
+      await until(() => /outcome is unconfirmed/.test(feedback.textContent), 'conflicting evidence blocks Send');
+      assert.deepEqual(JSON.parse(storage.getItem(key)), original);
+      selectScope('2');
+      await settle();
+      assert.equal(scope.value, 'system');
+      assert.match(feedback.textContent, /restore session storage/);
+      assert.equal(send.disabled, true);
+      ui.get('[data-settings-panel="patron"]').click();
+      ui.get('#settings-refresh').click();
+      await settle();
+      assert.equal(ui.get('[data-settings-panel="smtp"]').getAttribute('aria-selected'), 'true');
+      assert.equal(exactReads, 1, 'reloading Settings cannot discard the unsaved conflict');
+      assert.equal(send.disabled, true);
+    } finally { prototype.setItem = setItem; }
+    selectScope('2');
+    await until(() => scope.value === '2', 'scope switch succeeds once the conflict is stored');
+    assert.equal(JSON.parse(storage.getItem(key)).versionConflict, true);
+    selectScope('system');
+    await until(() => exactReads === 2 && /outcome is unconfirmed/.test(feedback.textContent), 'return keeps the conflict after an equal-version read');
+    send.dispatchEvent(new ui.dom.window.Event('click'));
+    await settle();
+    assert.equal(JSON.parse(storage.getItem(key)).operationId, operationId);
+    assert.equal(send.disabled, true);
+    assert.equal(ui.calls.filter(call => call.init.method === 'POST').length, 0);
+  }, { staff, storage: new Map([[key, JSON.stringify(original)]]), api: ({ pathname }) => {
+    if (pathname.endsWith(`/email-operations/${id}`)) return ++exactReads === 1 ? heldRead : exact('mail_not_configured');
+  } });
+});
 test('email operations navigation keeps reload and same-scope restoration guarded through a failed exact lookup', async () => {
   const staff = { id: '20', role: 'super_admin', organizationId: 1, tenantId: 'restoration-tenant',
     authenticationEmail: 'restoration@example.org' };

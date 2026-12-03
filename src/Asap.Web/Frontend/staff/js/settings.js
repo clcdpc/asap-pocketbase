@@ -1950,6 +1950,7 @@ export function createSettingsController({
   async function load(options = {}) {
     if (disposed || !state.staff || state.staff.role === 'staff') return;
     if (state.pendingMutation && state.pendingMutation !== options.owner) return false;
+    if (!emailTest.retainForDeparture()) return false;
     if (options.owner !== polarisTest && options.owner?.slot !== 'administration-settings-organization-sync') cancelPolarisTest();
     const report = options.report || notify;
     reads.begin('administration-patron-codes').abort();
@@ -2899,7 +2900,10 @@ export function createSettingsController({
   function activatePanel(name, updateUrl = false) {
     if (disposed || !dom.nav.some(button => button.dataset.settingsPanel === name) ||
         !state.staff || state.staff.role === 'staff') return false;
-    if (name !== state.activePanel) { placeholders.clear(); patronPlaceholders.clear(); suggestionLimitPlaceholders.clear(); }
+    if (name !== state.activePanel) {
+      if (!emailTest.retainForDeparture()) return false;
+      placeholders.clear(); patronPlaceholders.clear(); suggestionLimitPlaceholders.clear();
+    }
     state.activePanel = name;
     for (const button of dom.nav) {
       const active = button.dataset.settingsPanel === name;
@@ -3268,12 +3272,16 @@ export function createSettingsController({
     isDirty,
     hasPendingMutation: () => Boolean(state.pendingMutation),
     hasUnconfirmedOutcome: () => state.outcomeUncertain,
-    inspectDeparture: () => ({ owner: drafts, dirty: isDirty(), blocked: disposed || Boolean(state.pendingMutation || state.outcomeUncertain),
-      stamp: JSON.stringify([drafts.revision(), controlSnapshot(root)]),
-      message: state.outcomeUncertain
-        ? 'Reload current settings to verify the uncertain change before navigating away.'
-        : 'Wait for the settings change to finish before navigating away.',
-      confirmMessage: 'Discard unsaved settings changes and navigate away?' }),
+    inspectDeparture() {
+      const recoveryBlocked = !disposed && !emailTest.retainForDeparture();
+      return { owner: drafts, dirty: isDirty(),
+        blocked: disposed || Boolean(state.pendingMutation || state.outcomeUncertain) || recoveryBlocked,
+        stamp: JSON.stringify([drafts.revision(), controlSnapshot(root)]),
+        message: recoveryBlocked ? 'Restore session storage before leaving the unresolved test email.' : state.outcomeUncertain
+          ? 'Reload current settings to verify the uncertain change before navigating away.'
+          : 'Wait for the settings change to finish before navigating away.',
+        confirmMessage: 'Discard unsaved settings changes and navigate away?' };
+    },
     currentScope: () => state.scope,
     isReady,
     currentPanel: () => state.activePanel

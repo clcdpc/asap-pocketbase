@@ -44,6 +44,7 @@ const recoveryFixture = journey => fixture(async environment => {
       const root = get('#operations-email-test'), send = root.querySelector('[data-email-test="send"]');
       const value = { ownerKey: 'malformed-receipt', organizationId: 2, active: true, ready: true };
       const posts = [], reads = [];
+      const exact = { organizationId: 2, id: accepted.data.id, status: 'suppressed', version: 'AAAAAAAAAAE=' };
       const controller = createEmailTestController({ root, context: () => value, request: async (path, init = {}) => {
         if (path.includes('/test-context')) return saved(2);
         const operationId = new URL(path, 'https://localhost').searchParams.get('operationId');
@@ -52,8 +53,7 @@ const recoveryFixture = journey => fixture(async environment => {
           return { code: 'suppressed', data: { ...accepted.data, code: 'mail_not_configured', ...patch } };
         }
         reads.push(operationId);
-        return { code: 'ok', data: { organizationId: 2, id: accepted.data.id, status: 'suppressed',
-          version: 'AAAAAAAAAAE=', suppressionReason: 'mail_not_configured' } };
+        return { code: 'ok', data: exact };
       } });
       controller.sync(); await settle(); await controller.send();
       const key = 'asap.staff.email-test.malformed-receipt.2';
@@ -61,10 +61,20 @@ const recoveryFixture = journey => fixture(async environment => {
       assert.equal(unresolved.id, null);
       assert.equal(unresolved.pending, true);
       assert.equal(send.disabled, true);
-      await controller.send();
+      for (const reason of [undefined, null, '  ']) {
+        exact.suppressionReason = reason;
+        await controller.refresh();
+        assert.equal(send.disabled, true, 'an exact suppression without a reason cannot settle the test');
+        const retained = JSON.parse(dom.window.sessionStorage.getItem(key));
+        assert.equal(retained.operationId, unresolved.operationId);
+        assert.equal(retained.id, null);
+        assert.equal(retained.pending, true);
+        await controller.send();
+      }
       assert.deepEqual(posts, [unresolved.operationId]);
+      exact.suppressionReason = 'mail_not_configured';
       await controller.refresh();
-      assert.deepEqual(reads, posts, 'review looks up the submission by its original UUID');
+      assert.deepEqual(reads, Array(4).fill(unresolved.operationId), 'every review looks up the submission by its original UUID');
       assert.equal(send.disabled, false);
       controller.dispose();
     });
@@ -388,7 +398,8 @@ const recoveryFixture = journey => fixture(async environment => {
     controller.dispose();
   });
   for (const row of [
-    { status: 'pending' }, { status: 'sending' }, { status: 'sent', sentUtc }, { status: 'suppressed' },
+    { status: 'pending' }, { status: 'sending' }, { status: 'sent', sentUtc },
+    { status: 'suppressed', suppressionReason: 'test_configuration_changed' },
     { status: 'failed', lastErrorCode: 'recipient_invalid' },
     ...['provider_timeout', 'transport_failure', 'ambiguous_expired_lease', 'provider_start_deadline_exceeded', null]
       .map(lastErrorCode => ({ status: 'failed', lastErrorCode }))

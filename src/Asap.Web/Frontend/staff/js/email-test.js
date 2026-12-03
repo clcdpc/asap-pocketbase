@@ -54,7 +54,8 @@ export function hasValidEmailSentTimestamp(row) {
 
 function isTestObservation(row, organizationId) {
   return canonicalId(row?.id) && emailRowVersionBytes(row.version) !== null && row.organizationId === organizationId &&
-    emailStatuses.includes(row.status) && hasValidEmailSentTimestamp(row);
+    emailStatuses.includes(row.status) && hasValidEmailSentTimestamp(row) &&
+    (row.status !== 'suppressed' || typeof row.suppressionReason === 'string' && Boolean(row.suppressionReason.trim()));
 }
 
 function sameRecoveryRecord(record, stored) {
@@ -352,10 +353,9 @@ export function createEmailTestController({ root, context, request = authorizedJ
       return snapshot => {
         if (signal?.aborted || !current(owner) || record !== observed || latestObservation?.record !== observed ||
             latestObservation.signal?.aborted || reconcileStored(owner.value)) return null;
-        const version = emailRowVersionBytes(snapshot?.version);
-        if (snapshot?.id === observed.id && snapshot.organizationId === owner.value.organizationId &&
-            snapshot.deliveryClass === 'operational_test' && emailStatuses.includes(snapshot.status) &&
-            version !== null && hasValidEmailSentTimestamp(snapshot)) {
+        if (snapshot?.id === observed.id && snapshot?.deliveryClass === 'operational_test' &&
+            isTestObservation(snapshot, owner.value.organizationId)) {
+          const version = emailRowVersionBytes(snapshot.version);
           if (version > emailRowVersionBytes(latestObservation.row.version)) {
             stopObservation();
             // The newer list updates processing state. Retry proof still belongs to the listed row.
