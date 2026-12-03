@@ -2,7 +2,7 @@ import { authorizedJson, isAbortError } from './http.js';
 import { createLatestLoad } from '../../shared/latest-load.js';
 import { historyDateBounds, listenHistoryDate } from './history-date-bounds.js';
 import { element, dateTime } from './ui.js';
-import { emailOperationStatusLabel, emailRowVersionBytes, hasValidEmailSentTimestamp } from './email-test.js';
+import { emailOperationStatusLabel, emailRowVersionBytes, hasValidEmailSentTimestamp, utcTimestampKey } from './email-test.js';
 import historyDetails from './email-history-details.json' with { type: 'json' };
 
 const fields = ['search', 'scope', 'status', 'type', 'from', 'through', 'sort'];
@@ -24,15 +24,26 @@ function readHistoryPage(data, scope, requestedPage = 1, query = new URLSearchPa
   const reference = query.get('reference'), status = query.get('status'), type = query.get('type');
   const from = query.get('fromUtc'), before = query.get('beforeUtc');
   const search = query.get('search')?.trim().toLowerCase();
-  function matchesSearch(row) {
-    if (!search) return true;
+  const oldest = query.get('sort') === 'oldest';
+  let previousDate, previousId;
+  function matchesReview(row) {
+    const created = utcTimestampKey(row.createdUtc);
+    if (created === null) return false;
+    const id = BigInt(row.id);
+    if (previousDate !== undefined && (oldest ? created < previousDate || created === previousDate && id < previousId
+      : created > previousDate || created === previousDate && id > previousId)) return false;
+    previousDate = created; previousId = id;
     const typeLabel = types.find(type => type.value === row.deliveryClass)?.label;
     const codes = [row.lastErrorCode, row.suppressionReason].filter(code => code != null);
     if (codes.some(code => typeof code !== 'string' || !Object.hasOwn(historyDetails, code))) return false;
     const labels = [...new Set(codes.map(code => historyDetails[code]))];
-    if (row.detailLabels !== undefined && (!Array.isArray(row.detailLabels) || row.detailLabels.length !== labels.length ||
-        row.detailLabels.some((label, index) => label !== labels[index]))) return false;
-    return row.id === search || [row.deliveryClass, typeLabel, ...codes, ...labels].some(value => value.toLowerCase().includes(search));
+    if (row.typeLabel !== undefined && row.typeLabel !== typeLabel ||
+        row.detailLabels !== undefined && (!Array.isArray(row.detailLabels) || row.detailLabels.length !== labels.length ||
+          row.detailLabels.some((label, index) => label !== labels[index])) ||
+        row.detailLabel !== undefined && (labels.length ? row.detailLabel !== labels.join('; ')
+          : row.detailLabel !== null && row.detailLabel !== 'Recorded detail unavailable')) return false;
+    return !search || row.id === search ||
+      [row.deliveryClass, typeLabel, ...codes, ...labels].some(value => value.toLowerCase().includes(search));
   }
   const page = Math.min(requestedPage, Math.max(1, Math.ceil(data?.count / pageSize)));
   if (!Array.isArray(data?.items) || !Number.isSafeInteger(data.count) || data.count < 0 ||
@@ -46,7 +57,7 @@ function readHistoryPage(data, scope, requestedPage = 1, query = new URLSearchPa
         Object.hasOwn(item, 'versionConflict') ||
         !hasValidEmailSentTimestamp(item) ||
         item.canRetry === true && (item.status !== 'failed' || item.lastErrorCode !== 'mail_not_configured') ||
-        reference && item.id !== reference || status && item.status !== status || type && item.deliveryClass !== type || !matchesSearch(item) ||
+        reference && item.id !== reference || status && item.status !== status || type && item.deliveryClass !== type || !matchesReview(item) ||
         from && !(Date.parse(item.createdUtc) >= Date.parse(from)) || before && !(Date.parse(item.createdUtc) < Date.parse(before)))) {
     throw new Error('Email history returned an unreadable response. Refresh operations to try again.');
   }

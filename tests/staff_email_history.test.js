@@ -4,11 +4,11 @@ const settle = async () => { for (let i = 0; i < 10; i++) await new Promise(reso
 const staff = () => ({ id: '7', tenantId: 'tenant', authenticationEmail: 'admin@example.org', role: 'super_admin', organizationId: 1, version: 'v1' });
 const libraries = [{ id: 2, name: 'Library Two' }, { id: 3, name: 'Library Three' }];
 const row = id => ({ id, organizationId: 2, status: 'failed', deliveryClass: 'business_event',
-  typeLabel: 'Business event <b>recorded</b>', detailLabel: '<img src=x onerror=alert(1)>', lastErrorCode: 'mail_not_configured',
+  lastErrorCode: 'mail_not_configured',
   createdUtc: '2026-11-01T06:30:00.1234567Z', canRetry: true, version: 'AAAAAAAAAAE=' });
 const page = (url, items, extra = {}) => emailHistoryPage({ items, libraries, ...extra }, url);
 const pageOf25 = url => page(url, Array.from({ length: 25 }, (_, i) =>
-  row(String(25 * Number(new URL(url, 'https://localhost').searchParams.get('page')) + i))), { count: 60 });
+  row(String(25 * Number(new URL(url, 'https://localhost').searchParams.get('page')) + 24 - i))), { count: 60 });
 
 (async () => {
   await fixture(async ({ load }) => {
@@ -39,12 +39,18 @@ const pageOf25 = url => page(url, Array.from({ length: 25 }, (_, i) =>
       assert.throws(() => requireEmailHistoryPage({ ...data, items: [{ ...row('71'), version }] }, '2'), /unreadable/);
     }
     for (const patch of [{ sentUtc: '2026-11-01T06:30:00.000Z' }, { status: 'sent', canRetry: false, sentUtc: null },
-      { versionConflict: true }]) {
+      { versionConflict: true }, { createdUtc: '2026-02-30T06:01:00Z' }, { typeLabel: 'Operational test' },
+      { detailLabel: 'Provider accepted' }]) {
       const impossible = { ...data, items: [{ ...row('71'), ...patch }] };
       for (const query of ['', 'reference=71']) {
         assert.throws(() => requireEmailHistoryPage(impossible, '2', 1, new URLSearchParams(query)), /unreadable/);
       }
     }
+    const earlier = { ...row('9007199254740993'), createdUtc: '2026-11-01T06:30:00.1234566Z' };
+    const newer = row('9007199254740994');
+    assert.throws(() => requireEmailHistoryPage({ ...data, count: 2, items: [earlier, newer] }, '2'), /unreadable/);
+    assert.doesNotThrow(() => requireEmailHistoryPage({ ...data, count: 2, items: [newer, earlier] }, '2'));
+    assert.throws(() => requireEmailHistoryPage({ ...data, count: 2, items: [{ ...earlier, createdUtc: newer.createdUtc }, newer] }, '2'), /unreadable/);
     assert.doesNotThrow(() => requireEmailHistoryPage({ ...data, count: 0, items: [] }, '2', 1, new URLSearchParams('search=absent')));
     assert.throws(() => requireEmailHistoryPage({ ...data, count: 50, items: Array.from({ length: 25 }, (_, i) => row(String(i + 1))) },
       '2', 2), /unreadable/);
@@ -88,7 +94,8 @@ const pageOf25 = url => page(url, Array.from({ length: 25 }, (_, i) =>
     const { createEmailHistory } = await load('email-history');
     const identity = createSessionIdentity(), owner = identity.accept(staff());
     const reads = [], routes = [], retries = [];
-    const rows = Array.from({ length: 60 }, (_, index) => row((9007199254740993n + BigInt(index)).toString()));
+    const rows = Array.from({ length: 60 }, (_, index) => ({ ...row((9007199254740993n + BigInt(index)).toString()),
+      createdUtc: new Date(Date.UTC(2026, 10, 1, 12, -index)).toISOString() }));
     const history = createEmailHistory({ root: get('#operations-view'), sessionIdentity: identity,
       onRouteChange: () => routes.push(history.route()), onRetry: value => retries.push(value), request: async (url, init) => {
         reads.push({ url: new URL(url, 'https://localhost'), init });

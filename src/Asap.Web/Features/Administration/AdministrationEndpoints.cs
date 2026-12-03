@@ -589,9 +589,10 @@ public static class AdministrationEndpoints
     }
 
     private static async Task<IResult> GetEmailTestAsync(
-        HttpContext context, long id, int organizationId, EmailOperationsService service, CancellationToken cancellationToken) =>
+        HttpContext context, long id, int organizationId, EmailOperationsService service, CancellationToken cancellationToken,
+        Guid? operationId = null) =>
         EmailTestReadResult(await service.GetTestAsync(StaffAuthenticationEndpoints.RequireCurrentStaff(context),
-            organizationId, id, null, cancellationToken));
+            organizationId, id, operationId, cancellationToken));
 
     private static IResult EmailTestReadResult(EmailOperationResult result) => Results.Json(
         new { code = result.Code, data = result.Data }, statusCode: result.Code switch

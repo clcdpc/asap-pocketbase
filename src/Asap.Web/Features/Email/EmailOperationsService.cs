@@ -96,7 +96,8 @@ public sealed partial class EmailOperationsService(
         var businessKey = operationId.HasValue ? $"operational-test:{organizationId}:{actor.Id}:{operationId.Value:N}" : null;
         var row = await context.EmailOutbox.AsNoTracking().SingleOrDefaultAsync(item =>
             item.OrganizationId == organizationId && item.DeliveryClass == "operational_test" &&
-            (id.HasValue ? item.Id == id.Value : item.BusinessKey == businessKey), cancellationToken);
+            (id.HasValue ? item.Id == id.Value : operationId.HasValue) &&
+            (!operationId.HasValue || item.BusinessKey == businessKey), cancellationToken);
         if (row is null)
         {
             return new EmailOperationResult("not_found");
@@ -105,7 +106,7 @@ public sealed partial class EmailOperationsService(
             (row.ProviderMessageId?.StartsWith("file:", StringComparison.Ordinal) == true ? "file" : "unknown");
         return new EmailOperationResult("ok", new
         {
-            id = row.Id.ToString(CultureInfo.InvariantCulture), row.OrganizationId, row.Status,
+            id = row.Id.ToString(CultureInfo.InvariantCulture), operationId, row.OrganizationId, row.Status,
             row.DeliveryClass, row.AttemptCount, row.LastErrorCode, row.SuppressionReason,
             createdUtc = DateTime.SpecifyKind(row.CreatedUtc, DateTimeKind.Utc),
             sentUtc = row.SentUtc.HasValue ? DateTime.SpecifyKind(row.SentUtc.Value, DateTimeKind.Utc) : (DateTime?)null,
@@ -195,7 +196,7 @@ public sealed partial class EmailOperationsService(
                         new StaffIdentityEvidence(actor.Id, actor.AuthenticationEmail, actor.EntraTenantId),
                         targetOrganizationId, StaffRoleRequirement.Admin, requireParticipation: true, cancellationToken);
                     return eligible.Outcome == StaffEligibilityOutcome.Allowed
-                        ? ReplayTest(existing) : new EmailOperationResult(eligible.Code);
+                        ? ReplayTest(existing, operationId) : new EmailOperationResult(eligible.Code);
                 }
             }
         }
@@ -246,7 +247,7 @@ public sealed partial class EmailOperationsService(
                 .SingleOrDefaultAsync(item => item.BusinessKey == businessKey, cancellationToken);
             if (existing is not null)
             {
-                return ReplayTest(existing);
+                return ReplayTest(existing, operationId);
             }
         }
         var now = timeProvider.GetUtcNow().UtcDateTime;
@@ -330,7 +331,7 @@ public sealed partial class EmailOperationsService(
         }
         return new EmailOperationResult(
             suppression is null ? "queued" : "suppressed",
-            new { id = outbox.Id.ToString(CultureInfo.InvariantCulture), code = suppression,
+            new { id = outbox.Id.ToString(CultureInfo.InvariantCulture), operationId, code = suppression,
                 dispatchDelayed, version = StaffVersion.Encode(outbox.RowVersion) });
     }
 
@@ -487,9 +488,9 @@ public sealed partial class EmailOperationsService(
         !leaseExpiresUtc.HasValue &&
         !nextAttemptUtc.HasValue;
 
-    private static EmailOperationResult ReplayTest(EmailOutbox row) =>
+    private static EmailOperationResult ReplayTest(EmailOutbox row, Guid? operationId) =>
         new(row.Status == "suppressed" ? "suppressed" : "queued",
-            new { id = row.Id.ToString(CultureInfo.InvariantCulture), code = row.SuppressionReason,
+            new { id = row.Id.ToString(CultureInfo.InvariantCulture), operationId, code = row.SuppressionReason,
                 version = StaffVersion.Encode(row.RowVersion), replayed = true, status = row.Status });
 
     private static async Task<EffectiveEmailSettings> ReadEffectiveSettingsAsync(

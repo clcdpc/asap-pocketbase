@@ -201,14 +201,26 @@ export function createOperationsController({ root, sessionIdentity, announce, on
     return row?.status === 'failed' && row.canRetry === true && row.version === operation.body.version;
   }
 
-  function canRetry(operation, dispatchReview = null) {
+  function hasCurrentReview(operation, dispatchReview = null) {
     const evidence = operation?.reviewEvidence;
     return active && !disposed && operation === state.operationMutation && evidence &&
       (operation.uncertain || dispatchReview === evidence) && supportsRecovery(operation) &&
       evidence.operation === operation && evidence.queueRevision === queueRevision && emailHistory.isReviewCurrent(evidence.historyRevision) &&
-      rowRetryAvailable(operation, evidence.row) &&
       operation.actorKey === sessionIdentity.actor()?.key && hasReviewScope(evidence.scope, operation.owner) &&
       evidence.actorKey === operation.actorKey && sessionIdentity.isCurrent(operation.owner) && sessionIdentity.isCurrent(evidence.owner);
+  }
+
+  function canRetry(operation, dispatchReview = null) {
+    return hasCurrentReview(operation, dispatchReview) && rowRetryAvailable(operation, operation.reviewEvidence.row);
+  }
+
+  function reviewedNewerEmail(operation) {
+    const evidence = operation?.reviewEvidence;
+    if (!operation?.path.endsWith('/retry') || !hasCurrentReview(operation) || !evidence.row) return null;
+    const row = currentEmailSnapshot(evidence.row);
+    const submitted = emailRowVersionBytes(operation.body.version), current = emailRowVersionBytes(row.version);
+    return row.id === operation.path.split('/').at(-2) && !row[emailVersionConflict] &&
+      current !== null && submitted !== null && current > submitted ? row : null;
   }
 
   function hasReviewScope(scope, owner) {
@@ -277,7 +289,7 @@ export function createOperationsController({ root, sessionIdentity, announce, on
     }
 
     const retry = path.match(/^\/api\/asap\/staff\/email-operations\/([1-9]\d*)\/retry$/);
-    if (path === '/api/asap/staff/email-operations/test') return hasConfirmedEmailTestResult(result);
+    if (path === '/api/asap/staff/email-operations/test') return hasConfirmedEmailTestResult(result, operation.operationId);
     const data = result?.data;
     if (!retry || result?.code !== 'queued' || Array.isArray(data) ||
         !isCanonicalPositiveInt64Id(data?.id) || data.id !== retry[1]) return false;
@@ -293,35 +305,50 @@ export function createOperationsController({ root, sessionIdentity, announce, on
 
   function readOperationJournal(staff) {
     const key = operationStorageKey(staff);
-    const raw = window.sessionStorage.getItem(key);
+    const raw = window.sessionStorage.getItem(key), retained = JSON.parse(raw);
     const current = state.operationMutation;
-    if (raw !== null && raw !== current?.storageValue) {
-      const retained = JSON.parse(raw);
-      if (typeof retained === 'string' && operationIdPattern.test(retained)) {
-        if (current?.storageKey === key) {
-          clearReceipt(current);
-          state.operationMutation = null;
-        }
-        return null;
-      }
-      if (supportedOperation(retained) && retained.actorKey === sessionIdentity.actor()?.key) {
-        state.operationMutation = captureOperation({ ...retained, storageKey: key, storageValue: raw });
-        state.operationMutation.uncertain = true;
-      }
+    const receipts = operationReceipts(retained);
+    if (current?.storageKey === key && receipts.some(receipt => receiptId(receipt) === current.operationId)) {
+      clearReceipt(current);
+      state.operationMutation = null;
     }
-    return raw;
+    if (current?.storageKey === key && current.settlement && (raw === null || raw === current.storageValue)) {
+      return clearOperation(current) ? null : raw;
+    }
+    if (raw !== null && raw !== current?.storageValue && supportedOperation(retained) && retained.actorKey === sessionIdentity.actor()?.key) {
+      state.operationMutation = captureOperation({ ...retained, storageKey: key, storageValue: raw });
+      state.operationMutation.uncertain = true;
+    }
+    const settled = typeof retained === 'string' ? receipts.length === 1
+      : Array.isArray(retained) && receipts.length > 0 && receipts.length === retained.length;
+    return settled ? null : raw;
   }
 
-  function clearOperation(operation) {
-    if (state.operationMutation === operation) state.operationMutation = null;
+  const receiptId = receipt => typeof receipt === 'string' ? receipt : receipt?.operationId;
+  function operationReceipts(value) {
+    const receipts = typeof value === 'string' ? [value] : Array.isArray(value) ? value : value?.receipts;
+    return Array.isArray(receipts) ? receipts.filter(receipt => operationIdPattern.test(receiptId(receipt) || '')) : [];
+  }
+
+  function clearOperation(operation, receipt = operation.settlement || operation.operationId) {
+    operation.settlement = receipt;
     try {
-      if (window.sessionStorage.getItem(operation.storageKey) === operation.storageValue) {
-        // Replacing the pending record needs no extra storage at acknowledgement time.
-        window.sessionStorage.setItem(operation.storageKey, JSON.stringify(operation.operationId));
-      } else if (!disposed && sessionIdentity.isCurrent(operation.owner)) {
-        readOperationJournal(operation.owner);
+      const raw = window.sessionStorage.getItem(operation.storageKey);
+      if (raw !== null && raw !== operation.storageValue) {
+        if (state.operationMutation === operation) state.operationMutation = null;
+        if (!disposed && sessionIdentity.isCurrent(operation.owner)) {
+          readOperationJournal(operation.owner);
+        }
+        return operationReceipts(JSON.parse(raw)).some(saved => receiptId(saved) === operation.operationId);
       }
-    } catch { /* Unavailable storage retains evidence rather than assuming cleanup. */ }
+      const receipts = [...operationReceipts(JSON.parse(raw)), receipt];
+      window.sessionStorage.setItem(operation.storageKey, JSON.stringify(receipts.length === 1 && typeof receipt === 'string' ? receipt : receipts));
+    } catch {
+      // Keep the known settlement until a later refresh can write its receipt.
+      return false;
+    }
+    if (state.operationMutation === operation) state.operationMutation = null;
+    return true;
   }
 
   function updateOperationControls() {
@@ -333,8 +360,12 @@ export function createOperationsController({ root, sessionIdentity, announce, on
     emailHistory.setBlocked(locked);
     emailTest.sync();
     const notice = dom.outcome;
-    notice.hidden = !operation?.uncertain;
+    notice.hidden = !operation?.uncertain && !operation?.settlement;
     notice.replaceChildren();
+    if (operation?.settlement) {
+      notice.append(element('p', { text: 'The operation has been reviewed. Restore session storage and refresh Operations to save its receipt.' }));
+      return;
+    }
     if (!operation?.uncertain) return;
     const evidence = operation.reviewEvidence;
     const observed = evidence?.row && currentEmailSnapshot(evidence.row);
@@ -347,6 +378,22 @@ export function createOperationsController({ root, sessionIdentity, announce, on
       notice.append(operation.path === '/api/asap/staff/email-operations/test'
         ? commandButton('Review test email status', 'refresh', () => void reviewLegacyEmailTest(operation))
         : commandButton('Retry same operation', 'refresh', () => runOperation(operation.path, operation.message, operation)));
+    } else if (reviewedNewerEmail(operation)) {
+      notice.append(commandButton('Acknowledge newer email status', 'refresh', event => {
+        if (operation.reviewEvidence !== evidence) return;
+        const row = reviewedNewerEmail(operation);
+        if (!row) return;
+        const restoreFocus = document.activeElement === event.currentTarget;
+        const receipt = { operationId: operation.operationId, emailId: row.id, submittedVersion: operation.body.version,
+          observedVersion: row.version, status: row.status };
+        const saved = clearOperation(operation, receipt);
+        updateOperationControls();
+        if (restoreFocus) dom.refreshOperations.focus();
+        if (saved) {
+          clearReceipt(operation);
+          announce(`Email ${row.id} is ${row.status}. Its previous retry outcome remains unconfirmed. The original reference was retained.`, 'warning');
+        }
+      }));
     }
   }
 
@@ -435,6 +482,10 @@ export function createOperationsController({ root, sessionIdentity, announce, on
   async function loadOperations(options = {}) {
     if (disposed || !sessionIdentity.preferences() || (sessionIdentity.preferences().role !== 'admin' && sessionIdentity.preferences().role !== 'super_admin')) return false;
     const owner = sessionIdentity.preferences();
+    if (state.operationMutation?.settlement) {
+      try { readOperationJournal(owner); } catch { /* Keep the known outcome in memory. */ }
+      updateOperationControls();
+    }
     const load = reads.begin('operations');
     const reviewedQueueRevision = ++queueRevision;
     const requestedScope = state.operationsScope;
@@ -506,12 +557,12 @@ export function createOperationsController({ root, sessionIdentity, announce, on
       if (!currentLoad()) return false;
       if (catalog.status === 'rejected') throw catalog.reason;
       if (queues.status === 'rejected') throw queues.reason;
+      renderOperations({ queue: queues.value });
       if (pair.status === 'rejected') throw pair.reason;
       const { listed, test } = pair.value;
       if (test.status === 'rejected') throw test.reason;
       if (listed.status === 'fulfilled' && !listed.value && requestedHistory === JSON.stringify(emailHistory.route()) && emailHistory.failure()) throw emailHistory.failure();
       const currentCatalog = libraries === catalogLibraries;
-      renderOperations({ queue: queues.value });
       // Workflow and Email have independent scopes. Each missing read must
       // succeed under the retained command's authority before retry is enabled.
       if (currentCatalog && listed.status === 'fulfilled' && listed.value && emailHistory.revision() === historyRevision &&
@@ -594,7 +645,9 @@ export function createOperationsController({ root, sessionIdentity, announce, on
         announce('Another operation has a recovery record in this tab. Review it before starting new work.', 'warning');
         return;
       }
-      const raw = JSON.stringify({ ...operation, uncertain: false, recordId: window.crypto.randomUUID() });
+      const receipts = operationReceipts(JSON.parse(window.sessionStorage.getItem(operation.storageKey)));
+      const raw = JSON.stringify({ ...operation, uncertain: false, recordId: window.crypto.randomUUID(),
+        receipts: receipts.length ? receipts : undefined });
       window.sessionStorage.setItem(operation.storageKey, raw);
       operation.storageValue = raw;
     } catch {

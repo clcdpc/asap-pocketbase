@@ -26,7 +26,7 @@ const libraries = [{ id: 2, name: 'Library Two', organizationCodeId: 2, isActive
               id: i === 0 && url.searchParams.get('page') === '1' ? id : String(Number(url.searchParams.get('page')) * 25 + i),
               organizationId: url.searchParams.get('scope') === 'system' ? 1 : 2, status, deliveryClass: 'business_event', typeLabel: 'Business event',
               lastErrorCode: status === 'failed' ? 'mail_not_configured' : null, canRetry: status === 'failed',
-              createdUtc: '2026-11-01T06:30:00Z', version: status === 'failed' ? 'AAAAAAAAAAE=' : 'AAAAAAAAAAI=' })) }, path);
+              version: status === 'failed' ? 'AAAAAAAAAAE=' : 'AAAAAAAAAAI=' })) }, path);
           return { items: [] };
         } });
       controller.setStaff(owner); controller.activate({ section: 'email' }); await controller.refresh();

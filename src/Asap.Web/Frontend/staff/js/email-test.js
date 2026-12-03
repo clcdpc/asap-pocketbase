@@ -37,10 +37,10 @@ export function emailRowVersionBytes(value) {
   } catch { return null; }
 }
 
-export function hasConfirmedEmailTestResult(result) {
+export function hasConfirmedEmailTestResult(result, operationId) {
   const { code, data } = result || {};
   if (!['queued', 'suppressed'].includes(code) || Array.isArray(data) ||
-      !canonicalId(data?.id) || emailRowVersionBytes(data.version) === null) return false;
+      !canonicalId(data?.id) || data.operationId !== operationId || emailRowVersionBytes(data.version) === null) return false;
   if (code === 'suppressed' ? typeof data.code !== 'string' || !data.code.trim() : data.code !== null) return false;
   if (Object.hasOwn(data, 'replayed') || Object.hasOwn(data, 'status')) {
     return data.replayed === true && emailStatuses.includes(data.status) && (code === 'suppressed') === (data.status === 'suppressed');
@@ -48,8 +48,16 @@ export function hasConfirmedEmailTestResult(result) {
   return typeof data.dispatchDelayed === 'boolean';
 }
 
+export function utcTimestampKey(value) {
+  const parts = typeof value === 'string' && /^(\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2})(?:\.(\d{1,7}))?Z$/.exec(value);
+  if (!parts || parts[0] !== value || parts[1].startsWith('0000-')) return null;
+  const seconds = `${parts[1]}.000Z`, date = new Date(seconds);
+  if (!Number.isFinite(date.getTime()) || date.toISOString() !== seconds) return null;
+  return `${parts[1]}.${(parts[2] ?? '').padEnd(7, '0')}Z`;
+}
+
 export function hasValidEmailSentTimestamp(row) {
-  return row.status === 'sent' ? typeof row.sentUtc === 'string' && Number.isFinite(Date.parse(row.sentUtc)) : row.sentUtc == null;
+  return row.status === 'sent' ? utcTimestampKey(row.sentUtc) !== null : row.sentUtc == null;
 }
 
 function isTestObservation(row, organizationId) {
@@ -60,12 +68,13 @@ function isTestObservation(row, organizationId) {
 
 function sameRecoveryRecord(record, stored) {
   return record === stored || Boolean(record && stored &&
-    ['operationId', 'id', 'pending', 'status', 'lastErrorCode', 'version', 'versionConflict', 'retired', 'rejected', 'unconfirmed']
+    ['operationId', 'id', 'pending', 'status', 'lastErrorCode', 'version', 'versionConflict', 'retired', 'rejected', 'unconfirmed', 'receiptBound']
       .every(field => record[field] === stored[field]));
 }
 
 export function emailObservationsConflict(row, observed) {
-  return row.version === observed.version && (row.status !== observed.status || failureCode(row) !== failureCode(observed));
+  return row.version === observed.version && Boolean(observed.status) &&
+    (row.status !== observed.status || failureCode(row) !== failureCode(observed));
 }
 
 function conflictsWithRememberedObservation(row, observed) {
@@ -158,6 +167,12 @@ export function createEmailTestController({ root, context, request = authorizedJ
     if (value?.unconfirmed) return unconfirmedMessage(value);
     return value?.pending ? pendingMessage(value) : '';
   }
+  function preservesRecovery(record, stored) {
+    if (!record || record.operationId !== stored?.operationId || stored.id && record.id !== stored.id) return false;
+    const remembered = emailRowVersionBytes(record.version) ?? '', persisted = emailRowVersionBytes(stored.version) ?? '';
+    return remembered > persisted || remembered === persisted &&
+      (record.unconfirmed || record.pending && !stored.pending && !stored.retired && !stored.rejected);
+  }
   function reconcileStored(value) {
     const stored = restore(value);
     if (record && !stored) {
@@ -169,9 +184,8 @@ export function createEmailTestController({ root, context, request = authorizedJ
       render(); return true;
     }
     if (sameRecoveryRecord(record, stored)) return false;
-    if (record?.versionConflict && record.operationId === stored?.operationId && (!stored.id || record.id === stored.id) &&
-        (emailRowVersionBytes(stored.version) ?? '') <= emailRowVersionBytes(record.version)) {
-      // A write failure cannot make an older snapshot supersede the in-memory conflict.
+    if (preservesRecovery(record, stored)) {
+      // A failed write cannot make an older snapshot supersede unresolved in-memory evidence.
       updateStored(record);
       return false;
     }
@@ -333,14 +347,14 @@ export function createEmailTestController({ root, context, request = authorizedJ
     let versionConflict = false;
     reviewedRecord = observed;
     render();
-    const path = observed.id
-      ? `/api/asap/staff/email-operations/${encodeURIComponent(observed.id)}?organizationId=${owner.value.organizationId}`
-      : `/api/asap/staff/email-operations/test?organizationId=${owner.value.organizationId}&operationId=${encodeURIComponent(observed.operationId)}`;
+    const reference = observed.id ? encodeURIComponent(observed.id) : 'test';
+    const path = `/api/asap/staff/email-operations/${reference}?organizationId=${owner.value.organizationId}&operationId=${encodeURIComponent(observed.operationId)}`;
     try {
       const response = await request(path, { signal: read.signal });
       if (read.signal.aborted || !current(owner) || sequence !== statusSequence || record !== observed || reconcileStored(owner.value)) return;
       const row = response?.data;
-      if (response?.code !== 'ok' || !isTestObservation(row, owner.value.organizationId) || observed.id && row.id !== observed.id) {
+      if (response?.code !== 'ok' || !isTestObservation(row, owner.value.organizationId) ||
+          (observed.receiptBound || row.operationId != null) && row.operationId !== observed.operationId || observed.id && row.id !== observed.id) {
         throw new Error('The test-email status could not be confirmed.');
       }
       const priorVersion = emailRowVersionBytes(observed.version);
@@ -460,12 +474,19 @@ export function createEmailTestController({ root, context, request = authorizedJ
               throw new Error('The saved email context changed before the test was sent.');
             }
           } });
-      if (!hasConfirmedEmailTestResult(response)) {
+      if (!hasConfirmedEmailTestResult(response, attempt.operationId)) {
         throw new Error('The test request acknowledgement is unconfirmed.');
       }
       const { data } = response;
-      attempt.id = data.id; attempt.pending = response.code !== 'suppressed';
-      attempt.status = response.code === 'suppressed' ? 'suppressed' : 'pending'; updateStored(attempt);
+      const previous = restore(value);
+      if (attempt.id || attempt.version || previous?.operationId === attempt.operationId && (previous.id || previous.version)) {
+        if (current(owner) && record === attempt) { submitting = false; reconcileStored(value); render(); }
+        return;
+      }
+      attempt.id = data.id; attempt.version = data.version; attempt.pending = response.code !== 'suppressed';
+      attempt.status = response.code === 'suppressed' ? 'suppressed' : undefined;
+      attempt.receiptBound = true;
+      updateStored(attempt);
       if (!current(owner) || record !== attempt) return;
       message(response.code === 'suppressed'
         ? `${reasons[data.code] || 'The test was suppressed; no email was sent.'} Reference ${data.id}.`
@@ -474,7 +495,7 @@ export function createEmailTestController({ root, context, request = authorizedJ
     } catch (error) {
       const uncertain = !error.beforeDispatch &&
         (error.outcomeUnknown === true || !error.status || error.status === 408 || error.status >= 500 || isAbortError(error));
-      if (!uncertain) {
+      if (!uncertain && !attempt.id && !attempt.version) {
         attempt.pending = false; attempt.rejected = true;
         if (error.beforeDispatch) {
           // The terminal record must fit even when the pending intent used the last available space.
@@ -484,7 +505,8 @@ export function createEmailTestController({ root, context, request = authorizedJ
           attempt.rejectionCode = error.response?.code;
           attempt.retryAfterSeconds = error.response?.data?.retryAfterSeconds;
         }
-        updateStored(attempt);
+        const previous = restore(value);
+        if (!previous?.id && !previous?.version) updateStored(attempt);
       }
       if (!current(owner) || record !== attempt) return;
       const code = error.response?.code;
@@ -501,16 +523,18 @@ export function createEmailTestController({ root, context, request = authorizedJ
     }
   }
   function invalidate() {
+    const value = context();
+    const recovery = value.active && record?.storageKey === storageKey(value) ? record : null;
     generation += 1; stopReads(); loading = false; submitting = false; retiring = false; absence = null;
-    key = null; saved = null; savedContextMessage = ''; record = null; dom.context.replaceChildren(); message(''); render();
-    renderHistory(context());
+    key = null; saved = null; savedContextMessage = ''; record = recovery; dom.context.replaceChildren(); message(''); render();
+    renderHistory(value);
   }
   function sync() {
     if (disposed) return;
     const value = context(), nextKey = currentKey(value);
     if (!value.active || !nextKey) { if (key !== null) invalidate(); render(); return; }
     if (key !== nextKey) {
-      invalidate(); key = nextKey; record = restore(value);
+      invalidate(); key = nextKey; record ??= restore(value);
       if (record) message(restoredMessage(record));
     }
     reconcileStored(value);
@@ -525,11 +549,12 @@ export function createEmailTestController({ root, context, request = authorizedJ
   function retainForDeparture() {
     const value = context();
     if (disposed) return false;
-    if (!value.active || key !== currentKey(value)) return true;
+    if (!value.active || record?.storageKey !== storageKey(value)) return true;
     reconcileStored(value);
     // Preserve an in-memory unresolved identity before navigation destroys this
     // panel, even if session storage was removed after the original submission.
-    if (isUnresolved(record) && !sameRecoveryRecord(record, restore(value)) && !store(record)) {
+    const stored = restore(value);
+    if ((isUnresolved(record) || preservesRecovery(record, stored)) && !sameRecoveryRecord(record, stored) && !store(record)) {
       message(`The recovery reference could not be retained. Keep this page open and restore session storage before leaving. Reference ${record.id || record.operationId}.`);
       return false;
     }
@@ -543,8 +568,11 @@ export function createEmailTestController({ root, context, request = authorizedJ
   render();
   function adopt(organizationId, operationId, row) {
     const value = context();
-    if (!value.ownerKey || !uuid(operationId) || !isTestObservation(row, organizationId)) return false;
-    const target = { ...value, organizationId }, prior = restore(target);
+    if (!value.ownerKey || !uuid(operationId) || !isTestObservation(row, organizationId) ||
+        row.operationId != null && row.operationId !== operationId) return false;
+    const target = { ...value, organizationId };
+    if (record?.storageKey === storageKey(target)) reconcileStored(target);
+    const prior = record?.storageKey === storageKey(target) ? record : restore(target);
     if (isUnresolved(prior) && prior.operationId !== operationId) return false;
     if (prior?.operationId === operationId && prior.id) {
       if (prior.id !== row.id) return false;

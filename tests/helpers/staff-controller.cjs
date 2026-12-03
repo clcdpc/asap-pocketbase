@@ -20,9 +20,9 @@ exports.emailHistoryPage = (result, path) => {
   const scope = query.get('scope') || query.get('organizationId') || 'all';
   return { count: result.items.length, page: Number(query.get('page') || 1), pageSize: 25,
     scope: scope === '1' ? 'system' : scope, libraries: [], types: [], ...result,
-    items: result.items.map(item => ({ organizationId: ['system', 'all'].includes(scope) ? 1 : Number(scope),
+    items: result.items.map((item, index) => ({ organizationId: ['system', 'all'].includes(scope) ? 1 : Number(scope),
       deliveryClass: 'business_event', status: 'pending',
-      typeLabel: item.deliveryClass, detailLabel: item.lastErrorCode || item.suppressionReason, ...item })) };
+      createdUtc: new Date(Date.UTC(2026, 10, 1, 12, query.get('sort') === 'oldest' ? index : -index)).toISOString(), ...item })) };
 };
 
 exports.fixture = async journey => {

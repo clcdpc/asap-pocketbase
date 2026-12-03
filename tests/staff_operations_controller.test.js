@@ -31,7 +31,7 @@ function committedOperationResult(path) {
   const url = new URL(path, 'https://localhost');
   if (url.pathname.endsWith('/email-operations/test')) {
     return { code: 'queued', data: { id: '9007199254740993', code: null,
-      dispatchDelayed: false, version: 'AAAAAAAAAAE=' } };
+      operationId: url.searchParams.get('operationId'), dispatchDelayed: false, version: 'AAAAAAAAAAE=' } };
   }
   if (url.pathname.endsWith('/retry')) {
     const id = url.pathname.split('/').at(-2);
@@ -60,13 +60,96 @@ async function loadOperationsController(load) {
       }
       const result = await options.request(path, init);
       if (path.includes('/workflow/queues')) return queuePage(path, result);
-      return new URL(path, 'https://localhost').pathname.endsWith('/email-operations') ? emailHistoryPage({
+      const url = new URL(path, 'https://localhost');
+      const operationId = url.searchParams.get('operationId');
+      if (operationId && path.includes('/email-operations/') && result?.data) {
+        return { ...result, data: { operationId, ...result.data } };
+      }
+      return url.pathname.endsWith('/email-operations') ? emailHistoryPage({
         libraries: organizationCatalog.filter(item => item.id > 1 && item.organizationCodeId === 2).map(item => ({ id: item.id, name: item.name })), ...result
       }, path) : result;
     } });
   } };
 }
 (async () => {
+  for (const outcome of ['receipt write failed', 'response lost']) await fixture(async ({ load, get, dom }) => {
+    const { createSessionIdentity } = await load('session-identity');
+    const { createOperationsController } = await loadOperationsController(load);
+    const identity = createSessionIdentity(), owner = identity.accept(actor('email-retry-settlement'));
+    const initial = { id: '71', organizationId: 2, status: 'failed', version: 'AAAAAAAAAAE=',
+      canRetry: true, lastErrorCode: 'mail_not_configured' };
+    let row = initial, posts = 0;
+    const controller = createOperationsController({ root: get('#operations-view'), sessionIdentity: identity,
+      announce() {}, onScopeChange() {}, onReceipt() {}, clearReceipt() {}, request: async (path, init) => {
+        if (init?.method === 'POST') {
+          posts++;
+          row = { ...row, status: 'pending', version: 'AAAAAAAAAAI=', canRetry: false, lastErrorCode: null };
+          if (outcome === 'response lost') throw new Error('Acknowledgement lost');
+          return committedOperationResult(path);
+        }
+        if (path.endsWith('/organizations')) return { data: organizationCatalog };
+        return { items: path.includes('/email-operations?') ? [row] : [] };
+      } });
+    controller.setStaff(owner); controller.activate({ section: 'email', email: { scope: '2' } });
+    await controller.refresh();
+    const prototype = dom.window.Storage.prototype, setItem = prototype.setItem;
+    if (outcome === 'receipt write failed') prototype.setItem = function (name, value) {
+      if (name.startsWith('asap.staff.operation.') && typeof JSON.parse(value) === 'string') throw new Error('Write unavailable');
+      return setItem.call(this, name, value);
+    };
+    try {
+      get('[data-email-retry-id="71"]').click(); await settle();
+      assert.equal(posts, 1);
+      assert.equal(get('#run-workflow-now').disabled, true);
+      if (outcome === 'receipt write failed') assert.match(get('#operations-outcome').textContent, /save its receipt/);
+    } finally { prototype.setItem = setItem; }
+    const storage = dom.window.sessionStorage, key = storage.key(0), original = JSON.parse(storage.getItem(key));
+    if (outcome === 'response lost') {
+      await controller.refresh();
+      const approval = get('#operations-outcome button');
+      assert.equal(approval.textContent, 'Acknowledge newer email status');
+      row = { ...row, status: 'sent', sentUtc, version: 'AAAAAAAAAAM=' };
+      await controller.refresh(); approval.click();
+      assert.equal(get('#run-workflow-now').disabled, true, 'a replaced review cannot settle the journal');
+      get('#operations-outcome button').click();
+      assert.equal(get('#run-workflow-now').disabled, false);
+      assert.deepEqual(JSON.parse(storage.getItem(key)), [{ operationId: original.operationId, emailId: row.id,
+        submittedVersion: initial.version, observedVersion: row.version, status: 'sent' }]);
+    } else {
+      await controller.refresh();
+      assert.equal(JSON.parse(storage.getItem(key)), original.operationId);
+      assert.equal(get('#run-workflow-now').disabled, false);
+    }
+    assert.equal(posts, 1, 'settlement never resends the email');
+    controller.dispose();
+  });
+  await fixture(async ({ load, get, dom }) => {
+    const { createSessionIdentity } = await load('session-identity');
+    const { createOperationsController } = await loadOperationsController(load);
+    const identity = createSessionIdentity(), owner = identity.accept(actor('marker-owner'));
+    let posts = 0;
+    const controller = createOperationsController({ root: get('#operations-view'), sessionIdentity: identity,
+      announce() {}, onScopeChange() {}, onReceipt() {}, clearReceipt() {}, request: async (path, init) => {
+        if (init?.method === 'POST') { posts++; throw new Error('Acknowledgement lost'); }
+        return path.endsWith('/organizations') ? { data: organizationCatalog } : { items: [] };
+      } });
+    controller.setStaff(owner); controller.activate();
+    await controller.run('/api/asap/staff/workflow/manual-runs', 'Workflow run');
+    const storage = dom.window.sessionStorage, key = storage.key(0), original = JSON.parse(storage.getItem(key));
+    const other = '15d9c879-4763-459b-9418-600dea935598';
+    const back = async marker => {
+      storage.setItem(key, JSON.stringify(marker));
+      dom.window.dispatchEvent(new dom.window.PageTransitionEvent('pageshow', { persisted: true }));
+      await settle();
+    };
+    await back(other);
+    assert.equal(get('#run-workflow-now').disabled, true);
+    assert.match(get('#operations-outcome').textContent, /outcome is unconfirmed/);
+    await back([original.operationId, other]);
+    assert.equal(get('#run-workflow-now').disabled, false, 'Back finds the original receipt after subsequent commands');
+    assert.equal(posts, 1);
+    controller.dispose();
+  });
   await fixture(async ({ load, get, dom }) => {
     const { createSessionIdentity } = await load('session-identity');
     const { createOperationsController } = await loadOperationsController(load);
@@ -153,6 +236,13 @@ async function loadOperationsController(load) {
         if (url.pathname.endsWith('/email-operations') && exact && fault === 'exact history row') {
           return { items: [{ id: '71', organizationId: 1 }] };
         }
+        if (url.pathname.endsWith('/email-operations') && url.searchParams.get('scope') === 'system') {
+          if (fault === 'reversed history') return { items: [{ id: '71', createdUtc: '2026-11-01T00:00:00Z' },
+            { id: '72', createdUtc: '2026-11-02T00:00:00Z' }] };
+          if (fault === 'impossible created date') return { items: [{ id: '71', createdUtc: '2026-02-30T06:01:00Z' }] };
+          if (fault === 'contradictory history labels') return { items: [{ id: '71', typeLabel: 'Operational test',
+            lastErrorCode: 'pre_send_cancelled', detailLabel: 'Provider accepted' }] };
+        }
         if (url.searchParams.has('search') && fault === 'wrong search') return { items: [{
           id: '71', organizationId: 1, lastErrorCode: null, suppressionReason: null, detailLabels: ['changed'] }] };
         return { items: [] };
@@ -165,7 +255,8 @@ async function loadOperationsController(load) {
     assert.equal(posts[0].searchParams.get('operationId'), JSON.parse(saved).operationId);
     controller.activate({ section: 'email', runScope: 'all', email: { scope: 'system' } });
     const retry = () => get('#operations-outcome button');
-    for (const malformed of ['visible queue', 'exact queue', 'queue row', 'catalog', 'exact history row']) {
+    for (const malformed of ['visible queue', 'exact queue', 'queue row', 'catalog', 'exact history row',
+      'reversed history', 'impossible created date', 'contradictory history labels']) {
       fault = ''; assert.equal(await controller.refresh(), true);
       const approved = retry(); assert.ok(approved);
       fault = malformed;
@@ -352,7 +443,7 @@ async function loadOperationsController(load) {
         await controller.refresh();
         assert.match(get('#email-operations-table').textContent, /Provider accepted/);
         assert.match(get('#operations-outcome').textContent, /Email 71 is sent/);
-        assert.equal(get('#operations-outcome button'), null);
+        assert.equal(get('#operations-outcome button')?.textContent, 'Acknowledge newer email status');
         approved.click(); await settle();
         assert.equal(posts, 1);
         assert.equal(storage.getItem(key), recorded);
@@ -361,7 +452,7 @@ async function loadOperationsController(load) {
       }
       laterRow = { ...row, status: 'sent', sentUtc, canRetry: false, version: 'AAAAAAAAAAI=' };
       await controller.refresh();
-      assert.equal(get('#operations-outcome button'), null, 'the later scoped page saw the original row advance');
+      assert.equal(get('#operations-outcome button')?.textContent, 'Acknowledge newer email status', 'the later scoped page saw the original row advance');
       assert.match(get('#operations-outcome').textContent, /Email 71 is sent/);
       approved.click(); await settle();
       assert.equal(posts, 1);
@@ -377,7 +468,7 @@ async function loadOperationsController(load) {
         const prior = get('#operations-outcome button');
         exactRow = observed;
         await controller.refresh();
-        assert.equal(get('#operations-outcome button'), null);
+        assert.equal(get('#operations-outcome button')?.textContent, observed?.version === 'AAAAAAAAAAI=' ? 'Acknowledge newer email status' : undefined);
         assert.match(get('#operations-outcome').textContent, /outcome is unconfirmed/);
         assert.match(get('#operations-outcome').textContent, observed ? new RegExp('Email 71 is ' + observed.status) : /row was unavailable/);
         prior?.click(); await settle();
@@ -574,17 +665,15 @@ async function loadOperationsController(load) {
     queues.items.push({ queueName: 'Invalid', cycleMaxId: null, lastCreatedUtc: invalid,
       lastItemId: '9007199254740993', updatedUtc: invalid });
     const requests = [];
+    let badHistory = true;
     const controller = createOperationsController({ root: get('#operations-view'), sessionIdentity: session,
       announce() {}, onScopeChange() {}, onReceipt() {}, clearReceipt() {},
       request: async path => {
         requests.push(path);
         if (path.endsWith('/organizations')) return { data: organizationCatalog };
         if (path.includes('/workflow/queues')) return queues;
-        return { items: [
-          { id: '1', createdUtc: timestamp, status: 'sent', sentUtc },
-          { id: '2', createdUtc: null, status: 'pending' },
-          { id: '3', createdUtc: invalid, status: 'failed' }
-        ] };
+        return { items: badHistory ? [{ id: '3', createdUtc: invalid, status: 'failed' }]
+          : [{ id: '1', createdUtc: timestamp, status: 'sent', sentUtc }] };
       } });
     controller.setStaff(owner); controller.activate();
     const assertProjection = () => {
@@ -605,10 +694,6 @@ async function loadOperationsController(load) {
       const times = [...get('#email-operations-table').querySelectorAll('time')];
       assert.equal(times[0].textContent, new Date(timestamp).toLocaleString());
       assert.equal(times[0].getAttribute('datetime'), timestamp);
-      assert.equal(times[1].textContent, 'Not recorded');
-      assert.equal(times[1].hasAttribute('datetime'), false);
-      assert.equal(times[2].textContent, invalid);
-      assert.equal(times[2].children.length, 0);
       assert.equal(cells('Invalid')[3], `${invalid} / 9007199254740993`);
       const updated = rows[0].querySelector('time');
       assert.equal(updated.textContent, new Date(timestamp).toLocaleString());
@@ -617,6 +702,9 @@ async function loadOperationsController(load) {
       assert.equal(get('#email-operations-table').querySelector('img'), null);
       assert.doesNotMatch(get('#operations-view').textContent, /Invalid Date/);
     };
+    assert.equal(await controller.refresh(), false);
+    assert.match(get('#email-history-status').textContent, /unreadable response/);
+    badHistory = false;
     assert.equal(await controller.refresh(), true);
     assertProjection();
     get('#operations-scope').value = '2';
@@ -1267,29 +1355,30 @@ async function loadOperationsController(load) {
           if (scope === '2') return paused;
           return { items: [{ queueName: `queue-${name}` }] };
         }
-        return { items: [{ id: '1', status: 'failed', lastErrorCode: `email-${name}` }] };
+        const id = identity.preferences().id === 'visible-A' ? scope === 'system' ? '12' : '11' : '13';
+        return { items: [{ id, status: 'failed' }] };
       } });
     controller.setStaff(owner); controller.activate(); await controller.refresh();
     assert.match(get('#queue-progress-table').textContent, /queue-visible-A-all/);
-    assert.match(get('#email-operations-table').textContent, /email-visible-A-all/);
+    assert.equal(get('#email-operations-table tbody td').textContent, '11');
     get('#email-view-scope').value = '2';
     get('#email-view-scope').dispatchEvent(new dom.window.Event('change'));
     assert.match(get('#queue-progress-table').textContent, /queue-visible-A-all/, 'history scope changes preserve independent workflow rows');
-    assert.doesNotMatch(get('#email-operations-table').textContent, /visible-A/, 'scope changes remove old email rows before awaiting reads');
+    assert.equal(get('#email-operations-table tbody tr'), null, 'scope changes remove old email rows before awaiting reads');
     get('#email-view-scope').value = 'system';
     get('#email-view-scope').dispatchEvent(new dom.window.Event('change'));
     await controller.refresh();
-    assert.match(get('#email-operations-table').textContent, /email-visible-A-system/);
+    assert.equal(get('#email-operations-table tbody td').textContent, '12');
     resolveOld({ items: [{ queueName: 'stale-library-2' }] });
     for (let index = 0; index < 10; index += 1) await new Promise(resolve => setImmediate(resolve));
     assert.doesNotMatch(get('#operations-view').textContent, /stale-library-2/);
     owner = identity.accept(actor('visible-B')); controller.setStaff(owner);
     assert.doesNotMatch(get('#queue-progress-table').textContent, /visible-A/, 'account changes remove old queue data synchronously');
-    assert.doesNotMatch(get('#email-operations-table').textContent, /visible-A/, 'account changes remove old email data synchronously');
+    assert.equal(get('#email-operations-table tbody tr'), null, 'account changes remove old email data synchronously');
     await controller.refresh();
-    assert.match(get('#email-operations-table').textContent, /email-visible-B-all/);
+    assert.equal(get('#email-operations-table tbody td').textContent, '13');
     controller.deactivate();
-    assert.doesNotMatch(get('#email-operations-table').textContent, /visible-B/, 'leaving the screen retires its rendered context');
+    assert.equal(get('#email-operations-table tbody tr'), null, 'leaving the screen retires its rendered context');
     controller.dispose();
   });
   for (const failure of ['queues', 'email-operations']) {
@@ -1399,8 +1488,8 @@ async function loadOperationsController(load) {
     const { createOperationsController } = await loadOperationsController(load);
     const identity = createSessionIdentity(), owner = identity.accept(actor('visible-current-test'));
     const currentId = '9007199254740993', createdUtc = '2026-11-03T13:00:00Z';
-    const failures = Array.from({ length: 25 }, (_, index) => ({ id: String(1000 + index),
-      organizationId: 1, status: 'failed', deliveryClass: 'business_event', lastErrorCode: 'retained_failure',
+    const failures = Array.from({ length: 25 }, (_, index) => ({ id: String(1024 - index),
+      organizationId: 1, status: 'failed', deliveryClass: 'business_event',
       createdUtc: '2026-11-02T13:00:00Z', canRetry: false }));
     const calls = [];
     let queued = false, included = false, status = 'pending';

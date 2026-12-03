@@ -454,11 +454,11 @@ test('a Settings draft created during session preflight cancels the test email',
     const send = ui.get('#settings-email-test [data-email-test="send"]');
     await until(() => !send.disabled, 'saved test is ready');
     let release, posts = 0;
-    ui.setApi(async ({ pathname, init }) => {
+    ui.setApi(async ({ pathname, init, parsed }) => {
       if (pathname.endsWith('/session') && !release) await new Promise(resolve => { release = resolve; });
       if (pathname.endsWith('/email-operations/test') && init.method === 'POST') {
         posts++;
-        return response(200, { code: 'suppressed', data: { id: '71', code: 'mail_not_configured',
+        return response(200, { code: 'suppressed', data: { id: '71', operationId: parsed.searchParams.get('operationId'), code: 'mail_not_configured',
           dispatchDelayed: false, version: 'AAAAAAAAAAE=' } });
       }
     });
@@ -658,7 +658,7 @@ test('email operations navigation blocks Settings scope changes until the origin
   const key = `asap.staff.email-test.${encodeURIComponent(actorKey(staff))}.1`;
   const original = { operationId, id, status: 'failed', lastErrorCode: 'mail_not_configured',
     pending: false, version: 'AAAAAAAAAAE=' };
-  let finishRead, exactReads = 0;
+  let finishRead, exactReads = 0, settingsSaved = false;
   const heldRead = new Promise(resolve => { finishRead = resolve; });
   const exact = lastErrorCode => response(200, { code: 'ok', data: { id, organizationId: 1,
     status: original.status, version: original.version, lastErrorCode } });
@@ -691,19 +691,32 @@ test('email operations navigation blocks Settings scope changes until the origin
       assert.equal(ui.get('[data-settings-panel="smtp"]').getAttribute('aria-selected'), 'true');
       assert.equal(exactReads, 1, 'reloading Settings cannot discard the unsaved conflict');
       assert.equal(send.disabled, true);
+      ui.edit('#email-from-name', 'Updated sender');
+      ui.get('#settings-save').click();
+      await until(() => settingsSaved && ui.get('#settings-message').textContent === 'Settings saved.' && exactReads === 2,
+        'saving a new configuration version rechecks the test');
+      assert.equal(send.disabled, true, 'the old exact row cannot erase the conflict after saving Settings');
+      assert.deepEqual(JSON.parse(storage.getItem(key)), original);
     } finally { prototype.setItem = setItem; }
     selectScope('2');
     await until(() => scope.value === '2', 'scope switch succeeds once the conflict is stored');
     assert.equal(JSON.parse(storage.getItem(key)).versionConflict, true);
     selectScope('system');
-    await until(() => exactReads === 2 && /outcome is unconfirmed/.test(feedback.textContent), 'return keeps the conflict after an equal-version read');
+    await until(() => exactReads === 3 && /outcome is unconfirmed/.test(feedback.textContent), 'return keeps the conflict after an equal-version read');
     send.dispatchEvent(new ui.dom.window.Event('click'));
     await settle();
     assert.equal(JSON.parse(storage.getItem(key)).operationId, operationId);
     assert.equal(send.disabled, true);
-    assert.equal(ui.calls.filter(call => call.init.method === 'POST').length, 0);
-  }, { staff, storage: new Map([[key, JSON.stringify(original)]]), api: ({ pathname }) => {
+    assert.equal(ui.calls.filter(call => call.init.method === 'POST' && call.url.includes('/email-operations/test?')).length, 0);
+  }, { staff, storage: new Map([[key, JSON.stringify(original)]]), api: ({ pathname, init, parsed }) => {
     if (pathname.endsWith(`/email-operations/${id}`)) return ++exactReads === 1 ? heldRead : exact('mail_not_configured');
+    if (pathname.endsWith('/settings') && init.method === 'POST') {
+      settingsSaved = true;
+      return response(200, { code: 'saved', data: { orgId: 'system', version: 'settings-v2' } });
+    }
+    if (pathname.endsWith('/settings') && settingsSaved && parsed.searchParams.get('orgId') === 'system') {
+      return response(200, { ...settingsSnapshot('system'), version: 'settings-v2' });
+    }
   } });
 });
 test('email operations navigation keeps reload and same-scope restoration guarded through a failed exact lookup', async () => {

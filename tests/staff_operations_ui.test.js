@@ -50,7 +50,7 @@ function operationResult(url) {
   }
   if (pathname === '/api/asap/staff/email-operations/test') {
     return response(202, { code: 'queued', data: {
-      id: '9007199254740995', code: null, dispatchDelayed: false, version: 'AAAAAAAAAAE='
+      id: '9007199254740995', operationId: searchParams.get('operationId'), code: null, dispatchDelayed: false, version: 'AAAAAAAAAAE='
     } });
   }
   const retry = pathname.match(/^\/api\/asap\/staff\/email-operations\/(\d+)\/retry$/);
@@ -119,7 +119,8 @@ function operationResult(url) {
     });
     const emailPayload = {
       items: [
-        { id: '70', status: 'failed', deliveryClass: 'operational_test', lastErrorCode: '<unsafe-error>', canRetry: false, suppressionReason: null, createdUtc: '2026-09-14T12:00:00Z', version: 'unknown-version' },
+        { id: '70', status: 'failed', deliveryClass: 'operational_test', lastErrorCode: null, canRetry: false, suppressionReason: null,
+          detailLabel: 'Recorded detail unavailable', createdUtc: '2026-09-14T12:00:00Z', version: 'unknown-version' },
         { id: '71', status: 'failed', deliveryClass: 'business_event', lastErrorCode: 'mail_not_configured', suppressionReason: null, createdUtc: '2026-09-14T11:59:00Z', version: 'missing-proof-version' },
         { id: '9007199254740993', organizationId: 2, status: 'failed', deliveryClass: 'operational_test', lastErrorCode: 'mail_not_configured', canRetry: true, suppressionReason: null, createdUtc: '2026-09-14T11:58:00Z', version: 'AAAAAAAAAAE=' },
         { id: '73', status: 'failed', deliveryClass: 'business_event', lastErrorCode: 'mail_not_configured', canRetry: false, suppressionReason: null, createdUtc: '2026-09-14T11:57:00Z', version: 'dispatch-marker-version' },
@@ -143,7 +144,8 @@ function operationResult(url) {
       }
       if (/\/email-operations\/9007199254740995\?/.test(url) && options.method !== 'POST') {
         return response(200, { code: 'ok', data: { id: '9007199254740995', organizationId: 2,
-          status: 'sent', sentUtc: '2026-09-14T11:01:00Z', deliveryMode: 'postmark', version: 'AAAAAAAAAAE=' } });
+          operationId: new URL(url, 'https://localhost').searchParams.get('operationId'),
+          status: 'sent', sentUtc: '2026-09-14T11:01:00Z', deliveryMode: 'postmark', version: 'AAAAAAAAAAI=' } });
       }
       if (url.endsWith('/api/asap/staff/organizations')) return response(200, { code: 'ok', data: organizations });
       if (url.includes('/workflow/queues')) {
@@ -194,7 +196,7 @@ function operationResult(url) {
     assert.equal(requests.filter(item => item.url.includes('/email-operations/test?') && item.options.method === 'POST').length, 0,
       'loading the shared Operations controller does not send a test email');
     assert.equal(document.querySelectorAll('#email-operations-table tbody tr').length, 10);
-    assert.equal(document.querySelector('#email-operations-table').textContent.includes('<unsafe-error>'), true);
+    assert.match(document.querySelector('#email-operations-table').textContent, /Recorded detail unavailable/);
     assert.equal(document.querySelector('#email-operations-table').querySelector('script'), null, 'runtime text must not become markup');
     assert.match(document.querySelector('#email-operations-table').textContent, /9007199254740993/);
     assert.match(document.getElementById('queue-progress-table').textContent, /12/);

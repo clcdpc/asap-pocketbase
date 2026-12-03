@@ -1950,7 +1950,7 @@ export function createSettingsController({
   async function load(options = {}) {
     if (disposed || !state.staff || state.staff.role === 'staff') return;
     if (state.pendingMutation && state.pendingMutation !== options.owner) return false;
-    if (!emailTest.retainForDeparture()) return false;
+    if (!options.owner && !emailTest.retainForDeparture()) return false;
     if (options.owner !== polarisTest && options.owner?.slot !== 'administration-settings-organization-sync') cancelPolarisTest();
     const report = options.report || notify;
     reads.begin('administration-patron-codes').abort();
