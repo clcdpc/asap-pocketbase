@@ -92,6 +92,7 @@ public sealed partial class PatronJourneyTests
                     WeeklyActionSummaryEnabled = true, NotificationEmail = email
                 };
                 setup.StaffUsers.Add(staff);
+                setup.EmailSettings.Add(new EmailSettings { OrganizationId = scope, FromAddress = "library@example.org" });
                 setup.WorkflowSettings.Add(new WorkflowSettings
                 {
                     OrganizationId = scope, OutstandingTimeoutEnabled = true,
@@ -100,6 +101,7 @@ public sealed partial class PatronJourneyTests
                 var now = timeProvider!.GetUtcNow().UtcDateTime;
                 var request = NewRequest(scope, $"349-readiness-{Guid.NewGuid():N}", RequestStatus.Suggestion,
                     now.AddDays(-7), now.AddDays(-7));
+                request.Email = "reader@example.org";
                 request.MaterialFormatId = await setup.MaterialFormats.Where(item => item.Code == "book")
                     .Select(item => item.Id).SingleAsync();
                 setup.TitleRequests.Add(request);
@@ -125,11 +127,13 @@ public sealed partial class PatronJourneyTests
         }
         finally
         {
+            await using var cleanup = await contexts.CreateDbContextAsync();
+            await DeleteOwnedEmailFixtureAsync(cleanup, cleanup.EmailOutbox.Where(item => item.OrganizationId == scope));
             if (requestId > 0)
             {
                 await DeleteRequestAsync(requestId);
             }
-            await using var cleanup = await contexts.CreateDbContextAsync();
+            await cleanup.EmailSettings.Where(item => item.OrganizationId == scope).ExecuteDeleteAsync();
             await cleanup.StaffUsers.Where(item => item.Id == staffId).ExecuteDeleteAsync();
             await cleanup.WorkflowSettings.Where(item => item.OrganizationId == scope).ExecuteDeleteAsync();
             await DeleteFulfillmentLibraryAsync(scope);
