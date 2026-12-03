@@ -177,7 +177,8 @@ async function fixture(route, journey, options = {}) {
       }
       if (pathname.endsWith('/research-configuration')) return response(200, {});
       if (pathname.endsWith('/bib-lookup')) {
-        const detail = { bibId: 9001, title: request.title, author: null };
+        const detail = { bibId: 9001, requestId: request.id, libraryOrgId: request.libraryOrgId,
+          version: request.version, title: request.title, author: null };
         const body = JSON.parse(init.body);
         return response(200, body.mode === 'bib' ? detail : { ...body, totalMatches: 1,
           pageSize: 10, hasPreviousPage: false, hasNextPage: false, results: [detail] });
@@ -919,6 +920,7 @@ test('committed title status synchronizes detail queue and accepted URL', () => 
   const review = ui.get('.action-choice');
   assert.ok(review, 'Already own opens its inline review without committing');
   assert.equal(ui.get('#request-dialog-status').textContent, 'Suggestion');
+  await until(() => review.querySelector('button[type="submit"]'), 'exact catalog match returned');
   review.querySelector('button[type="submit"]').click();
   await until(() => ui.get('#request-dialog-status').textContent === 'Pending hold', 'committed detail status');
   assert.equal(ui.params().get('stage'), 'pending_hold');
@@ -942,6 +944,7 @@ test('committed status during target validation retains the accepted detail entr
     const review = ui.get('.action-choice');
     assert.ok(review, 'Already own opens its inline review without committing');
     assert.equal(ui.get('#request-dialog-status').textContent, 'Suggestion');
+    await until(() => review.querySelector('button[type="submit"]'), 'exact catalog match returned');
     review.querySelector('button[type="submit"]').click();
     await until(() => ui.get('#request-dialog-status').textContent === 'Pending hold', 'committed source detail');
     validateScope(response(200, { code: 'ok', data: defaultOrganizations }));
@@ -1049,7 +1052,7 @@ test('pending and uncertain Settings mutations block sign-out until authoritativ
   }));
 test('dirty request blocks claim and unrelated workflow actions', () => fixture(`?stage=suggestion&scope=2&request=${id}`, async ui => {
   ui.edit('.edit-form input', 'Unsaved title');
-  for (const label of ['Claim', 'Already own', 'Ready for hold', 'Close silently']) {
+  for (const label of ['Claim', 'Purchase', 'Ready for hold', 'Close silently']) {
     [...document.querySelectorAll('.action-bar button')].find(button => button.textContent.trim() === label)?.click();
     await settle();
   }
@@ -1087,10 +1090,11 @@ for (const action of ['Already own', 'Ready for hold', 'Purchase']) {
     [...document.querySelectorAll('.action-bar button')].find(button => button.textContent.trim() === action).click();
     const review = ui.get('.action-choice');
     assert.ok(review, `${action} opens its inline review`);
-    assert.equal(ui.calls.some(call => call.init.method === 'POST'), false, `${action} does not mutate before approval`);
+    await until(() => review.querySelector('button[type="submit"]'), 'workflow review ready');
+    const reads = ui.calls.filter(call => call.init.method === 'POST');
+    assert.deepEqual(reads.map(call => call.url), action === 'Already own' ? ['/api/asap/staff/bib-lookup'] : []);
     review.querySelector('button[type="submit"]').click();
     await until(() => ui.calls.some(call => call.url.endsWith('/action') && call.init.method === 'POST'), 'persisted verification preflight');
-    assert.equal(ui.calls.some(call => call.url.includes('/polaris/bibs')), false);
   }, { status: action === 'Ready for hold' ? 'outstanding_purchase' : 'suggestion' }));
 }
 test('changed BIB or identifier cannot inherit authoritative verification', () => fixture(`?request=${id}`, async ui => {
@@ -1102,8 +1106,11 @@ test('changed BIB or identifier cannot inherit authoritative verification', () =
   ui.edit('.edit-form input[inputmode="numeric"]', '9001');
   ui.edit('.edit-form input[maxlength="100"]', '9780000000002');
   [...document.querySelectorAll('.action-bar button')].find(button => button.textContent.trim() === 'Already own').click();
-  await settle();
-  assert.equal(ui.calls.filter(call => call.init.method === 'POST').length, 0);
+  await until(() => ui.get('.action-choice button[type="submit"]'), 'saved BIB verified by a fresh lookup');
+  const reads = ui.calls.filter(call => call.init.method === 'POST');
+  assert.deepEqual(reads.map(call => call.url), ['/api/asap/staff/bib-lookup']);
+  assert.equal(JSON.parse(reads[0].init.body).bibId, 9001);
+  assert.equal(ui.get('.edit-form input[maxlength="100"]').value, '9780000000002');
 }));
 test('explicit revert keeps the detail and clears only the discarded draft', () => fixture(`?request=${id}`, async ui => {
   ui.edit('.edit-form input', 'Unsaved title');
@@ -1236,14 +1243,13 @@ test('new authoritative version cannot inherit ephemeral verification', () => fi
   const posts = ui.calls.filter(call => call.url.endsWith('/action')).length;
   ui.allowDiscard();
   [...document.querySelectorAll('.action-bar button')].find(button => button.textContent === 'Already own').click(); await settle();
-  const linkPanel = ui.get('.bib-link-panel');
-  assert.equal(linkPanel.hidden, false, 'An unverified authoritative BIB opens the inline catalog-link panel.');
+  const review = ui.get('.action-choice');
+  assert.equal(review.querySelector('[role=status]').textContent,
+    'The request or catalog match changed. Reopen the request to check its current BIB ID.',
+    'The v2 review rejects the catalog response scoped to v1.');
   assert.equal(ui.get('.polaris-selection-context').textContent, '', 'A new request version has no inherited ephemeral verification details.');
   assert.equal(ui.calls.filter(call => call.url.endsWith('/action')).length, posts, 'Already own cannot mutate until this version has a verified BIB.');
-  linkPanel.querySelector('.form-actions .primary-button').click();
-  await settle();
-  assert.match(linkPanel.querySelector('[role="alert"]').textContent, /Search Polaris and use the matching result/);
-  assert.equal(ui.calls.filter(call => call.url.endsWith('/action')).length, posts, 'Unverified completion remains a local validation error.');
+  assert.equal(review.querySelector('button[type=submit]'), null);
 }, { verified: false }));
 test('open close back does not reopen the closed request', () => fixture('?stage=profile', async ui => {
   ui.get('[data-view="queue"]').click(); await settle();

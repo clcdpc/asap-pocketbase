@@ -38,6 +38,8 @@ async function setup(ui, initial = source, options = {}) {
     onNewSuggestion: (...args) => quick.push(args), request: async (path, init = {}) => {
       calls.push({ path, init });
       if (options.send) { const custom = options.send(path, init); if (custom !== undefined) return custom; }
+      if (path.endsWith('/bib-lookup')) return { bibId: current.bibid, requestId: current.id,
+        libraryOrgId: current.libraryOrgId, version: current.version, title: 'Catalog record' };
       if (init.method) return new Promise(resolve => { pending = resolve; });
       if (path.includes('research-configuration')) return options.researchConfiguration ?? research;
       if (path.includes('assignment-candidates')) return { candidates: [{ id: '20', displayName: 'Reviewer' }] };
@@ -70,11 +72,11 @@ async function setup(ui, initial = source, options = {}) {
       capabilities: { ...capabilities, allowedActions: allowed, canPlaceHold: action === 'place-hold' } };
     const t = await setup(ui, request);
     try {
-      const mutations = () => t.calls.filter(call => call.init.method);
+      const mutations = () => t.calls.filter(call => call.init.method && !call.path.endsWith('/bib-lookup'));
       await t.start(action);
       const confirmation = t.root.querySelector('.action-choice');
       assert.ok(confirmation, action + ' opens its inline review');
-      assert.equal(ui.get('#request-action-confirmation-title').textContent, label);
+      assert.equal(confirmation.querySelector('h3').textContent, action === 'alreadyOwn' ? 'Confirm the catalog match' : label);
       assert.equal(mutations().length, 0, 'Opening a row workflow never mutates before approval');
       confirmation.querySelector('.form-actions button:last-child').click(); await settle();
       assert.equal(mutations().length, 0, 'Cancel leaves the request unchanged');
