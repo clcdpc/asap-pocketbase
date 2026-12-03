@@ -5,7 +5,7 @@ import { unconfirmedResponseError } from './mutation-outcome.js';
 import { actorKey } from './session-identity.js';
 import { byDisplayLabel } from './display-order.js';
 import { createEmailTestController, emailTestStatusMessage, emailRowVersionBytes, emailObservationsConflict, emailVersionConflict,
-  hasConfirmedEmailTestResult } from './email-test.js';
+  hasConfirmedEmailTestResult, utcTimestampKey } from './email-test.js';
 import { createAdministrationAudit } from './administration-audit.js';
 import { createEmailHistory, requireEmailHistoryPage } from './email-history.js';
 import { organizationCatalogRows, isLibraryOrganization } from './settings-organization-catalog.js';
@@ -201,6 +201,22 @@ export function createOperationsController({ root, sessionIdentity, announce, on
     return row?.status === 'failed' && row.canRetry === true && row.version === operation.body.version;
   }
 
+  function reconcileRetriedRow(exact, visible, scoped) {
+    const observations = [exact, visible, scoped].filter(Boolean);
+    const version = row => emailRowVersionBytes(row.version);
+    if (observations.some(row => row.organizationId !== exact.organizationId || version(row) === null)) {
+      throw new Error('Email history returned an unreadable retry result. Refresh Operations to try again.');
+    }
+    const latest = observations.reduce((newest, row) => version(row) > version(newest) ? row : newest);
+    const matching = observations.filter(row => row.version === latest.version);
+    if (matching.some(row => emailObservationsConflict(row, latest) ||
+        utcTimestampKey(row.sentUtc) !== utcTimestampKey(latest.sentUtc) ||
+        (row.suppressionReason ?? null) !== (latest.suppressionReason ?? null))) {
+      throw new Error('Email history disagrees about the original retry. Refresh Operations to review it again.');
+    }
+    return latest === exact && matching.every(row => row.canRetry === true) ? exact : { ...latest, canRetry: false };
+  }
+
   function hasCurrentReview(operation, dispatchReview = null) {
     const evidence = operation?.reviewEvidence;
     return active && !disposed && operation === state.operationMutation && evidence &&
@@ -303,7 +319,7 @@ export function createOperationsController({ root, sessionIdentity, announce, on
     return `asap.staff.operation.${staff?.tenantId || ''}.${staff?.id || ''}.${encodeURIComponent(actorKey(staff) || '')}`;
   }
 
-  function readOperationJournal(staff) {
+  function readOperationJournal(staff, { returning = false } = {}) {
     const key = operationStorageKey(staff);
     const raw = window.sessionStorage.getItem(key), retained = JSON.parse(raw);
     const current = state.operationMutation;
@@ -319,6 +335,8 @@ export function createOperationsController({ root, sessionIdentity, announce, on
       clearReceipt(current);
       return state.operationMutation?.storageValue ?? null;
     }
+    // Keep reviewing the older command on a restored page. The journal still fences dispatch.
+    if (returning && current?.storageKey === key && current.uncertain && canArchiveWithPending(current, retained)) return raw;
     if (raw !== null && !sameDispatch && supportedOperation(retained) && retained.actorKey === sessionIdentity.actor()?.key) {
       state.operationMutation = captureOperation({ ...retained, storageKey: key, storageValue: raw });
       state.operationMutation.uncertain = true;
@@ -601,27 +619,20 @@ export function createOperationsController({ root, sessionIdentity, announce, on
           retained.actorKey === sessionIdentity.actor().key && hasReviewScope(retained.scope, owner)) {
         const reviewedLibraries = libraries;
         const reference = retained.path.endsWith('/retry') && retained.path.split('/').at(-2);
-        let row = reference ? (await readHistoryPage(`?scope=${retained.scope}&reference=${reference}`, retained.scope, load.signal)).items[0] : null;
+        const exact = reference ? (await readHistoryPage(`?scope=${retained.scope}&reference=${reference}`, retained.scope, load.signal)).items[0] : null;
         // Older row retries recorded the aggregate view. The exact row identifies its library.
-        const scope = row ? emailRowScope(row) : retained.scope;
+        const scope = exact ? emailRowScope(exact) : retained.scope;
         const currentReview = () => currentLoad() && state.operationMutation === retained &&
           reviewedLibraries === libraries && emailHistory.isReviewCurrent(historyRevision) && hasReviewScope(scope, owner);
         if (!currentReview()) return false;
-        const visible = row && emailHistory.visibleRow(reference);
-        if (visible && visible.organizationId !== row.organizationId) return false;
-        if (visible && !rowRetryAvailable(retained, visible)) {
-          const visibleVersion = emailRowVersionBytes(visible.version), exactVersion = emailRowVersionBytes(row.version);
-          if (visibleVersion === null || exactVersion === null || visibleVersion >= exactVersion) row = visible;
-        }
+        const visible = exact && emailHistory.visibleRow(reference);
         const exactQuery = operationsQuery(scope);
         const [, scopedHistory] = await Promise.all([
           scope !== requestedScope && readQueue(scope, load.signal),
           scope !== emailHistory.route().scope ? readHistoryPage(exactQuery, scope, load.signal) : null
         ]);
         if (!currentReview()) return false;
-        // A later scoped page can revoke the exact lookup's proof. Absence from that page is normal.
-        const laterRow = row && scopedHistory?.items.find(item => item.id === reference);
-        if (laterRow && (laterRow.canRetry !== true || laterRow.version !== retained.body.version)) row = laterRow;
+        const row = exact && reconcileRetriedRow(exact, visible, scopedHistory?.items.find(item => item.id === reference));
         retained.reviewEvidence = Object.freeze({ operation: retained, owner, scope, actorKey: retained.actorKey,
           queueRevision: reviewedQueueRevision, historyRevision, row });
         if (retained.path === '/api/asap/staff/email-operations/test') await reviewLegacyEmailTest(retained);
@@ -765,7 +776,7 @@ export function createOperationsController({ root, sessionIdentity, announce, on
   listen(window, 'pageshow', event => {
     if (!event.persisted || !sessionIdentity.isCurrent(staffOwner)) return;
     clearReview(state.operationMutation);
-    try { readOperationJournal(staffOwner); } catch { /* A write still requires a readable journal. */ }
+    try { readOperationJournal(staffOwner, { returning: true }); } catch { /* A write still requires a readable journal. */ }
     updateOperationControls();
     if (active) void loadOperations({ silent: true });
   });

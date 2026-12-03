@@ -400,7 +400,7 @@ const recoveryFixture = journey => fixture(async environment => {
     status = { ...status, deliveryMode: 'file' };
     await controller.refresh();
     assert.match(result.textContent, /local test message.*No email was sent/);
-    const failures = ['provider_timeout', 'provider_cancelled', 'transport_failure', 'ambiguous_expired_lease'];
+    const failures = ['provider_timeout', 'provider_cancelled', 'transport_failure', 'ambiguous_expired_lease', 'provider-timeout'];
     for (const [index, code] of failures.entries()) {
       status = { ...status, status: 'failed', sentUtc: null, lastErrorCode: code, version: Buffer.from([0, 0, 0, 0, 0, 0, 0, index + 2]).toString('base64') };
       await controller.refresh();
@@ -534,7 +534,7 @@ const recoveryFixture = journey => fixture(async environment => {
     assert.equal(posts, 1, 'manual status refresh and panel restoration never POST the accepted intent again');
     controller.dispose();
   });
-  await recoveryFixture(async ({ load, get, dom, advance }) => {
+  for (const provisional of [false, true]) await recoveryFixture(async ({ load, get, dom, advance }) => {
     const { createEmailTestController } = await load('email-test');
     const value = { ownerKey: 'never-recorded', organizationId: 2, active: true, ready: true, dirty: false, blocked: false };
     const root = get('#operations-email-test'), posts = [], lookups = [];
@@ -542,6 +542,7 @@ const recoveryFixture = journey => fixture(async environment => {
       if (path.includes('/test-context')) return saved(2);
       if (init.method === 'POST') {
         posts.push(path);
+        if (provisional) return { ...accepted, data: { ...accepted.data, id: '99' } };
         throw new Error('Submission never reached the server');
       }
       lookups.push(path);
@@ -567,7 +568,8 @@ const recoveryFixture = journey => fixture(async environment => {
     assert.match(root.textContent, /delayed request|may still arrive/i);
     const readsBeforeRetirement = lookups.length;
     retire.click(); await settle();
-    assert.equal(lookups.length, readsBeforeRetirement + 1, 'retirement performs a final authoritative lookup');
+    const finalReads = lookups.slice(readsBeforeRetirement).map(path => new URL(path, 'https://localhost').pathname.split('/').at(-1));
+    assert.deepEqual(finalReads, provisional ? ['99', 'test'] : ['test'], 'retirement performs a final authoritative lookup');
     assert.equal(posts.length, 1, 'retirement itself never submits a test');
     assert.equal(root.querySelector('[data-email-test="send"]').disabled, false);
     const retired = JSON.parse(dom.window.sessionStorage.getItem(storageKey));
@@ -601,7 +603,11 @@ const recoveryFixture = journey => fixture(async environment => {
       const controller = createEmailTestController({ root, context: () => value, observationLimit: 0,
         request: async (path, init = {}) => {
           if (path.includes('/test-context')) return saved(2);
-          if (init.method === 'POST') { posts += 1; throw new Error('Lost submission'); }
+          if (init.method === 'POST') {
+            posts += 1;
+            if (row.status === 'pending') return accepted;
+            throw new Error('Lost submission');
+          }
           if (!visible) throw notFound();
           return { code: 'ok', data: { id: accepted.data.id, organizationId: 2, deliveryMode: 'postmark', version: 'AAAAAAAAAAE=', ...row } };
         } });
@@ -628,6 +634,7 @@ const recoveryFixture = journey => fixture(async environment => {
     () => new Error('Offline'),
     () => Object.assign(new Error('Unrelated 404'), { status: 404 }),
     () => Object.assign(new Error('Different 404'), { status: 404, response: { code: 'organization_not_found' } }),
+    () => Object.assign(notFound(), { beforeDispatch: true }),
     ...[401, 403, 500].map(status => () => Object.assign(new Error('Unavailable'), { status })),
     () => null
   ]) {

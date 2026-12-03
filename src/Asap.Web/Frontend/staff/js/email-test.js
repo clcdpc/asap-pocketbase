@@ -15,8 +15,7 @@ const reasons = {
 const canonicalId = value => typeof value === 'string' && /^[1-9]\d*$/.test(value) &&
   (value.length < 19 || value.length === 19 && value <= '9223372036854775807');
 const uuid = value => typeof value === 'string' && /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i.test(value);
-const unknownCodes = new Set(['provider_timeout', 'provider_cancelled', 'transport_failure', 'ambiguous_expired_lease',
-  'provider_start_deadline_exceeded']);
+const preSendFailures = new Set(['mail_not_configured', 'recipient_invalid']);
 const emailStatuses = ['pending', 'sending', 'sent', 'suppressed', 'failed'];
 const absenceRecheckDelay = 60000;
 export const emailVersionConflict = Symbol();
@@ -24,9 +23,10 @@ export const emailVersionConflict = Symbol();
 // Match the SQL history projection, which strips only spaces used as padding.
 const failureCode = row => typeof row.lastErrorCode === 'string' ? row.lastErrorCode.replace(/ +$/, '') || null : null;
 function failureIsUncertain(row) {
-  const code = failureCode(row);
-  return row.status === 'failed' && (code === null || unknownCodes.has(code));
+  return row.status === 'failed' && !preSendFailures.has(failureCode(row));
 }
+const intentNotFound = error => !error.beforeDispatch && error.status === 404 && error.response?.code === 'not_found';
+const hasVerifiedRow = record => Boolean(record.id) && record.provisional !== true;
 const observationPending = row => row.status === 'pending' || row.status === 'sending' || failureIsUncertain(row);
 
 export function emailRowVersionBytes(value) {
@@ -68,7 +68,7 @@ function isTestObservation(row, organizationId) {
 
 function sameRecoveryRecord(record, stored) {
   return record === stored || Boolean(record && stored &&
-    ['operationId', 'id', 'pending', 'status', 'lastErrorCode', 'version', 'versionConflict', 'retired', 'rejected', 'unconfirmed']
+    ['operationId', 'id', 'provisional', 'pending', 'status', 'lastErrorCode', 'version', 'versionConflict', 'retired', 'rejected', 'unconfirmed']
       .every(field => record[field] === stored[field]));
 }
 
@@ -127,7 +127,7 @@ export function createEmailTestController({ root, context, request = authorizedJ
   let resultText = '', savedContextMessage = '', acknowledgement = null;
   const currentKey = value => value?.ownerKey && Number.isInteger(value.organizationId) && value.organizationId > 0
     ? `${value.ownerKey}|${value.organizationId}|${value.version ?? ''}` : null;
-  const isUnresolved = value => Boolean(value?.pending || value?.unconfirmed);
+  const isUnresolved = value => Boolean(value && (value.pending || value.unconfirmed || failureIsUncertain(value) && !value.retired));
   const storageKey = value => `asap.staff.email-test.${encodeURIComponent(value.ownerKey)}.${value.organizationId}`;
   const current = owner => !disposed && owner.generation === generation && key === currentKey(context()) && context().active;
   function stopReads() {
@@ -171,7 +171,8 @@ export function createEmailTestController({ root, context, request = authorizedJ
     if (!record || record.operationId !== stored?.operationId || stored.id && record.id !== stored.id) return false;
     const remembered = emailRowVersionBytes(record.version) ?? '', persisted = emailRowVersionBytes(stored.version) ?? '';
     return remembered > persisted || remembered === persisted &&
-      (record.unconfirmed || record.pending && !stored.pending && !stored.retired && !stored.rejected);
+      (record.unconfirmed || record.pending && !stored.pending && !stored.retired && !stored.rejected ||
+        stored.provisional === true && hasVerifiedRow(record));
   }
   function reconcileStored(value) {
     const stored = restore(value);
@@ -215,7 +216,7 @@ export function createEmailTestController({ root, context, request = authorizedJ
     } catch { /* Failure to retain references blocks retirement below. */ }
   }
   function canRetire() {
-    return record?.pending && !record.id && !record.rejected && !record.retired && absence?.record === record &&
+    return record?.pending && !hasVerifiedRow(record) && !record.rejected && !record.retired && absence?.record === record &&
       absence.checks >= 2 && absence.lastAt - absence.firstAt >= absenceRecheckDelay;
   }
   function pendingMessage(value) {
@@ -344,7 +345,7 @@ export function createEmailTestController({ root, context, request = authorizedJ
     try {
       response = await lookup(paired ? encodeURIComponent(id) : 'test');
     } catch (error) {
-      if (!paired || error.status !== 404 || error.response?.code !== 'not_found' || !isCurrent()) throw error;
+      if (!paired || !intentNotFound(error) || !isCurrent()) throw error;
       // A row hint can be wrong even when the request itself exists.
       paired = false;
       response = await lookup('test');
@@ -372,6 +373,10 @@ export function createEmailTestController({ root, context, request = authorizedJ
     try {
       const row = await lookupTest(owner.value.organizationId, observed.operationId, observed.id, isCurrent, read.signal);
       if (!isCurrent() || reconcileStored(owner.value)) return;
+      if (observed.provisional) {
+        delete observed.provisional;
+        updateStored(observed);
+      }
       if (!observed.id || observed.id === row.id) {
         const priorVersion = emailRowVersionBytes(observed.version);
         if (priorVersion !== null && emailRowVersionBytes(row.version) < priorVersion) throw new Error('The test-email status is older than its remembered result.');
@@ -412,8 +417,7 @@ export function createEmailTestController({ root, context, request = authorizedJ
         observed.unconfirmed = true; updateStored(observed);
         // Only an authorized, exact by-intent not_found is absence evidence.
         // Repeated absence cannot prove that an older request will never commit.
-        if (!observed.id && observed.pending && !observed.rejected &&
-            error.status === 404 && error.response?.code === 'not_found') {
+        if (!hasVerifiedRow(observed) && observed.pending && !observed.rejected && intentNotFound(error)) {
           const now = Date.now();
           if (absence?.record !== observed) absence = { record: observed, firstAt: now, checks: 0 };
           absence.checks += 1; absence.lastAt = now;
@@ -425,6 +429,12 @@ export function createEmailTestController({ root, context, request = authorizedJ
               }
               window.sessionStorage.setItem(`${storageKey(owner.value)}.retirement-references`, JSON.stringify(references));
               const retired = { ...observed, pending: false, retired: true, unconfirmed: false };
+              if (retired.provisional) {
+                retired.id = null;
+                delete retired.provisional;
+                delete retired.status;
+                delete retired.version;
+              }
               if (!updateStored(retired)) throw new Error('The original reference could not be retained.');
               record = retired; absence = null; renderHistory(owner.value);
               message(`Retired the unrecorded client request ${observed.operationId}. A delayed request may still commit and a message may still arrive. A separate Send test email action creates a new request.`);
@@ -500,7 +510,7 @@ export function createEmailTestController({ root, context, request = authorizedJ
         if (current(owner) && record === attempt) { submitting = false; reconcileStored(value); render(); }
         return;
       }
-      attempt.id = data.id; attempt.version = data.version;
+      attempt.id = data.id; attempt.version = data.version; attempt.provisional = true;
       attempt.status = response.code === 'suppressed' ? 'suppressed' : undefined;
       updateStored(attempt);
       if (!current(owner) || record !== attempt) return;
