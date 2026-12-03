@@ -16,7 +16,7 @@ async function main() {
   assert.ok(adminEmail, 'Usage: weekly-summary.cjs origin artifacts scope superId superTenant superEmail adminId adminTenant adminEmail');
   assert.equal(new URL(origin).origin, origin);
   await fs.mkdir(artifacts, { recursive: true });
-  const browser = await chromium.launch({ headless: true,
+  const browser = await chromium.launch({ headless: true, channel: 'chromium', ignoreDefaultArgs: ['--disable-back-forward-cache'],
     ...(process.env.ASAP_TEST_CHROMIUM_EXECUTABLE_PATH
       ? { executablePath: process.env.ASAP_TEST_CHROMIUM_EXECUTABLE_PATH } : {}) });
   const axeSource = await fs.readFile(require.resolve('axe-core/axe.min.js'), 'utf8');
@@ -97,6 +97,31 @@ async function main() {
     await page.locator('#refresh-operations:not([disabled])').waitFor();
     assert.equal(await page.locator('#operations-scope').inputValue(), scope, 'Settings scope cannot redirect the run');
 
+    const manual = page.locator('#run-workflow-now'), manualIds = [];
+    page.on('request', request => {
+      const url = new URL(request.url());
+      if (request.method() === 'POST' && url.pathname === '/api/asap/staff/workflow/manual-runs') {
+        manualIds.push(url.searchParams.get('operationId'));
+      }
+    });
+    await manual.evaluate(node => node.addEventListener('click', event => {
+      (window.manualClicks ||= []).push({ detail: event.detail, trusted: event.isTrusted });
+    }));
+    await manual.click();
+    await page.locator('#app-status').filter({ hasText: 'Workflow run queued.' }).waitFor();
+    assert.equal(await manual.isEnabled(), true);
+    await manual.hover();
+    await page.mouse.down({ clickCount: 2 }); await page.mouse.up({ clickCount: 2 });
+    assert.equal(await manual.isEnabled(), true, 'the second click must not start another manual submission');
+    await page.waitForLoadState('networkidle');
+    assert.deepEqual(await page.evaluate(() => window.manualClicks), [{ detail: 1, trusted: true }, { detail: 2, trusted: true }]);
+    assert.equal(manualIds.length, 1, 'the second click after a fast manual acknowledgement must not start another batch');
+    await Promise.all([page.waitForResponse('**/workflow/manual-runs?*'), manual.click()]);
+    await page.locator('#run-workflow-now:not([disabled])').waitFor();
+    await page.waitForLoadState('networkidle');
+    assert.equal(manualIds.length, 2);
+    assert.equal(new Set(manualIds).size, 2, 'a separate manual gesture starts a new run');
+
     held = { dispatched: deferred(), release: deferred() }; mode = 'hold';
     await run.dblclick(); await held.dispatched.promise;
     assert.equal(report.posts.length, 1, 'pending native double-click queues one operation');
@@ -151,6 +176,11 @@ async function main() {
     assert.ok(report.posts.every(post => post.scope === scope));
     await scan(page, 'weekly-summary-mobile-queued');
 
+    await page.evaluate(() => window.addEventListener('pageshow', event => { window.restoredOperations = event.persisted; }));
+    const secondDocument = new URL(page.url());
+    secondDocument.searchParams.set('browserJourney', 'second-document');
+    await page.waitForLoadState('networkidle');
+    await page.goto(secondDocument.href, { waitUntil: 'networkidle' });
     mode = 'lose'; await run.press('Enter');
     await page.locator('#operations-outcome').filter({ hasText: 'outcome is unconfirmed' }).waitFor();
     assert.equal(report.posts.length, 5);
@@ -158,6 +188,16 @@ async function main() {
     assert.equal(await run.isDisabled(), true);
     assert.equal(await page.getByRole('button', { name: 'Retry same operation', exact: true }).count(), 0);
     mode = 'immediate';
+    const savedJournal = () => page.evaluate(() => Object.entries(sessionStorage).find(([key]) => key.startsWith('asap.staff.operation.'))?.[1]);
+    const beforeBack = await savedJournal();
+    assert.equal(JSON.parse(beforeBack).operationId, lost.operationId);
+    await page.goBack({ waitUntil: 'commit' });
+    await page.waitForFunction(() => window.restoredOperations === true);
+    await page.locator('#operations-outcome').filter({ hasText: 'outcome is unconfirmed' }).waitFor();
+    assert.equal(await page.locator('#run-workflow-now').isDisabled(), true);
+    assert.equal(await run.isDisabled(), true);
+    assert.equal(await savedJournal(), beforeBack, 'Back preserves the newer document’s unconfirmed journal');
+    assert.equal(report.posts.length, 5);
     await page.reload({ waitUntil: 'networkidle' });
     const retry = page.getByRole('button', { name: 'Retry same operation', exact: true });
     await retry.waitFor({ state: 'visible' });
@@ -170,18 +210,70 @@ async function main() {
     await page.locator('#refresh-operations').press('Enter');
     await retry.waitFor({ state: 'visible' });
     assert.equal(report.posts.length, 5, 'explicit refresh remains read-only');
+    await page.locator('#operations-email-tab').click();
+    const from = page.locator('#email-from');
+    await from.fill('2026-11-01');
+    await retry.waitFor({ state: 'detached' });
+    await from.fill('');
+    await page.locator('#refresh-operations').click();
+    await retry.waitFor({ state: 'visible' });
+    const previouslyApproved = await retry.elementHandle();
+    // Hold the real session preflight so the date edit occurs after the click and before its POST.
+    const resume = deferred();
+    await page.route('**/api/asap/staff/session', async route => {
+      await resume.promise; await route.continue();
+    }, { times: 1 });
+    try {
+      await Promise.all([page.waitForRequest('**/api/asap/staff/session'), retry.press('Enter')]);
+      await from.focus();
+      await page.keyboard.down('1');
+      assert.equal(await from.evaluate(node => node.validity.badInput), true);
+    } finally {
+      resume.resolve();
+    }
+    await page.locator('#operations-outcome').waitFor({ state: 'visible' });
+    await retry.waitFor({ state: 'detached' });
+    assert.equal(report.posts.length, 5, 'a partial native date blocks dispatch before keyup');
+    await page.keyboard.up('1');
+    await previouslyApproved.evaluate(button => button.click());
+    await page.locator('#operations-workflow-tab').click();
+    assert.equal(await run.isDisabled(), true);
+    assert.equal(report.posts.length, 5, 'invalidating a completed review prevents another POST');
+    await page.locator('#operations-email-tab').click();
+    await from.fill('2026-11-01');
+    await page.locator('#operations-workflow-tab').click();
+    assert.equal(await retry.count(), 0);
+    await page.locator('#refresh-operations').click();
+    await retry.waitFor({ state: 'visible' });
     await scan(page, 'weekly-summary-mobile-recovery');
+    await page.evaluate(() => {
+      window.staleRetry = document.querySelector('#operations-outcome button');
+      window.addEventListener('pageshow', event => { window.restoredAfterRetry = event.persisted; });
+    });
+    const confirmingDocument = new URL(page.url());
+    confirmingDocument.searchParams.set('browserJourney', 'confirm-retry');
+    await page.waitForLoadState('networkidle');
+    await page.goto(confirmingDocument.href, { waitUntil: 'networkidle' });
     await retry.press('Enter');
     await page.locator('#run-weekly-now:not([disabled])').waitFor();
     await page.locator('#refresh-operations:not([disabled])').waitFor();
     // The acknowledgement belongs to the original library, while an explicit
     // aggregate view is selected. Scope guards suppress a foreign-scope toast;
     // confirmed journal cleanup and the real response establish this retry.
-    assert.equal(await page.evaluate(() => Object.keys(sessionStorage).some(key => key.startsWith('asap.staff.operation.'))), false);
+    assert.ok(JSON.parse(await savedJournal()).includes(lost.operationId));
     assert.equal(report.posts.length, 6);
     assert.equal(report.posts[5].operationId, lost.operationId);
     assert.equal(report.posts[5].scope, lost.scope, 'retry uses captured library despite the reloaded aggregate view');
     assert.equal(await page.locator('#operations-scope').inputValue(), 'all');
+    await page.goBack({ waitUntil: 'commit' });
+    await page.waitForFunction(() => window.restoredAfterRetry === true);
+    await page.locator('#refresh-operations:not([disabled])').waitFor();
+    assert.equal(await run.isEnabled(), true, 'Back releases the acknowledged command');
+    assert.equal(await retry.count(), 0);
+    await page.evaluate(() => window.staleRetry.click());
+    await page.waitForLoadState('networkidle');
+    assert.ok(JSON.parse(await savedJournal()).includes(lost.operationId));
+    assert.equal(report.posts.length, 6, 'a restored document cannot resend the acknowledged retry');
     await run.press('Space'); await settled(page);
     assert.equal(report.posts.length, 7);
     assert.equal(report.posts[6].scope, 'all');

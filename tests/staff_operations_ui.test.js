@@ -41,21 +41,22 @@ function operationResult(url) {
   const parsed = new URL(url, 'https://localhost');
   const { pathname, searchParams } = parsed;
   const organizationId = Number(searchParams.get('organizationId') || 1);
-  if (pathname === '/api/asap/staff/workflow/run-now' ||
+  if (pathname === '/api/asap/staff/workflow/manual-runs' ||
       pathname === '/api/asap/staff/workflow/weekly-summary/run-now') {
     const data = { jobId: 'workflow-job-1', organizationId };
+    if (pathname.endsWith('/workflow/manual-runs')) data.operationId = searchParams.get('operationId');
     if (searchParams.get('force') === 'true') data.manualRunId = searchParams.get('operationId');
     return response(202, { code: 'queued', ...data });
   }
   if (pathname === '/api/asap/staff/email-operations/test') {
     return response(202, { code: 'queued', data: {
-      id: '9007199254740995', code: null, dispatchDelayed: false, version: 'email-test-v1'
+      id: '9007199254740995', operationId: searchParams.get('operationId'), code: null, dispatchDelayed: false, version: 'AAAAAAAAAAE='
     } });
   }
   const retry = pathname.match(/^\/api\/asap\/staff\/email-operations\/(\d+)\/retry$/);
   if (retry) {
     return response(202, { code: 'queued', data: {
-      id: retry[1], dispatchDelayed: false, version: 'email-retry-v1'
+      id: retry[1], dispatchDelayed: false, version: 'AAAAAAAAAAI='
     } });
   }
   throw new Error(`Unexpected operation POST ${url}`);
@@ -118,13 +119,14 @@ function operationResult(url) {
     });
     const emailPayload = {
       items: [
-        { id: '70', status: 'failed', deliveryClass: 'operational_test', lastErrorCode: '<unsafe-error>', canRetry: false, suppressionReason: null, createdUtc: '2026-09-14T12:00:00Z', version: 'unknown-version' },
+        { id: '70', status: 'failed', deliveryClass: 'operational_test', lastErrorCode: null, canRetry: false, suppressionReason: null,
+          detailLabel: 'Recorded detail unavailable', createdUtc: '2026-09-14T12:00:00Z', version: 'unknown-version' },
         { id: '71', status: 'failed', deliveryClass: 'business_event', lastErrorCode: 'mail_not_configured', suppressionReason: null, createdUtc: '2026-09-14T11:59:00Z', version: 'missing-proof-version' },
-        { id: '9007199254740993', organizationId: 2, status: 'failed', deliveryClass: 'operational_test', lastErrorCode: 'mail_not_configured', canRetry: true, suppressionReason: null, createdUtc: '2026-09-14T11:58:00Z', version: 'email-version' },
+        { id: '9007199254740993', organizationId: 2, status: 'failed', deliveryClass: 'operational_test', lastErrorCode: 'mail_not_configured', canRetry: true, suppressionReason: null, createdUtc: '2026-09-14T11:58:00Z', version: 'AAAAAAAAAAE=' },
         { id: '73', status: 'failed', deliveryClass: 'business_event', lastErrorCode: 'mail_not_configured', canRetry: false, suppressionReason: null, createdUtc: '2026-09-14T11:57:00Z', version: 'dispatch-marker-version' },
-        { id: '42', status: 'sent', deliveryMode: 'postmark', deliveryClass: 'business_event', lastErrorCode: null, suppressionReason: null, createdUtc: '2026-09-14T11:00:00Z', version: 'sent-version' },
-        { id: '43', status: 'sent', deliveryMode: 'file', deliveryClass: 'operational_test', createdUtc: '2026-09-14T10:59:00Z' },
-        { id: '44', status: 'sent', deliveryMode: 'unknown', deliveryClass: 'operational_test', createdUtc: '2026-09-14T10:58:00Z' },
+        { id: '42', status: 'sent', deliveryMode: 'postmark', deliveryClass: 'business_event', lastErrorCode: null, suppressionReason: null, createdUtc: '2026-09-14T11:00:00Z', sentUtc: '2026-09-14T11:01:00Z', version: 'sent-version' },
+        { id: '43', status: 'sent', deliveryMode: 'file', deliveryClass: 'operational_test', createdUtc: '2026-09-14T10:59:00Z', sentUtc: '2026-09-14T11:01:00Z' },
+        { id: '44', status: 'sent', deliveryMode: 'unknown', deliveryClass: 'operational_test', createdUtc: '2026-09-14T10:58:00Z', sentUtc: '2026-09-14T11:01:00Z' },
         { id: '45', status: 'failed', lastErrorCode: 'provider_timeout', deliveryClass: 'operational_test', createdUtc: '2026-09-14T10:57:00Z' },
         { id: '46', status: 'suppressed', suppressionReason: 'test_configuration_changed', deliveryClass: 'operational_test', createdUtc: '2026-09-14T10:56:00Z' },
         { id: '47', status: 'pending', deliveryClass: 'operational_test', createdUtc: '2026-09-14T10:55:00Z' }
@@ -142,7 +144,8 @@ function operationResult(url) {
       }
       if (/\/email-operations\/9007199254740995\?/.test(url) && options.method !== 'POST') {
         return response(200, { code: 'ok', data: { id: '9007199254740995', organizationId: 2,
-          status: 'sent', deliveryMode: 'postmark', version: 'AAAAAAAAAAE=' } });
+          operationId: new URL(url, 'https://localhost').searchParams.get('operationId'),
+          status: 'sent', sentUtc: '2026-09-14T11:01:00Z', deliveryClass: 'operational_test', deliveryMode: 'postmark', version: 'AAAAAAAAAAI=' } });
       }
       if (url.endsWith('/api/asap/staff/organizations')) return response(200, { code: 'ok', data: organizations });
       if (url.includes('/workflow/queues')) {
@@ -193,7 +196,7 @@ function operationResult(url) {
     assert.equal(requests.filter(item => item.url.includes('/email-operations/test?') && item.options.method === 'POST').length, 0,
       'loading the shared Operations controller does not send a test email');
     assert.equal(document.querySelectorAll('#email-operations-table tbody tr').length, 10);
-    assert.equal(document.querySelector('#email-operations-table').textContent.includes('<unsafe-error>'), true);
+    assert.match(document.querySelector('#email-operations-table').textContent, /Recorded detail unavailable/);
     assert.equal(document.querySelector('#email-operations-table').querySelector('script'), null, 'runtime text must not become markup');
     assert.match(document.querySelector('#email-operations-table').textContent, /9007199254740993/);
     assert.match(document.getElementById('queue-progress-table').textContent, /12/);
@@ -206,7 +209,7 @@ function operationResult(url) {
     await settle();
     document.getElementById('run-workflow-now').click();
     await settle();
-    assertRequest(requests.find(item => item.url.includes('/workflow/run-now')), '/api/asap/staff/workflow/run-now', '2', null);
+    assertRequest(requests.find(item => item.url.includes('/workflow/manual-runs')), '/api/asap/staff/workflow/manual-runs', '2', null);
 
     scope.value = 'all';
     scope.dispatchEvent(new dom.window.Event('change'));
@@ -260,7 +263,7 @@ function operationResult(url) {
     retry.click();
     await settle();
     const retryRequest = requests.find(item => item.url.includes('/email-operations/9007199254740993/retry'));
-    assertRequest(retryRequest, '/api/asap/staff/email-operations/9007199254740993/retry', null, { version: 'email-version' });
+    assertRequest(retryRequest, '/api/asap/staff/email-operations/9007199254740993/retry', null, { version: 'AAAAAAAAAAE=' });
     assert.equal(document.querySelectorAll('#email-operations-table button').length, 1,
       'only the explicitly certified row exposes Retry after list refresh');
 

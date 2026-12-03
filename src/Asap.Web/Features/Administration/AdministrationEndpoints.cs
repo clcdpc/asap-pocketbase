@@ -68,7 +68,7 @@ public static class AdministrationEndpoints
             .RequireAuthorization();
         endpoints.MapGet("/api/asap/staff/audit", ListAuditAsync)
             .RequireAuthorization();
-        endpoints.MapPost("/api/asap/staff/workflow/run-now", RunWorkflowNowAsync)
+        endpoints.MapPost("/api/asap/staff/workflow/manual-runs", RunWorkflowNowAsync)
             .RequireAuthorization()
             .AddEndpointFilter<StaffAntiforgeryFilter>();
         endpoints.MapPost("/api/asap/staff/workflow/weekly-summary/run-now", RunWeeklySummaryNowAsync)
@@ -399,8 +399,9 @@ public static class AdministrationEndpoints
         HttpContext context,
         int? organizationId,
         IBackgroundJobClient jobs,
-        StaffEligibilityService staffEligibility,
-        CancellationToken cancellationToken)
+        ManualWorkflowRuns runs,
+        CancellationToken cancellationToken,
+        Guid? operationId = null)
     {
         var actor = StaffAuthenticationEndpoints.RequireCurrentStaff(context);
         if (!StaffEligibilityService.RoleMeets(actor.Role, StaffRoleRequirement.Admin) ||
@@ -408,23 +409,15 @@ public static class AdministrationEndpoints
         {
             return Results.Json(new { code = "staff_scope_forbidden" }, statusCode: StatusCodes.Status403Forbidden);
         }
-        var effectiveScope = actor.Role == StaffRole.SuperAdmin ? organizationId : actor.OrganizationId;
-        var authorizedScope = effectiveScope ?? LibraryScope.SystemOrganizationId;
-        var eligibility = await staffEligibility.EvaluateAsync(
-            new StaffIdentityEvidence(actor.Id, actor.AuthenticationEmail, actor.EntraTenantId),
-            authorizedScope,
-            StaffRoleRequirement.Admin,
-            requireParticipation: true,
-            cancellationToken);
-        if (eligibility.Outcome != StaffEligibilityOutcome.Allowed)
+        var receipt = await runs.EnqueueAsync(actor, organizationId ?? actor.OrganizationId, operationId, jobs, cancellationToken);
+        return Results.Json(receipt, statusCode: receipt.Code switch
         {
-            return Results.Json(new { code = "staff_scope_forbidden" }, statusCode: StatusCodes.Status403Forbidden);
-        }
-
-        var evidence = new StaffJobEvidence(actor.Id, actor.AuthenticationEmail, actor.EntraTenantId);
-        var jobId = jobs.Enqueue<BackgroundWorkflowJobs>(job =>
-            job.ProcessManualWorkflowAsync(evidence, authorizedScope, CancellationToken.None));
-        return Results.Accepted(value: new { code = "queued", jobId, organizationId = authorizedScope });
+            "queued" => StatusCodes.Status202Accepted,
+            "enqueue_unconfirmed" => StatusCodes.Status503ServiceUnavailable,
+            "staff_scope_forbidden" => StatusCodes.Status403Forbidden,
+            "operation_id_conflict" => StatusCodes.Status409Conflict,
+            _ => StatusCodes.Status400BadRequest
+        });
     }
 
     private static async Task<IResult> RunWeeklySummaryNowAsync(
@@ -596,9 +589,10 @@ public static class AdministrationEndpoints
     }
 
     private static async Task<IResult> GetEmailTestAsync(
-        HttpContext context, long id, int organizationId, EmailOperationsService service, CancellationToken cancellationToken) =>
+        HttpContext context, long id, int organizationId, EmailOperationsService service, CancellationToken cancellationToken,
+        Guid? operationId = null) =>
         EmailTestReadResult(await service.GetTestAsync(StaffAuthenticationEndpoints.RequireCurrentStaff(context),
-            organizationId, id, null, cancellationToken));
+            organizationId, id, operationId, cancellationToken));
 
     private static IResult EmailTestReadResult(EmailOperationResult result) => Results.Json(
         new { code = result.Code, data = result.Data }, statusCode: result.Code switch

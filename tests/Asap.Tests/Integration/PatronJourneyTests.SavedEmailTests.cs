@@ -50,6 +50,8 @@ public sealed partial class PatronJourneyTests
                 using var replay = JsonDocument.Parse(await requests[1].Content.ReadAsStringAsync());
                 var id = first.RootElement.GetProperty("data").GetProperty("id").GetString()!;
                 Assert.AreEqual(id, replay.RootElement.GetProperty("data").GetProperty("id").GetString());
+                Assert.AreEqual(operationId, first.RootElement.GetProperty("data").GetProperty("operationId").GetGuid());
+                Assert.AreEqual(operationId, replay.RootElement.GetProperty("data").GetProperty("operationId").GetGuid());
                 Assert.AreEqual(1, await CountSavedEmailRowsAsync(scope));
                 Assert.HasCount(1, dispatcher!.EnqueuedIds);
 
@@ -79,16 +81,19 @@ public sealed partial class PatronJourneyTests
                 await jobs.DeliverAsync(long.Parse(id, CultureInfo.InvariantCulture), CancellationToken.None);
                 var sender = (RecordingEmailSender)factory.Services.GetRequiredService<IEmailSender>();
                 Assert.HasCount(1, sender.Envelopes, "Worker retries of a recorded result never send twice.");
-                using var byId = await client.GetAsync($"/api/asap/staff/email-operations/{id}?organizationId={scope}");
+                using var byId = await client.GetAsync($"/api/asap/staff/email-operations/{id}?organizationId={scope}&operationId={operationId:D}");
                 Assert.AreEqual(HttpStatusCode.OK, byId.StatusCode);
                 using var status = JsonDocument.Parse(await byId.Content.ReadAsStringAsync());
                 Assert.AreEqual("sent", status.RootElement.GetProperty("data").GetProperty("status").GetString());
+                Assert.AreEqual(operationId, status.RootElement.GetProperty("data").GetProperty("operationId").GetGuid());
                 Assert.AreEqual("postmark", status.RootElement.GetProperty("data").GetProperty("deliveryMode").GetString());
                 Assert.IsFalse(status.RootElement.GetProperty("data").TryGetProperty("toAddress", out _));
                 Assert.IsFalse(status.RootElement.GetProperty("data").TryGetProperty("bodyText", out _));
                 using var byClick = await client.GetAsync($"/api/asap/staff/email-operations/test?organizationId={scope}&operationId={operationId:D}");
                 using var byClickJson = JsonDocument.Parse(await byClick.Content.ReadAsStringAsync());
                 Assert.AreEqual(id, byClickJson.RootElement.GetProperty("data").GetProperty("id").GetString());
+                using var wrongIntent = await client.GetAsync($"/api/asap/staff/email-operations/{id}?organizationId={scope}&operationId={Guid.NewGuid():D}");
+                Assert.AreEqual(HttpStatusCode.NotFound, wrongIntent.StatusCode);
                 using var wrongScope = await client.GetAsync($"/api/asap/staff/email-operations/{id}?organizationId=2");
                 Assert.AreEqual(HttpStatusCode.NotFound, wrongScope.StatusCode);
                 var admin = await CreateCorrectiveStaffAsync(await ReadConfiguredSuperAdminAsync(), "admin", 2);

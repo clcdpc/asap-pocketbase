@@ -14,6 +14,7 @@ const response = (status, body) => ({ ok: status < 400, status,
   statusText: status < 400 ? 'OK' : 'Request failed', json: async () => body });
 function queuedWorkflowAcknowledgement(parsed) {
   const data = { jobId: 'workflow-job-1', organizationId: Number(parsed.searchParams.get('organizationId') || 1) };
+  if (parsed.pathname.endsWith('/workflow/manual-runs')) data.operationId = parsed.searchParams.get('operationId');
   if (parsed.searchParams.get('force') === 'true') data.manualRunId = parsed.searchParams.get('operationId');
   return { code: 'queued', ...data };
 }
@@ -197,7 +198,7 @@ async function fixture(route, journey, options = {}) {
           preferredPickupBranchId: 101 } });
       if (pathname.endsWith('/suggestions')) return operationResponse ? operationResponse() : response(409, {
         code: 'duplicate_open_request', duplicate: { id, matchType: 'title_format' } });
-      if (pathname.endsWith('/workflow/queues')) return response(200, { items: [] });
+      if (pathname.endsWith('/workflow/queues')) return response(200, { scopeOrganizationId: Number(parsed.searchParams.get('organizationId') || 1), items: [] });
       if (pathname.endsWith('/email-operations')) return response(200, emailHistoryPage({ items: [],
         libraries: organizations.filter(item => item.id > 1 && item.organizationCodeId === 2) }, url));
       if (pathname.endsWith('/audit')) return response(200, { code: 'ok', data: { items: [], count: 0, page: 1, pageSize: 25,
@@ -448,6 +449,34 @@ for (const scope of ['system', '2']) {
   }
 }
 
+test('a Settings draft created during session preflight cancels the test email', () =>
+  fixture('?stage=settings&settingsScope=system#settings-smtp', async ui => {
+    const send = ui.get('#settings-email-test [data-email-test="send"]');
+    await until(() => !send.disabled, 'saved test is ready');
+    let release, posts = 0;
+    ui.setApi(async ({ pathname, init, parsed }) => {
+      if (pathname.endsWith('/session') && !release) await new Promise(resolve => { release = resolve; });
+      if (pathname.endsWith('/email-operations/test') && init.method === 'POST') {
+        posts++;
+        return response(200, { code: 'suppressed', data: { id: '71', operationId: parsed.searchParams.get('operationId'), code: 'mail_not_configured',
+          dispatchDelayed: false, version: 'AAAAAAAAAAE=' } });
+      }
+    });
+    const savedName = ui.get('#email-from-name').value;
+    send.click();
+    await until(() => release, 'session check started');
+    ui.edit('#email-from-name', 'Draft sender');
+    release();
+    await until(() => /The test was not queued/.test(ui.get('#settings-email-test').textContent), 'preflight cancels the send');
+    assert.equal(posts, 0);
+    assert.equal(send.disabled, true);
+    assert.equal(ui.get('#email-from-name').value, 'Draft sender');
+    ui.edit('#email-from-name', savedName);
+    await until(() => !send.disabled, 'the clean saved context can send again');
+    send.click();
+    await until(() => posts === 1, 'one fresh test POST');
+  }, { staff: { tenantId: 'preflight-tenant', authenticationEmail: 'preflight@example.org' } }));
+
 for (const settingsScope of ['system', '2']) {
   test(`email operations navigation protects drafts and recovers the original ${settingsScope} test identity`, () =>
     fixture(`?stage=settings&settingsScope=${settingsScope}#settings-smtp`, async ui => {
@@ -463,8 +492,8 @@ for (const settingsScope of ['system', '2']) {
         if (pathname.endsWith('/email-operations/test')) {
           assert.equal(parsed.searchParams.get('operationId'), operationId);
           assert.equal(parsed.searchParams.get('organizationId'), String(organizationId));
-          return response(200, { code: 'ok', data: { id: '9007199254740993', organizationId,
-            status: 'failed', lastErrorCode: 'provider_timeout', deliveryMode: 'postmark', version: 'AAAAAAAAAAE=' } });
+          return response(200, { code: 'ok', data: { id: '9007199254740993', organizationId, operationId,
+            status: 'failed', lastErrorCode: 'provider_timeout', deliveryClass: 'operational_test', deliveryMode: 'postmark', version: 'AAAAAAAAAAE=' } });
         }
       });
       if (settingsScope !== 'system') {
@@ -563,13 +592,13 @@ test('request email activity uses guarded reference navigation and preserves the
   }, { staff, request: { activity, notes: 'Saved note <b>text</b>. Email evidence belongs in Activity.' },
     storage: new Map([[storageKey, JSON.stringify(stored)]]), api: ({ pathname, parsed }) => {
       if (pathname.endsWith('/email-operations/test') && parsed.searchParams.get('operationId') === operationId) {
-        return response(200, { code: 'ok', data: { id: reference, organizationId: Number(scope), status: 'failed',
+        return response(200, { code: 'ok', data: { id: reference, organizationId: Number(scope), operationId, status: 'failed',
           lastErrorCode: 'provider_timeout', deliveryClass: 'operational_test', deliveryMode: 'postmark',
           version: 'AAAAAAAAAAE=' } });
       }
       if (pathname.endsWith('/email-operations')) return response(200, { items: [{ id: reference, organizationId: 2,
         createdUtc: '2026-10-23T12:00:00.1234567Z', status: 'suppressed', deliveryClass: 'business_event',
-        typeLabel: 'Business event', detailLabel: 'Recipient domain not allowed', canRetry: false,
+        typeLabel: 'Business event', suppressionReason: 'recipient_domain_not_allowed', detailLabel: 'Recipient domain not allowed', canRetry: false,
         version: 'AAAAAAAAAAE=' }] });
     } });
 });
@@ -585,8 +614,9 @@ test('email operations navigation guards the original terminal test while Settin
       if (pathname.endsWith('/email-operations')) return list;
       if (pathname.endsWith(`/email-operations/${id}`)) {
         if (phase === 'settings') { settingsReads += 1; return settingsRead; }
-        return response(200, { code: 'ok', data: { id, organizationId: 1,
-          status: phase === 'recover' ? 'sent' : 'failed', lastErrorCode: 'mail_not_configured',
+        return response(200, { code: 'ok', data: { id, organizationId: 1, operationId,
+          status: phase === 'recover' ? 'sent' : 'failed', lastErrorCode: phase === 'recover' ? null : 'mail_not_configured',
+          sentUtc: phase === 'recover' ? '2026-11-01T06:01:00Z' : null,
           deliveryClass: 'operational_test', deliveryMode: 'postmark', version: phase === 'recover' ? 'AAAAAAAAAAM=' : 'AAAAAAAAAAE=' } });
       }
     });
@@ -621,6 +651,74 @@ test('email operations navigation guards the original terminal test while Settin
     assert.equal(JSON.parse(ui.dom.window.sessionStorage.getItem(key)).unconfirmed, false);
     assert.equal(ui.calls.filter(call => call.init.method === 'POST').length, 0);
   }));
+test('email operations navigation blocks Settings scope changes until the original conflict can be saved', async () => {
+  const staff = { id: '20', role: 'super_admin', organizationId: 1, tenantId: 'conflict-tenant',
+    authenticationEmail: 'conflict@example.org' };
+  const operationId = '130e5f99-b59c-4e39-9718-bec1e7e5d94d';
+  const key = `asap.staff.email-test.${encodeURIComponent(actorKey(staff))}.1`;
+  const original = { operationId, id, status: 'failed', lastErrorCode: 'mail_not_configured',
+    pending: false, version: 'AAAAAAAAAAE=' };
+  let finishRead, exactReads = 0, settingsSaved = false;
+  const heldRead = new Promise(resolve => { finishRead = resolve; });
+  const exact = lastErrorCode => response(200, { code: 'ok', data: { id, organizationId: 1, operationId,
+    status: original.status, version: original.version, deliveryClass: 'operational_test', lastErrorCode } });
+  await fixture('?stage=settings&settingsScope=system#settings-smtp', async ui => {
+    await until(() => exactReads === 1, 'Settings starts the exact read');
+    const storage = ui.dom.window.sessionStorage;
+    const prototype = ui.dom.window.Storage.prototype, setItem = prototype.setItem;
+    prototype.setItem = function (name, value) {
+      if (name === key && JSON.parse(value).versionConflict) throw new Error('Conflict write unavailable');
+      return setItem.call(this, name, value);
+    };
+    const scope = ui.get('#settings-scope'), send = ui.get('#settings-email-test [data-email-test="send"]');
+    const feedback = ui.get('#settings-email-test [data-email-test="result"]');
+    function selectScope(value) {
+      scope.value = value;
+      scope.dispatchEvent(new ui.dom.window.Event('change'));
+    }
+    try {
+      finishRead(exact('provider_timeout'));
+      await until(() => /outcome is unconfirmed/.test(feedback.textContent), 'conflicting evidence blocks Send');
+      assert.deepEqual(JSON.parse(storage.getItem(key)), original);
+      selectScope('2');
+      await settle();
+      assert.equal(scope.value, 'system');
+      assert.match(feedback.textContent, /restore session storage/);
+      assert.equal(send.disabled, true);
+      ui.get('[data-settings-panel="patron"]').click();
+      ui.get('#settings-refresh').click();
+      await settle();
+      assert.equal(ui.get('[data-settings-panel="smtp"]').getAttribute('aria-selected'), 'true');
+      assert.equal(exactReads, 1, 'reloading Settings cannot discard the unsaved conflict');
+      assert.equal(send.disabled, true);
+      ui.edit('#email-from-name', 'Updated sender');
+      ui.get('#settings-save').click();
+      await until(() => settingsSaved && ui.get('#settings-message').textContent === 'Settings saved.' && exactReads === 2,
+        'saving a new configuration version rechecks the test');
+      assert.equal(send.disabled, true, 'the old exact row cannot erase the conflict after saving Settings');
+      assert.deepEqual(JSON.parse(storage.getItem(key)), original);
+    } finally { prototype.setItem = setItem; }
+    selectScope('2');
+    await until(() => scope.value === '2', 'scope switch succeeds once the conflict is stored');
+    assert.equal(JSON.parse(storage.getItem(key)).versionConflict, true);
+    selectScope('system');
+    await until(() => exactReads === 3 && /outcome is unconfirmed/.test(feedback.textContent), 'return keeps the conflict after an equal-version read');
+    send.dispatchEvent(new ui.dom.window.Event('click'));
+    await settle();
+    assert.equal(JSON.parse(storage.getItem(key)).operationId, operationId);
+    assert.equal(send.disabled, true);
+    assert.equal(ui.calls.filter(call => call.init.method === 'POST' && call.url.includes('/email-operations/test?')).length, 0);
+  }, { staff, storage: new Map([[key, JSON.stringify(original)]]), api: ({ pathname, init, parsed }) => {
+    if (pathname.endsWith(`/email-operations/${id}`)) return ++exactReads === 1 ? heldRead : exact('mail_not_configured');
+    if (pathname.endsWith('/settings') && init.method === 'POST') {
+      settingsSaved = true;
+      return response(200, { code: 'saved', data: { orgId: 'system', version: 'settings-v2' } });
+    }
+    if (pathname.endsWith('/settings') && settingsSaved && parsed.searchParams.get('orgId') === 'system') {
+      return response(200, { ...settingsSnapshot('system'), version: 'settings-v2' });
+    }
+  } });
+});
 test('email operations navigation keeps reload and same-scope restoration guarded through a failed exact lookup', async () => {
   const staff = { id: '20', role: 'super_admin', organizationId: 1, tenantId: 'restoration-tenant',
     authenticationEmail: 'restoration@example.org' };
@@ -763,8 +861,8 @@ for (const writeFailure of [false, true]) {
       assert.equal(send.disabled, true); send.dispatchEvent(new ui.dom.window.Event('click')); await settle();
       assert.equal(ui.calls.filter(call => call.init.method === 'POST').length, 0);
       assert.equal(JSON.parse(ui.dom.window.sessionStorage.getItem(key)).operationId, operationId);
-      finishRestoredRead(response(200, { code: 'ok', data: { id, organizationId: 1, status: 'sent', deliveryClass: 'operational_test',
-        deliveryMode: 'postmark', version: 'AAAAAAAAAAM=' } }));
+      finishRestoredRead(response(200, { code: 'ok', data: { id, organizationId: 1, operationId, status: 'sent', deliveryClass: 'operational_test',
+        sentUtc: '2026-11-01T06:01:00Z', deliveryMode: 'postmark', version: 'AAAAAAAAAAM=' } }));
       await until(() => send.disabled === false, 'fresh valid completion restores ordinary new-send permission');
       const record = JSON.parse(ui.dom.window.sessionStorage.getItem(key));
       assert.equal(record.operationId, operationId); assert.equal(record.id, id);
@@ -1351,9 +1449,34 @@ test('reload preserves an unresolved operation and retries only its recorded ide
     const query = new URL(posts[0].url, 'https://localhost').searchParams;
     assert.equal(query.get('organizationId'), '3');
     assert.equal(query.get('operationId'), '33333333-3333-4333-8333-333333333333');
-    assert.equal(ui.dom.window.sessionStorage.getItem(operationStorageKey(ui.readStaff())), null);
+    assert.equal(JSON.parse(ui.dom.window.sessionStorage.getItem(operationStorageKey(ui.readStaff()))), query.get('operationId'));
   }, { retainedOperation: { path: '/api/asap/staff/workflow/weekly-summary/run-now?force=true',
     message: 'Weekly summary', scope: '3', operationId: '33333333-3333-4333-8333-333333333333' } }));
+
+test('direct reload guards a lost Operations journal until the original command can be saved', () =>
+  fixture('?stage=operations', async ui => {
+    await until(() => ui.get('#operations-outcome button'), 'the retained command has been reviewed');
+    const storage = ui.dom.window.sessionStorage, key = operationStorageKey(ui.readStaff());
+    const original = JSON.parse(storage.getItem(key));
+    storage.removeItem(key);
+    const prototype = ui.dom.window.Storage.prototype, setItem = prototype.setItem;
+    prototype.setItem = function (name, value) {
+      if (name === key) throw new Error('Journal write unavailable');
+      return setItem.call(this, name, value);
+    };
+    try {
+      const unload = new ui.dom.window.Event('beforeunload', { cancelable: true });
+      ui.dom.window.dispatchEvent(unload);
+      assert.equal(unload.defaultPrevented, true);
+      assert.match(ui.get('#operations-outcome').textContent, /original operation could not be saved/);
+    } finally { prototype.setItem = setItem; }
+    const unload = new ui.dom.window.Event('beforeunload', { cancelable: true });
+    ui.dom.window.dispatchEvent(unload);
+    assert.equal(unload.defaultPrevented, false);
+    assert.deepEqual(JSON.parse(storage.getItem(key)), original);
+    assert.equal(ui.calls.filter(call => call.init.method === 'POST').length, 0);
+  }, { retainedOperation: { path: '/api/asap/staff/workflow/manual-runs', workflowReplay: true,
+    message: 'Workflow run', scope: '3', operationId: '33333333-3333-4333-8333-333333333333' } }));
 
 for (const [component, change] of [['email', { authenticationEmail: 'replacement@example.org' }],
   ['role', { role: 'admin' }], ['organization', { organizationId: 3 }]]) {
@@ -2907,8 +3030,8 @@ test('same-actor Profile revision preserves an Operations attempt started before
   fixture('?stage=operations', async ui => {
     let completeOperation, operationUrl;
     ui.setApi(({ pathname, parsed }) => {
-      if (pathname.endsWith('/workflow/run-now')) operationUrl = parsed;
-      if (pathname.endsWith('/workflow/run-now')) return new Promise(done => { completeOperation = done; });
+      if (pathname.endsWith('/workflow/manual-runs')) operationUrl = parsed;
+      if (pathname.endsWith('/workflow/manual-runs')) return new Promise(done => { completeOperation = done; });
       if (pathname.endsWith('/profile')) {
         ui.setStaff({ version: 'actor-v2', weeklyActionSummaryEmail: 'updated@example.org' });
         return response(200, { staff: ui.readStaff() });
@@ -2923,7 +3046,7 @@ test('same-actor Profile revision preserves an Operations attempt started before
     assert.equal(ui.get('#weekly-email').value, 'updated@example.org');
     ui.get('[data-view="operations"]').click(); await settle();
     assert.equal(ui.get('#run-workflow-now').disabled, false);
-    assert.equal(ui.dom.window.sessionStorage.getItem(operationStorageKey(ui.readStaff())), null);
+    assert.equal(JSON.parse(ui.dom.window.sessionStorage.getItem(operationStorageKey(ui.readStaff()))), operationUrl.searchParams.get('operationId'));
   }, { staff: profileStaff }));
 
 // #353 pins current behavior before extraction. The two explicitly labelled

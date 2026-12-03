@@ -1,4 +1,5 @@
 using Hangfire;
+using Hangfire.Server;
 using Asap.Web.Features.Staff;
 
 namespace Asap.Web.Infrastructure.Jobs;
@@ -7,7 +8,8 @@ public sealed record StaffJobEvidence(long StaffUserId, string AuthenticationEma
 
 public sealed class BackgroundWorkflowJobs(
     WorkflowProcessingService workflow,
-    StaffEligibilityService staffEligibility)
+    StaffEligibilityService staffEligibility,
+    ManualWorkflowRuns manualRuns)
 {
     [AutomaticRetry(Attempts = 0)]
     [DisableConcurrentExecution(timeoutInSeconds: 3600)]
@@ -36,6 +38,19 @@ public sealed class BackgroundWorkflowJobs(
             scopeOrganizationId,
             cancellationToken,
             new StaffIdentityEvidence(evidence.StaffUserId, evidence.AuthenticationEmail, evidence.TenantId));
+    }
+
+    [AutomaticRetry(Attempts = 0)]
+    [DisableConcurrentExecution(timeoutInSeconds: 3600)]
+    [Queue("asap-workflow")]
+    public async Task<WorkflowRunResult> ProcessManualWorkflowAsync(StaffJobEvidence evidence, int scopeOrganizationId,
+        Guid operationId, PerformContext context, CancellationToken cancellationToken)
+    {
+        if (!await manualRuns.ClaimAsync(evidence, scopeOrganizationId, operationId, context.BackgroundJob.Id, cancellationToken))
+        {
+            return new WorkflowRunResult("manual_run_already_claimed");
+        }
+        return await ProcessManualWorkflowAsync(evidence, scopeOrganizationId, cancellationToken);
     }
 
     [AutomaticRetry(Attempts = 0)]

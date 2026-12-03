@@ -75,6 +75,7 @@ public sealed class FrontendCacheTests
     [DataRow("/staff/app.js?v=previous-deployment")]
     [DataRow("/staff/js/settings.js")]
     [DataRow("/staff/js/workflow.js")]
+    [DataRow("/staff/js/email-history-details.json")]
     [DataRow("/staff/styles.css")]
     [DataRow("/patron/?libraryOrgId=2&embed=1")]
     [DataRow("/patron/app.js")]

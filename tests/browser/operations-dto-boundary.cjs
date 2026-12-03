@@ -144,8 +144,8 @@ async function main() {
       queues: [...root.querySelectorAll('#queue-progress-table tbody tr')].map(row => ({
         cursor: row.cells[3].textContent, updated: row.cells[5].textContent,
         datetime: row.querySelector('time').getAttribute('datetime') })),
-      emails: [...root.querySelectorAll('#email-operations-table time')].map(time => ({
-        text: time.textContent, datetime: time.getAttribute('datetime'), children: time.children.length })),
+      emailStatus: root.querySelector('#email-history-status').textContent,
+      emailRows: root.querySelectorAll('#email-operations-table tbody tr').length,
       injected: root.querySelectorAll('#queue-progress-table img, #email-operations-table img').length,
       invalidDate: root.textContent.includes('Invalid Date')
     }));
@@ -154,8 +154,8 @@ async function main() {
     assert.equal(fallback.queues[1].cursor, 'None');
     assert.equal(fallback.queues[1].updated, 'Not recorded');
     assert.equal(fallback.queues[1].datetime, null);
-    assert.deepEqual(fallback.emails[0], { text: invalid, datetime: invalid, children: 0 });
-    assert.deepEqual(fallback.emails[1], { text: 'Not recorded', datetime: null, children: 0 });
+    assert.match(fallback.emailStatus, /unreadable response/);
+    assert.equal(fallback.emailRows, 0);
     assert.equal(fallback.injected, 0);
     assert.equal(fallback.invalidDate, false);
     await page.unroute('**/api/asap/staff/workflow/queues*');
