@@ -211,6 +211,86 @@ async function setup(ui, initial = source) {
     } finally { t.dispose(); }
   });
 
+  await fixture(async ui => {
+    const initial = { ...source, bibid: 9001 };
+    const t = await setup(ui, initial);
+    try {
+      t.change('Notes', 'Keep my draft');
+      t.setCurrent({ ...initial, version: 'v2', author: 'Concurrent staff edit' });
+      t.button('Already own').click(); await settle();
+      const retry = () => t.button('Retry current request');
+      assert.equal(document.activeElement, retry());
+      assert.match(t.root.querySelector('.request-workflow-panel [role=alert]').textContent, /request or catalog match changed/);
+      assert.equal(t.button('Save changes').disabled, true);
+      t.button('Cancel').click();
+      t.root.querySelector('.edit-form').dispatchEvent(new ui.dom.window.Event('submit', { bubbles: true, cancelable: true }));
+      assert.equal(t.posts().length, 0, 'Cancel cannot release the stale save gate');
+      t.failDetail(true);
+      retry().click(); await settle();
+      assert.equal(t.button('Save changes').disabled, true);
+      assert.equal(t.input('Notes').value, 'Keep my draft');
+      assert.equal(retry().disabled, false);
+      t.failDetail(false);
+      let finish;
+      t.setDetailRead(current => new Promise(resolve => { finish = () => resolve(current); }));
+      retry().click();
+      t.change('Notes', 'Keep my latest draft');
+      finish(); await settle();
+      assert.equal(t.root.querySelector('.action-choice'), null, 'A canceled review stays closed');
+      assert.equal(t.input('Author').value, 'Concurrent staff edit');
+      assert.equal(t.input('Notes').value, 'Keep my latest draft');
+      assert.equal(t.button('Save changes').disabled, false);
+      assert.equal(t.posts().length, 0, 'Refreshing leaves the request unchanged');
+      t.setMutation(body => ({ committed: true, request: { ...initial, version: 'v3',
+        author: 'Concurrent staff edit', notes: body.notes } }));
+      t.button('Save changes').click(); await settle();
+      assert.equal(t.posts()[0].init.body.version, 'v2');
+      assert.equal(t.posts()[0].init.body.notes, 'Keep my latest draft');
+    } finally { t.dispose(); }
+  });
+
+  await fixture(async ui => {
+    const initial = { ...source, bibid: 9001 };
+    const t = await setup(ui, initial);
+    try {
+      let finishLookup, rejectSave;
+      t.setExact(() => new Promise(resolve => { finishLookup = resolve; }));
+      t.change('Notes', 'Draft during the catalog check');
+      t.button('Already own').click();
+      t.setMutation(() => new Promise((_, reject) => { rejectSave = reject; }));
+      t.button('Save changes').click();
+      const current = { ...initial, version: 'v2', author: 'Concurrent staff edit' };
+      t.setCurrent(current);
+      finishLookup({ requestId: source.id, libraryOrgId: 2, bibId: 9001, version: 'v2' });
+      await settle();
+      t.setExact(body => ({ ...body, version: 'v2', title: 'Current catalog match' }));
+      rejectSave(failure(409, 'stale_version'));
+      await settle();
+      assert.equal(t.input('Notes').value, 'Draft during the catalog check');
+      assert.equal(t.input('Author').value, 'Concurrent staff edit');
+      assert.match(t.root.querySelector('.action-choice').textContent, /Current catalog match/);
+      assert.equal(t.posts().length, 1, 'A refresh never repeats the stale write');
+    } finally { t.dispose(); }
+  });
+
+  await fixture(async ui => {
+    const t = await setup(ui, { ...source, bibid: 9001 });
+    try {
+      t.change('BIB ID', '9002');
+      t.button('Already own').click();
+      assert.equal(t.calls.filter(call => call.path.endsWith('/bib-lookup')).length, 0);
+      assert.match(t.root.querySelector('.request-workflow-panel [role=alert]').textContent, /Save or revert the changed BIB ID/);
+      t.change('BIB ID', '9001');
+      assert.equal(t.root.querySelector('.request-workflow-panel [role=alert]'), null);
+      t.button('Already own').click(); await settle();
+      t.input('BIB ID').focus();
+      t.change('BIB ID', '9002');
+      assert.equal(t.root.querySelector('.action-choice'), null);
+      assert.match(t.root.querySelector('.request-workflow-panel [role=alert]').textContent, /Save or revert the changed BIB ID/);
+      assert.equal(document.activeElement, t.input('BIB ID'));
+    } finally { t.dispose(); }
+  });
+
   for (const bibid of [null, -2]) await fixture(async ui => {
     const t = await setup(ui, { ...source, bibid });
     try {
@@ -258,6 +338,8 @@ async function setup(ui, initial = source) {
       assert.deepEqual(lookup.init.body, { requestId: source.id, libraryOrgId: 2, mode: 'bib', bibId: 9001, includePatronHolds: false });
       const panel = t.root.querySelector('.action-choice');
       assert.equal(panel.querySelector('[role=status]').textContent, 'Checking BIB ID in Polaris…');
+      assert.equal(document.getElementById(document.activeElement.getAttribute('aria-describedby')).textContent,
+        'Checking BIB ID in Polaris…');
       assert.equal(panel.querySelector('[type=submit]'), null);
       resolveLookup({ requestId: source.id, libraryOrgId: 2, version: 'v1', bibId: 9001,
         title: 'Catalog <title>', author: verified ? 'Returned author' : null,
@@ -273,6 +355,10 @@ async function setup(ui, initial = source) {
         ? 'Confirming records the Already own decision and moves this request to Pending hold. ASAP will try to place the hold automatically.'
         : 'Confirming records the Already own decision and closes this request without placing a hold.');
       const confirm = t.button(verified ? 'Confirm and move to Pending hold' : 'Confirm and close without a hold');
+      assert.equal(document.activeElement, confirm);
+      const description = document.getElementById(confirm.getAttribute('aria-describedby'));
+      assert.match(description.textContent, /Catalog <title>.*BIB: 9001/);
+      assert.match(description.textContent, verified ? /Returned author.*2026/ : /Second edition/);
       let commit;
       t.setMutation(() => new Promise(resolve => { commit = resolve; }));
       confirm.click(); confirm.click(); await settle();
@@ -305,7 +391,10 @@ async function setup(ui, initial = source) {
       await settle();
       assert.doesNotMatch(t.root.textContent, /Obsolete catalog result/);
       assert.equal(t.root.querySelector('.action-choice [type=submit]'), null);
-      if (change === 'new version' || change === 'changed during lookup') assert.match(old.textContent, /Reopen the request/);
+      if (change === 'new version' || change === 'changed during lookup') {
+        assert.ok(t.button('Retry current request'));
+        assert.equal(t.button('Save changes').disabled, true);
+      }
       else assert.equal(old.isConnected, false);
       assert.equal(t.posts().length, 0);
     } finally { t.dispose(); }

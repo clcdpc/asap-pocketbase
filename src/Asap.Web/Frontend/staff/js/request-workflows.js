@@ -148,10 +148,17 @@ export function createRequestWorkflows({ context, editor, announce, request: sen
     submit.focus({ preventScroll: true, focusVisible: true });
   }
 
+  const bibDraftWarning = element('p', { role: 'alert', text: 'Save or revert the changed BIB ID before checking the catalog match.' });
+  function showBibDraftWarning() {
+    root.querySelector('.request-workflow-panel').append(bibDraftWarning);
+  }
+
   function editorAutomaticHoldDraftChanged(changed) {
-    if (actionChoice?.action === 'alreadyOwn' && !editor.hasSavedBibInForm()) {
+    if (editor.hasSavedBibInForm()) {
+      bibDraftWarning.remove();
+    } else if (actionChoice?.action === 'alreadyOwn') {
       dismissActionChoice(false);
-      announce('The BIB ID changed. Review the saved BIB before continuing.', 'warning');
+      showBibDraftWarning();
       return;
     }
     invalidateAutomaticHoldReview(actionChoice, changed);
@@ -429,14 +436,14 @@ export function createRequestWorkflows({ context, editor, announce, request: sen
   async function showAlreadyOwnMatch(returnFocus) {
     if (context.hasInlineAction() || !allowRequestMutation(request, { consumes: editor.draft() })) return;
     if (!editor.hasSavedBibInForm()) {
-      announce('Save or revert the changed BIB ID before checking the catalog match.', 'warning');
+      showBibDraftWarning();
       return;
     }
     const bibId = request.bibid;
     const scope = { requestId: String(request.id), libraryOrgId: request.libraryOrgId };
-    const heading = element('h3', { id: 'already-own-match-heading', tabindex: '-1', text: 'Already own' });
+    const status = element('p', { id: 'already-own-match-status', role: 'status', text: 'Checking BIB ID in Polaris…' });
+    const heading = element('h3', { id: 'already-own-match-heading', 'aria-describedby': status.id, tabindex: '-1', text: 'Already own' });
     const panel = element('form', { className: 'action-choice', 'aria-labelledby': heading.id });
-    const status = element('p', { role: 'status', text: 'Checking BIB ID in Polaris…' });
     const cancel = commandButton('Cancel', 'times', dismissActionChoice);
     const search = commandButton('Search for a different record', 'search', () => {
       if (!live() || isPending()) return;
@@ -444,7 +451,8 @@ export function createRequestWorkflows({ context, editor, announce, request: sen
       editor.beginBibLink(returnFocus, '', true);
     }, 'secondary-button', !request.capabilities?.canChangeBib);
     const actions = element('div', { className: 'form-actions' }, [search, cancel]);
-    const submit = element('button', { type: 'submit', className: 'primary-button', disabled: true },
+    const submit = element('button', { type: 'submit', className: 'primary-button', disabled: true,
+      'aria-describedby': 'already-own-match-record' },
       request.autohold ? 'Confirm and move to Pending hold' : 'Confirm and close without a hold');
     const choice = { request, action: 'alreadyOwn', panel, returnFocus, submit, ready: false };
     const live = () => actionChoice === choice && isCurrent() && panel.isConnected && editor.hasSavedBibInForm();
@@ -473,7 +481,9 @@ export function createRequestWorkflows({ context, editor, announce, request: sen
       if (record?.bibId !== bibId || record.requestId !== scope.requestId ||
           record.libraryOrgId !== scope.libraryOrgId || record.version !== request.version ||
           record.queueActions?.useBib?.blockingReason === 'stale_version') {
-        status.textContent = 'The request or catalog match changed. Reopen the request to check its current BIB ID.';
+        status.textContent = '';
+        search.disabled = true;
+        context.requireCatalogMatchRefresh(panel.contains(document.activeElement));
         return;
       }
       heading.textContent = 'Confirm the catalog match';
@@ -481,8 +491,10 @@ export function createRequestWorkflows({ context, editor, announce, request: sen
       const metadata = [record.author && `Author: ${record.author}`,
         record.publication ? `Publication: ${record.publication}` : record.edition && `Edition: ${record.edition}`,
         `BIB: ${bibId}`].filter(Boolean);
-      actions.before(element('strong', { text: record.title || '(No title returned)' }),
-        element('p', { className: 'polaris-metadata', text: metadata.join(' · ') }),
+      actions.before(element('div', { id: 'already-own-match-record' }, [
+        element('strong', { text: record.title || '(No title returned)' }),
+        element('p', { className: 'polaris-metadata', text: metadata.join(' · ') })
+      ]),
         element('p', {}, request.autohold
           ? ['Confirming records the Already own decision and moves this request to ', element('strong', { text: 'Pending hold' }),
             '. ASAP will try to place the hold automatically.']

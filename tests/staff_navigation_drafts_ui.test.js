@@ -1244,8 +1244,8 @@ test('new authoritative version cannot inherit ephemeral verification', () => fi
   ui.allowDiscard();
   [...document.querySelectorAll('.action-bar button')].find(button => button.textContent === 'Already own').click(); await settle();
   const review = ui.get('.action-choice');
-  assert.equal(review.querySelector('[role=status]').textContent,
-    'The request or catalog match changed. Reopen the request to check its current BIB ID.',
+  assert.equal(ui.get('.automatic-hold-review-refresh [role=alert]').textContent,
+    'The request or catalog match changed. Refresh the current request before continuing.',
     'The v2 review rejects the catalog response scoped to v1.');
   assert.equal(ui.get('.polaris-selection-context').textContent, '', 'A new request version has no inherited ephemeral verification details.');
   assert.equal(ui.calls.filter(call => call.url.endsWith('/action')).length, posts, 'Already own cannot mutate until this version has a verified BIB.');
