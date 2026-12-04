@@ -299,6 +299,8 @@ export function createSettingsController({
     iframeMarkup: root.querySelector('#patron-iframe-markup'),
     loaderMarkup: root.querySelector('#patron-loader-markup'),
     copyStatus: root.querySelector('#patron-copy-status'),
+    crossLibraryLogin: root.querySelector('#allow-any-registered-card-login'),
+    crossLibraryHelp: root.querySelector('#cross-library-login-help'),
     crossLibraryUrl: root.querySelector('#cross-library-public-url'),
     saveTitle: root.querySelector('#settings-save-title'),
     saveDetail: root.querySelector('#settings-save-detail')
@@ -381,6 +383,12 @@ export function createSettingsController({
     if (logoDraftUrl) URL.revokeObjectURL(logoDraftUrl);
     logoDraftUrl = null;
     logoPreviewGeneration += 1;
+  }
+
+  function renderCrossLibraryHelp() {
+    dom.crossLibraryHelp.textContent = dom.crossLibraryLogin.checked
+      ? 'Requests follow this library’s rules.'
+      : 'Requests follow the rules of the patron’s home library.';
   }
 
   function renderPublicLinks(data) {
@@ -1140,6 +1148,7 @@ export function createSettingsController({
 
   function draftChanged(event) {
     if (event?.target === dom.staffShowInactive) return;
+    if (event?.target === dom.crossLibraryLogin) renderCrossLibraryHelp();
     drafts.touch(event?.target); updateDirtyState();
     if (event?.resetLabel) {
       drafts.touch();
@@ -1878,6 +1887,7 @@ export function createSettingsController({
     setSystemFields(systemSettings);
     setPolarisFields(configuredSystem.polaris || stored.polaris);
     for (const [key, id, kind] of WORKFLOW_FIELDS) writeControl(document.getElementById(id), property(workflow, key));
+    renderCrossLibraryHelp();
     const tomSelect = document.getElementById('excluded-promotion-toms');
     const savedToms = systemWorkflow.excludedPromotionToms;
     const choices = new Map((data.promotionToms || []).map(tom => [tom.searchCode, tom.description]));

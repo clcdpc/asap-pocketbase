@@ -18,8 +18,7 @@ const EVENTS = {
   purchase_approved: 'Sent when a purchase is approved',
   already_owned: 'Sent when a suggested title is already owned',
   hold_placed: 'Configured text for editing',
-  rejected: 'Sent when a suggestion is rejected',
-  staff_weekly_summary: 'Sent weekly to staff who sign up. The summary covers one library or all libraries, depending on access.'
+  rejected: 'Sent when a suggestion is rejected'
 };
 let nextCardId = 0;
 
@@ -164,7 +163,7 @@ export function createEmailTemplatePlaceholders({ root, panel, listen, captureCo
     const target = identity(card.owner);
     card.title.textContent = target.name;
     card.event.textContent = target.usage === 'builtin'
-      ? EVENTS[target.key] || definitionFor(card)?.whenSent || '' : 'Named template';
+      ? definitionFor(card)?.whenSent || EVENTS[target.key] || '' : 'Named template';
     const subject = effectiveText(card, 'subject');
     const body = effectiveText(card, 'body');
     const excerpt = value => {

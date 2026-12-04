@@ -672,6 +672,12 @@ async function verifyPolarisSettings(page, width, scope, scan, report) {
           if (!persistent && width === 1280) {
             const writesBefore = apiWrites.length;
             const draftBefore = await draftStatus();
+            await page.setViewportSize({ width: 768, height: 900 });
+            assert.equal(await page.locator('#settings-save-title').evaluate(title => {
+              const text = document.createRange();
+              text.selectNodeContents(title);
+              return text.getClientRects().length;
+            }), 1, `${scope}: the clean footer status fits on one line at 768px`);
             for (const config of [
               { name: 'desktop', width: 1280, zoom: '', theme: 'light' },
               { name: '760', width: 760, zoom: '', theme: 'light' },
@@ -690,8 +696,21 @@ async function verifyPolarisSettings(page, width, scope, scan, report) {
                 assert.equal(await page.locator('#settings-save-title').innerText(), 'No unsaved changes', state);
                 assert.equal(await page.locator('#settings-save-detail').isVisible(), false, state);
                 if (panel === 'workflow') {
-                  assert.equal(await page.getByRole('checkbox', { name: 'Let eligible patrons use cards from other libraries', exact: true }).isVisible(), true);
-                  assert.equal(await page.locator('#cross-library-login-help').innerText(), 'Requests follow this library’s rules.');
+                  const login = page.getByRole('checkbox', { name: 'Let eligible patrons use cards from other libraries', exact: true });
+                  assert.equal(await login.isVisible(), true);
+                  const checkHelp = async () => assert.equal(await page.locator('#cross-library-login-help').innerText(),
+                    await login.isChecked() ? 'Requests follow this library’s rules.' : 'Requests follow the rules of the patron’s home library.');
+                  await checkHelp();
+                  if (config.name === 'desktop') {
+                    await login.setChecked(!await login.isChecked());
+                    await checkHelp();
+                    if (scope !== 'system') {
+                      await page.getByRole('button', { name: 'Use system value for Let eligible patrons use cards from other libraries', exact: true }).click();
+                      await checkHelp();
+                    }
+                    await discardSpacingDraft();
+                    await checkHelp();
+                  }
                   assert.equal(await page.getByRole('checkbox', { name: 'Let patrons decline automatic holds', exact: true }).isVisible(), true);
                 }
                 if (panel === 'smtp') {

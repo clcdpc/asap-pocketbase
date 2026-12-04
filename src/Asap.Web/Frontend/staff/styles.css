@@ -831,6 +831,7 @@ td.gridjs-td, th.gridjs-th { min-width: 0; padding: 11px 12px; overflow-wrap: an
   .settings-template-toggle:focus-visible, .template-placeholder-picker button:focus-visible { outline-color: Highlight; }
 }
 .settings-save-bar { position: static; display: flex; align-items: center; justify-content: space-between; gap: 18px; margin-top: 18px; padding: 12px 14px; background: var(--surface); border: 1px solid var(--line); }
+.settings-save-bar:not(.attention) { flex-wrap: wrap; }
 .settings-save-bar.attention { position: sticky; bottom: 0; z-index: 3; box-shadow: 0 -5px 16px rgba(23,33,43,.08); }
 /* Keep a newly dirty bar from covering focused form controls or moving an
    editor's caret. The patron-code picker measures and clears its sticky footer. */
