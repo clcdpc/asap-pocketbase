@@ -58,6 +58,80 @@ async function setup(ui, initial = source) {
 }
 
 (async () => {
+  for (const bibid of [9001, null]) await fixture(async ui => {
+    const initial = { ...source, bibid, bibidStaffVerified: bibid !== null, autohold: false };
+    const t = await setup(ui, initial);
+    try {
+      t.change('Identifier', 'Unsaved identifier');
+      t.change('Notes', 'Keep these notes');
+      t.button('Already own').click(); await settle();
+      if (bibid === null) t.apply();
+      const confirm = () => bibid === null ? t.final() : t.button('Confirm and close without a hold');
+      const closed = { ...initial, status: 'closed', version: 'v2', bibid: 9001, bibidStaffVerified: true,
+        capabilities: { ...initial.capabilities, canEditIdentifier: false, canChangeBib: false, allowedActions: ['edit', 'reopen'] } };
+      t.setMutation(() => ({ committed: true, request: closed }));
+
+      confirm().click(); await settle();
+      assert.equal(t.posts().length, 0, 'Closing waits for staff to resolve the identifier draft');
+      assert.equal(ui.get('#request-dialog-status').textContent, 'Suggestion');
+      assert.match(t.root.querySelector('.bib-link-outcome[role=alert]').textContent, /Save or revert the identifier change/);
+      assert.equal(t.input('Identifier').value, 'Unsaved identifier');
+
+      t.change('Identifier', initial.identifier);
+      if (bibid === null) t.apply();
+      confirm().click(); await settle();
+      assert.equal(t.posts().length, 1);
+      assert.equal(t.input('Identifier').disabled, true);
+      assert.equal(t.input('Identifier').value, initial.identifier);
+      assert.equal(t.input('Notes').value, 'Keep these notes');
+      assert.equal(t.controller.isDirty(), true);
+    } finally { t.dispose(); }
+  });
+
+  await fixture(async ui => {
+    const initial = { ...source, bibid: 9001, autohold: false };
+    const t = await setup(ui, initial);
+    try {
+      t.button('Already own').click(); await settle();
+      t.input('Automatically place hold').click();
+      let finishRead;
+      t.setDetailRead(() => new Promise(resolve => { finishRead = resolve; }));
+      t.setMutation(() => ({ committed: true, refreshUnavailable: true, finalStatus: 'suggestion', request: null }));
+      t.button('Save changes').click(); await settle();
+      assert.equal(typeof finishRead, 'function', 'The save is waiting for a follow-up read');
+      t.root.dispatchEvent(new ui.dom.window.KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }));
+      assert.equal(t.root.querySelector('.action-choice'), null, 'Escape dismisses the review during the read');
+      finishRead({ ...initial, version: 'v2', autohold: true }); await settle();
+      assert.equal(t.root.open, true);
+      assert.equal(t.input('Automatically place hold').checked, true);
+      assert.equal(t.root.querySelector('.action-choice'), null, 'A successful detail refresh leaves the canceled review dismissed');
+      assert.equal(t.calls.filter(call => call.path.endsWith('/bib-lookup')).length, 1);
+      assert.deepEqual(t.posts().map(call => call.init.body.action), ['edit']);
+    } finally { t.dispose(); }
+  });
+
+  await fixture(async ui => {
+    const t = await setup(ui, { ...source, bibid: 9001, autohold: false });
+    try {
+      t.button('Already own').click(); await settle();
+      t.input('Automatically place hold').click();
+      t.setMutation(() => {
+        // The authenticated request wrapper revokes the view before rethrowing this response.
+        t.controller.signedOut();
+        t.identity.clear();
+        throw Object.assign(failure(403, 'staff_scope_forbidden'), {
+          response: { code: 'staff_scope_forbidden', accessAllowed: false }
+        });
+      });
+      t.button('Save changes').click(); await settle();
+      assert.equal(t.root.open, false);
+      assert.equal(t.button('Retry current request'), undefined);
+      assert.equal(t.calls.filter(call => call.path.endsWith('/title-requests/91')).length, 1,
+        'The retired dialog does not start a recovery read');
+      assert.deepEqual(t.posts().map(call => call.init.body.action), ['edit']);
+    } finally { t.dispose(); }
+  });
+
   await fixture(async ui => {
     const t = await setup(ui, { ...source, bibid: 9001, bibidStaffVerified: true });
     try {
@@ -176,6 +250,7 @@ async function setup(ui, initial = source) {
       let resolveLookup;
       t.setExact(() => new Promise(resolve => { resolveLookup = resolve; }));
       t.change('Notes', 'Draft before checking');
+      if (verified) t.change('Identifier', 'Identifier draft stays editable in Pending hold');
       t.button('Already own').click();
       const lookup = t.calls.at(-1);
       assert.deepEqual(lookup.init.body, { requestId: source.id, libraryOrgId: 2, mode: 'bib', bibId: 9001, includePatronHolds: false });
@@ -204,6 +279,7 @@ async function setup(ui, initial = source) {
         version: 'v2', status: verified ? 'pending_hold' : 'closed' } });
       await settle();
       assert.equal(t.input('Notes').value, 'Draft before checking');
+      if (verified) assert.equal(t.input('Identifier').value, 'Identifier draft stays editable in Pending hold');
       assert.match(t.root.querySelector('.bib-link-outcome').textContent, /Other request edits remain unsaved/);
     } finally { t.dispose(); }
   });
