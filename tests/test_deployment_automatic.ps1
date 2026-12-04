@@ -305,7 +305,11 @@ function Test-DeploymentArchive {
     $null = New-Item -ItemType Directory -Path $StagingPath -Force
     return $script:archive
 }
-function Test-PublishedApplicationConfigPath { param($WebRoot, $ExternalApplicationConfigPath) Event 'pointer' }
+function Test-PublishedApplicationConfiguration {
+    param($WebRoot, $ExternalApplicationConfigPath)
+    Event 'pointer'
+    if ($Mode -in @('invalid-config', 'preflight-invalid-config')) { throw 'Published application rejected the external configuration.' }
+}
 function Test-IisConfiguration { param($Config) Event 'iis' }
 function Read-DeploymentState {
     param($StatePath)
@@ -349,7 +353,8 @@ function Invoke-AsapDeployment {
     $preflightModes = @('preflight-eligible', 'preflight-stale', 'preflight-newer-state', 'preflight-diverged-state', 'preflight-invalid-state', 'preflight-api-failure', 'preflight-cancelled', 'preflight-manual-main', 'preflight-tagged')
     $productionModes = @('production-success', 'production-backup-failure', 'production-disabled', 'production-dispatch', 'production-unreachable')
     $repairs = @('repair-missing', 'repair-modified', 'repair-extra', 'repair-failure', 'repair-legacy')
-    foreach ($mode in @('automatic', 'automatic-again', 'automatic-default', 'manual-main', 'tagged', 'manual-branch', 'stale', 'newer-state', 'diverged-state', 'ancestor-state', 'head-changed', 'state-changed', 'api-failure', 'already-deployed', 'linked-release', 'unhealthy') + $repairs + $preflightModes + $denied + $productionModes) {
+    $invalidConfigModes = @('invalid-config', 'preflight-invalid-config')
+    foreach ($mode in @('automatic', 'automatic-again', 'automatic-default', 'manual-main', 'tagged', 'manual-branch', 'stale', 'newer-state', 'diverged-state', 'ancestor-state', 'head-changed', 'state-changed', 'api-failure', 'already-deployed', 'linked-release', 'unhealthy') + $repairs + $preflightModes + $invalidConfigModes + $denied + $productionModes) {
         $eventsPath = Join-Path $fixture "$mode.events"
         $output = & (Get-Process -Id $PID).Path -NoLogo -NoProfile -File $harness -Mode $mode -ScriptPath $scriptPath -EventsPath $eventsPath 2>&1
         $exitCode = $LASTEXITCODE
@@ -360,6 +365,12 @@ function Invoke-AsapDeployment {
         if ($archiveEvent.Count -gt 0) {
             $stagingPath = $archiveEvent[0].Substring('archive:'.Length)
             Assert-True (-not (Test-Path -LiteralPath $stagingPath)) "$mode must remove temporary package staging on every exit path."
+        }
+        if ($mode -in $invalidConfigModes) {
+            Assert-True ($exitCode -ne 0 -and $outputText -like '*Published application rejected the external configuration*' -and
+                ($events -join ',') -like 'host,archive:*,pointer' -and $events.Count -eq 3 -and
+                $outputs -notmatch 'decision=|deployment_status=' -and -not (Test-Path "$eventsPath.state.json")) "$mode must stop before IIS, SQL or receipt work."
+            continue
         }
         if ($mode -in $productionModes) {
             Assert-True ($events -notcontains 'recovery-write' -and $events -notcontains 'plan:True') 'Production must preserve SQL recovery and data-loss protection.'

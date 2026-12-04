@@ -564,7 +564,7 @@ function Test-DeploymentArchive {
     }
 }
 
-function Test-PublishedApplicationConfigPath {
+function Test-PublishedApplicationConfiguration {
     param(
         [Parameter(Mandatory = $true)]
         [string] $WebRoot,
@@ -582,6 +582,11 @@ function Test-PublishedApplicationConfigPath {
     $deploymentConfigPath = Get-FullPath $ExternalApplicationConfigPath 'ExternalApplicationConfigPath'
     if (-not $publishedConfigPath.Equals($deploymentConfigPath, [StringComparison]::OrdinalIgnoreCase)) {
         throw "Discovered configuration '$publishedConfigPath' does not match ExternalApplicationConfigPath '$deploymentConfigPath'."
+    }
+
+    & dotnet $dll --asap-validate-configuration $deploymentConfigPath
+    if ($LASTEXITCODE -ne 0) {
+        throw 'Published application rejected the external configuration.'
     }
 }
 
@@ -1771,7 +1776,7 @@ if ($CheckDeploymentEligibility) {
             -ExpectedCommit $ExpectedCommitSha `
             -ExpectedLabel $ExpectedDeploymentLabel `
             -StagingPath $eligibilityStagingPath
-        Test-PublishedApplicationConfigPath `
+        Test-PublishedApplicationConfiguration `
             -WebRoot $archive.WebRoot `
             -ExternalApplicationConfigPath $hostConfig.ExternalApplicationConfigPath
         $null = Test-IisConfiguration -Config $hostConfig
@@ -1827,7 +1832,7 @@ try {
         -ExpectedCommit $ExpectedCommitSha `
         -ExpectedLabel $ExpectedDeploymentLabel `
         -StagingPath $stagingPath
-    Test-PublishedApplicationConfigPath `
+    Test-PublishedApplicationConfiguration `
         -WebRoot $archive.WebRoot `
         -ExternalApplicationConfigPath $hostConfig.ExternalApplicationConfigPath
     $null = Test-IisConfiguration -Config $hostConfig

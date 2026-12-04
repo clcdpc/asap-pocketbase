@@ -26,7 +26,7 @@ $functionNames = @(
     'Get-WebPayloadItem',
     'Get-WebPayloadIdentity',
     'Test-DeploymentArchive',
-    'Test-PublishedApplicationConfigPath',
+    'Test-PublishedApplicationConfiguration',
     'Get-SqlConnectionDetails',
     'Get-SqlCmdArguments',
     'Read-ExternalConfiguration',
@@ -180,16 +180,24 @@ try {
     if ($validated.Environment.IsNonProduction -ne $true) {
         throw 'Preflight must retain the validated external configuration.'
     }
+    $script:publishedValidationExit = 0
+    $script:publishedValidationCalls = 0
     function dotnet {
-        if ($args.Count -ne 2 -or $args[0] -ne (Join-Path $webRoot 'Asap.Web.dll') -or
-            $args[1] -cne '--clc-appdata-directory') { throw 'Unexpected discovery command.' }
-        $script:LASTEXITCODE = 0
-        return $fixtureRoot
+        if ($args[0] -ne (Join-Path $webRoot 'Asap.Web.dll')) { throw 'Unexpected published assembly.' }
+        if ($args.Count -eq 2 -and $args[1] -ceq '--clc-appdata-directory') {
+            $script:LASTEXITCODE = 0
+            return $fixtureRoot
+        }
+        if ($args.Count -ne 3 -or $args[1] -cne '--asap-validate-configuration' -or
+            $args[2] -cne $externalPath) { throw 'Unexpected validation command.' }
+        $script:publishedValidationCalls++
+        $script:LASTEXITCODE = $script:publishedValidationExit
     }
-
-    Test-PublishedApplicationConfigPath `
-        -WebRoot $webRoot `
-        -ExternalApplicationConfigPath $externalPath
+    $checkPublished = { Test-PublishedApplicationConfiguration -WebRoot $webRoot -ExternalApplicationConfigPath $externalPath }
+    & $checkPublished
+    $script:publishedValidationExit = 1
+    Assert-ThrowsLike $checkPublished '*Published application rejected the external configuration*'
+    if ($script:publishedValidationCalls -ne 2) { throw 'Both matching-path candidates must run application validation.' }
 
     $DeploymentTarget = 'Production'
     $external.EmailSafety = @{ DeliveryMode = 'postmark' }
@@ -270,14 +278,41 @@ try {
 
     Assert-ThrowsLike `
         -Action {
-            Test-PublishedApplicationConfigPath `
+            Test-PublishedApplicationConfiguration `
                 -WebRoot $webRoot `
                 -ExternalApplicationConfigPath (Join-Path $externalRoot 'different.json')
         } `
         -Pattern 'Discovered configuration * does not match ExternalApplicationConfigPath *'
+    if ($script:publishedValidationCalls -ne 2) { throw 'Path mismatch must stop before application validation.' }
 
     if (Test-PathWithin -CandidatePath $externalPath -DirectoryPath $webRoot) {
         throw 'The external application configuration fixture must remain outside the replaceable web path.'
+    }
+
+    if ($IsWindows) {
+        $layout = Join-Path $fixtureRoot 'layout'
+        $legacy = (New-Item -ItemType Directory -Path (Join-Path $layout 'Config') -Force).FullName
+        $canonical = (New-Item -ItemType Directory -Path (Join-Path $layout 'Deployment')).FullName
+        [IO.File]::WriteAllText((Join-Path $canonical 'deployment.json'), '{}')
+        $orphan = Join-Path $legacy 'deployment-state.json.bak'
+        [IO.File]::WriteAllText($orphan, 'retained')
+        Assert-ThrowsLike { Get-AsapDeploymentDirectory $layout } '*Deployment evidence exists without deployment.json*'
+
+        $originalAcl = Get-Acl -LiteralPath $legacy
+        $restrictedAcl = Get-Acl -LiteralPath $legacy
+        $sid = [Security.Principal.WindowsIdentity]::GetCurrent().User
+        $restrictedAcl.AddAccessRule([Security.AccessControl.FileSystemAccessRule]::new($sid,
+            [Security.AccessControl.FileSystemRights]::ListDirectory, [Security.AccessControl.AccessControlType]::Deny))
+        try {
+            Set-Acl -LiteralPath $legacy -AclObject $restrictedAcl
+            if ([IO.File]::ReadAllText($orphan) -cne 'retained') { throw 'Fixture must still allow access by exact name.' }
+            Assert-ThrowsLike { Get-AsapDeploymentDirectory $layout } '*Cannot inspect deployment evidence*'
+        }
+        finally {
+            Set-Acl -LiteralPath $legacy -AclObject $originalAcl
+        }
+        [IO.File]::Delete($orphan)
+        if ((Get-AsapDeploymentDirectory $layout) -cne $canonical) { throw 'An empty readable legacy directory must allow canonical deployment.' }
     }
 }
 finally {

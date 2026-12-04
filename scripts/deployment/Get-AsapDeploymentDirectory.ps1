@@ -1,3 +1,17 @@
+function Test-AsapDirectoryEvidence {
+    param([string] $Path, [string] $Pattern)
+
+    try {
+        return [Linq.Enumerable]::Any[string]([IO.Directory]::EnumerateFileSystemEntries($Path, $Pattern))
+    }
+    catch [IO.DirectoryNotFoundException] {
+        return $false
+    }
+    catch [UnauthorizedAccessException], [IO.IOException] {
+        throw "Cannot inspect deployment evidence in '$Path': $($_.Exception.Message)"
+    }
+}
+
 function Get-AsapDeploymentDirectory {
     param([Parameter(Mandatory)][string] $HostRoot)
 
@@ -5,8 +19,7 @@ function Get-AsapDeploymentDirectory {
     $canonical = Join-Path $HostRoot 'Deployment'
     $locations = @(foreach ($dir in @($legacy, $canonical)) {
         $config = Join-Path $dir 'deployment.json'
-        $receipt = Join-Path $dir 'deployment-state.json'
-        if (Test-Path -LiteralPath "$receipt.in-progress") {
+        if (Test-AsapDirectoryEvidence $dir 'deployment-state.json.in-progress') {
             throw "Unresolved deployment marker in '$dir'. Reconcile the deployment before continuing."
         }
         if (Test-Path -LiteralPath $config -PathType Leaf) {
@@ -14,14 +27,10 @@ function Get-AsapDeploymentDirectory {
             continue
         }
         $storage = if ($dir -eq $legacy) { $HostRoot } else { $dir }
-        $evidence = @(foreach ($name in @('Staging', 'Backups')) {
-            $path = Join-Path $storage $name
-            if (Test-Path -LiteralPath $path) { Get-ChildItem -LiteralPath $path -Force | Select-Object -First 1 }
-        })
-        $stateFiles = if (Test-Path -LiteralPath $dir -PathType Container) {
-            Get-ChildItem -LiteralPath $dir -Filter 'deployment-state.json*' -Force | Select-Object -First 1
-        }
-        if ($stateFiles -or $evidence.Count -or ($dir -eq $legacy -and (Test-Path -LiteralPath (Join-Path $HostRoot 'DataProtection-Keys')))) {
+        if ((Test-AsapDirectoryEvidence $dir 'deployment-state.json*') -or
+            (Test-AsapDirectoryEvidence (Join-Path $storage 'Staging') '*') -or
+            (Test-AsapDirectoryEvidence (Join-Path $storage 'Backups') '*') -or
+            ($dir -eq $legacy -and (Test-Path -LiteralPath (Join-Path $HostRoot 'DataProtection-Keys')))) {
             throw "Deployment evidence exists without deployment.json in '$dir'. Reconcile the host layout."
         }
     })

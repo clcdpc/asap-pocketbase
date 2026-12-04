@@ -36,7 +36,7 @@ if ($Root) {
                 webPayloadSha256 = (Get-WebPayloadIdentity -WebRoot $web).Hash; dacpacSha256 = 'd' * 64 }
         }
     }
-    function Test-PublishedApplicationConfigPath {}
+    function Test-PublishedApplicationConfiguration {}
     function Test-IisConfiguration {}
     function Get-HangfireSchemaVersion { return 9 }
     function New-DacpacPlan { return @{ ReportPath = 'fixture' } }

@@ -4,12 +4,68 @@ using Microsoft.AspNetCore.Builder;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging;
 using Microsoft.IdentityModel.Tokens;
+using NLog.Targets;
 
 namespace Asap.Tests.Unit;
 
 [TestClass]
 public sealed class NLogConfigurationTests
 {
+    [TestMethod]
+    [DataRow(true, false, false)]
+    [DataRow(true, true, true)]
+    [DataRow(false, false, true)]
+    public void RoutesToFallbackOnlyWhenFileLoggingIsUnavailable(bool enabled, bool cannotWrite, bool expectedFallback)
+    {
+        var root = Directory.CreateTempSubdirectory("asap-log-fallback-");
+        try
+        {
+            var logDirectory = Path.Combine(root.FullName, "Logs");
+            if (cannotWrite)
+            {
+                File.WriteAllText(logDirectory, "blocks directory creation");
+            }
+
+            var builder = WebApplication.CreateBuilder();
+            builder.Logging.ClearProviders();
+            var fallback = new MemoryTarget("asap-fallback-fixture") { Layout = "${message}" };
+            using var logging = ClcLogging.CreateForDirectory(root.FullName, options =>
+            {
+                options.File.Enabled = enabled;
+                NLogConfiguration.Configure(options, builder.Configuration);
+                var configure = options.ConfigureNLog;
+                options.ConfigureNLog = configuration =>
+                {
+                    configure?.Invoke(configuration);
+                    NLogConfiguration.AddFallbackTarget(configuration, fallback);
+                };
+            });
+            builder.AddClcLogging(logging);
+            using var app = builder.Build();
+            const string message = "ASAP fallback fixture";
+            app.Services.GetRequiredService<ILoggerFactory>().CreateLogger("Asap.Web.Fixture").LogWarning(message);
+            logging.Flush();
+
+            if (expectedFallback)
+            {
+                CollectionAssert.AreEqual(new[] { message }, fallback.Logs.ToArray());
+                Assert.IsFalse(Directory.Exists(logDirectory));
+            }
+            else
+            {
+                Assert.IsEmpty(fallback.Logs);
+                var path = Directory.GetFiles(logDirectory, "*.log").Single();
+                using var file = File.Open(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite);
+                using var reader = new StreamReader(file);
+                StringAssert.Contains(reader.ReadToEnd(), message);
+            }
+        }
+        finally
+        {
+            root.Delete(recursive: true);
+        }
+    }
+
     [TestMethod]
     public void HostsWriteIsolatedPlaintextWithCategoryPolicyCorrelationAndSafeIssuerRejection()
     {

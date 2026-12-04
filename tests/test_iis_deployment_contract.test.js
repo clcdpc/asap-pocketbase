@@ -194,7 +194,7 @@ for (const token of [
   'webPayloadSha256',
   'IisSiteName',
   'ExternalApplicationConfigPath',
-  'Test-PublishedApplicationConfigPath',
+  'Test-PublishedApplicationConfiguration',
   'Get-Website',
   'Stop-WebAppPool',
   'Get-WebAppPoolState',
@@ -240,7 +240,7 @@ assert.match(postDeployment, /ALTER DATABASE CURRENT SET COMPATIBILITY_LEVEL = 1
 assert.ok(deployment.includes("Get-AsapDeploymentDirectory $hostRoot"));
 assert.ok(deployment.includes("(^|/)(application|deployment)\\.json$"), 'host-owned application and deployment JSON must be forbidden from the artifact');
 const archiveValidation = deployment.indexOf('$archive = Test-DeploymentArchive', deployment.indexOf('$hostConfig = Read-HostConfiguration'));
-const pointerValidation = deployment.indexOf('Test-PublishedApplicationConfigPath', archiveValidation);
+const pointerValidation = deployment.indexOf('Test-PublishedApplicationConfiguration', archiveValidation);
 const iisValidation = deployment.indexOf('$null = Test-IisConfiguration', archiveValidation);
 const poolStop = deployment.indexOf('    Invoke-AsapDeployment -Config $hostConfig', iisValidation);
 assert.ok(archiveValidation >= 0 && pointerValidation > archiveValidation, 'the staged web payload must be available before pointer validation');

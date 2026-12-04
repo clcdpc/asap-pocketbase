@@ -25,6 +25,11 @@ if (ClcConfigurationCommandLine.TryHandle(args, Program.ApplicationDirectoryName
     return exitCode;
 }
 
+if (args.Contains(DeploymentConfigurationCheck.Command))
+{
+    return DeploymentConfigurationCheck.Run(args);
+}
+
 // WebApplicationFactory supplies its per-host fixture settings as arguments.
 var hostEnvironment = Environment.GetEnvironmentVariable("DOTNET_ENVIRONMENT")
     ?? Environment.GetEnvironmentVariable("ASPNETCORE_ENVIRONMENT")
@@ -61,14 +66,8 @@ else
     }
 
     var paths = builder.GetClcApplicationPaths();
-    configurationResult = ExternalConfigurationLoader.Bind(builder.Configuration, paths.ConfigurationFilePath,
-        builder.Environment.ContentRootPath, allowFileWithinContentRoot: false);
-    if (configurationResult.Value?.Application.LogPath is { } logPath &&
-        !Path.TrimEndingDirectorySeparator(Path.GetFullPath(logPath)).Equals(Path.Combine(paths.ApplicationDataDirectory, "Logs"),
-            OperatingSystem.IsWindows() ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal))
-    {
-        configurationResult = ConfigurationLoadResult.Invalid("log_path_must_match_application_logs");
-    }
+    configurationResult = ExternalConfigurationLoader.BindDeployed(builder.Configuration, paths.ConfigurationFilePath,
+        builder.Environment.ContentRootPath);
 }
 var externalConfiguration = configurationResult.Value;
 var certificate = externalConfiguration is null
@@ -97,7 +96,8 @@ else if (externalConfiguration is not null &&
 builder.Logging.ClearProviders();
 void ConfigureLogging(ClcLoggingOptions options)
 {
-    NLogConfiguration.Configure(options, builder.Configuration, externalConfiguration?.LogLevelOverrides);
+    NLogConfiguration.Configure(options, builder.Configuration, externalConfiguration?.LogLevelOverrides,
+        useWindowsEventLog: !local);
     if (local || externalConfiguration is null)
     {
         options.File.Enabled = false;
@@ -115,9 +115,9 @@ try
         builder.AddClcLogging(ConfigureLogging);
     }
 }
-catch (Exception error) when (error is ArgumentException or InvalidOperationException or FormatException)
+catch (Exception error) when (NLogConfiguration.IsConfigurationError(error))
 {
-    Console.Error.WriteLine("ASAP logging configuration is invalid. Check Logging:LogLevel and Logging:File.");
+    Console.Error.WriteLine(NLogConfiguration.InvalidConfigurationMessage);
     return 1;
 }
 

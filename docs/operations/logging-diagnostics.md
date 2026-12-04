@@ -3,8 +3,10 @@
 Clc.Logging writes plaintext to `Logs/<application-directory-name>-yyyy-MM-dd.log` beneath
 the directory printed by `dotnet Asap.Web.dll --clc-appdata-directory`. Each event includes
 local time and UTC offset, level, category, correlation ID when present, the rendered message
-and any exception. Write failures and writer contention fall back to stderr. The default
-minimum levels follow this table.
+and any exception. Write failures and writer contention on deployed Windows hosts go
+to the Windows Application event log with source `.NET Runtime`, event ID `1000`, and
+message prefix `ASAP logging fallback:`. The event log provides its own size and
+retention limits. The default minimum levels follow this table.
 
 | Category | Minimum level |
 | --- | --- |
@@ -41,8 +43,11 @@ For temporary diagnostics, use the native logging settings in the external file.
 ```
 
 The most specific Microsoft category prefix wins. Use a named Microsoft level, including
-`None`. The displayed file settings are ASAP’s defaults. A disabled file target writes
-to stderr. Preserve stderr during overlapped IIS recycles.
+`None`. The displayed file settings are ASAP’s defaults. A disabled file target also
+uses the Windows Application event log on deployed Windows hosts. Local and non-Windows
+fallback output goes to stderr. If a Windows event write fails, stderr is the last
+fallback. IIS startup failures remain available in the Application event log through
+the ASP.NET Core Module.
 
 Existing `LogLevelOverrides` remain supported for category-specific Debug and Trace
 diagnostics. To migrate, copy those entries into `Logging.LogLevel`, remove the old

@@ -47,7 +47,32 @@ public static class ExternalConfigurationLoader
         }
     }
 
-    public static ConfigurationLoadResult Bind(
+    internal static ConfigurationLoadResult BindDeployed(IConfiguration snapshot, string fullPath, string webRoot)
+    {
+        var result = Bind(snapshot, fullPath, webRoot, allowFileWithinContentRoot: false);
+        if (result.Value?.Application.LogPath is not { } logPath)
+        {
+            return result;
+        }
+
+        var expected = Path.GetFullPath(Path.Combine(Path.GetDirectoryName(fullPath)!, "..", "Logs"));
+        try
+        {
+            if (Path.TrimEndingDirectorySeparator(Path.GetFullPath(logPath)).Equals(expected,
+                OperatingSystem.IsWindows() ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal))
+            {
+                return result;
+            }
+        }
+        catch (Exception error) when (error is ArgumentException or NotSupportedException or PathTooLongException)
+        {
+            return ConfigurationLoadResult.Invalid("log_path_invalid");
+        }
+
+        return ConfigurationLoadResult.Invalid("log_path_must_match_application_logs");
+    }
+
+    private static ConfigurationLoadResult Bind(
         IConfiguration externalRoot,
         string fullPath,
         string contentRootPath,

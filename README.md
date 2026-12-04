@@ -58,13 +58,15 @@ ASAP uses Clc.Configuration 0.1.0-beta.7 to load one restart-only snapshot from
 effective root before provisioning. A deployment-specific name belongs in
 `ClcConfiguration.ApplicationDirectoryName` in the payload's adjacent `appsettings.json`.
 Include that identity in the qualified payload before hashing. The installer checks
-its discovery output against the commissioned configuration on each deployment.
+its discovery output against the commissioned configuration and asks the staged app
+to validate the file before activation.
 Operational values belong in the external file. The host ignores ambient overrides.
 
 Clc.Logging 0.2.0-beta.2 writes local timestamps with offsets, category, level,
 correlation ID when present, message and exception details to
 `Logs/<application-directory-name>-yyyy-MM-dd.log`. Write failures and overlapping
-writers use stderr. Existing logs stay in place. The file policy defaults to
+writers on Windows fall back to the Application event log. Local hosts use stderr.
+Existing logs stay in place. The file policy defaults to
 10 MiB rollover, 30 days and 300 archives. Edit `Logging:File` keys `Enabled`,
 `MaxFileSizeBytes`, `RetentionDays` and `MaxArchiveFiles` in the external JSON.
 `Logging:LogLevel` accepts Microsoft category prefixes and named levels.

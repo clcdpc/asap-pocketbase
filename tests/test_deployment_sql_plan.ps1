@@ -304,7 +304,7 @@ function Read-HostConfiguration {
     return $data.Config
 }
 function Test-DeploymentArchive { param($ZipPath, $ExpectedHash, $ExpectedCommit, $ExpectedLabel, $StagingPath) Event 'archive'; return $data.Archive }
-function Test-PublishedApplicationConfigPath { param($WebRoot, $ExternalApplicationConfigPath) Event 'pointer' }
+function Test-PublishedApplicationConfiguration { param($WebRoot, $ExternalApplicationConfigPath) Event 'pointer' }
 function Test-IisConfiguration { param($Config) Event 'iis' }
 function Assert-SqlDataLossTarget { param($Config, $ExpectedTarget) Event 'target'; return $data.Plan.Context.target }
 function New-DacpacPlan { param($Config, $Archive, $Target, $OutputDirectory, [switch] $AllowSqlDataLoss) Event "plan:$([bool] $AllowSqlDataLoss)"; return $data.Plan }

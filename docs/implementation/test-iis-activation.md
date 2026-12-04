@@ -58,8 +58,8 @@ physical path, DataProtection-Keys directory, certificate thumbprint, applicatio
 discriminator, capture directory and historical logs. Verify that Application.LogPath
 matches the OS common data root's clc-asap/Logs and that the runtime can write there.
 Check that the runner can read the config and that capture is protected outside IIS.
-Keep the legacy deployment.json in its current location. A second deployment.json
-or orphaned deployment evidence blocks preflight.
+Keep the legacy deployment.json in its current location. A second deployment.json,
+orphaned deployment evidence, or an unreadable evidence directory blocks preflight.
 
 If these checks pass, existing operational JSON and keys can remain unchanged.
 Point any external JSON log parser at the new plaintext format before enabling it.
@@ -188,6 +188,11 @@ metadata/ACL merge errors remain fatal. The deployment script does not change
 host ACLs. `tests/test_deployment_receipts.ps1` verifies this layout with a native
 Windows disposable ACL fixture under the current deployment-like token.
 
+Give the runner list and traverse access to Config and to any existing legacy or
+canonical deployment evidence directories it must inspect. Keep file ACLs narrow.
+Confirm the intended IIS identity can write to the Windows Application event log
+and that operators can retrieve ASAP fallback events during commissioning.
+
 Protect the `EmailCapture` DACL before enabling capture. Remove inherited
 general-user access, retain administrator and SYSTEM control, and make the
 runtime file rights inheritable by files. Keep the directory outside every
@@ -304,7 +309,11 @@ Its final shape is:
 ```
 
 The deployment SQL connections run as the deployment identity and use Windows
-Integrated Security. Deployment preflight runs `dotnet Asap.Web.dll --clc-appdata-directory` against the integrity-checked staged web payload and compares its Config/application.json path with ExternalApplicationConfigPath.
+Integrated Security. Deployment preflight runs `dotnet Asap.Web.dll --clc-appdata-directory`
+against the integrity-checked staged web payload and compares its Config/application.json
+path with ExternalApplicationConfigPath. It then runs the staged application's read-only
+`--asap-validate-configuration` command against that file. Runtime identity checks,
+including certificate private-key access, remain part of commissioning.
 
 ### Configure IIS
 

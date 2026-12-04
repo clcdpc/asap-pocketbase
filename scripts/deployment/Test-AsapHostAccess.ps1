@@ -97,14 +97,14 @@ function Test-AsapHostAccess {
         # Path, required runtime rights, forbidden runtime rights, required runner rights.
         @($Paths.Web, ($read -bor $traverse), $mutate, ($read -bor $createFile -bor $createDirectory)),
         @($Paths.ApplicationConfig, $read, $mutate, $read),
-        @((Split-Path -Parent $Paths.ApplicationConfig), $traverse, $mutate, $traverse),
+        @((Split-Path -Parent $Paths.ApplicationConfig), $traverse, $mutate, ($read -bor $traverse)),
         @((Split-Path -Parent (Split-Path -Parent $Paths.ApplicationConfig)), $traverse, $mutate, $traverse),
         @($Paths.DeploymentConfig, 0, ($read -bor $mutate), $read),
         @($Paths.Keys, ($read -bor $createFile), 0, $traverse),
         @($Paths.Logs, ($read -bor $createFile), 0, 0),
         @($Paths.Staging, 0, ($read -bor $mutate), ($read -bor $createDirectory)),
         @($Paths.Backups, 0, ($read -bor $mutate), ($read -bor $createDirectory)),
-        @((Split-Path -Parent $Paths.Receipt), 0, $mutate, $createFile)
+        @((Split-Path -Parent $Paths.Receipt), 0, $mutate, ($read -bor $createFile -bor $traverse))
     )
     if ($Paths.ContainsKey('Capture')) { $checks += ,@($Paths.Capture, ($read -bor $createFile), 0, $traverse) }
     if (Test-Path -LiteralPath $Paths.Receipt) { $checks += ,@($Paths.Receipt, 0, ($read -bor $mutate), ($read -bor 65536)) }

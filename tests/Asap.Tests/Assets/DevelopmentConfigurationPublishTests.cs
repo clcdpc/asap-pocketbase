@@ -1,5 +1,6 @@
 using System.Diagnostics;
 using System.Text.Json;
+using System.Text.Json.Nodes;
 using Asap.Tests.Integration;
 using Asap.Web.Infrastructure.Configuration;
 
@@ -74,6 +75,27 @@ public sealed class DevelopmentConfigurationPublishTests
             StringAssert.Contains(failure.Stderr, expected);
             Assert.IsFalse(Directory.Exists(expected));
             Assert.IsFalse(Directory.Exists(Path.Combine(publish, "Logs")));
+
+            var configDirectory = Directory.CreateDirectory(Path.Combine(scratch.FullName, "Config"));
+            var deployedPath = Path.Combine(configDirectory.FullName, "application.json");
+            var deployed = TestConfigurationFactory.Create();
+            deployed.EmailSafety.DeliveryMode = "postmark";
+            deployed.Application.LogPath = Path.Combine(scratch.FullName, "Logs");
+            var document = JsonSerializer.SerializeToNode(deployed)!.AsObject();
+            process.ArgumentList.Remove("--environment=Testing");
+            process.ArgumentList.Add("--asap-validate-configuration");
+            process.ArgumentList.Add(deployedPath);
+            await File.WriteAllTextAsync(deployedPath, document.ToJsonString(), token);
+            var validation = await OwnedTestProcess.RunAsync(process, token);
+            Assert.AreEqual(0, validation.ExitCode, validation.Stderr);
+
+            document["Logging"] = new JsonObject { ["File"] = new JsonObject { ["RetentionDays"] = 0 } };
+            await File.WriteAllTextAsync(deployedPath, document.ToJsonString(), token);
+            validation = await OwnedTestProcess.RunAsync(process, token);
+            Assert.AreEqual(1, validation.ExitCode);
+            StringAssert.Contains(validation.Stderr, "ASAP logging configuration is invalid.");
+            Assert.IsFalse(Directory.Exists(deployed.Application.LogPath));
+            Assert.IsFalse(Directory.Exists(expected));
 
             var loaded = ExternalConfigurationLoader.LoadLocal(privateFile, web, allowFileWithinContentRoot: true);
             Assert.IsTrue(loaded.IsValid, string.Join(", ", loaded.Errors));
