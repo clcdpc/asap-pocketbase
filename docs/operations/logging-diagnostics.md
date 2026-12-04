@@ -1,6 +1,10 @@
 # Application logging and temporary diagnostics
 
-ASAP writes structured JSON to the console and the existing daily log file. Normal levels are:
+Clc.Logging writes plaintext to `Logs/<application-directory-name>-yyyy-MM-dd.log` beneath
+the directory printed by `dotnet Asap.Web.dll --clc-appdata-directory`. Each event includes
+local time and UTC offset, level, category, correlation ID when present, the rendered message
+and any exception. Write failures and writer contention fall back to stderr. The default
+minimum levels follow this table.
 
 | Category | Minimum level |
 | --- | --- |
@@ -12,31 +16,36 @@ ASAP writes structured JSON to the console and the existing daily log file. Norm
 | `Microsoft.Hosting.Lifetime` | Information |
 | Other categories | Warning |
 
-The NLog provider defaults to removing the Microsoft logger factory filter. That made the
-`Logging:LogLevel` entries in `appsettings.json` ineffective while NLog's broad Information
-rules still sent framework messages to both targets. ASAP now keeps the Microsoft category
-filter enabled and applies matching category rules to both NLog targets.
+Edit the external `Config/application.json` under the discovered directory and restart
+the application. Microsoft category filters run before ASAP’s instance-local filter for
+the expected Entra issuer rejection. The staff warning with its stable reason remains
+visible at the normal Warning threshold.
 
-For temporary diagnostics, edit the external JSON file selected by `Asap:ConfigFile`. Add
-category prefixes under the optional `LogLevelOverrides` object, then restart the web app. For
-example, add the following members at the top level of that file:
+For temporary diagnostics, use the native logging settings in the external file.
 
 ```json
-"LogLevelOverrides": {
-  "Microsoft.EntityFrameworkCore.Database.Command": "Debug",
-  "Microsoft.AspNetCore.Hosting.Diagnostics": "Debug",
-  "Microsoft.AspNetCore.Routing.EndpointMiddleware": "Debug",
-  "Microsoft.AspNetCore.StaticFiles.StaticFileMiddleware": "Debug",
-  "Asap.Web.Features.Staff.StaffAuthentication": "Trace"
+{
+  "Logging": {
+    "LogLevel": {
+      "Microsoft.EntityFrameworkCore.Database.Command": "Debug",
+      "Asap.Web.Features.Staff.StaffAuthentication": "Trace"
+    },
+    "File": {
+      "Enabled": true,
+      "MaxFileSizeBytes": 10485760,
+      "RetentionDays": 30,
+      "MaxArchiveFiles": 300
+    }
+  }
 }
 ```
 
-EF Core command logging gives detailed SQL diagnostics. ASP.NET Core hosting, endpoint, and
-static-file categories give request diagnostics. An application category such as the staff
-authentication logger gives focused application diagnostics. Category names are prefixes, and
-the most specific matching prefix wins. Values must be `Debug` or `Trace`; invalid entries fail
-external configuration validation.
+The most specific Microsoft category prefix wins. Use a named Microsoft level, including
+`None`. The displayed file settings are ASAP’s defaults. A disabled file target writes
+to stderr. Preserve stderr during overlapped IIS recycles.
 
-To restore normal logging, remove the `LogLevelOverrides` object (or the specific category
-members) and restart the web app. EF Core sensitive-data logging remains disabled, including
-when command diagnostics are enabled.
+Existing `LogLevelOverrides` remain supported for category-specific Debug and Trace
+diagnostics. To migrate, copy those entries into `Logging.LogLevel`, remove the old
+entries and restart. A native setting takes priority for an identical category. Remove
+temporary overrides and restart when diagnostics are complete. EF Core sensitive-data
+logging stays disabled.
