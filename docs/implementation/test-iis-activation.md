@@ -256,14 +256,16 @@ This host-owned file may contain sensitive operational configuration. Never
 commit it or place it under `C:\ProgramData\clc-asap\Application`.
 The published application resolves this file through Clc.Configuration.
 
-Before upgrading an existing DEVWEB host, rerun initialization to create
-`EmailCapture`, apply the ACL above and add `CapturePath` to the existing
-`EmailSafety` object in `application.json`. Stop the old pool while reviewing
-`D:\Sites\ASAP\.artifacts\dev-email`. If it contains messages, preserve them
-in operator-approved protected storage, verify the copy and clear the old
-directory before restarting or deploying. DEVWEB excludes the legacy capture
-directory from web backups and checks for messages after stopping the pool.
-Activation stops for operator action if any remain. Postmark mode needs no capture directory.
+For an existing DEVWEB host using file capture, preserve its protected capture
+directory. When moving capture out of the legacy web directory, create
+`C:\ProgramData\clc-asap\EmailCapture` explicitly, apply the ACL above and set
+`EmailSafety.CapturePath` in `application.json`. The initializer preserves a
+commissioned layout. Stop the old pool while reviewing `.artifacts\dev-email`
+under the commissioned IIS physical path. If it contains messages, preserve
+them in operator-approved protected storage, verify the copy and clear the
+old directory before restarting or deploying. DEVWEB excludes the legacy
+capture directory from web backups and checks for messages after stopping
+the pool. Activation stops for operator action if any remain.
 
 The Data Protection certificate above remains required and is unrelated to
 Entra authentication credentials. ASAP's Entra login requires no client secret
@@ -282,13 +284,12 @@ along with the separately retained PFX password.
 
 ### Complete deployment.json
 
-Edit the template at:
+For a fresh host, edit the template at
+`C:\ProgramData\clc-asap\Deployment\deployment.json`.
+On an [existing DEVWEB host](#existing-devweb-upgrade), edit the commissioned
+`C:\ProgramData\clc-asap\Config\deployment.json` and preserve its paths.
 
-```text
-C:\ProgramData\clc-asap\Deployment\deployment.json
-```
-
-Its final shape is:
+Use the following shape for a fresh host.
 
 ```json
 {
@@ -477,9 +478,9 @@ values or placement. Other workflow lint diagnostics remain errors.
 
 ### Persistent DEV SQL data-loss setting
 
-This is host-owned deployment policy, not an application/system/library setting
-and not a workflow-dispatch input. In DEVWEB's existing
-`C:\ProgramData\clc-asap\Deployment\deployment.json`, the operator may set:
+The operator sets this host-owned policy in the commissioned `deployment.json`.
+On existing DEVWEB, use `C:\ProgramData\clc-asap\Config\deployment.json`.
+On a fresh DEV host, use `C:\ProgramData\clc-asap\Deployment\deployment.json`.
 
 ```json
 {
@@ -592,7 +593,8 @@ After the workflow succeeds, verify:
 - `https://<test-host>/health/live` returns HTTP 200;
 - `https://<test-host>/health/ready` returns HTTP 200 with
   `{"status":"healthy"}`;
-- the `ASAP` site and app pool are started and resolve to `C:\ProgramData\clc-asap\Application`;
+- the configured site and app pool are started and the site's physical path
+  matches `DeploymentPath` in the commissioned `deployment.json`;
 - logs contain current application activity without secrets;
 - Data Protection keys exist and the runtime identity can use the certificate;
 - the initial super-admin can complete Entra sign-in;

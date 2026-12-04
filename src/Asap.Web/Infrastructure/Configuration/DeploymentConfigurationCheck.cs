@@ -6,7 +6,13 @@ namespace Asap.Web.Infrastructure.Configuration;
 
 internal static class DeploymentConfigurationCheck
 {
-    internal const string Command = "--asap-validate-configuration";
+    private const string Command = "--asap-validate-configuration";
+
+    internal static bool IsRequested(string[] args) =>
+        args.Any(argument =>
+            argument == Command ||
+            argument.StartsWith(Command + "=", StringComparison.Ordinal) ||
+            argument.StartsWith(Command + ":", StringComparison.Ordinal));
 
     internal static int Run(string[] args)
     {

@@ -463,6 +463,29 @@ function Test-DotNetHosting {
     }
 }
 
+function Get-AsapIisProcessModel {
+    param([string] $PoolName)
+
+    $readProcessModel = {
+        param([string] $Name)
+
+        $model = (Get-Item -LiteralPath "IIS:\AppPools\$Name" -ErrorAction Stop).processModel
+        [pscustomobject]@{
+            IdentityType = [string] $model.identityType
+            UserName = [string] $model.userName
+            ManualGroupMembership = [bool] $model.manualGroupMembership
+        }
+    }
+
+    if (Get-PSDrive -Name IIS -ErrorAction SilentlyContinue) {
+        return & $readProcessModel $PoolName
+    }
+
+    # WebAdministration can expose the IIS provider only in the compatibility session.
+    $session = Get-PSSession -Name WinPSCompatSession -ErrorAction Stop
+    Invoke-Command -Session $session -ScriptBlock $readProcessModel -ArgumentList $PoolName -ErrorAction Stop
+}
+
 function Test-IisConfiguration {
     param([object] $Deployment, [string[]] $PersistentPaths, [hashtable] $AccessPaths)
 
@@ -495,9 +518,9 @@ function Test-IisConfiguration {
     }
     if ($DeploymentIdentity) {
         try {
-            $pool = Get-Item -LiteralPath "IIS:\AppPools\$poolName" -ErrorAction Stop
-            $runtime = switch ([string] $pool.processModel.identityType) {
-                'SpecificUser' { $pool.processModel.userName }
+            $processModel = Get-AsapIisProcessModel $poolName
+            $runtime = switch ($processModel.IdentityType) {
+                'SpecificUser' { $processModel.UserName }
                 'ApplicationPoolIdentity' { "IIS AppPool\$poolName" }
                 default { throw 'Use a dedicated runtime identity for the ASAP application pool.' }
             }
@@ -506,7 +529,7 @@ function Test-IisConfiguration {
             if ($runtimeSid -eq $deploySid) { throw 'The runtime and deployment accounts must be distinct.' }
             $poolSid = ([Security.Principal.NTAccount] "IIS AppPool\$poolName").Translate([Security.Principal.SecurityIdentifier])
             $workerGroups = @($poolSid.Value)
-            if (-not $pool.processModel.manualGroupMembership) { $workerGroups += 'S-1-5-32-568' }
+            if (-not $processModel.ManualGroupMembership) { $workerGroups += 'S-1-5-32-568' }
             . (Join-Path $PSScriptRoot 'Test-AsapHostAccess.ps1')
             Test-AsapHostAccess $accessPaths $runtimeSid.Value $workerGroups $deploySid.Value
         }

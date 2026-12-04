@@ -25,7 +25,7 @@ if (ClcConfigurationCommandLine.TryHandle(args, Program.ApplicationDirectoryName
     return exitCode;
 }
 
-if (args.Contains(DeploymentConfigurationCheck.Command))
+if (DeploymentConfigurationCheck.IsRequested(args))
 {
     return DeploymentConfigurationCheck.Run(args);
 }

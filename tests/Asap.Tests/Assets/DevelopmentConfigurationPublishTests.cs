@@ -82,8 +82,9 @@ public sealed class DevelopmentConfigurationPublishTests
             deployed.EmailSafety.DeliveryMode = "postmark";
             deployed.Application.LogPath = Path.Combine(scratch.FullName, "Logs");
             var document = JsonSerializer.SerializeToNode(deployed)!.AsObject();
+            const string validationCommand = "--asap-validate-configuration";
             process.ArgumentList.Remove("--environment=Testing");
-            process.ArgumentList.Add("--asap-validate-configuration");
+            process.ArgumentList.Add(validationCommand);
             process.ArgumentList.Add(deployedPath);
             await File.WriteAllTextAsync(deployedPath, document.ToJsonString(), token);
             var validation = await OwnedTestProcess.RunAsync(process, token);
@@ -94,6 +95,16 @@ public sealed class DevelopmentConfigurationPublishTests
             validation = await OwnedTestProcess.RunAsync(process, token);
             Assert.AreEqual(1, validation.ExitCode);
             StringAssert.Contains(validation.Stderr, "ASAP logging configuration is invalid.");
+
+            process.ArgumentList.Remove(deployedPath);
+            foreach (var separator in new[] { '=', ':' })
+            {
+                process.ArgumentList[1] = $"{validationCommand}{separator}{deployedPath}";
+                validation = await OwnedTestProcess.RunAsync(process, token);
+                Assert.AreEqual(2, validation.ExitCode, validation.Stderr);
+                StringAssert.Contains(validation.Stderr, $"Use {validationCommand} with one absolute application configuration path.");
+            }
+
             Assert.IsFalse(Directory.Exists(deployed.Application.LogPath));
             Assert.IsFalse(Directory.Exists(expected));
 

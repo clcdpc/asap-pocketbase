@@ -78,6 +78,48 @@ function Assert-ThrowsLike {
     throw "Expected an error like '$Pattern'."
 }
 
+& {
+    $bootstrap = Join-Path $repositoryRoot 'scripts/deployment/Initialize-AsapHost.ps1'
+    $bootstrapAst = [System.Management.Automation.Language.Parser]::ParseFile($bootstrap, [ref] $null, [ref] $null)
+    $reader = $bootstrapAst.Find({
+        param($node)
+        $node -is [System.Management.Automation.Language.FunctionDefinitionAst] -and
+            $node.Name -ceq 'Get-AsapIisProcessModel'
+    }, $true)
+    Invoke-Expression $reader.Extent.Text
+
+    function Get-PSDrive { [CmdletBinding()] param([string] $Name) }
+    function Get-PSSession {
+        [CmdletBinding()]
+        param([string] $Name)
+        if ($Name -cne 'WinPSCompatSession') { throw 'Expected the WebAdministration compatibility session.' }
+        return 'compatibility fixture'
+    }
+    function Get-Item { throw 'The caller has no IIS drive.' }
+    function Invoke-Command {
+        [CmdletBinding()]
+        param([string] $Session, [scriptblock] $ScriptBlock, [object[]] $ArgumentList)
+        if ($Session -cne 'compatibility fixture') { throw 'Expected the compatibility session fixture.' }
+        function Get-Item {
+            [CmdletBinding()]
+            param([string] $LiteralPath)
+            if ($LiteralPath -cne 'IIS:\AppPools\ASAP') { throw 'Expected the selected IIS pool.' }
+            [pscustomobject]@{ processModel = @{
+                identityType = 'SpecificUser'
+                userName = 'FIXTURE\asap-runtime'
+                manualGroupMembership = $false
+            } }
+        }
+        & $ScriptBlock @ArgumentList
+    }
+
+    $model = Get-AsapIisProcessModel 'ASAP'
+    if ($model.IdentityType -cne 'SpecificUser' -or $model.UserName -cne 'FIXTURE\asap-runtime' -or
+        $model.ManualGroupMembership) {
+        throw 'The host check must read the selected pool identity and group settings through the compatibility session.'
+    }
+}
+
 $sqlArguments = @(
     Get-SqlCmdArguments `
         -ConnectionString 'Server=sql.example;Database=Asap;Integrated Security=True;TrustServerCertificate=False'
