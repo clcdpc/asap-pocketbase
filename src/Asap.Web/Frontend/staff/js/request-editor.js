@@ -313,6 +313,10 @@ export function createRequestEditor({ context, configuration, polarisLookup, ann
     const controlFor = field => field.custom ? customFieldControls.get(field.key)?.input : controls[field.key];
     const matches = (field, left, right) => {
       if (field.custom) return sameCustomFieldValue(left, right);
+      if (field.key === 'bib') {
+        const bibId = positivePolarisId(left);
+        return bibId === null ? left === right : bibId === positivePolarisId(right);
+      }
       if (['title', 'author', 'identifier', 'publication'].includes(field.key)) return left.trim() === right.trim();
       return left === right;
     };

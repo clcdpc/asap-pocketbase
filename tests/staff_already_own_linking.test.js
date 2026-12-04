@@ -19,7 +19,7 @@ async function setup(ui, initial = source, configuration = {
   let current = initial, mutate, failDetail = false;
   let exact = body => ({ requestId: body.requestId, libraryOrgId: body.libraryOrgId, bibId: body.bibId,
     title: 'Catalog title', version: current.version });
-  let detailRead = null;
+  let detailRead = null, queueRefreshes = 0;
   const calls = [], lookups = [], announcements = [], receipts = [];
   const controller = createTitleDetailController({ host, sessionIdentity: identity,
     polarisLookup: { open: context => lookups.push(context), close() {}, invalidate() {} },
@@ -27,7 +27,7 @@ async function setup(ui, initial = source, configuration = {
     announce: (...args) => announcements.push(args), beforeOpen: () => ({ isCurrent: () => true }), beforeClose: () => true,
     isNavigationCurrent: () => true, getNavigationGeneration: () => 1, getScope: () => '2',
     onAlign: async () => ({ scope: '2', commit: () => 1 }), onOpened() {}, onClosed() {},
-    getFocusReturn: () => null, refreshQueue: async () => true, queueSequence: () => 1,
+    getFocusReturn: () => null, refreshQueue: async () => { queueRefreshes += 1; return true; }, queueSequence: () => 1,
     rememberOpened() {}, forgetUnavailable() {},
     onReceipt: (message, owner, attempt) => receipts.push(['record', attempt]),
     clearReceipt: attempt => receipts.push(['clear', attempt]), request: async (path, init = {}) => {
@@ -55,7 +55,7 @@ async function setup(ui, initial = source, configuration = {
     posts: () => calls.filter(c => c.path.endsWith('/action')),
     setExact: fn => { exact = fn; },
     setMutation: fn => { mutate = fn; }, setCurrent: next => { current = next; }, failDetail: yes => { failDetail = yes; },
-    setDetailRead: fn => { detailRead = fn; },
+    setDetailRead: fn => { detailRead = fn; }, queueRefreshes: () => queueRefreshes,
     final: () => root.querySelector('.bib-link-panel .primary-button'),
     async show(next) { current = next; await controller.open(next.id); await settle(); },
     dispose() { controller.dispose(); host.dispose(); } };
@@ -440,10 +440,11 @@ async function setup(ui, initial = source, configuration = {
     try {
       t.change('Title', initial.title + ' ');
       t.change('Author', initial.author + ' ');
+      t.change('BIB ID', '0009001');
       assert.equal(t.controller.isDirty(), false);
       const draftNote = initial.notes + ' ';
       t.change('Notes', draftNote);
-      const current = { ...initial, version: 'v2', title: 'Concurrent title', author: 'Concurrent author' };
+      const current = { ...initial, version: 'v2', title: 'Concurrent title', author: 'Concurrent author', bibid: 9002 };
       t.setCurrent(current);
       t.button('Already own').click(); await settle();
       t.button('Retry current request').click(); await settle();
@@ -451,6 +452,7 @@ async function setup(ui, initial = source, configuration = {
       assert.equal(t.input('Author').value, current.author);
       assert.equal(t.input('Unsaved title'), undefined, 'Trailing space alone must not restore an old title');
       assert.equal(t.input('Unsaved author'), undefined);
+      assert.equal(t.input('Unsaved BIB ID'), undefined, 'Leading zeros alone must not restore an old BIB');
       assert.equal(t.input('Notes').value, draftNote, 'Notes preserve meaningful whitespace');
       assert.equal(t.posts().length, 0);
 
@@ -459,6 +461,7 @@ async function setup(ui, initial = source, configuration = {
       const edit = t.posts()[0].init.body;
       assert.equal(edit.title, current.title);
       assert.equal(edit.author, current.author);
+      assert.equal(edit.bibid, current.bibid);
       assert.equal(edit.notes, draftNote);
     } finally { t.dispose(); }
   });
@@ -543,6 +546,39 @@ async function setup(ui, initial = source, configuration = {
       assert.equal(t.input('Author').value, 'Concurrent staff edit');
       assert.match(t.root.querySelector('.action-choice').textContent, /Current catalog match/);
       assert.equal(t.posts().length, 1, 'A refresh never repeats the stale write');
+    } finally { t.dispose(); }
+  });
+
+  await fixture(async ui => {
+    const initial = { ...source, bibid: 9001, bibidStaffVerified: true };
+    const t = await setup(ui, initial);
+    try {
+      const saved = { ...initial, version: 'v2', notes: 'First saved note' };
+      let finishLookup, finishSaveRead;
+      t.setExact(body => new Promise(resolve => {
+        finishLookup = () => resolve({ ...body, version: initial.version,
+          queueActions: { useBib: { blockingReason: 'stale_version' } } });
+      }));
+      t.setDetailRead(() => new Promise(resolve => { finishSaveRead = resolve; }));
+      t.change('Notes', saved.notes);
+      t.button('Already own').click();
+      t.setMutation(() => ({ committed: true, refreshUnavailable: true, finalStatus: 'suggestion', request: null }));
+      t.button('Save changes').click(); await settle();
+      assert.equal(typeof finishSaveRead, 'function', 'The committed save is waiting for details');
+
+      finishLookup(); await settle();
+      t.setCurrent(saved);
+      t.setDetailRead(null);
+      t.setExact(body => ({ ...body, version: saved.version, title: 'Current catalog match' }));
+      t.button('Retry current request').click(); await settle();
+      assert.equal(t.input('Notes').disabled, false);
+      t.change('Notes', 'Note typed after retry');
+
+      finishSaveRead(saved); await settle();
+      assert.equal(t.input('Notes').value, 'Note typed after retry');
+      assert.equal(t.button('Save changes').disabled, false);
+      assert.equal(t.posts().length, 1);
+      assert.equal(t.queueRefreshes(), 1, 'The committed save still refreshes the queue');
     } finally { t.dispose(); }
   });
 

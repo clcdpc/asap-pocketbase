@@ -354,11 +354,26 @@ const [baseURL, artifacts, staffId, tenantId, email, missing, invalid, stale, un
         customFields: { [fieldKey]: { value: 'Other staff custom field' } } }
     });
     assert.equal(concurrentNoteEdit.status(), 200, await concurrentNoteEdit.text());
+    let releaseExactRead;
+    const exactReadHeld = new Promise(resolve => { releaseExactRead = resolve; });
+    await page.route(lookupPath, async route => { await exactReadHeld; await route.continue(); }, { times: 1 });
     const exactRead = page.waitForRequest(request => request.url().endsWith('/staff/bib-lookup'));
-    await requestModal(page).getByRole('button', { name: 'Already own', exact: true }).click();
     const alreadyOwnReview = requestModal(page).locator('.request-workflow-panel .action-choice');
-    assert.deepEqual((await exactRead).postDataJSON(), { requestId: existing, libraryOrgId: 2, mode: 'bib', bibId: 9001, includePatronHolds: false });
-    await requestModal(page).getByRole('button', { name: 'Retry current request', exact: true }).press('Enter');
+    try {
+      await own.press('Enter');
+      assert.deepEqual((await exactRead).postDataJSON(), { requestId: existing, libraryOrgId: 2, mode: 'bib', bibId: 9001, includePatronHolds: false });
+      await page.keyboard.press('Tab');
+      const search = alreadyOwnReview.getByRole('button', { name: 'Search for a different record', exact: true });
+      assert.equal(await search.evaluate(button => button === document.activeElement), true);
+    } finally { releaseExactRead(); }
+    const retry = requestModal(page).getByRole('button', { name: 'Retry current request', exact: true });
+    await retry.waitFor();
+    assert.equal(await retry.evaluate(button => {
+      const pane = button.closest('.request-middle').getBoundingClientRect();
+      const bounds = button.getBoundingClientRect();
+      return button.matches(':focus-visible') && bounds.top >= pane.top - 1 && bounds.bottom <= pane.bottom + 1;
+    }), true, 'A stale check moves visible keyboard focus from Search to Retry');
+    await retry.press('Enter');
     await alreadyOwnReview.getByRole('heading', { name: 'Confirm the catalog match' }).waitFor();
     assert.equal(await note.inputValue(), concurrentNote);
     assert.equal(await requestModal(page).getByLabel('Unsaved notes', { exact: true }).inputValue(), 'Review this note separately');

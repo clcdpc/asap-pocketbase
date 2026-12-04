@@ -487,9 +487,10 @@ export function createRequestWorkflows({ context, editor, announce, request: sen
       if (record?.bibId !== bibId || record.requestId !== scope.requestId ||
           record.libraryOrgId !== scope.libraryOrgId || record.version !== request.version ||
           record.queueActions?.useBib?.blockingReason === 'stale_version') {
+        const focus = panel.contains(document.activeElement);
         status.textContent = '';
         search.disabled = true;
-        context.requireCatalogMatchRefresh(panel.contains(document.activeElement));
+        context.requireCatalogMatchRefresh(focus);
         return;
       }
       heading.textContent = 'Confirm the catalog match';

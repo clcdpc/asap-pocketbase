@@ -330,7 +330,7 @@ export function createTitleDetailController({ host, sessionIdentity, polarisLook
     panel.append(element('div', { className: 'automatic-hold-review-refresh' }, [
       element('p', { role: 'alert', text: message }), retry
     ]));
-    if (focus) retry.focus({ preventScroll: true });
+    if (focus) retry.focus();
   }
 
   function focusAutomaticHoldReviewInPane(middle) {
@@ -437,7 +437,8 @@ export function createTitleDetailController({ host, sessionIdentity, polarisLook
       const patronNotification = notificationOutcome(result.patronNotificationStatus, result.patronNotificationReason, 'Purchase approval email');
       let message = `${successMessage}${purchaseTaskId ? ` Task ${purchaseTaskId}.` : ''}${status ? ` Final state: ${statusLabel(status)}.` : ''}${notification.text}${patronNotification.text}`;
       if (purchaseTaskOperation) workflows?.clearPurchaseTaskOperation(body.operationId, body);
-      recordReceipt(attempt, `${message} Sign in again to review the committed request.`, Boolean(detail));
+      const committedReceipt = `${message} Sign in again to review the committed request.`;
+      recordReceipt(attempt, committedReceipt, Boolean(detail));
       if (!attempt.isCurrent()) return;
       if (!detail) {
         const load = reads.begin('detail');
@@ -448,6 +449,13 @@ export function createTitleDetailController({ host, sessionIdentity, polarisLook
         finally { reads.finish('detail', load.token); }
       }
       if (!attempt.isCurrent()) return;
+      if (current !== snapshot) {
+        // Recovery can replace the editor while the post-save details read is still pending.
+        recordReceipt(attempt, committedReceipt, Boolean(current.version));
+        releaseAttempt(attempt);
+        await refreshQueue({ skipDeepLink: true, silent: true });
+        return { outcome: 'committed' };
+      }
       if (detail?.status && detail.status !== status) message = `${successMessage} Final state: ${statusLabel(detail.status)}.${notification.text}${patronNotification.text}`;
       recordReceipt(attempt, `${message} Sign in again to review the committed request.`, Boolean(detail));
       const reviewToRestore = detail && automaticHoldReview ? workflows?.captureAutomaticHoldReview() : null;
