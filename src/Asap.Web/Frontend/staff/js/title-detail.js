@@ -402,9 +402,9 @@ export function createTitleDetailController({ host, sessionIdentity, polarisLook
       ? lease?.content.querySelector('.request-middle')?.scrollTop ?? 0 : null;
     const retained = retainEditor ? editor.captureDraft() : null;
     const identifierDraft = retained?.fields.identifier;
-    if (body.action === 'alreadyOwn' && !snapshot.autohold &&
+    if (body.action === 'alreadyOwn' &&
         identifierDraft !== undefined && identifierDraft.trim() !== (snapshot.identifier || '').trim()) {
-      showBibLinkOutcome('Save or revert the identifier change before closing this request.', true);
+      showBibLinkOutcome('Save or revert the identifier change before confirming Already own.', true);
       return { outcome: 'rejected' };
     }
     const attempt = beginAttempt(snapshot, path, body), restore = disableControls(attempt);
