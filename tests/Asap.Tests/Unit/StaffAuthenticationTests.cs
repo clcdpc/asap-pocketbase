@@ -21,9 +21,7 @@ using Microsoft.AspNetCore.Http;
 using Microsoft.IdentityModel.Protocols;
 using Microsoft.IdentityModel.Protocols.OpenIdConnect;
 using Microsoft.IdentityModel.Tokens;
-using NLog.Config;
-using NLog.Targets;
-using NLog.Web;
+using Clc.Logging;
 
 namespace Asap.Tests.Unit;
 
@@ -339,35 +337,9 @@ public sealed class StaffAuthenticationTests
     public async Task DisallowedIssuerCallbackLogsOnceAtWarning()
     {
         const string returnUrl = "/staff/?request=9223372036854775807&stage=closed&scope=2#request-notes";
-        var previousNLogConfiguration = NLog.LogManager.Configuration;
         var temporaryRoot = Directory.CreateTempSubdirectory("asap-oidc-auth-log-test-");
         try
         {
-            NLogConfiguration.Configure(Path.Combine(temporaryRoot.FullName, "logs"), FindRepositoryRoot());
-            var nlogConfiguration = NLog.LogManager.Configuration!;
-            var capture = new MemoryTarget("oidc-auth-capture")
-            {
-                Layout = new NLog.Layouts.JsonLayout
-                {
-                    Attributes =
-                    {
-                        new NLog.Layouts.JsonAttribute("level", "${level:uppercase=true}"),
-                        new NLog.Layouts.JsonAttribute("logger", "${logger}"),
-                        new NLog.Layouts.JsonAttribute("eventId", "${event-properties:item=EventId}"),
-                        new NLog.Layouts.JsonAttribute("eventName", "${event-properties:item=EventName}"),
-                        new NLog.Layouts.JsonAttribute("message", "${message}"),
-                        new NLog.Layouts.JsonAttribute("exception", "${exception:format=tostring}")
-                    }
-                }
-            };
-            nlogConfiguration.AddTarget(capture);
-            foreach (var rule in nlogConfiguration.LoggingRules)
-            {
-                rule.Targets.Add(capture);
-            }
-            NLog.LogManager.Configuration = nlogConfiguration;
-            NLog.LogManager.ReconfigExistingLoggers();
-
             var externalConfiguration = TestConfigurationFactory.Create();
             var allowedTenantId = Guid.Parse(externalConfiguration.Authentication.Entra.AllowedTenantIds![0]);
             var allowedIssuer = $"https://login.microsoftonline.com/{allowedTenantId:D}/v2.0";
@@ -381,39 +353,34 @@ public sealed class StaffAuthenticationTests
             };
             oidcConfiguration.SigningKeys.Add(signingKey);
 
-            using var host = await new HostBuilder()
-                .ConfigureLogging(logging => logging.ClearProviders())
-                .ConfigureWebHost(webHost => webHost
-                    .UseTestServer()
-                    .UseEnvironment("Testing")
-                    .ConfigureServices(services =>
-                    {
-                        services.AddStaffAuthentication(
-                            externalConfiguration,
-                            new StubWebHostEnvironment("Testing"));
-                        services.PostConfigure<OpenIdConnectOptions>(
-                            StaffAuthenticationRegistration.EntraScheme,
-                            options => options.ConfigurationManager =
-                                new StaticConfigurationManager<OpenIdConnectConfiguration>(oidcConfiguration));
-                    })
-                    .Configure(app =>
-                    {
-                        app.UseAuthentication();
-                        app.Run(async context =>
-                        {
-                            if (context.Request.Path == "/challenge")
-                            {
-                                await context.ChallengeAsync(
-                                    StaffAuthenticationRegistration.EntraScheme,
-                                    new OpenIdConnectChallengeProperties { RedirectUri = returnUrl });
-                                return;
-                            }
+            var builder = WebApplication.CreateBuilder(new WebApplicationOptions { EnvironmentName = "Testing" });
+            builder.WebHost.UseTestServer();
+            builder.Logging.ClearProviders();
+            using var logging = ClcLogging.CreateForDirectory(temporaryRoot.FullName,
+                options => NLogConfiguration.Configure(options, builder.Configuration));
+            builder.AddClcLogging(logging);
+            builder.Services.AddStaffAuthentication(
+                externalConfiguration,
+                new StubWebHostEnvironment("Testing"));
+            builder.Services.PostConfigure<OpenIdConnectOptions>(
+                StaffAuthenticationRegistration.EntraScheme,
+                options => options.ConfigurationManager =
+                    new StaticConfigurationManager<OpenIdConnectConfiguration>(oidcConfiguration));
+            await using var host = builder.Build();
+            host.UseAuthentication();
+            host.Run(async context =>
+            {
+                if (context.Request.Path == "/challenge")
+                {
+                    await context.ChallengeAsync(
+                        StaffAuthenticationRegistration.EntraScheme,
+                        new OpenIdConnectChallengeProperties { RedirectUri = returnUrl });
+                    return;
+                }
 
-                            context.Response.StatusCode = StatusCodes.Status404NotFound;
-                        });
-                    }))
-                .UseNLog(new NLogAspNetCoreOptions { RemoveLoggerFactoryFilter = false })
-                .StartAsync();
+                context.Response.StatusCode = StatusCodes.Status404NotFound;
+            });
+            await host.StartAsync();
 
             using var client = host.GetTestClient();
             using var challenge = await client.GetAsync("/challenge");
@@ -445,26 +412,15 @@ public sealed class StaffAuthenticationTests
                 "/staff/?request=9223372036854775807&stage=closed&scope=2&signInError=denied#request-notes",
                 callback.Headers.Location?.ToString());
 
-            NLog.LogManager.Flush();
-            var entries = capture.Logs.Select(ParseLogEntry).ToArray();
-            Assert.IsFalse(entries.Any(entry =>
-                entry.GetProperty("logger").GetString() == "Microsoft.AspNetCore.Authentication.OpenIdConnect.OpenIdConnectHandler" &&
-                entry.GetProperty("message").GetString() == "Exception occurred while processing message."));
-
-            var staffRejections = entries.Where(entry =>
-                entry.GetProperty("logger").GetString() == "Asap.Web.Features.Staff.StaffAuthentication" &&
-                entry.GetProperty("message").GetString()!.Contains(
-                    StaffAuthenticationRegistration.TenantNotAllowedReason,
-                    StringComparison.Ordinal)).ToArray();
-            Assert.AreEqual(1, staffRejections.Length);
-            var staffRejection = staffRejections[0];
-            Assert.AreEqual("WARN", staffRejection.GetProperty("level").GetString());
+            await host.DisposeAsync();
+            logging.Dispose();
+            var entries = File.ReadAllLines(Directory.GetFiles(logging.DirectoryPath, "*.log").Single());
+            Assert.IsFalse(entries.Any(line => line.Contains("Exception occurred while processing message.")));
+            var rejection = entries.Single(line => line.Contains(StaffAuthenticationRegistration.TenantNotAllowedReason));
+            StringAssert.Contains(rejection, "[WARN] Asap.Web.Features.Staff.StaffAuthentication");
         }
         finally
         {
-            NLog.LogManager.Flush();
-            NLog.LogManager.Configuration = previousNLogConfiguration;
-            NLog.LogManager.ReconfigExistingLoggers();
             temporaryRoot.Delete(recursive: true);
         }
     }
@@ -537,17 +493,6 @@ public sealed class StaffAuthenticationTests
         return context;
     }
 
-    private static string FindRepositoryRoot()
-    {
-        var directory = new DirectoryInfo(AppContext.BaseDirectory);
-        while (directory is not null && !File.Exists(Path.Combine(directory.FullName, "Asap.sln")))
-        {
-            directory = directory.Parent;
-        }
-
-        return directory?.FullName ?? throw new InvalidOperationException("Could not locate the repository root.");
-    }
-
     private static InvalidOperationException CreateThrownRemoteFailure()
     {
         try
@@ -558,12 +503,6 @@ public sealed class StaffAuthenticationTests
         {
             return exception;
         }
-    }
-
-    private static JsonElement ParseLogEntry(string message)
-    {
-        using var document = JsonDocument.Parse(message);
-        return document.RootElement.Clone();
     }
 
     private sealed class CapturingLoggerProvider : ILoggerProvider

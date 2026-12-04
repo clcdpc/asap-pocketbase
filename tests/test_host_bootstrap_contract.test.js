@@ -13,7 +13,6 @@ const documentedApplication = JSON.parse(
 const deploymentSource = fs.readFileSync(path.join(root, 'scripts', 'deployment', 'Deploy-Asap.ps1'), 'utf8');
 const workflowSource = fs.readFileSync(path.join(root, '.github', 'workflows', 'dotnet.yml'), 'utf8');
 const appsettings = JSON.parse(fs.readFileSync(path.join(root, 'src', 'Asap.Web', 'appsettings.json'), 'utf8'));
-const developmentAppsettings = JSON.parse(fs.readFileSync(path.join(root, 'src', 'Asap.Web', 'appsettings.Development.json'), 'utf8'));
 
 function snapshotTree(directory) {
   const entries = [];
@@ -79,6 +78,8 @@ try {
   const standaloneBootstrap = path.join(isolatedRoot, 'Initialize-AsapHost.ps1');
   const hostRoot = path.join(isolatedRoot, 'host');
   fs.copyFileSync(bootstrap, standaloneBootstrap);
+  fs.copyFileSync(path.join(path.dirname(bootstrap), 'Get-AsapDeploymentDirectory.ps1'),
+    path.join(isolatedRoot, 'Get-AsapDeploymentDirectory.ps1'));
   fs.mkdirSync(hostRoot);
 
   const beforeDefaultValidation = snapshotTree(isolatedRoot);
@@ -105,20 +106,20 @@ try {
   assert.strictEqual(initialize.status, 0, initialize.stderr || initialize.stdout);
   assert.match(initialize.stdout, /rerun this script with -DeploymentTarget Dev/i);
 
-  for (const directory of ['Config', 'DataProtection-Keys', 'EmailCapture', 'Logs', 'Staging', 'Backups']) {
+  for (const directory of ['Application', 'Config', 'Keys', 'EmailCapture', 'Logs', 'Deployment/Staging', 'Deployment/Backups']) {
     assert.ok(fs.statSync(path.join(hostRoot, directory)).isDirectory(), `${directory} should be initialized`);
   }
   assert.deepStrictEqual(
     fs.readdirSync(hostRoot).sort(),
-    ['Backups', 'Config', 'DataProtection-Keys', 'EmailCapture', 'Logs', 'Staging'].sort(),
+    ['Application', 'Config', 'Keys', 'Deployment', 'EmailCapture', 'Logs'].sort(),
     'initialization should create only the ASAP-owned layout'
   );
   assert.ok(fs.statSync(path.join(hostRoot, 'Config', 'application.json')).isFile());
-  assert.ok(fs.statSync(path.join(hostRoot, 'Config', 'deployment.json')).isFile());
-  assert.deepStrictEqual(fs.readdirSync(path.join(hostRoot, 'Config')).sort(), ['application.json', 'deployment.json']);
+  assert.ok(fs.statSync(path.join(hostRoot, 'Deployment', 'deployment.json')).isFile());
+  assert.deepStrictEqual(fs.readdirSync(path.join(hostRoot, 'Config')).sort(), ['application.json']);
 
   const applicationPath = path.join(hostRoot, 'Config', 'application.json');
-  const deploymentPath = path.join(hostRoot, 'Config', 'deployment.json');
+  const deploymentPath = path.join(hostRoot, 'Deployment', 'deployment.json');
   const generatedApplication = JSON.parse(fs.readFileSync(applicationPath, 'utf8'));
   const generatedDeployment = JSON.parse(fs.readFileSync(deploymentPath, 'utf8'));
   assert.deepStrictEqual(generatedApplication.Authentication.Entra.InitialSuperAdmin, {
@@ -141,7 +142,6 @@ try {
   );
   const normalizedGeneratedApplication = JSON.parse(JSON.stringify(generatedApplication));
   normalizedGeneratedApplication.Application.DataProtectionKeysPath = 'REPLACE-DATA-PROTECTION-KEYS-PATH';
-  normalizedGeneratedApplication.Application.LogPath = 'REPLACE-LOG-PATH';
   assert.equal(generatedApplication.EmailSafety.CapturePath, path.join(hostRoot, 'EmailCapture'));
   normalizedGeneratedApplication.EmailSafety.CapturePath = 'C:\\ProgramData\\clc-asap\\EmailCapture';
   assert.deepStrictEqual(
@@ -158,6 +158,7 @@ try {
       'EmailSafety',
       'Environment',
       'Hangfire',
+      'Logging',
       'PatronLoginRateLimit'
     ].sort()
   );
@@ -167,15 +168,14 @@ try {
   });
   assert.strictEqual(
     generatedApplication.Application.DataProtectionKeysPath,
-    path.join(hostRoot, 'DataProtection-Keys')
+    path.join(hostRoot, 'Keys')
   );
-  assert.strictEqual(generatedApplication.Application.LogPath, path.join(hostRoot, 'Logs'));
-  assert.strictEqual(generatedDeployment.IisSiteName, 'ASAP');
-  assert.strictEqual(generatedDeployment.IisAppPoolName, 'ASAP');
-  assert.strictEqual(generatedDeployment.DeploymentPath, 'D:\\Sites\\ASAP');
-  assert.strictEqual(generatedDeployment.StagingRoot, path.join(hostRoot, 'Staging'));
+  assert.strictEqual(generatedDeployment.IisSiteName, 'asap');
+  assert.strictEqual(generatedDeployment.IisAppPoolName, 'asap');
+  assert.strictEqual(generatedDeployment.DeploymentPath, path.join(hostRoot, 'Application'));
+  assert.strictEqual(generatedDeployment.StagingRoot, path.join(hostRoot, 'Deployment', 'Staging'));
   assert.strictEqual(generatedDeployment.AllowSqlDataLoss, false, 'new hosts must default to protected SQL publication');
-  assert.strictEqual(generatedDeployment.BackupRoot, path.join(hostRoot, 'Backups'));
+  assert.strictEqual(generatedDeployment.BackupRoot, path.join(hostRoot, 'Deployment', 'Backups'));
   assert.strictEqual(generatedDeployment.ExternalApplicationConfigPath, applicationPath);
 
   const mismatch = childProcess.spawnSync('pwsh', ['-NoProfile', '-File', standaloneBootstrap,
@@ -186,7 +186,7 @@ try {
   const production = childProcess.spawnSync('pwsh', ['-NoProfile', '-File', standaloneBootstrap,
     '-DeploymentTarget', 'Production', '-Initialize', '-RootPath', productionRoot], { encoding: 'utf8' });
   assert.equal(production.status, 0, production.stderr);
-  const prodConfig = JSON.parse(fs.readFileSync(path.join(productionRoot, 'Config', 'deployment.json')));
+  const prodConfig = JSON.parse(fs.readFileSync(path.join(productionRoot, 'Deployment', 'deployment.json')));
   assert.equal(prodConfig.DeploymentTarget, 'Production');
   assert.equal(prodConfig.AllowSqlDataLoss, false);
   assert.deepEqual(Object.keys(prodConfig.ProductionSqlTargets).sort(), ['AsapDatabase', 'HangfireDatabase']);
@@ -204,6 +204,34 @@ try {
   assert.strictEqual(fs.readFileSync(applicationPath, 'utf8'), operatorApplication);
   assert.strictEqual(fs.readFileSync(deploymentPath, 'utf8'), operatorDeployment);
 
+  const legacy = path.join(isolatedRoot, 'legacy');
+  fs.mkdirSync(path.join(legacy, 'Config'), { recursive: true });
+  fs.mkdirSync(path.join(legacy, 'DataProtection-Keys'));
+  fs.writeFileSync(path.join(legacy, 'DataProtection-Keys', 'existing-key.xml'), 'key');
+  fs.writeFileSync(path.join(legacy, 'Config', 'application.json'), operatorApplication);
+  const legacyConfig = path.join(legacy, 'Config', 'deployment.json');
+  const receipt = path.join(legacy, 'Config', 'deployment-state.json');
+  fs.writeFileSync(legacyConfig, operatorDeployment);
+  fs.writeFileSync(receipt, 'existing receipt');
+  const checkLegacy = expected => {
+    const before = snapshotTree(legacy);
+    const result = childProcess.spawnSync('pwsh', ['-NoProfile', '-File', standaloneBootstrap,
+      '-DeploymentTarget', 'Dev', '-Initialize', '-RootPath', legacy], { encoding: 'utf8' });
+    assert.equal(result.status === 0, expected, result.stderr);
+    assert.deepEqual(snapshotTree(legacy), before);
+  };
+  checkLegacy(true);
+  fs.mkdirSync(path.join(legacy, 'Deployment'));
+  const conflict = path.join(legacy, 'Deployment', 'deployment.json');
+  fs.writeFileSync(conflict, operatorDeployment);
+  checkLegacy(false);
+  fs.unlinkSync(conflict);
+  fs.writeFileSync(receipt + '.in-progress', '');
+  checkLegacy(false);
+  fs.unlinkSync(receipt + '.in-progress');
+  fs.unlinkSync(legacyConfig);
+  checkLegacy(false);
+
   const beforeValidation = snapshotTree(hostRoot);
   const validation = childProcess.spawnSync(
     'pwsh',
@@ -216,7 +244,7 @@ try {
   fs.rmSync(isolatedRoot, { recursive: true, force: true });
 }
 
-assert.ok(bootstrapSource.includes("[string] $RootPath = 'C:\\ProgramData\\clc-asap'"));
+assert.ok(bootstrapSource.includes("GetFolderPath('CommonApplicationData')"));
 assert.ok(bootstrapSource.includes("$store = 'Cert:\\LocalMachine\\My'"));
 assert.ok(bootstrapSource.includes('$certificate.HasPrivateKey'));
 for (const forbidden of [
@@ -245,9 +273,8 @@ for (const forbidden of [
   assert.ok(!bootstrapSource.includes(forbidden), `bootstrap must not contain provisioning behavior: ${forbidden}`);
 }
 
-assert.strictEqual(appsettings.Asap.ConfigFile, 'C:\\ProgramData\\clc-asap\\Config\\application.json');
-assert.strictEqual(developmentAppsettings.Asap.ConfigFile, 'Development.local.json');
-assert.ok(deploymentSource.includes("[string] $ConfigPath = 'C:\\ProgramData\\clc-asap\\Config\\deployment.json'"));
+assert.deepEqual(appsettings, {});
+assert.ok(deploymentSource.includes("Get-AsapDeploymentDirectory $hostRoot"));
 assert.ok(deploymentSource.includes("'deployment-state.json'"));
 assert.ok(deploymentSource.includes('Stop-AsapAppPool'));
 assert.ok(deploymentSource.includes('Start-AsapAppPool'));

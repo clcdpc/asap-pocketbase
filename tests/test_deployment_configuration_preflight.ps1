@@ -3,6 +3,7 @@ Set-StrictMode -Version Latest
 $DeploymentTarget = 'Dev'
 
 $repositoryRoot = Split-Path -Parent $PSScriptRoot
+. (Join-Path $repositoryRoot 'scripts/deployment/Get-AsapDeploymentDirectory.ps1')
 $deploymentScriptPath = Join-Path $repositoryRoot 'scripts/deployment/Deploy-Asap.ps1'
 $tokens = $null
 $parseErrors = $null
@@ -140,13 +141,13 @@ if ($script:appPoolStateReads -ne 2) {
 
 $fixtureRoot = Join-Path ([IO.Path]::GetTempPath()) ("asap-deployment-config-test-" + [guid]::NewGuid().ToString('N'))
 $webRoot = Join-Path $fixtureRoot 'web'
-$externalRoot = Join-Path $fixtureRoot 'External'
+$externalRoot = Join-Path $fixtureRoot 'Config'
 try {
     New-Item -ItemType Directory -Force -Path $webRoot, $externalRoot | Out-Null
     $externalPath = Join-Path $externalRoot 'application.json'
     $keysPath = Join-Path $externalRoot 'keys'
     New-Item -ItemType Directory -Path $keysPath | Out-Null
-    $application = @{ DataProtectionKeysPath = $keysPath; LogPath = $externalRoot }
+    $application = @{ DataProtectionKeysPath = $keysPath; LogPath = (Join-Path $fixtureRoot 'Logs') }
     foreach ($environment in @(@{}, @{ IsNonProduction = $false }, @{ IsNonProduction = 'true' }, @{ IsNonProduction = 1 })) {
         $external = @{ Environment = $environment; Application = $application }
         [IO.File]::WriteAllText($externalPath, ($external | ConvertTo-Json -Depth 4))
@@ -179,16 +180,12 @@ try {
     if ($validated.Environment.IsNonProduction -ne $true) {
         throw 'Preflight must retain the validated external configuration.'
     }
-    $normalizedVariant = [IO.Path]::Combine($externalRoot, 'nested', '..', 'APPLICATION.json')
-    $appsettings = @{
-        Asap = @{
-            ConfigFile = $normalizedVariant
-        }
-    } | ConvertTo-Json -Depth 3
-    [IO.File]::WriteAllText(
-        (Join-Path $webRoot 'appsettings.json'),
-        $appsettings,
-        [Text.UTF8Encoding]::new($false))
+    function dotnet {
+        if ($args.Count -ne 2 -or $args[0] -ne (Join-Path $webRoot 'Asap.Web.dll') -or
+            $args[1] -cne '--clc-appdata-directory') { throw 'Unexpected discovery command.' }
+        $script:LASTEXITCODE = 0
+        return $fixtureRoot
+    }
 
     Test-PublishedApplicationConfigPath `
         -WebRoot $webRoot `
@@ -231,7 +228,7 @@ try {
         $readConfig = { Read-ExternalConfiguration -ApplicationConfigPath $externalPath -DeploymentPath $webRoot }
         $external.Application.Remove('LogPath')
         $external | ConvertTo-Json | Set-Content $externalPath
-        Assert-ThrowsLike $readConfig '*Application.LogPath*'
+        $null = & $readConfig
         foreach ($invalidPath in @($null, ' ', 'relative/logs', @($externalRoot), ($externalRoot + [char]0))) {
             $external.Application.LogPath = $invalidPath
             $external | ConvertTo-Json | Set-Content $externalPath
@@ -242,7 +239,7 @@ try {
             $external | ConvertTo-Json | Set-Content $externalPath
             Assert-ThrowsLike $readConfig '*Application.LogPath must be outside*'
         }
-        $sibling = Join-Path $fixtureRoot 'web-logs'
+        $sibling = Join-Path $fixtureRoot 'Logs'
         $external.Application.LogPath = $sibling
         $external | ConvertTo-Json | Set-Content $externalPath
         $validated = & $readConfig
@@ -277,7 +274,7 @@ try {
                 -WebRoot $webRoot `
                 -ExternalApplicationConfigPath (Join-Path $externalRoot 'different.json')
         } `
-        -Pattern 'Published Asap:ConfigFile * does not match ExternalApplicationConfigPath *'
+        -Pattern 'Discovered configuration * does not match ExternalApplicationConfigPath *'
 
     if (Test-PathWithin -CandidatePath $externalPath -DirectoryPath $webRoot) {
         throw 'The external application configuration fixture must remain outside the replaceable web path.'
@@ -297,6 +294,7 @@ try {
     New-Item -ItemType Directory -Force -Path $databaseRoot, $deploymentRoot, $hangfireRoot | Out-Null
     [IO.File]::WriteAllText((Join-Path $webRoot 'Asap.Web.dll'), 'web', [Text.UTF8Encoding]::new($false))
     [IO.File]::WriteAllText((Join-Path $databaseRoot 'Asap.Database.dacpac'), 'dacpac', [Text.UTF8Encoding]::new($false))
+    Copy-Item (Join-Path $repositoryRoot 'scripts/deployment/Get-AsapDeploymentDirectory.ps1') $deploymentRoot
     [IO.File]::WriteAllText((Join-Path $deploymentRoot 'Deploy-Asap.ps1'), 'deployment', [Text.UTF8Encoding]::new($false))
     [IO.File]::WriteAllText((Join-Path $hangfireRoot 'install.sql'), 'hangfire', [Text.UTF8Encoding]::new($false))
 

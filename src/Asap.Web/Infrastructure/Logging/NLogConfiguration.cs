@@ -1,9 +1,9 @@
 using Microsoft.IdentityModel.Tokens;
 using NLog;
-using NLog.Config;
+using Clc.Logging;
+using LogLevel = Microsoft.Extensions.Logging.LogLevel;
 using NLog.Filters;
 using NLog.Layouts;
-using NLog.Targets;
 
 namespace Asap.Web.Infrastructure.Logging;
 
@@ -14,87 +14,42 @@ public static class NLogConfiguration
     private const int OpenIdConnectExceptionProcessingEventId = 17;
 
     public static void Configure(
-        string? configuredLogPath,
-        string contentRootPath,
-        IReadOnlyDictionary<string, string?>? logLevelOverrides = null)
+        ClcLoggingOptions options,
+        IConfiguration configuration,
+        IReadOnlyDictionary<string, string?>? legacyLevels = null)
     {
-        var logPath = string.IsNullOrWhiteSpace(configuredLogPath)
-            ? Path.Combine(contentRootPath, "logs")
-            : configuredLogPath;
-
-        var json = new JsonLayout
+        options.LogLevels.TryAdd("Default", LogLevel.Warning);
+        options.LogLevels.TryAdd("Microsoft.AspNetCore", LogLevel.Warning);
+        options.LogLevels.TryAdd("Microsoft.EntityFrameworkCore", LogLevel.Warning);
+        options.LogLevels.TryAdd("System.Net.Http.HttpClient", LogLevel.Warning);
+        options.LogLevels.TryAdd("Asap.Web", LogLevel.Information);
+        options.LogLevels.TryAdd("Hangfire", LogLevel.Information);
+        options.LogLevels.TryAdd("Microsoft.Hosting.Lifetime", LogLevel.Information);
+        if (legacyLevels is not null)
         {
-            Attributes =
+            foreach (var (category, level) in legacyLevels)
             {
-                new JsonAttribute("timestamp", "${date:format=o}"),
-                new JsonAttribute("level", "${level:uppercase=true}"),
-                new JsonAttribute("logger", "${logger}"),
-                new JsonAttribute("correlationId", "${scopeproperty:item=CorrelationId}"),
-                new JsonAttribute("message", "${message}"),
-                new JsonAttribute("exception", "${exception:format=tostring}")
+                if (configuration[$"Logging:LogLevel:{category}"] is null)
+                {
+                    options.LogLevels[category] = Enum.Parse<LogLevel>(level!, ignoreCase: true);
+                }
+            }
+        }
+        if (configuration["Logging:File:MaxFileSizeBytes"] is null)
+        {
+            options.File.MaxFileSizeBytes = 10 * 1024 * 1024;
+        }
+        options.Layout = new SimpleLayout(
+            @"${date:universalTime=false:format=yyyy-MM-dd HH\:mm\:ss.fff zzz} [${level:uppercase=true}] ${logger} ${scopeproperty:item=CorrelationId} - ${message}${onexception:inner=${newline}${exception:format=tostring}}");
+        options.ConfigureNLog = nlog =>
+        {
+            foreach (var rule in nlog.LoggingRules)
+            {
+                rule.FilterDefaultAction = FilterResult.Log;
+                rule.Filters.Add(new WhenMethodFilter(logEvent =>
+                    IsExpectedIssuerRejection(logEvent) ? FilterResult.Ignore : FilterResult.Neutral));
             }
         };
-
-        var configuration = new LoggingConfiguration();
-        var console = new ConsoleTarget("console") { Layout = json };
-        var file = new FileTarget("file")
-        {
-            FileName = Path.Combine(logPath, "asap-${shortdate}.log"),
-            Layout = json,
-            ArchiveAboveSize = 10 * 1024 * 1024,
-            MaxArchiveDays = 30,
-            MaxArchiveFiles = 300
-        };
-
-        configuration.AddTarget(console);
-        configuration.AddTarget(file);
-        Target[] targets = [console, file];
-        foreach (var (category, level) in (logLevelOverrides ?? new Dictionary<string, string?>())
-                     .OrderByDescending(item => item.Key.Length))
-        {
-            AddRule(configuration, $"{category}*", ParseOverrideLevel(level), targets);
-        }
-
-        AddRule(configuration, "Asap.Web.*", NLog.LogLevel.Info, targets);
-        AddRule(configuration, "Hangfire.*", NLog.LogLevel.Info, targets);
-        AddRule(configuration, "Microsoft.Hosting.Lifetime", NLog.LogLevel.Info, targets);
-        AddRule(configuration, "Microsoft.AspNetCore.*", NLog.LogLevel.Warn, targets);
-        AddRule(configuration, "Microsoft.EntityFrameworkCore.*", NLog.LogLevel.Warn, targets);
-        AddRule(configuration, "System.Net.Http.HttpClient.*", NLog.LogLevel.Warn, targets);
-        AddRule(configuration, "*", NLog.LogLevel.Warn, targets);
-        foreach (var rule in configuration.LoggingRules.Where(rule => rule.NameMatches(OpenIdConnectHandlerLogger)))
-        {
-            // OpenIdConnectHandler logs token-validation failures before invoking OnAuthenticationFailed.
-            // The app records this expected issuer rejection once at Warning with a stable reason.
-            rule.FilterDefaultAction = FilterResult.Log;
-            rule.Filters.Add(new WhenMethodFilter(logEvent =>
-                IsExpectedIssuerRejection(logEvent) ? FilterResult.Ignore : FilterResult.Neutral));
-        }
-
-        LogManager.Configuration = configuration;
-    }
-
-    private static NLog.LogLevel ParseOverrideLevel(string? value) => value?.ToUpperInvariant() switch
-    {
-        "DEBUG" => NLog.LogLevel.Debug,
-        "TRACE" => NLog.LogLevel.Trace,
-        _ => throw new ArgumentException("Log level overrides must be Debug or Trace.", nameof(value))
-    };
-
-    private static void AddRule(
-        LoggingConfiguration configuration,
-        string categoryPattern,
-        NLog.LogLevel minimumLevel,
-        IReadOnlyList<Target> targets)
-    {
-        var rule = new LoggingRule(categoryPattern, minimumLevel, NLog.LogLevel.Fatal, targets[0]);
-        for (var index = 1; index < targets.Count; index++)
-        {
-            rule.Targets.Add(targets[index]);
-        }
-
-        rule.Final = true;
-        configuration.LoggingRules.Add(rule);
     }
 
     private static bool IsExpectedIssuerRejection(LogEventInfo logEvent) =>

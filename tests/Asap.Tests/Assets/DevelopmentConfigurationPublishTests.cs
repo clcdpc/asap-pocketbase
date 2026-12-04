@@ -2,7 +2,6 @@ using System.Diagnostics;
 using System.Text.Json;
 using Asap.Tests.Integration;
 using Asap.Web.Infrastructure.Configuration;
-using Microsoft.Extensions.Configuration;
 
 namespace Asap.Tests.Assets;
 
@@ -51,9 +50,32 @@ public sealed class DevelopmentConfigurationPublishTests
                 Assert.IsEmpty(Directory.GetFiles(output, capturedMessage, SearchOption.AllDirectories), output);
             }
 
-            var bootstrap = new ConfigurationBuilder().SetBasePath(web)
-                .AddJsonFile("appsettings.json").AddJsonFile("appsettings.Development.json").Build();
-            var loaded = ExternalConfigurationLoader.Load(bootstrap, web, allowFileWithinContentRoot: true);
+            var process = new ProcessStartInfo("dotnet") { WorkingDirectory = scratch.FullName };
+            process.ArgumentList.Add(Path.Combine(publish, "Asap.Web.dll"));
+            process.ArgumentList.Add("--clc-appdata-directory");
+            var common = Environment.GetFolderPath(Environment.SpecialFolder.CommonApplicationData);
+            var discovery = await OwnedTestProcess.RunAsync(process, token);
+            Assert.AreEqual(0, discovery.ExitCode);
+            Assert.AreEqual(Path.Combine(common, "clc-asap"), discovery.Stdout.Trim());
+            var name = "asap-fixture-" + Guid.NewGuid().ToString("N");
+            var expected = Path.Combine(common, name);
+            await File.WriteAllTextAsync(Path.Combine(publish, "appsettings.json"),
+                JsonSerializer.Serialize(new { ClcConfiguration = new { ApplicationDirectoryName = name } }), token);
+            discovery = await OwnedTestProcess.RunAsync(process, token);
+            Assert.AreEqual(0, discovery.ExitCode);
+            Assert.AreEqual(expected, discovery.Stdout.Trim());
+            process.ArgumentList.Remove("--clc-appdata-directory");
+            process.ArgumentList.Add("--environment=Testing");
+            process.Environment["DOTNET_ENVIRONMENT"] = "Production";
+            process.Environment["ASPNETCORE_ENVIRONMENT"] = "Production";
+            process.Environment["Asap__ConfigFile"] = Path.Combine(web, privateFile);
+            var failure = await OwnedTestProcess.RunAsync(process, token);
+            Assert.AreEqual(1, failure.ExitCode);
+            StringAssert.Contains(failure.Stderr, expected);
+            Assert.IsFalse(Directory.Exists(expected));
+            Assert.IsFalse(Directory.Exists(Path.Combine(publish, "Logs")));
+
+            var loaded = ExternalConfigurationLoader.LoadLocal(privateFile, web, allowFileWithinContentRoot: true);
             Assert.IsTrue(loaded.IsValid, string.Join(", ", loaded.Errors));
             Assert.AreEqual(Path.Combine(web, privateFile), loaded.SourcePath);
         }

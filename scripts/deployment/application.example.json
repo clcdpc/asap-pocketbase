@@ -24,8 +24,10 @@
   "Application": {
     "BusinessTimeZone": "America/New_York",
     "DataProtectionKeysPath": "REPLACE-DATA-PROTECTION-KEYS-PATH",
-    "DataProtectionKeyEncryptionCertificateThumbprint": "REPLACE-DATA-PROTECTION-CERTIFICATE-THUMBPRINT",
-    "LogPath": "REPLACE-LOG-PATH"
+    "DataProtectionKeyEncryptionCertificateThumbprint": "REPLACE-DATA-PROTECTION-CERTIFICATE-THUMBPRINT"
+  },
+  "Logging": {
+    "File": { "MaxFileSizeBytes": 10485760, "RetentionDays": 30, "MaxArchiveFiles": 300 }
   },
   "EmailSafety": {
     "DeliveryMode": "capture",

@@ -316,6 +316,7 @@ jobs:
           }
 
           & scripts/build/Test-FrontendPublish.ps1 -PublishRoot $packageWeb
+          Copy-Item -LiteralPath scripts/deployment/Get-AsapDeploymentDirectory.ps1 -Destination $packageDeployment
           Copy-Item -LiteralPath scripts/deployment/Deploy-Asap.ps1 -Destination (Join-Path $packageDeployment 'Deploy-Asap.ps1') -Force
           Copy-Item -LiteralPath scripts/deployment/ProductionDatabase.sql -Destination $packageDeployment
           Copy-Item -LiteralPath scripts/hangfire/1.8.25/install.sql -Destination (Join-Path $packageHangfire 'install.sql') -Force
@@ -1138,7 +1139,7 @@ jobs:
         uses: actions/upload-artifact@v4
         with:
           name: asap-test-sql-plan-${{ github.run_id }}-${{ github.run_attempt }}
-          path: ${{ runner.temp }}/asap-sql-plan-${{ github.run_id }}-${{ github.run_attempt }}/
+          path: ${{ steps.activate.outputs.sql_plan_directory || format('{0}/asap-sql-plan-{1}-{2}', runner.temp, github.run_id, github.run_attempt) }}/
           if-no-files-found: ignore
           retention-days: 7
 

@@ -14,7 +14,7 @@ param(
     [string] $EnvironmentName = 'Test',
 
     [ValidateNotNullOrEmpty()]
-    [string] $ApplicationConfigPath = 'C:\ProgramData\clc-asap\Config\application.json'
+    [string] $ApplicationConfigPath = (Join-Path ([Environment]::GetFolderPath('CommonApplicationData')) 'clc-asap/Config/application.json')
 )
 
 $ErrorActionPreference = 'Stop'

@@ -49,8 +49,8 @@ migrate. Its migration implementation, historical compatibility, and frozen
 source contracts are retired. Git history is the archive. Current native SQL
 request links and durable hold/pickup operation journals remain required.
 
-Keep infrastructure/bootstrap configuration in the external JSON file selected
-by `Asap:ConfigFile`. Keep ordinary application settings in their owning SQL
+Keep infrastructure/bootstrap configuration in the restart-only external JSON file selected
+by Clc.Configuration. Keep ordinary application settings in their owning SQL
 tables. Never commit connection strings, credentials, private keys, Data
 Protection keys, local logs, generated `wwwroot`, or development email output.
 

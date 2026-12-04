@@ -66,9 +66,7 @@ public sealed class FileEmailSenderTests
         configuration.EmailSafety.CapturePath = capture.FullName;
         var configFile = Path.Combine(temporaryDirectory, "application.json");
         File.WriteAllText(configFile, JsonSerializer.Serialize(configuration));
-        var bootstrap = new ConfigurationBuilder().AddInMemoryCollection(
-            new Dictionary<string, string?> { ["Asap:ConfigFile"] = configFile }).Build();
-        var loaded = ExternalConfigurationLoader.Load(bootstrap, web.FullName, allowFileWithinContentRoot: false);
+        var loaded = ExternalConfigurationLoader.LoadLocal(configFile, web.FullName, allowFileWithinContentRoot: false);
         Assert.IsTrue(loaded.IsValid, string.Join(", ", loaded.Errors));
 
         var sender = new FileEmailSender(loaded.Value!.EmailSafety.CapturePath!, TimeProvider.System);

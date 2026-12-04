@@ -225,7 +225,10 @@ public static partial class ExternalConfigurationValidator
         }
 
         ValidateAbsolutePath(application.DataProtectionKeysPath, "data_protection_path_invalid", errors);
-        ValidateAbsolutePath(application.LogPath, "log_path_invalid", errors);
+        if (application.LogPath is not null)
+        {
+            ValidateAbsolutePath(application.LogPath, "log_path_invalid", errors);
+        }
         RequireText(
             application.DataProtectionKeyEncryptionCertificateThumbprint,
             "data_protection_certificate_missing",

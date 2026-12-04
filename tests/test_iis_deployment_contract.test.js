@@ -237,7 +237,7 @@ assert.doesNotMatch(deployment.slice(eligibilityModeStart, eligibilityModeEnd), 
 assert.ok(!/RECOVERY\s+SIMPLE/i.test(postDeployment + fs.readFileSync(path.join(root, 'database/Asap.Database/Scripts/PreDeployment.sql'), 'utf8')),
   'DACPAC scripts must not own recovery policy');
 assert.match(postDeployment, /ALTER DATABASE CURRENT SET COMPATIBILITY_LEVEL = 160;/);
-assert.ok(deployment.includes("[string] $ConfigPath = 'C:\\ProgramData\\clc-asap\\Config\\deployment.json'"), 'deployment should default to the conventional host config path');
+assert.ok(deployment.includes("Get-AsapDeploymentDirectory $hostRoot"));
 assert.ok(deployment.includes("(^|/)(application|deployment)\\.json$"), 'host-owned application and deployment JSON must be forbidden from the artifact');
 const archiveValidation = deployment.indexOf('$archive = Test-DeploymentArchive', deployment.indexOf('$hostConfig = Read-HostConfiguration'));
 const pointerValidation = deployment.indexOf('Test-PublishedApplicationConfigPath', archiveValidation);

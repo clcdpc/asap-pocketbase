@@ -13,31 +13,56 @@ using Hangfire;
 using Microsoft.AspNetCore.DataProtection;
 using Microsoft.AspNetCore.RateLimiting;
 using Microsoft.EntityFrameworkCore;
-using NLog.Web;
+using Clc.Configuration;
+using Clc.Logging;
 using System.Threading.RateLimiting;
 using Asap.Web.Features.Patron;
 using Asap.Web.Features.Administration;
 using Asap.Web.Features.Analytics;
 
-var builder = WebApplication.CreateBuilder(args);
+if (ClcConfigurationCommandLine.TryHandle(args, Program.ApplicationDirectoryName, out var exitCode))
+{
+    return exitCode;
+}
+
+var builder = WebApplication.CreateBuilder();
 builder.Services.ConfigureHttpJsonOptions(options =>
 {
     options.SerializerOptions.AllowDuplicateProperties = false;
 });
 
-var configurationResult = ExternalConfigurationLoader.Load(
-    builder.Configuration,
-    builder.Environment.ContentRootPath,
-    allowFileWithinContentRoot: builder.Environment.IsDevelopment() || builder.Environment.IsEnvironment("Testing"),
-    allowSqlAuthenticationForTesting: builder.Environment.IsEnvironment("Testing"));
-
-var externalConfiguration = configurationResult.Value;
-if (externalConfiguration?.LogLevelOverrides is { Count: > 0 } logLevelOverrides)
+var testing = builder.Environment.IsEnvironment("Testing");
+var local = testing || builder.Environment.IsDevelopment();
+ConfigurationLoadResult configurationResult;
+if (local)
 {
-    builder.Configuration.AddInMemoryCollection(logLevelOverrides.Select(item =>
-        new KeyValuePair<string, string?>($"Logging:LogLevel:{item.Key}", item.Value)));
+    var path = testing ? builder.Configuration["Asap:ConfigFile"] : "Development.local.json";
+    configurationResult = ExternalConfigurationLoader.LoadLocal(path, builder.Environment.ContentRootPath,
+        allowFileWithinContentRoot: true, allowSqlAuthenticationForTesting: testing, builder.Configuration);
 }
+else
+{
+    try
+    {
+        builder.AddClcConfiguration(Program.ApplicationDirectoryName);
+    }
+    catch (ClcConfigurationException error)
+    {
+        Console.Error.WriteLine(error.Message);
+        return 1;
+    }
 
+    var paths = builder.GetClcApplicationPaths();
+    configurationResult = ExternalConfigurationLoader.Bind(builder.Configuration, paths.ConfigurationFilePath,
+        builder.Environment.ContentRootPath, allowFileWithinContentRoot: false);
+    if (configurationResult.Value?.Application.LogPath is { } logPath &&
+        !Path.TrimEndingDirectorySeparator(Path.GetFullPath(logPath)).Equals(Path.Combine(paths.ApplicationDataDirectory, "Logs"),
+            OperatingSystem.IsWindows() ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal))
+    {
+        configurationResult = ConfigurationLoadResult.Invalid("log_path_must_match_application_logs");
+    }
+}
+var externalConfiguration = configurationResult.Value;
 var certificate = externalConfiguration is null
     ? null
     : CertificateLocator.FindWithPrivateKey(
@@ -61,12 +86,32 @@ else if (externalConfiguration is not null &&
     externalConfiguration = null;
 }
 
-NLogConfiguration.Configure(
-    externalConfiguration?.Application.LogPath,
-    builder.Environment.ContentRootPath,
-    externalConfiguration?.LogLevelOverrides);
 builder.Logging.ClearProviders();
-builder.Host.UseNLog(new NLogAspNetCoreOptions { RemoveLoggerFactoryFilter = false });
+void ConfigureLogging(ClcLoggingOptions options)
+{
+    NLogConfiguration.Configure(options, builder.Configuration, externalConfiguration?.LogLevelOverrides);
+    if (local || externalConfiguration is null)
+    {
+        options.File.Enabled = false;
+    }
+}
+
+try
+{
+    if (local)
+    {
+        builder.AddClcLogging(Program.ApplicationDirectoryName, ConfigureLogging);
+    }
+    else
+    {
+        builder.AddClcLogging(ConfigureLogging);
+    }
+}
+catch (Exception error) when (error is ArgumentException or InvalidOperationException or FormatException)
+{
+    Console.Error.WriteLine("ASAP logging configuration is invalid. Check Logging:LogLevel and Logging:File.");
+    return 1;
+}
 
 builder.Services.AddSingleton(configurationResult);
 builder.Services.AddSingleton<RuntimeInitializationState>();
@@ -241,5 +286,9 @@ if (externalConfiguration is not null)
 }
 
 app.Run();
+return 0;
 
-public partial class Program;
+public partial class Program
+{
+    internal const string ApplicationDirectoryName = "clc-asap";
+}

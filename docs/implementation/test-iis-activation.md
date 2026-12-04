@@ -49,9 +49,26 @@ Production recovery mode is an operations decision and is not set by the
 application DACPAC. `-ValidateOnly` validates the artifact without reading host
 configuration or enforcing recovery.
 
+## Existing DEVWEB upgrade
+
+Before merging, confirm the current site and pool, external Config/application.json,
+Config/deployment.json, receipt, backups and retained SQL plans under the existing
+deployment identity. Resolve any pending deployment first. Keep the existing IIS
+physical path, DataProtection-Keys directory, certificate thumbprint, application
+discriminator, capture directory and historical logs. Verify that Application.LogPath
+matches the OS common data root's clc-asap/Logs and that the runtime can write there.
+Check that the runner can read the config and that capture is protected outside IIS.
+Keep the legacy deployment.json in its current location. A second deployment.json
+or orphaned deployment evidence blocks preflight.
+
+If these checks pass, existing operational JSON and keys can remain unchanged.
+Point any external JSON log parser at the new plaintext format before enabling it.
+Restart after edits. Moving DEVWEB to the fresh-host layout is an optional,
+separate maintenance operation with backups and receipt reconciliation.
+
 ## Step 1 - Copy The Provisioning Scripts
 
-Copy `Initialize-AsapHost.ps1` and
+Copy `Initialize-AsapHost.ps1`, `Get-AsapDeploymentDirectory.ps1`, `Test-AsapHostAccess.ps1` and
 `New-AsapDataProtectionCertificate.ps1` from the reviewed repository to the
 host. A repository clone and the repository directory structure are not
 required on the IIS server.
@@ -69,23 +86,24 @@ The script creates the ASAP-owned structure and safe configuration templates:
 
 ```text
 C:\ProgramData\clc-asap\
+    Application\
     Config\
         application.json
-        deployment.json
-    DataProtection-Keys\
+    Keys\
     EmailCapture\
     Logs\
-    Staging\
-    Backups\
+    Deployment\
+        deployment.json
+        Staging\
+        Backups\
 ```
 
 The generated `application.json` comes from the readable operational template
 embedded in the bootstrap. The script substitutes the paths derived from
 `RootPath` before writing the file.
 
-It does not create the IIS deployment directory, IIS resources, identities,
-certificates, ACLs, SQL objects, Entra applications, or the runner, and it does
-not invoke the certificate-provisioning helper. It never overwrites an
+Operators provision IIS resources, identities,
+certificates, ACLs, SQL objects, Entra applications, and the runner separately. It never overwrites an
 existing `application.json` or `deployment.json`.
 `deployment-state.json` is absent initially; deployment writes it only after a
 successful readiness check.
@@ -118,7 +136,7 @@ Install and configure:
 - a dedicated GitHub Actions self-hosted runner;
 - network access to GitHub, SQL Server, Entra ID, and required providers.
 
-Create and configure the `ASAP` app pool with its dedicated runtime identity
+Create and configure the `asap` app pool with its dedicated runtime identity
 before provisioning the Data Protection certificate, so Windows can resolve
 the account to its SID. From an elevated PowerShell 7 session, run:
 
@@ -145,26 +163,26 @@ password before continuing.
 
 ### Apply filesystem and certificate permissions
 
-Create the operator-owned deployment directory `D:\Sites\ASAP` while creating
+Select the initialized deployment directory `C:\ProgramData\clc-asap\Application` while creating
 the IIS site. Use narrow ACLs rather than broad inherited access.
 
 | Resource | Runtime identity | Deployment identity |
 | --- | --- | --- |
-| `D:\Sites\ASAP` | Read and execute | Modify |
+| `C:\ProgramData\clc-asap\Application` | Read and execute | Modify |
 | `Config\application.json` | Read | Read |
-| `Config\deployment.json` | None | Read |
-| `Config\deployment-state.json` and its unique `.tmp`/`.bak` siblings | None | Read, write, delete/rename; replacement sibling also needs WRITE_DAC |
-| `DataProtection-Keys` | Read, create, and modify | Read/traverse for preflight |
+| `Deployment\deployment.json` | None | Read |
+| `Deployment\deployment-state.json` and its unique `.tmp`/`.bak` siblings | None | Read, write, delete/rename; replacement sibling also needs WRITE_DAC |
+| `Keys` | Read, create, and modify | Read/traverse for preflight |
 | `Logs` | Create and modify | As required for diagnostics |
 | `EmailCapture` | Read and execute plus create files on this directory only. Grant write and delete on child files for temporary writes, rename and cleanup. | Read directory attributes and traverse for preflight |
-| `Staging` | None | Create, modify, and delete |
-| `Backups` | None | Create and modify |
+| `Deployment\Staging` | None | Create, modify, and delete |
+| `Deployment\Backups` | None | Create and modify |
 
 Receipt publication needs create-file/list/traverse rights in its parent and
 delete rights on the receipt and its temporary/backup siblings. Keep unrelated
 configuration files explicitly read-only, with protected ACLs when parent
 inheritance grants sibling file rights. Do not grant parent DeleteChild or broad
-Modify over `Config`: that could permit deleting the read-only configuration.
+Modify over the directory containing deployment.json: that could permit deleting the read-only configuration.
 The replacement file needs WRITE_DAC to preserve the existing receipt DACL;
 metadata/ACL merge errors remain fatal. The deployment script does not change
 host ACLs. `tests/test_deployment_receipts.ps1` verifies this layout with a native
@@ -220,9 +238,9 @@ already replaced the Data Protection certificate-thumbprint placeholder. Keep:
   connection strings;
 - Entra client ID, allowed tenants, and initial super-admin values;
 - `DataProtectionKeysPath` as
-  `C:\ProgramData\clc-asap\DataProtection-Keys`;
+  `C:\ProgramData\clc-asap\Keys`;
 - the Data Protection certificate thumbprint;
-- `LogPath` as `C:\ProgramData\clc-asap\Logs`;
+- shared logging file options (an existing `Application.LogPath` may name the conventional Logs directory);
 - `EmailSafety.CapturePath` as `C:\ProgramData\clc-asap\EmailCapture` for file capture;
 - nonproduction recipient-domain restrictions;
 - the `PatronLoginRateLimit` section with the template defaults unless a
@@ -230,9 +248,8 @@ already replaced the Data Protection certificate-thumbprint placeholder. Keep:
 - all Hangfire schedules and processing-limit keys in the template.
 
 This host-owned file may contain sensitive operational configuration. Never
-commit it or place it under `D:\Sites\ASAP`.
-Published `appsettings.json` already points `Asap:ConfigFile` to this exact
-path. Do not add an `Asap__ConfigFile` IIS environment variable.
+commit it or place it under `C:\ProgramData\clc-asap\Application`.
+The published application resolves this file through Clc.Configuration.
 
 Before upgrading an existing DEVWEB host, rerun initialization to create
 `EmailCapture`, apply the ACL above and add `CapturePath` to the existing
@@ -252,9 +269,9 @@ its backup and recovery obligations.
 
 The helper does not create Data Protection key files. On first successful
 startup, ASP.NET Core generates the initial key ring under
-`C:\ProgramData\clc-asap\DataProtection-Keys`, encrypts it with the configured
+`C:\ProgramData\clc-asap\Keys`, encrypts it with the configured
 certificate, and owns later rotation. The recovery PFX/private key and the
-generated `DataProtection-Keys` directory are both required disaster-recovery
+generated `Keys` directory are both required disaster-recovery
 material. Back them up securely and separately from ordinary deployment files,
 along with the separately retained PFX password.
 
@@ -263,7 +280,7 @@ along with the separately retained PFX password.
 Edit the template at:
 
 ```text
-C:\ProgramData\clc-asap\Config\deployment.json
+C:\ProgramData\clc-asap\Deployment\deployment.json
 ```
 
 Its final shape is:
@@ -271,12 +288,12 @@ Its final shape is:
 ```json
 {
   "DeploymentTarget": "Dev",
-  "IisSiteName": "ASAP",
-  "IisAppPoolName": "ASAP",
+  "IisSiteName": "asap",
+  "IisAppPoolName": "asap",
   "AllowSqlDataLoss": false,
-  "DeploymentPath": "D:\\Sites\\ASAP",
-  "StagingRoot": "C:\\ProgramData\\clc-asap\\Staging",
-  "BackupRoot": "C:\\ProgramData\\clc-asap\\Backups",
+  "DeploymentPath": "C:\\ProgramData\\clc-asap\\Application",
+  "StagingRoot": "C:\\ProgramData\\clc-asap\\Deployment\\Staging",
+  "BackupRoot": "C:\\ProgramData\\clc-asap\\Deployment\\Backups",
   "ExternalApplicationConfigPath": "C:\\ProgramData\\clc-asap\\Config\\application.json",
   "ReadinessUrl": "https://test.example.invalid/health/ready",
   "AsapDatabaseConnectionString": "Server=TEST-SQL;Database=AsapTest;Integrated Security=True;Encrypt=True;TrustServerCertificate=False",
@@ -287,15 +304,13 @@ Its final shape is:
 ```
 
 The deployment SQL connections run as the deployment identity and use Windows
-Integrated Security. The application and deployment pointers intentionally
-repeat the same `application.json` path. Deployment preflight compares the
-normalized value with the exact staged web payload.
+Integrated Security. Deployment preflight runs `dotnet Asap.Web.dll --clc-appdata-directory` against the integrity-checked staged web payload and compares its Config/application.json path with ExternalApplicationConfigPath.
 
 ### Configure IIS
 
-1. Create app pool `ASAP` with **No Managed Code**, Integrated pipeline mode,
+1. Create app pool `asap` with **No Managed Code**, Integrated pipeline mode,
    `AlwaysRunning`, and the ASAP runtime identity.
-2. Create site `ASAP` at `D:\Sites\ASAP` and assign app pool `ASAP`.
+2. Create site `asap` at `C:\ProgramData\clc-asap\Application` and assign app pool `asap`.
 3. Enable site/application preload.
 4. Add the HTTPS binding for the test hostname and trusted TLS certificate.
 5. Confirm the deployment identity can inspect the site/app pool and stop/start
@@ -349,7 +364,7 @@ protection before enabling unattended CD.
 Validate the selected DEV host:
 
 ```powershell
-pwsh -File .\Initialize-AsapHost.ps1 -DeploymentTarget Dev
+pwsh -File .\Initialize-AsapHost.ps1 -DeploymentTarget Dev -DeploymentIdentity DOMAIN\asap-deploy
 ```
 
 Validation checks the ProgramData layout and JSON, unchanged placeholders,
@@ -455,7 +470,7 @@ values or placement. Other workflow lint diagnostics remain errors.
 
 This is host-owned deployment policy, not an application/system/library setting
 and not a workflow-dispatch input. In DEVWEB's existing
-`C:\ProgramData\clc-asap\Config\deployment.json`, the operator may set:
+`C:\ProgramData\clc-asap\Deployment\deployment.json`, the operator may set:
 
 ```json
 {
@@ -568,7 +583,7 @@ After the workflow succeeds, verify:
 - `https://<test-host>/health/live` returns HTTP 200;
 - `https://<test-host>/health/ready` returns HTTP 200 with
   `{"status":"healthy"}`;
-- the `ASAP` site and app pool are started and resolve to `D:\Sites\ASAP`;
+- the `ASAP` site and app pool are started and resolve to `C:\ProgramData\clc-asap\Application`;
 - logs contain current application activity without secrets;
 - Data Protection keys exist and the runtime identity can use the certificate;
 - the initial super-admin can complete Entra sign-in;

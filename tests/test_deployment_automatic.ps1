@@ -136,7 +136,7 @@ try {
     foreach ($directory in @('web/Database', 'deployment', 'hangfire/1.8.25')) {
         New-Item -ItemType Directory -Path (Join-Path $package $directory) -Force | Out-Null
     }
-    foreach ($file in @('web/Asap.Web.dll', 'web/staff.js', 'web/Database/Asap.Database.dacpac', 'deployment/Deploy-Asap.ps1', 'hangfire/1.8.25/install.sql')) {
+    foreach ($file in @('web/Asap.Web.dll', 'web/staff.js', 'web/Database/Asap.Database.dacpac', 'deployment/Deploy-Asap.ps1', 'deployment/Get-AsapDeploymentDirectory.ps1', 'hangfire/1.8.25/install.sql')) {
         [IO.File]::WriteAllText((Join-Path $package $file), $file)
     }
     $identity = Get-WebPayloadIdentity -WebRoot (Join-Path $package 'web')
