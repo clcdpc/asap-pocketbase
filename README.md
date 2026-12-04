@@ -60,6 +60,9 @@ effective root before provisioning. A deployment-specific name belongs in
 Include that identity in the qualified payload before hashing. The installer checks
 its discovery output against the commissioned configuration and asks the staged app
 to validate the file before activation.
+For a named IIS layout, set `ASAP_DEPLOYMENT_CONFIG_PATH` on the deployment runner service
+to the absolute path of its commissioned `deployment.json`. A manual `-ConfigPath`
+argument takes precedence.
 Operational values belong in the external file. The host ignores ambient overrides.
 
 Clc.Logging 0.2.0-beta.2 writes local timestamps with offsets, category, level,

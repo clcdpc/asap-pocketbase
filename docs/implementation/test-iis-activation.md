@@ -173,7 +173,7 @@ the IIS site. Use narrow ACLs rather than broad inherited access.
 | `Deployment\deployment.json` | None | Read |
 | `Deployment\deployment-state.json` and its unique `.tmp`/`.bak` siblings | None | Read, write, delete/rename; replacement sibling also needs WRITE_DAC |
 | `Keys` | Read, create, and modify | Read/traverse for preflight |
-| `Logs` | Create and modify | As required for diagnostics |
+| `Logs` | List and create files. Grant inherited Modify on log files for rotation and retention. | As required for diagnostics |
 | `EmailCapture` | Read and execute plus create files on this directory only. Grant write and delete on child files for temporary writes, rename and cleanup. | Read directory attributes and traverse for preflight |
 | `Deployment\Staging` | None | Create, modify, and delete |
 | `Deployment\Backups` | None | Create and modify |
@@ -190,6 +190,9 @@ Windows disposable ACL fixture under the current deployment-like token.
 
 Give the runner list and traverse access to Config and to any existing legacy or
 canonical deployment evidence directories it must inspect. Keep file ACLs narrow.
+The read-only check verifies that the runtime can delete new and existing ASAP
+log files through inherited file permissions or the Logs directory's delete-child
+right. Confirm log rotation under the actual IIS identity.
 Confirm the intended IIS identity can write to the Windows Application event log
 and that operators can retrieve ASAP fallback events during commissioning.
 
@@ -339,6 +342,10 @@ including certificate private-key access, remain part of commissioning.
 
 The deployment job downloads the exact hosted-build artifact. It does not
 check out or build the repository on the IIS host.
+For a [named application layout](../../README.md#deployed-configuration-and-logs),
+set `ASAP_DEPLOYMENT_CONFIG_PATH` in the runner service environment to the absolute
+path of the commissioned `deployment.json`. Use the same runner setting for
+test eligibility and activation.
 
 ### Required GitHub environment policy
 

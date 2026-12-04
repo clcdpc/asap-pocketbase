@@ -263,7 +263,30 @@ try {
     Assert-ThrowsLike { Read-HostConfiguration $configFile } '*IsNonProduction=false*'
     $external.Environment.IsNonProduction = $false
     $external | ConvertTo-Json | Set-Content $externalPath
-    $null = Read-HostConfiguration $configFile
+    # Bind the actual entrypoint parameters without starting deployment or touching a commissioned host.
+    $bindConfigPath = [scriptblock]::Create($scriptAst.ParamBlock.Extent.Text + "`n" + '$ConfigPath')
+    $installerArguments = @{
+        DeploymentTarget = 'Production'; DeploymentZip = $deploymentScriptPath
+        ExpectedZipSha256 = 'a' * 64; ExpectedCommitSha = 'b' * 40; ExpectedDeploymentLabel = 'v1.2.3'
+    }
+    $previousRunnerConfig = $env:ASAP_DEPLOYMENT_CONFIG_PATH
+    try {
+        $env:ASAP_DEPLOYMENT_CONFIG_PATH = $configFile
+        $boundPath = & $bindConfigPath @installerArguments
+        if ($boundPath -cne $configFile) { throw 'Installer must select the named host config from the runner environment.' }
+        $hostConfig = Read-HostConfiguration $boundPath
+        if ($hostConfig.ExternalApplicationConfigPath -cne $externalPath -or
+            $hostConfig.StatePath -cne (Join-Path $externalRoot 'deployment-state.json')) {
+            throw 'The runner-selected host must retain the commissioned application config and receipt paths.'
+        }
+        $env:ASAP_DEPLOYMENT_CONFIG_PATH = 'relative.json'
+        if ((& $bindConfigPath @installerArguments -ConfigPath $configFile) -cne $configFile) {
+            throw 'Explicit ConfigPath must take precedence over the runner environment.'
+        }
+    }
+    finally {
+        $env:ASAP_DEPLOYMENT_CONFIG_PATH = $previousRunnerConfig
+    }
     foreach ($role in @('AsapDatabase', 'HangfireDatabase')) {
         $external.ConnectionStrings[$role] = $connection.Replace('Server=fixture', 'Server=other')
         $external | ConvertTo-Json | Set-Content $externalPath
@@ -355,6 +378,50 @@ try {
         }
         [IO.File]::Delete($orphan)
         if ((Get-AsapDeploymentDirectory $layout) -cne $canonical) { throw 'An empty readable legacy directory must allow canonical deployment.' }
+
+        . (Join-Path $repositoryRoot 'scripts/deployment/Test-AsapHostAccess.ps1')
+        $logs = New-Item -ItemType Directory -Path (Join-Path $fixtureRoot 'Logs')
+        $accessSection = [Security.AccessControl.AccessControlSections]::Access
+        $originalLogsDacl = (Get-Acl -LiteralPath $logs.FullName).GetSecurityDescriptorSddlForm($accessSection)
+        $logsAcl = [Security.AccessControl.DirectorySecurity]::new()
+        $logsAcl.SetAccessRuleProtection($true, $false)
+        $rights = [Security.AccessControl.FileSystemRights]
+        $logsAcl.AddAccessRule([Security.AccessControl.FileSystemAccessRule]::new($sid,
+            ($rights::ReadAndExecute -bor $rights::Write), 'ObjectInherit', 'None', 'Allow'))
+        $checkLogs = { Test-AsapLogAccess $logs.FullName $sid.Value @() }
+        try {
+            [IO.FileSystemAclExtensions]::SetAccessControl($logs, $logsAcl)
+            Assert-ThrowsLike $checkLogs '*must inherit delete access on new log files*'
+            $logsAcl.AddAccessRule([Security.AccessControl.FileSystemAccessRule]::new($sid,
+                $rights::Delete, 'ObjectInherit', 'InheritOnly', 'Allow'))
+            [IO.FileSystemAclExtensions]::SetAccessControl($logs, $logsAcl)
+            & $checkLogs
+            if (Get-ChildItem -LiteralPath $logs.FullName -Force) { throw 'Log permission validation must be read-only.' }
+
+            $archive = [IO.FileInfo]::new((Join-Path $logs.FullName ((Split-Path -Leaf $fixtureRoot) + '-2026-12-04.001.log')))
+            [IO.File]::WriteAllText($archive.FullName, 'retained')
+            $archiveAcl = Get-Acl -LiteralPath $archive.FullName
+            $denyDelete = [Security.AccessControl.FileSystemAccessRule]::new($sid, $rights::Delete, 'Deny')
+            $archiveAcl.AddAccessRule($denyDelete)
+            try {
+                [IO.FileSystemAclExtensions]::SetAccessControl($archive, $archiveAcl)
+                Assert-ThrowsLike $checkLogs '*must have delete access to log file*'
+                $logsAcl.AddAccessRule([Security.AccessControl.FileSystemAccessRule]::new($sid,
+                    $rights::DeleteSubdirectoriesAndFiles, 'Allow'))
+                [IO.FileSystemAclExtensions]::SetAccessControl($logs, $logsAcl)
+                & $checkLogs
+            }
+            finally {
+                $archiveAcl.RemoveAccessRuleSpecific($denyDelete)
+                [IO.FileSystemAclExtensions]::SetAccessControl($archive, $archiveAcl)
+            }
+        }
+        finally {
+            $restoredAcl = [Security.AccessControl.DirectorySecurity]::new()
+            $restoredAcl.SetSecurityDescriptorSddlForm($originalLogsDacl, $accessSection)
+            [IO.FileSystemAclExtensions]::SetAccessControl($logs, $restoredAcl)
+        }
+        Write-Host 'Windows log access preflight verified inherited Delete, existing file denial and parent DeleteChild.'
     }
 }
 finally {

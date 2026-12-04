@@ -20,7 +20,7 @@ param(
     [ValidateNotNullOrEmpty()]
     [string] $ExpectedDeploymentLabel,
 
-    [string] $ConfigPath,
+    [string] $ConfigPath = $env:ASAP_DEPLOYMENT_CONFIG_PATH,
 
     [ValidateRange(1, 600)]
     [int] $ReadinessTimeoutSeconds = 120,
@@ -934,8 +934,10 @@ function Read-HostConfiguration {
 
     $externalConfiguration = Read-ExternalConfiguration -ApplicationConfigPath $applicationConfigPath -DeploymentPath $deploymentPath
 
-    $persistent = @((Split-Path -Parent $configPath), (Split-Path -Parent $applicationConfigPath),
-        $externalConfiguration.Application.DataProtectionKeysPath, (Join-Path $hostRoot 'Logs'), $stagingRoot, $backupRoot)
+    $applicationConfigDirectory = Split-Path -Parent $applicationConfigPath
+    $persistent = @((Split-Path -Parent $configPath), $applicationConfigDirectory,
+        $externalConfiguration.Application.DataProtectionKeysPath,
+        (Join-Path (Split-Path -Parent $applicationConfigDirectory) 'Logs'), $stagingRoot, $backupRoot)
     if ($externalConfiguration.EmailSafety.DeliveryMode -cne 'postmark') {
         $persistent += $externalConfiguration.EmailSafety.CapturePath
     }

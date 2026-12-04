@@ -5,6 +5,7 @@ if (-not ('Asap.HostAccess' -as [type])) {
 using System;
 using System.ComponentModel;
 using System.Runtime.InteropServices;
+using System.Security.AccessControl;
 using System.Security.Principal;
 
 namespace Asap {
@@ -39,6 +40,17 @@ namespace Asap {
         [DllImport("authz.dll")] private static extern bool AuthzFreeContext(IntPtr context);
         [DllImport("authz.dll")] private static extern bool AuthzFreeResourceManager(IntPtr manager);
 
+        [StructLayout(LayoutKind.Sequential)]
+        private struct GenericMapping { public uint Read, Write, Execute, All; }
+
+        [DllImport("advapi32.dll", SetLastError=true)]
+        private static extern bool CreatePrivateObjectSecurityEx(byte[] parent, byte[] creator, out IntPtr descriptor,
+            IntPtr objectType, bool container, uint flags, IntPtr token, ref GenericMapping mapping);
+        [DllImport("advapi32.dll")]
+        private static extern uint GetSecurityDescriptorLength(IntPtr descriptor);
+        [DllImport("advapi32.dll")]
+        private static extern bool DestroyPrivateObjectSecurity(ref IntPtr descriptor);
+
         private static byte[] SidBytes(string value) {
             var sid = new SecurityIdentifier(value);
             var bytes = new byte[sid.BinaryLength];
@@ -47,6 +59,25 @@ namespace Asap {
         }
         private static void Check(bool success) {
             if (!success) { throw new Win32Exception(Marshal.GetLastWin32Error()); }
+        }
+
+        public static int GrantedOnNewFile(byte[] parent, string sid, string[] extraGroups) {
+            // Compute inherited file access in memory so commissioning does not create a probe file.
+            var creator = new RawSecurityDescriptor(ControlFlags.DiscretionaryAclPresent,
+                new SecurityIdentifier(sid), null, null, new RawAcl(2, 0));
+            var creatorBytes = new byte[creator.BinaryLength];
+            creator.GetBinaryForm(creatorBytes, 0);
+            var mapping = new GenericMapping { Read = 0x120089, Write = 0x120116, Execute = 0x1200a0, All = 0x1f01ff };
+            const uint inheritWithoutToken = 0x59; // Inherit the DACL, skip token checks, and use the parent group.
+            Check(CreatePrivateObjectSecurityEx(parent, creatorBytes, out var descriptor, IntPtr.Zero,
+                false, inheritWithoutToken, IntPtr.Zero, ref mapping));
+            try {
+                var bytes = new byte[GetSecurityDescriptorLength(descriptor)];
+                Marshal.Copy(descriptor, bytes, 0, bytes.Length);
+                return Granted(bytes, sid, extraGroups);
+            } finally {
+                DestroyPrivateObjectSecurity(ref descriptor);
+            }
         }
 
         public static int Granted(byte[] descriptor, string sid, string[] extraGroups) {
@@ -86,6 +117,35 @@ namespace Asap {
 '@
 }
 
+function Test-AsapLogAccess {
+    param([string] $Path, [string] $RuntimeSid, [string[]] $WorkerGroups)
+
+    $descriptor = (Get-Acl -LiteralPath $Path -ErrorAction Stop).GetSecurityDescriptorBinaryForm()
+    $access = [Asap.HostAccess]::Granted($descriptor, $RuntimeSid, $WorkerGroups)
+    $listAndCreate = 3
+    $deleteChild = 0x40
+    $delete = 0x10000
+    if (($access -band $listAndCreate) -ne $listAndCreate) {
+        throw "Runtime identity must have list and create access to '$Path'."
+    }
+    if ($access -band $deleteChild) { return }
+
+    if (-not ([Asap.HostAccess]::GrantedOnNewFile($descriptor, $RuntimeSid, $WorkerGroups) -band $delete)) {
+        throw "Runtime identity must inherit delete access on new log files in '$Path'."
+    }
+    $applicationDirectoryName = Split-Path -Leaf (Split-Path -Parent $Path)
+    $logName = '^' + [regex]::Escape($applicationDirectoryName) + '-[0-9]{4}-[0-9]{2}-[0-9]{2}(\.[0-9]{3,})?\.log$'
+    $checked = [Collections.Generic.HashSet[string]]::new()
+    foreach ($file in Get-ChildItem -LiteralPath $Path -File -Force -Filter '*.log' -ErrorAction Stop) {
+        if ($file.Name -notmatch $logName) { continue }
+        $fileDescriptor = (Get-Acl -LiteralPath $file.FullName -ErrorAction Stop).GetSecurityDescriptorBinaryForm()
+        if ($checked.Add([Convert]::ToBase64String($fileDescriptor)) -and
+            -not ([Asap.HostAccess]::Granted($fileDescriptor, $RuntimeSid, $WorkerGroups) -band $delete)) {
+            throw "Runtime identity must have delete access to log file '$($file.FullName)'."
+        }
+    }
+}
+
 function Test-AsapHostAccess {
     param([hashtable] $Paths, [string] $RuntimeSid, [string[]] $WorkerGroups, [string] $DeploySid)
     $mutate = 0xD0156 # write/append, extended attributes, delete child, attributes, delete, DACL, owner
@@ -101,7 +161,6 @@ function Test-AsapHostAccess {
         @((Split-Path -Parent (Split-Path -Parent $Paths.ApplicationConfig)), $traverse, $mutate, $traverse),
         @($Paths.DeploymentConfig, 0, ($read -bor $mutate), $read),
         @($Paths.Keys, ($read -bor $createFile), 0, $traverse),
-        @($Paths.Logs, ($read -bor $createFile), 0, 0),
         @($Paths.Staging, 0, ($read -bor $mutate), ($read -bor $createDirectory)),
         @($Paths.Backups, 0, ($read -bor $mutate), ($read -bor $createDirectory)),
         @((Split-Path -Parent $Paths.Receipt), 0, $mutate, ($read -bor $createFile -bor $traverse))
@@ -117,4 +176,5 @@ function Test-AsapHostAccess {
             throw "Runtime or deployment identity access is incorrect for '$($check[0])'. Verify its commissioning ACL."
         }
     }
+    Test-AsapLogAccess $Paths.Logs $RuntimeSid $WorkerGroups
 }

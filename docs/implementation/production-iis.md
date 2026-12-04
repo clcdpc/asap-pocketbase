@@ -54,6 +54,10 @@ The serialized production job reads the last successful host receipt before SQL 
 4. Isolate the production Windows runner in a dedicated restricted runner group with the `asap-production` label. Grant access only to this repository and the reviewed `.github/workflows/dotnet.yml` at the authorized release ref. For an exact-ref allowlist, add the intended `@refs/tags/vX.Y.Z` before creating the protected tag and retire old entries under change control. Ensure branch/PR workflows and other repositories cannot schedule jobs on the host, including jobs that omit the environment. Verify the organization's runner-group workflow restrictions are available and enforced before bringing the runner online. [GitHub runner group access](https://docs.github.com/en/enterprise-cloud@latest/actions/how-tos/manage-runners/self-hosted-runners/manage-access).
 5. After host validation and approval, set the **repository** variable `ASAP_PRODUCTION_DEPLOYMENT_ENABLED` to exactly `true`. Leave it disabled during setup. Avoid environment overrides of this variable. Production has its own serialized, non-cancelling deployment queue.
 
+For a [named application layout](../../README.md#deployed-configuration-and-logs),
+set `ASAP_DEPLOYMENT_CONFIG_PATH` in the production runner service environment to
+the absolute path of the commissioned `deployment.json`.
+
 ## Validate, release and verify
 
 Run `.\Initialize-AsapHost.ps1 -DeploymentTarget Production -DeploymentIdentity DOMAIN\asap-deploy` for read-only host validation. Resolve every reported error. Under the intended identities, verify SQL connectivity, filesystem access and private-key access. Confirm the production hostname reaches only this site. Preserve the result with commissioning evidence.
