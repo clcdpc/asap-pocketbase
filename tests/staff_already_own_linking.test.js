@@ -652,6 +652,60 @@ async function setup(ui, initial = source, configuration = {
     } finally { t.dispose(); }
   });
 
+  await fixture(async ui => {
+    const initial = { ...source, bibid: 9002, bibidStaffVerified: true };
+    const pending = { ...initial, version: 'v2', status: 'pending_hold',
+      capabilities: { ...initial.capabilities, allowedActions: ['edit', 'closeDuplicate'] } };
+    const t = await setup(ui, initial);
+    try {
+      const notes = 'Save this note separately after Already own';
+      t.change('Notes', notes);
+      t.setMutation(() => {
+        t.setCurrent(pending);
+        return { committed: true, request: pending };
+      });
+      t.button('Already own').click(); await settle();
+      t.button('Confirm and move to Pending hold').click(); await settle();
+      assert.equal(ui.get('#request-dialog-status').textContent, 'Pending hold');
+      assert.equal(t.input('Notes').value, notes);
+
+      t.apply();
+      const duplicate = failure(409, 'duplicate_open_request');
+      duplicate.response.duplicate = { id: '99', title: 'Other saved request', status: 'pending_hold', bibid: 9001 };
+      t.setMutation(() => { throw duplicate; });
+      t.button('Save changes').click(); await settle();
+      assert.equal(t.posts()[1].init.body.bibid, 9001);
+      assert.ok(t.root.querySelector('.duplicate-recovery'));
+      t.button('Continue editing').click();
+
+      assert.equal(t.input('Notes').value, notes);
+      assert.equal(t.input('BIB ID').value, '9001');
+      assert.equal(t.button('Save changes').disabled, false);
+      assert.equal(t.posts().length, 2);
+    } finally { t.dispose(); }
+  });
+
+  await fixture(async ui => {
+    const initial = { ...source, bibid: 9002, bibidStaffVerified: true };
+    const t = await setup(ui, initial);
+    try {
+      const verification = () => t.root.querySelector('.polaris-selection-context').textContent;
+      t.apply();
+      assert.match(verification(), /Polaris BIB 9001 verified/);
+
+      t.setCurrent({ ...initial, bibid: 9003, version: 'v2' });
+      t.setMutation(() => { throw failure(409, 'stale_version'); });
+      t.button('Save changes').click(); await settle();
+      assert.equal(t.input('BIB ID').value, '9003');
+      assert.equal(t.input('Unsaved BIB ID').value, '9001');
+      assert.equal(verification(), '');
+
+      t.button('Discard draft for BIB ID').click();
+      assert.equal(t.input('Unsaved BIB ID'), undefined);
+      assert.equal(verification(), '');
+    } finally { t.dispose(); }
+  });
+
   for (const canceled of [false, true]) await fixture(async ui => {
     const t = await setup(ui);
     try {

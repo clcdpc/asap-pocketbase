@@ -507,7 +507,7 @@ export function createTitleDetailController({ host, sessionIdentity, polarisLook
       if (uncertain && body.action === 'purchase' && body.operationId) onCopyChanged(attempt.owner);
       if ((path.endsWith('/action') || path.endsWith('/place-hold')) && error.status === 409 && error.response?.code === 'duplicate_open_request') {
         if (body.action === 'purchase' && body.operationId) workflows?.clearPurchaseTaskOperation(body.operationId, body);
-        if (attempt.isCurrent()) await showDuplicateRecovery(attempt, error.response.duplicate, retained || (recovered ? editorDraft : null));
+        if (attempt.isCurrent()) await showDuplicateRecovery(attempt, error.response.duplicate, editorDraft);
         return;
       }
       if (purchaseTaskResolved) workflows?.clearPurchaseTaskOperation(body.operationId, body);

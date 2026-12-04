@@ -243,7 +243,7 @@ export function createRequestEditor({ context, configuration, polarisLookup, ann
     };
     function showSelectedContext() {
       const detail = verifiedBib?.detail;
-      if (!detail || verifiedBib.requestId !== String(request.id)) {
+      if (!detail || !isVerifiedDraft(request)) {
         selectedContext.textContent = '';
         return;
       }
