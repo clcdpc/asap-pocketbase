@@ -80,7 +80,8 @@ async function setup(ui, initial = source, configuration = {
       confirm().click(); await settle();
       assert.equal(t.posts().length, 0, 'Already own waits for staff to resolve the identifier draft');
       assert.equal(ui.get('#request-dialog-status').textContent, 'Suggestion');
-      assert.match(t.root.querySelector('.bib-link-outcome[role=alert]').textContent, /Save or revert the identifier change/);
+      const feedback = t.root.querySelector(bibid === null ? '.bib-link-panel [role=alert]' : '.action-choice [role=alert]');
+      assert.match(feedback.textContent, /Save or revert the identifier change/);
       assert.equal(t.input('Identifier').value, 'Unsaved identifier');
 
       t.change('Identifier', initial.identifier);
@@ -302,17 +303,27 @@ async function setup(ui, initial = source, configuration = {
   });
 
   for (const useDraft of [true, false]) await fixture(async ui => {
-    const initial = { ...source, bibid: 9001, bibidStaffVerified: true, customFields: { localNote: 'Saved library note' } };
+    const initial = { ...source, bibid: 9001, bibidStaffVerified: true, customFields: {
+      localNote: 'Saved library note',
+      editionNote: { label: 'Edition note', type: 'textarea', value: 'Saved line one\r\nSaved line two' }
+    } };
     const t = await setup(ui, initial, {
       availableFormats: ['book'],
-      additionalFieldDefinitions: [{ key: 'localNote', label: 'Library note', type: 'textarea' }],
-      formatRules: { book: { customFields: { localNote: { mode: 'optional' } } } }
+      additionalFieldDefinitions: [
+        { key: 'localNote', label: 'Library note', type: 'textarea' },
+        { key: 'editionNote', label: 'Edition note', type: 'textarea' }
+      ],
+      formatRules: { book: { customFields: { localNote: { mode: 'optional' }, editionNote: { mode: 'optional' } } } }
     });
     try {
+      const initiallyDirty = t.controller.isDirty();
       t.change('Notes', 'My notes\nSecond line');
       t.change('Author', 'Separate draft');
       t.change('Library note', 'My library note');
-      const current = { ...initial, version: 'v2', notes: 'Other staff notes', customFields: { localNote: 'Other staff library note' } };
+      const current = { ...initial, version: 'v2', notes: 'Other staff notes', customFields: {
+        localNote: 'Other staff library note',
+        editionNote: { ...initial.customFields.editionNote, value: 'Other staff line one\r\nOther staff line two' }
+      } };
       t.setCurrent(current);
       t.button('Already own').click(); await settle();
       t.button('Retry current request').click(); await settle();
@@ -323,6 +334,9 @@ async function setup(ui, initial = source, configuration = {
       assert.equal(t.input('Author').value, 'Separate draft');
       assert.equal(t.input('Library note').value, 'Other staff library note');
       assert.equal(t.input('Unsaved Library note').value, 'My library note');
+      assert.equal(t.input('Edition note').value, 'Other staff line one\nOther staff line two');
+      assert.equal(t.input('Unsaved Edition note'), undefined, 'An untouched textarea must not appear as a draft');
+      assert.equal(initiallyDirty, false, 'Loading a saved textarea must leave the editor clean');
       assert.equal(t.posts().length, 0);
 
       t.setMutation(body => {
@@ -334,6 +348,8 @@ async function setup(ui, initial = source, configuration = {
       t.button('Save changes').click(); await settle();
       assert.equal(t.posts()[0].init.body.notes, current.notes);
       assert.equal(t.posts()[0].init.body.customFields.localNote.value, 'Other staff library note');
+      assert.equal(t.posts()[0].init.body.customFields.editionNote.value, current.customFields.editionNote.value,
+        'Saving a separate edit preserves the stored line endings');
       assert.equal(t.input('Unsaved notes').value, 'My notes\nSecond line');
       assert.equal(t.controller.inspectDeparture().dirty, true);
       t.button(useDraft ? 'Use draft for notes' : 'Discard draft for notes').click();

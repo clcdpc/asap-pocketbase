@@ -2,6 +2,7 @@ using System.Globalization;
 using System.Text.Json;
 using Asap.Web.Features.Patron;
 using Asap.Web.Features.Staff;
+using Asap.Web.Infrastructure.Data;
 using Asap.Web.Infrastructure.Testing;
 using Microsoft.EntityFrameworkCore;
 
@@ -151,10 +152,38 @@ public sealed partial class PatronJourneyTests
         var root = Path.GetDirectoryName(TestArtifactPaths.FindRepositoryFile("Asap.sln"))!;
         var artifacts = Path.Combine(root, ".artifacts", "i439", $"already-own-link-{Guid.NewGuid():N}");
         const string concurrentNote = "Concurrent saved note";
-        var (exitCode, stdout, stderr) = await RunBrowserScriptAsync(root, "already-own-linking.cjs",
-            client.BaseAddress!.GetLeftPart(UriPartial.Authority), artifacts,
-            new[] { actor.Id.ToString(CultureInfo.InvariantCulture), actor.EntraTenantId.ToString(), actor.AuthenticationEmail }
-                .Concat(fixtures.Select(item => item.Source.Id.ToString(CultureInfo.InvariantCulture))).Append(concurrentNote).ToArray());
+        var field = new PatronCustomField
+        {
+            LibraryOrganizationId = existing.Source.LibraryOrganizationId, FieldKey = "already_own_accessibility",
+            FieldType = "text", Label = "InterlibraryLoanAccessibilityAccommodationRequestDetails", IsEnabled = true
+        };
+        await using var seed = await existing.Contexts.CreateDbContextAsync();
+        seed.PatronCustomFields.Add(field);
+        await seed.SaveChangesAsync();
+        var fieldRule = new MaterialFormatCustomFieldRule
+        {
+            LibraryOrganizationId = field.LibraryOrganizationId, MaterialFormatId = existing.Source.MaterialFormatId,
+            PatronCustomFieldId = field.Id, Mode = "optional"
+        };
+        seed.MaterialFormatCustomFieldRules.Add(fieldRule);
+        await seed.SaveChangesAsync();
+
+        (int exitCode, string stdout, string stderr) browser;
+        try
+        {
+            browser = await RunBrowserScriptAsync(root, "already-own-linking.cjs",
+                client.BaseAddress!.GetLeftPart(UriPartial.Authority), artifacts,
+                new[] { actor.Id.ToString(CultureInfo.InvariantCulture), actor.EntraTenantId.ToString(), actor.AuthenticationEmail }
+                    .Concat(fixtures.Select(item => item.Source.Id.ToString(CultureInfo.InvariantCulture)))
+                    .Concat([concurrentNote, field.FieldKey, field.Label]).ToArray());
+        }
+        finally
+        {
+            seed.MaterialFormatCustomFieldRules.Remove(fieldRule);
+            seed.PatronCustomFields.Remove(field);
+            await seed.SaveChangesAsync();
+        }
+        var (exitCode, stdout, stderr) = browser;
         Assert.AreEqual(0, exitCode, $"{artifacts}{Environment.NewLine}{stdout}{Environment.NewLine}{stderr}");
         using var report = JsonDocument.Parse(await File.ReadAllTextAsync(Path.Combine(artifacts, "browser-results.json")));
         Assert.IsTrue(report.RootElement.GetProperty("staleRetry").GetBoolean());

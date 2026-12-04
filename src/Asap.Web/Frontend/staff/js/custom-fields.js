@@ -6,6 +6,11 @@ export function customFieldValue(value) {
   return String(value);
 }
 
+export function sameCustomFieldValue(left, right) {
+  const normalize = value => value.replace(/\r\n?/g, '\n').trim();
+  return normalize(left) === normalize(right);
+}
+
 export function renderCustomFieldEditor(container, request, configuration, formatCode, previousControls = null) {
   const controls = new Map();
   const definitions = Array.isArray(configuration.additionalFieldDefinitions)
@@ -81,12 +86,15 @@ export function collectCustomFields(request, controls) {
       result[key] = null;
       continue;
     }
+    const type = value.definition.type || 'text';
+    const saved = customFieldValue(existing[key]).trim();
     result[key] = {
       label: value.label || value.definition.label || key,
-      type: value.definition.type || 'text',
-      value: normalized
+      type,
+      // An unchanged textarea should retain the stored line endings.
+      value: type === 'textarea' && sameCustomFieldValue(saved, normalized) ? saved : normalized
     };
-    if (value.definition.type === 'select') {
+    if (type === 'select') {
       result[key].displayValue = value.input.selectedOptions[0]?.textContent || normalized;
     }
   }

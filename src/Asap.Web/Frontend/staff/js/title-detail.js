@@ -408,8 +408,7 @@ export function createTitleDetailController({ host, sessionIdentity, polarisLook
       .find(field => !field.custom && field.key === 'identifier'))?.value;
     if (body.action === 'alreadyOwn' &&
         identifierDraft !== undefined && identifierDraft.trim() !== (snapshot.identifier || '').trim()) {
-      showBibLinkOutcome('Save or revert the identifier change before confirming Already own.', true);
-      return { outcome: 'rejected' };
+      return { outcome: 'rejected', message: 'Save or revert the identifier change before confirming Already own.' };
     }
     const attempt = beginAttempt(snapshot, path, body), restore = disableControls(attempt);
     const purchaseTaskOperation = body.action === 'purchase' && body.requestType === 'title_request' &&

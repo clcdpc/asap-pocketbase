@@ -1,7 +1,7 @@
 import { authorizedJson, isAbortError } from './http.js';
 import { createLatestLoad } from '../../shared/latest-load.js';
 import { applyPolarisResultToControls, renderResearchLinks, selectedStaffBibId, positivePolarisId } from './research.js';
-import { customFieldValue, renderCustomFieldEditor, collectCustomFields } from './custom-fields.js';
+import { customFieldValue, sameCustomFieldValue, renderCustomFieldEditor, collectCustomFields } from './custom-fields.js';
 import { element, icon, commandButton, labeledInput, selectWithHistorical } from './ui.js';
 
 export function createRequestEditor({ context, configuration, polarisLookup, announce, footerRoot = null, closeDetail = () => {}, onDirtyChange = () => {}, onResearchConfiguration = () => {}, verified = null, retained = null, request: send = authorizedJson }) {
@@ -311,7 +311,7 @@ export function createRequestEditor({ context, configuration, polarisLookup, ann
     const baseline = Object.fromEntries(Object.entries(controls).map(([key, control]) => [key, value(control)]));
     const savedValue = field => field.custom ? customFieldValue(request.customFields?.[field.key]) : baseline[field.key];
     const controlFor = field => field.custom ? customFieldControls.get(field.key)?.input : controls[field.key];
-    const matches = (field, left, right) => field.custom ? left.trim() === right.trim() : left === right;
+    const matches = (field, left, right) => field.custom ? sameCustomFieldValue(left, right) : left === right;
     const canUse = (control, draftValue) => control && !control.disabled &&
       (control.tagName !== 'SELECT' || [...control.options].some(option => option.value === draftValue));
     const recovered = (retained?.recovered || []).filter(field => !matches(field, field.value, savedValue(field)));
@@ -433,7 +433,7 @@ export function createRequestEditor({ context, configuration, polarisLookup, ann
       if (!linkNeedsReload) completeLink.disabled = holdChanged;
       if (notes.value !== baselineNotes) changed.push('notes');
       if ([...customFieldControls].some(([key, control]) => control.mode !== 'hidden' &&
-          control.input.value.trim() !== customFieldValue(request.customFields?.[key]).trim())) changed.push('custom fields');
+          !sameCustomFieldValue(control.input.value, customFieldValue(request.customFields?.[key])))) changed.push('custom fields');
       const claimantId = request.claimedByStaffUserId == null ? null : String(request.claimedByStaffUserId);
       const actorId = actor?.id == null ? null : String(actor.id);
       if (actorId && claimantId !== actorId) changed.push(claimantId ? 'claim transfer' : 'staff claim');

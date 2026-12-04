@@ -4,7 +4,8 @@ const fs = require('node:fs/promises');
 const path = require('node:path');
 const { chromium } = require('playwright');
 const { decideConfirmation, rejectNativeDialogs } = require('./confirmation.cjs');
-const [baseURL, artifacts, staffId, tenantId, email, missing, invalid, stale, unknown, optout, existing, duplicate, concurrentNote] = process.argv.slice(2);
+const [baseURL, artifacts, staffId, tenantId, email, missing, invalid, stale, unknown, optout, existing, duplicate,
+  concurrentNote, fieldKey, fieldLabel] = process.argv.slice(2);
 
 (async () => {
   await fs.mkdir(artifacts, { recursive: true });
@@ -327,6 +328,16 @@ const [baseURL, artifacts, staffId, tenantId, email, missing, invalid, stale, un
     await closeMatch.waitFor();
     await page.setViewportSize({ width: 390, height: 844 });
     await scan('already-own-mobile-catalog-match', page, false, '.action-choice');
+    const identifier = requestModal(page).getByLabel('Identifier', { exact: true });
+    const savedIdentifier = await identifier.inputValue();
+    await identifier.fill('Unsaved identifier');
+    const writesBeforeIdentifierCheck = report.actions.length;
+    await closeMatch.press('Enter');
+    await requestModal(page).getByRole('alert').filter({ hasText: /Save or revert the identifier change/ }).waitFor();
+    assert.equal(await closeMatch.evaluate(button => button === document.activeElement), true,
+      'A blocked keyboard confirmation returns focus to Confirm');
+    assert.equal(report.actions.length, writesBeforeIdentifierCheck);
+    await identifier.fill(savedIdentifier);
     await closeMatch.press('Enter');
     await status(page).filter({ hasText: 'Closed' }).waitFor();
     assert.equal((await getDetail(optout)).autohold, false);
@@ -335,10 +346,12 @@ const [baseURL, artifacts, staffId, tenantId, email, missing, invalid, stale, un
     const actionCountBeforeConfirm = report.actions.length;
     const note = requestModal(page).getByLabel('Notes', { exact: true });
     await note.fill('Review this note separately');
+    await requestModal(page).getByLabel(fieldLabel, { exact: true }).fill('Review this custom field separately');
     const beforeNoteEdit = await getDetail(existing);
     const concurrentNoteEdit = await context.request.post(`${baseURL}/api/asap/staff/title-requests/${existing}/action`, {
       headers: { 'X-ASAP-Antiforgery': session.antiforgeryToken },
-      data: { version: beforeNoteEdit.version, action: 'edit', notes: concurrentNote }
+      data: { version: beforeNoteEdit.version, action: 'edit', notes: concurrentNote,
+        customFields: { [fieldKey]: { value: 'Other staff custom field' } } }
     });
     assert.equal(concurrentNoteEdit.status(), 200, await concurrentNoteEdit.text());
     const exactRead = page.waitForRequest(request => request.url().endsWith('/staff/bib-lookup'));
@@ -349,6 +362,8 @@ const [baseURL, artifacts, staffId, tenantId, email, missing, invalid, stale, un
     await alreadyOwnReview.getByRole('heading', { name: 'Confirm the catalog match' }).waitFor();
     assert.equal(await note.inputValue(), concurrentNote);
     assert.equal(await requestModal(page).getByLabel('Unsaved notes', { exact: true }).inputValue(), 'Review this note separately');
+    assert.equal(await requestModal(page).getByLabel(`Unsaved ${fieldLabel}`, { exact: true }).inputValue(),
+      'Review this custom field separately');
     await scan('already-own-mobile-note-conflict', page, false, '.request-recovered-drafts');
     await requestModal(page).getByRole('button', { name: 'Use draft for notes', exact: true }).press('Enter');
     assert.equal(await note.inputValue(), 'Review this note separately');
@@ -362,7 +377,8 @@ const [baseURL, artifacts, staffId, tenantId, email, missing, invalid, stale, un
     await status(page).filter({ hasText: 'Pending hold' }).waitFor();
     assert.equal(report.actions.length, actionCountBeforeConfirm + 1, 'Explicit Already own approval dispatches exactly once.');
     assert.equal(await requestModal(page).getByLabel('Notes', { exact: true }).inputValue(), 'Review this note separately');
-    assert.equal(report.actions.every(a => !Object.hasOwn(a, 'notes') && !Object.hasOwn(a, 'title') && !Object.hasOwn(a, 'autohold')), true);
+    assert.equal(report.actions.every(a => !Object.hasOwn(a, 'notes') && !Object.hasOwn(a, 'title') &&
+      !Object.hasOwn(a, 'autohold') && !Object.hasOwn(a, 'customFields')), true);
     assert.deepEqual(report.external, []); assert.deepEqual(report.errors, []);
     await fs.writeFile(path.join(artifacts, 'browser-results.json'), JSON.stringify(report, null, 2));
     console.log(`Already own browser linking passed: ${report.states.length} accessibility/layout states, ${report.actions.length} action attempts`);
