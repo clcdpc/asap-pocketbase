@@ -510,12 +510,12 @@ export function createTitleDetailController({ host, sessionIdentity, polarisLook
         return;
       }
       if (purchaseTaskResolved) workflows?.clearPurchaseTaskOperation(body.operationId, body);
-      const staleEdit = body.action === 'edit' && (error.response?.code === 'stale_version' || recovered && error.status === 409);
+      const conflictedEdit = body.action === 'edit' && error.status === 409;
       const uncertainEdit = body.action === 'edit' && uncertain;
-      if (attempt.isCurrent() && (staleEdit || uncertainEdit || automaticHoldReview &&
+      if (attempt.isCurrent() && (conflictedEdit || uncertainEdit || automaticHoldReview &&
           (error.status === 409 || error.status === 403 || error.status === 404 || uncertain || recordedProviderOutcome))) {
         const retainedDraft = editor?.captureDraft();
-        const refreshMessage = staleEdit
+        const refreshMessage = conflictedEdit
           ? 'The request changed before your edits were saved. Refresh before continuing.'
           : uncertainEdit ? 'The save outcome could not be confirmed. Refresh before continuing.'
           : error.status === 403 || error.status === 404
@@ -528,7 +528,7 @@ export function createTitleDetailController({ host, sessionIdentity, polarisLook
         const refreshed = await refreshAutomaticHoldReview(snapshot, reviewScrollTop, retainedDraft, uncertainSave);
         if (refreshed && attempt.isCurrent()) {
           await refreshQueue({ skipDeepLink: true, silent: true });
-          if (attempt.isCurrent()) announce(staleEdit
+          if (attempt.isCurrent()) announce(conflictedEdit
             ? 'Current request state refreshed. Your unsaved edits are still in the editor.'
             : uncertainEdit ? 'Current request state refreshed. Review your edits before trying again.'
             : 'Current request state refreshed. Review the saved automatic-hold outcome before continuing.', 'warning');

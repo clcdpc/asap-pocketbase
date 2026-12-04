@@ -400,6 +400,71 @@ async function setup(ui, initial = source, configuration = {
 
   await fixture(async ui => {
     const initial = { ...source, bibid: 9001, bibidStaffVerified: true };
+    const pending = { ...initial, version: 'v2', status: 'pending_hold',
+      capabilities: { ...initial.capabilities, allowedActions: ['edit'] } };
+    const locked = { ...pending, capabilities: {
+      canEditIdentifier: false, canChangeBib: false, canChangeWorkflowState: false,
+      allowedActions: [], blockingReason: 'hold_operation_incomplete'
+    } };
+    const t = await setup(ui, initial);
+    try {
+      t.change('Notes', 'Save this after Already own');
+      t.button('Already own').click(); await settle();
+      t.setMutation(() => ({ committed: true, request: pending }));
+      t.button('Confirm and move to Pending hold').click(); await settle();
+      t.change('Identifier', 'Unsaved identifier');
+      t.setCurrent(locked);
+      t.setMutation(() => { throw failure(409, 'hold_operation_incomplete'); });
+      t.button('Save changes').click(); await settle();
+
+      assert.equal(t.posts().length, 2, 'Refreshing does not repeat the rejected edit');
+      assert.equal(t.input('Notes').value, 'Save this after Already own');
+      assert.equal(t.input('Identifier').value, initial.identifier);
+      assert.equal(t.input('Identifier').disabled, true);
+      assert.equal(t.input('Unsaved identifier')?.value, 'Unsaved identifier');
+      assert.equal(t.input('Unsaved identifier').readOnly, true);
+      assert.equal(t.controller.isDirty(), true);
+
+      t.setMutation(body => ({ committed: true, request: { ...locked, version: 'v3', notes: body.notes } }));
+      t.button('Save changes').click(); await settle();
+      const edit = t.posts()[2].init.body;
+      assert.equal(edit.identifier, initial.identifier);
+      assert.equal(edit.notes, 'Save this after Already own');
+      assert.equal(t.input('Unsaved identifier').value, 'Unsaved identifier');
+    } finally { t.dispose(); }
+  });
+
+  await fixture(async ui => {
+    const initial = { ...source, bibid: 9001, bibidStaffVerified: true };
+    const t = await setup(ui, initial);
+    try {
+      t.change('Title', initial.title + ' ');
+      t.change('Author', initial.author + ' ');
+      assert.equal(t.controller.isDirty(), false);
+      const draftNote = initial.notes + ' ';
+      t.change('Notes', draftNote);
+      const current = { ...initial, version: 'v2', title: 'Concurrent title', author: 'Concurrent author' };
+      t.setCurrent(current);
+      t.button('Already own').click(); await settle();
+      t.button('Retry current request').click(); await settle();
+      assert.equal(t.input('Title').value, current.title);
+      assert.equal(t.input('Author').value, current.author);
+      assert.equal(t.input('Unsaved title'), undefined, 'Trailing space alone must not restore an old title');
+      assert.equal(t.input('Unsaved author'), undefined);
+      assert.equal(t.input('Notes').value, draftNote, 'Notes preserve meaningful whitespace');
+      assert.equal(t.posts().length, 0);
+
+      t.setMutation(body => ({ committed: true, request: { ...current, version: 'v3', notes: body.notes } }));
+      t.button('Save changes').click(); await settle();
+      const edit = t.posts()[0].init.body;
+      assert.equal(edit.title, current.title);
+      assert.equal(edit.author, current.author);
+      assert.equal(edit.notes, draftNote);
+    } finally { t.dispose(); }
+  });
+
+  await fixture(async ui => {
+    const initial = { ...source, bibid: 9001, bibidStaffVerified: true };
     const t = await setup(ui, initial);
     try {
       t.change('Notes', 'Keep during retry');

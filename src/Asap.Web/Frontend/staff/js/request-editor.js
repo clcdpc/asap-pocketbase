@@ -311,7 +311,11 @@ export function createRequestEditor({ context, configuration, polarisLookup, ann
     const baseline = Object.fromEntries(Object.entries(controls).map(([key, control]) => [key, value(control)]));
     const savedValue = field => field.custom ? customFieldValue(request.customFields?.[field.key]) : baseline[field.key];
     const controlFor = field => field.custom ? customFieldControls.get(field.key)?.input : controls[field.key];
-    const matches = (field, left, right) => field.custom ? sameCustomFieldValue(left, right) : left === right;
+    const matches = (field, left, right) => {
+      if (field.custom) return sameCustomFieldValue(left, right);
+      if (['title', 'author', 'identifier', 'publication'].includes(field.key)) return left.trim() === right.trim();
+      return left === right;
+    };
     const canUse = (control, draftValue) => control && !control.disabled &&
       (control.tagName !== 'SELECT' || [...control.options].some(option => option.value === draftValue));
     const recovered = (retained?.recovered || []).filter(field => !matches(field, field.value, savedValue(field)));
