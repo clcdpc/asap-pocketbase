@@ -7,7 +7,9 @@ const source = { id: '91', version: 'v1', title: 'Staff title', author: 'Staff a
   capabilities: { canEditIdentifier: true, canChangeBib: true, canChangeWorkflowState: true, allowedActions: ['edit', 'alreadyOwn'] } };
 const failure = (status, code, message = code) => Object.assign(new Error(message), { status, response: { code } });
 
-async function setup(ui, initial = source) {
+async function setup(ui, initial = source, configuration = {
+  availableFormats: ['book', 'ebook'], additionalFieldDefinitions: [], formatRules: {}
+}) {
   const { createDetailHost } = await ui.load('detail-host');
   const { createSessionIdentity } = await ui.load('session-identity');
   const { createTitleDetailController } = await ui.load('title-detail');
@@ -38,7 +40,7 @@ async function setup(ui, initial = source) {
         if (detailRead) return detailRead(current);
         return current;
       }
-      return { availableFormats: ['book', 'ebook'], additionalFieldDefinitions: [], formatRules: {} };
+      return configuration;
     } });
   await controller.open(current.id); await settle();
   const root = ui.get('#request-dialog');
@@ -273,6 +275,132 @@ async function setup(ui, initial = source) {
       assert.doesNotMatch(t.root.querySelector('.request-save-state').textContent, /All changes saved/);
       assert.equal(t.button('Save changes').disabled, true);
       assert.equal(t.posts().length, 0);
+      assert.equal(t.controller.inspectDeparture().dirty, true);
+
+      t.change('Notes', 'A separate edit');
+      t.setMutation(() => { throw new TypeError('Failed to fetch'); });
+      t.button('Save changes').click(); await settle();
+      assert.equal(t.input('Notes').value, 'A separate edit');
+      assert.equal(t.input('Unsaved identifier').value, 'Unsaved identifier');
+      assert.equal(t.button('Save changes').disabled, false);
+
+      t.setMutation(body => ({ committed: true, request: {
+        ...initial, status: 'hold_placed', version: 'v3', notes: body.notes,
+        capabilities: { ...initial.capabilities, canEditIdentifier: false, canChangeBib: false, allowedActions: ['edit', 'close'] }
+      } }));
+      t.button('Save changes').click(); await settle();
+      assert.equal(t.input('Notes').value, 'A separate edit');
+      assert.equal(t.input('Identifier').value, initial.identifier);
+      assert.equal(t.input('Unsaved identifier').value, 'Unsaved identifier');
+      assert.equal(t.input('Unsaved BIB ID').value, '9002');
+      assert.equal(t.controller.inspectDeparture().dirty, true);
+      assert.equal(t.button('Save changes').disabled, true);
+      t.button('Revert changes').click(); await settle();
+      assert.equal(t.input('Unsaved identifier'), undefined);
+      assert.equal(t.controller.inspectDeparture().dirty, false);
+    } finally { t.dispose(); }
+  });
+
+  for (const useDraft of [true, false]) await fixture(async ui => {
+    const initial = { ...source, bibid: 9001, bibidStaffVerified: true, customFields: { localNote: 'Saved library note' } };
+    const t = await setup(ui, initial, {
+      availableFormats: ['book'],
+      additionalFieldDefinitions: [{ key: 'localNote', label: 'Library note', type: 'textarea' }],
+      formatRules: { book: { customFields: { localNote: { mode: 'optional' } } } }
+    });
+    try {
+      t.change('Notes', 'My notes\nSecond line');
+      t.change('Author', 'Separate draft');
+      t.change('Library note', 'My library note');
+      const current = { ...initial, version: 'v2', notes: 'Other staff notes', customFields: { localNote: 'Other staff library note' } };
+      t.setCurrent(current);
+      t.button('Already own').click(); await settle();
+      t.button('Retry current request').click(); await settle();
+      assert.equal(t.input('Notes').value, current.notes);
+      assert.equal(t.input('Saved notes').value, current.notes);
+      assert.equal(t.input('Unsaved notes').value, 'My notes\nSecond line');
+      assert.equal(t.input('Unsaved notes').readOnly, true);
+      assert.equal(t.input('Author').value, 'Separate draft');
+      assert.equal(t.input('Library note').value, 'Other staff library note');
+      assert.equal(t.input('Unsaved Library note').value, 'My library note');
+      assert.equal(t.posts().length, 0);
+
+      t.setMutation(body => {
+        const updated = { ...current, version: body.version === 'v2' ? 'v3' : 'v4', notes: body.notes, author: body.author,
+          customFields: body.customFields };
+        t.setCurrent(updated);
+        return { committed: true, request: updated };
+      });
+      t.button('Save changes').click(); await settle();
+      assert.equal(t.posts()[0].init.body.notes, current.notes);
+      assert.equal(t.posts()[0].init.body.customFields.localNote.value, 'Other staff library note');
+      assert.equal(t.input('Unsaved notes').value, 'My notes\nSecond line');
+      assert.equal(t.controller.inspectDeparture().dirty, true);
+      t.button(useDraft ? 'Use draft for notes' : 'Discard draft for notes').click();
+      assert.equal(t.input('Unsaved notes'), undefined);
+      assert.equal(document.activeElement, t.input('Notes'));
+      assert.equal(t.input('Notes').value, useDraft ? 'My notes\nSecond line' : current.notes);
+      assert.equal(t.button('Save changes').disabled, !useDraft);
+      if (useDraft) {
+        t.button('Save changes').click(); await settle();
+        assert.equal(t.posts()[1].init.body.notes, 'My notes\nSecond line');
+      }
+      assert.equal(t.input('Unsaved Library note').value, 'My library note');
+    } finally { t.dispose(); }
+  });
+
+  await fixture(async ui => {
+    const initial = { ...source, bibid: 9001, bibidStaffVerified: true, autohold: false };
+    const t = await setup(ui, initial);
+    try {
+      t.change('Notes', 'Save this after Already own');
+      t.apply();
+      const closed = { ...initial, version: 'v2', status: 'closed', capabilities: {
+        ...initial.capabilities, canEditIdentifier: false, canChangeBib: false, allowedActions: ['edit', 'reopen']
+      } };
+      t.setMutation(body => {
+        if (body.action === 'alreadyOwn') {
+          t.setCurrent(closed);
+          return { committed: true, request: closed };
+        }
+        if (Object.hasOwn(body, 'staffSelectedBibId')) throw failure(409, 'identifier_locked_by_stage');
+        return { committed: true, request: { ...closed, version: 'v3', title: body.title, notes: body.notes } };
+      });
+      t.button('Already own').click(); await settle();
+      t.button('Confirm and close without a hold').click(); await settle();
+      assert.equal(ui.get('#request-dialog-status').textContent, 'Closed');
+      assert.equal(t.input('BIB ID').disabled, true);
+      assert.equal(t.input('Notes').value, 'Save this after Already own');
+      t.button('Save changes').click(); await settle();
+      const edit = t.posts()[1].init.body;
+      assert.equal(edit.action, 'edit');
+      assert.equal(edit.version, 'v2');
+      assert.equal(Object.hasOwn(edit, 'staffSelectedBibId'), false);
+      assert.equal(edit.notes, 'Save this after Already own');
+      assert.equal(t.input('Notes').value, edit.notes);
+      assert.equal(t.controller.inspectDeparture().dirty, false);
+    } finally { t.dispose(); }
+  });
+
+  await fixture(async ui => {
+    const initial = { ...source, bibid: 9001, bibidStaffVerified: true };
+    const t = await setup(ui, initial);
+    try {
+      t.change('Notes', 'Keep during retry');
+      t.button('Already own').click(); await settle();
+      const confirm = t.button('Confirm and move to Pending hold');
+      const message = 'Catalog validation is temporarily unavailable.';
+      t.setMutation(() => { throw failure(503, 'bib_validation_unavailable', message); });
+      confirm.click(); await settle();
+      assert.equal(t.root.querySelector('.action-choice [role=alert]')?.textContent, message);
+      assert.equal(confirm.disabled, false);
+      assert.equal(ui.get('#request-dialog-status').textContent, 'Suggestion');
+      assert.equal(t.input('Notes').value, 'Keep during retry');
+      t.setMutation(() => ({ committed: true, request: { ...initial, version: 'v2', status: 'pending_hold' } }));
+      confirm.click(); await settle();
+      assert.equal(t.posts().length, 2);
+      assert.equal(ui.get('#request-dialog-status').textContent, 'Pending hold');
+      assert.equal(t.input('Notes').value, 'Keep during retry');
     } finally { t.dispose(); }
   });
 

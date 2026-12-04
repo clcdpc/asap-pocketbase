@@ -300,36 +300,90 @@ export function createRequestEditor({ context, configuration, polarisLookup, ann
     const customFields = element('div', { className: 'custom-fields wide' });
     let customFieldControls = renderCustomFieldEditor(customFields, request, configuration, format.value);
     const controls = { title, author, identifier, bib, publication, exactDate, format, notes, autohold };
+    const labels = { title: 'title', author: 'author', identifier: 'identifier', bib: 'BIB ID',
+      publication: 'publication timing', exactDate: 'exact publication date', format: 'format', notes: 'notes', autohold: 'automatic-hold setting' };
     editControls.autohold = autohold;
     const value = control => control.type === 'checkbox' ? control.checked : control.value;
+    const setValue = (control, draftValue) => {
+      if (control.type === 'checkbox') control.checked = draftValue;
+      else control.value = draftValue;
+    };
     const baseline = Object.fromEntries(Object.entries(controls).map(([key, control]) => [key, value(control)]));
+    const savedValue = field => field.custom ? customFieldValue(request.customFields?.[field.key]) : baseline[field.key];
+    const controlFor = field => field.custom ? customFieldControls.get(field.key)?.input : controls[field.key];
+    const matches = (field, left, right) => field.custom ? left.trim() === right.trim() : left === right;
+    const canUse = (control, draftValue) => control && !control.disabled &&
+      (control.tagName !== 'SELECT' || [...control.options].some(option => option.value === draftValue));
+    const recovered = (retained?.recovered || []).filter(field => !matches(field, field.value, savedValue(field)));
+
     captureDraft = () => ({
-      fields: Object.fromEntries(Object.entries(controls).filter(([key, control]) => value(control) !== baseline[key])
-        .map(([key, control]) => [key, value(control)])),
-      customFields: Object.fromEntries([...customFieldControls].filter(([key, control]) => control.mode !== 'hidden' &&
-        control.input.value.trim() !== customFieldValue(request.customFields?.[key]).trim())
-        .map(([key, control]) => [key, control.input.value])),
+      fields: [
+        ...Object.entries(controls).map(([key, control]) => ({ key, label: labels[key], value: value(control) })),
+        ...[...customFieldControls].filter(([, field]) => field.mode !== 'hidden')
+          .map(([key, field]) => ({ key, label: field.label, value: field.input.value, custom: true }))
+      ].map(field => ({ ...field, baseline: savedValue(field) }))
+        .filter(field => !matches(field, field.value, field.baseline)),
+      recovered: [...recovered],
       verified: isVerifiedDraft(request) ? verifiedBib : null,
       linking, needsReload: linkNeedsReload
     });
-    const lockedDrafts = [];
+
+    function restoreField(field) {
+      const saved = savedValue(field), control = controlFor(field);
+      if (matches(field, field.value, saved)) return;
+      if (canUse(control, field.value) && matches(field, field.baseline, saved)) {
+        setValue(control, field.value);
+      } else if (!recovered.some(item => item.key === field.key && item.custom === field.custom &&
+        matches(field, field.value, item.value))) {
+        recovered.push(field);
+      }
+    }
+
     if (retained) {
-      for (const [key, draftValue] of Object.entries(retained.fields || {})) {
-        const control = controls[key];
-        if (!control) continue;
-        if (control.disabled) {
-          if (draftValue !== baseline[key]) lockedDrafts.push([key, draftValue]);
-          continue;
-        }
-        if (control.type === 'checkbox') control.checked = draftValue;
-        else control.value = draftValue;
-      }
+      const fields = retained.fields || [];
+      for (const field of fields.filter(item => !item.custom)) restoreField(field);
       customFieldControls = renderCustomFieldEditor(customFields, request, configuration, format.value, customFieldControls);
-      for (const [key, saved] of Object.entries(retained.customFields || {})) {
-        const field = customFieldControls.get(key);
-        if (field) field.input.value = saved;
-      }
+      for (const field of fields.filter(item => item.custom)) restoreField(field);
       if (retained.verified?.requestId === String(request.id)) verifiedBib = { ...retained.verified, version: request.version };
+    }
+    const recoveredPanel = element('div', { className: 'request-recovered-drafts blocked-callout wide', hidden: true });
+    function renderRecovered() {
+      recoveredPanel.hidden = recovered.length === 0;
+      recoveredPanel.replaceChildren();
+      if (!recovered.length) return;
+      recoveredPanel.append(element('p', { role: 'alert',
+        text: 'Review these unsaved values. You can copy them before leaving this request.' }));
+      for (const field of recovered) {
+        const control = controlFor(field), usable = canUse(control, field.value);
+        const copyable = (label, fieldValue) => {
+          const visible = typeof fieldValue === 'boolean' ? (fieldValue ? 'On' : 'Off') : fieldValue;
+          const input = element(control?.tagName === 'TEXTAREA' || visible.includes('\n') ? 'textarea' : 'input', {
+            readonly: '', value: visible, placeholder: '(empty)'
+          });
+          return labeledInput(label, input);
+        };
+        function resolve(useDraft) {
+          const index = recovered.indexOf(field);
+          if (index === -1 || !form.isConnected || !isCurrent() || isPending() ||
+              (useDraft && (!control?.isConnected || !canUse(control, field.value)))) return;
+          recovered.splice(index, 1);
+          interactionScope.touch();
+          if (useDraft) {
+            setValue(control, field.value);
+            control.dispatchEvent(new window.Event(control === format ? 'change' : 'input', { bubbles: true }));
+          }
+          renderRecovered();
+          updatePreview();
+          (control && !control.disabled ? control : title).focus();
+        }
+        const actions = element('div', { className: 'form-actions' });
+        if (usable) actions.append(commandButton(`Use draft for ${field.label}`, 'check', () => resolve(true)));
+        actions.append(commandButton(`Discard draft for ${field.label}`, 'times', () => resolve(false)));
+        recoveredPanel.append(element('div', {}, [
+          usable ? copyable(`Saved ${field.label}`, savedValue(field)) : null,
+          copyable(`Unsaved ${field.label}`, field.value), actions
+        ]));
+      }
     }
     const pendingPreview = element('p', { className: 'pending-audit-preview wide', role: 'status' });
     const saveState = element('strong', { className: 'request-save-state', role: 'status', 'aria-live': 'polite' });
@@ -355,11 +409,13 @@ export function createRequestEditor({ context, configuration, polarisLookup, ann
       if (form.isConnected && isCurrent()) closeDetail();
     });
     close.classList.add('request-detail-close');
+    const selectedBibForEdit = () => !bib.disabled && !hasAuthoritativeBib(request) && isVerifiedDraft(request)
+      ? selectedStaffBibId(verifiedBib, request.id, bib.value) : null;
     function updatePreview() {
       const changed = [];
       const identifierChanged = !identifier.disabled && identifier.value.trim() !== (request.identifier || '').trim();
       const bibChanged = !bib.disabled && positivePolarisId(bib.value) !== positivePolarisId(request.bibid);
-      const selectedBib = isVerifiedDraft(request) ? selectedStaffBibId(verifiedBib, request.id, bib.value) : null;
+      const selectedBib = selectedBibForEdit();
       let bibVerified = request.bibidStaffVerified === true;
       if (identifierChanged || bibChanged) bibVerified = false;
       if (selectedBib) bibVerified = true;
@@ -381,33 +437,27 @@ export function createRequestEditor({ context, configuration, polarisLookup, ann
       const claimantId = request.claimedByStaffUserId == null ? null : String(request.claimedByStaffUserId);
       const actorId = actor?.id == null ? null : String(actor.id);
       if (actorId && claimantId !== actorId) changed.push(claimantId ? 'claim transfer' : 'staff claim');
-      editorDirty = changed.some(item => item !== 'claim transfer' && item !== 'staff claim');
+      const editableDirty = changed.some(item => item !== 'claim transfer' && item !== 'staff claim');
+      editorDirty = editableDirty || recovered.length > 0;
       pendingPreview.textContent = changed.length
         ? `Pending changes (not saved): ${changed.join(', ')}.`
         : 'No pending changes.';
-      pendingPreview.hidden = !editorDirty;
-      saveState.textContent = editorDirty ? 'Unsaved changes' : lockedDrafts.length ? 'Some edits could not be saved' : 'All changes saved';
-      saveState.dataset.state = editorDirty ? 'dirty' : lockedDrafts.length ? 'error' : 'clean';
-      save.disabled = Boolean(refreshRequiredMessage) || !editorDirty;
+      pendingPreview.hidden = !editableDirty;
+      saveState.textContent = editableDirty ? 'Unsaved changes' : recovered.length ? 'Unsaved values to review' : 'All changes saved';
+      saveState.dataset.state = editorDirty ? 'dirty' : 'clean';
+      save.disabled = Boolean(refreshRequiredMessage) || !editableDirty;
       revert.disabled = Boolean(refreshRequiredMessage) || !editorDirty;
       onDirtyChange(editorDirty, holdChanged);
     }
     listen(format, 'change', () => {
       customFieldControls = renderCustomFieldEditor(customFields, request, configuration, format.value, customFieldControls);
+      renderRecovered();
       updatePreview();
     });
     listen(form, 'input', updatePreview);
     listen(form, 'change', updatePreview);
-    if (lockedDrafts.length) {
-      const labels = { identifier: 'Unsaved identifier', bib: 'Unsaved BIB ID', autohold: 'Unsaved automatic-hold setting' };
-      form.append(element('div', { className: 'blocked-callout wide' }, [
-        element('p', { role: 'alert', text: 'The request changed and these fields are now locked. Copy your unsaved values before continuing.' }),
-        ...lockedDrafts.map(([key, draftValue]) => labeledInput(labels[key], element('input', {
-          readonly: '', value: typeof draftValue === 'boolean' ? (draftValue ? 'On' : 'Off') : draftValue, placeholder: '(cleared)'
-        })))
-      ]));
-    }
     form.append(
+      recoveredPanel,
       labeledInput('Title', title),
       labeledInput('Author', author),
       identifierField('Identifier', identifier),
@@ -428,6 +478,7 @@ export function createRequestEditor({ context, configuration, polarisLookup, ann
       element('div', { className: 'form-actions' }, [save, revert, close])
     ]);
     if (footerRoot) footerRoot.replaceChildren(footer); else form.append(footer);
+    renderRecovered();
     updatePreview();
     showSelectedContext();
     listen(form, 'submit', async event => {
@@ -439,7 +490,7 @@ export function createRequestEditor({ context, configuration, polarisLookup, ann
         return;
       }
       const bibWillChange = !bib.disabled && positivePolarisId(bib.value) !== request.bibid;
-      const selectedBibId = isVerifiedDraft(request) ? selectedStaffBibId(verifiedBib, request.id, bib.value) : null;
+      const selectedBibId = selectedBibForEdit();
       const bibSelected = Boolean(selectedBibId);
       const turnsOffHoldForBib = request.autohold && !autohold.checked && Boolean(request.bibid);
       const closesExistingNoHold = Boolean(request.bibid) && !autohold.checked &&

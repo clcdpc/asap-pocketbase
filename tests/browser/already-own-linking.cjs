@@ -333,12 +333,26 @@ const [baseURL, artifacts, staffId, tenantId, email, missing, invalid, stale, un
 
     await open(existing);
     const actionCountBeforeConfirm = report.actions.length;
-    await requestModal(page).getByLabel('Notes', { exact: true }).fill('Review this note separately');
+    const note = requestModal(page).getByLabel('Notes', { exact: true });
+    await note.fill('Review this note separately');
+    const beforeNoteEdit = await getDetail(existing);
+    const concurrentNoteEdit = await context.request.post(`${baseURL}/api/asap/staff/title-requests/${existing}/action`, {
+      headers: { 'X-ASAP-Antiforgery': session.antiforgeryToken },
+      data: { version: beforeNoteEdit.version, action: 'edit', notes: 'Concurrent saved note' }
+    });
+    assert.equal(concurrentNoteEdit.status(), 200, await concurrentNoteEdit.text());
     const exactRead = page.waitForRequest(request => request.url().endsWith('/staff/bib-lookup'));
     await requestModal(page).getByRole('button', { name: 'Already own', exact: true }).click();
     const alreadyOwnReview = requestModal(page).locator('.request-workflow-panel .action-choice');
     assert.deepEqual((await exactRead).postDataJSON(), { requestId: existing, libraryOrgId: 2, mode: 'bib', bibId: 9001, includePatronHolds: false });
+    await requestModal(page).getByRole('button', { name: 'Retry current request', exact: true }).press('Enter');
     await alreadyOwnReview.getByRole('heading', { name: 'Confirm the catalog match' }).waitFor();
+    assert.equal(await note.inputValue(), 'Concurrent saved note');
+    assert.equal(await requestModal(page).getByLabel('Unsaved notes', { exact: true }).inputValue(), 'Review this note separately');
+    await scan('already-own-mobile-note-conflict', page, false, '.request-recovered-drafts');
+    await requestModal(page).getByRole('button', { name: 'Use draft for notes', exact: true }).press('Enter');
+    assert.equal(await note.inputValue(), 'Review this note separately');
+    assert.equal(await note.evaluate(control => control === document.activeElement), true);
     assert.match(await alreadyOwnReview.textContent(), /moves this request to Pending hold/);
     assert.equal(report.actions.length, actionCountBeforeConfirm, 'Opening Already own review does not dispatch an action.');
     const alreadyOwnResponse = page.waitForResponse(response => response.request().method() === 'POST' &&

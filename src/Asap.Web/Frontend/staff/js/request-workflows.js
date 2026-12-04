@@ -451,6 +451,7 @@ export function createRequestWorkflows({ context, editor, announce, request: sen
       editor.beginBibLink(returnFocus, '', true);
     }, 'secondary-button', !request.capabilities?.canChangeBib);
     const actions = element('div', { className: 'form-actions' }, [search, cancel]);
+    const feedback = element('div', { role: 'alert' });
     const submit = element('button', { type: 'submit', className: 'primary-button', disabled: true,
       'aria-describedby': 'already-own-match-record' },
       request.autohold ? 'Confirm and move to Pending hold' : 'Confirm and close without a hold');
@@ -461,6 +462,7 @@ export function createRequestWorkflows({ context, editor, announce, request: sen
       event.preventDefault();
       if (!live() || submit.disabled || !choice.ready || isPending() || editor.isAutomaticHoldDraftChanged()) return;
       submit.disabled = true;
+      feedback.textContent = '';
       const result = await context.completeBibLink(bibId, editor.draft());
       if (!live()) return;
       if (editor.needsBibLinkReload() || ['bib_not_found', 'invalid_bib', 'bib_unverified', 'bib_required'].includes(result?.code)) {
@@ -468,6 +470,10 @@ export function createRequestWorkflows({ context, editor, announce, request: sen
         editor.beginBibLink(returnFocus, result?.message);
       } else {
         invalidateAutomaticHoldReview(choice, editor.isAutomaticHoldDraftChanged());
+        if (result?.outcome === 'rejected' && result.message) {
+          feedback.textContent = result.message;
+          if (!submit.disabled && document.activeElement === document.body) submit.focus();
+        }
       }
     });
     panel.append(heading, status, actions);
@@ -499,6 +505,7 @@ export function createRequestWorkflows({ context, editor, announce, request: sen
           ? ['Confirming records the Already own decision and moves this request to ', element('strong', { text: 'Pending hold' }),
             '. ASAP will try to place the hold automatically.']
           : 'Confirming records the Already own decision and closes this request without placing a hold.'));
+      actions.after(feedback);
       choice.ready = true;
       actions.prepend(submit);
       invalidateAutomaticHoldReview(choice, editor.isAutomaticHoldDraftChanged());

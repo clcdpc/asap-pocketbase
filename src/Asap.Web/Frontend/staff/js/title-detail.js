@@ -399,10 +399,13 @@ export function createTitleDetailController({ host, sessionIdentity, polarisLook
     }
     const editReview = body.action === 'edit' ? workflows?.captureAutomaticHoldReview() : null;
     const automaticHoldReview = body.autohold !== snapshot.autohold ? editReview : null;
-    const reviewScrollTop = editReview
+    const editorDraft = retainEditor || body.action === 'edit' ? editor.captureDraft() : null;
+    const retained = retainEditor ? editorDraft : null;
+    const recovered = body.action === 'edit' && editorDraft?.recovered.length ? { recovered: editorDraft.recovered } : null;
+    const reviewScrollTop = editReview || recovered
       ? lease?.content.querySelector('.request-middle')?.scrollTop ?? 0 : null;
-    const retained = retainEditor ? editor.captureDraft() : null;
-    const identifierDraft = retained?.fields.identifier;
+    const identifierDraft = (retained && [...retained.fields, ...retained.recovered]
+      .find(field => !field.custom && field.key === 'identifier'))?.value;
     if (body.action === 'alreadyOwn' &&
         identifierDraft !== undefined && identifierDraft.trim() !== (snapshot.identifier || '').trim()) {
       showBibLinkOutcome('Save or revert the identifier change before confirming Already own.', true);
@@ -451,15 +454,18 @@ export function createTitleDetailController({ host, sessionIdentity, polarisLook
       const reviewToRestore = detail && automaticHoldReview ? workflows?.captureAutomaticHoldReview() : null;
       if (detail) {
         onUpdated(detail);
-        renderRequest(detail, configurations.get(String(detail.libraryOrgId))?.value || {}, editor?.acceptedVerification(detail, body), retained);
+        renderRequest(detail, configurations.get(String(detail.libraryOrgId))?.value || {}, editor?.acceptedVerification(detail, body),
+          retained || recovered);
         if (retained) showBibLinkOutcome(message);
       }
       else if (retained) {
         const recovery = `${message} Current details could not refresh. Reload before making another change.`;
         editor.showBibLinkError(recovery, true);
         showBibLinkOutcome(recovery, true);
-      } else if (automaticHoldReview) {
-        const recovery = 'Request changes were saved, but the automatic-hold review could not refresh. Retry before continuing.';
+      } else if (automaticHoldReview || recovered) {
+        const recovery = automaticHoldReview
+          ? 'Request changes were saved, but the automatic-hold review could not refresh. Retry before continuing.'
+          : 'Request changes were saved. Refresh the current request before continuing.';
         requireAutomaticHoldReviewRefresh(snapshot, reviewScrollTop, recovery, editor?.captureDraft());
         reviewRefreshPending = true;
         message = recovery;
@@ -501,31 +507,31 @@ export function createTitleDetailController({ host, sessionIdentity, polarisLook
       if (uncertain && body.action === 'purchase' && body.operationId) onCopyChanged(attempt.owner);
       if ((path.endsWith('/action') || path.endsWith('/place-hold')) && error.status === 409 && error.response?.code === 'duplicate_open_request') {
         if (body.action === 'purchase' && body.operationId) workflows?.clearPurchaseTaskOperation(body.operationId, body);
-        if (attempt.isCurrent()) await showDuplicateRecovery(attempt, error.response.duplicate, retained); return;
+        if (attempt.isCurrent()) await showDuplicateRecovery(attempt, error.response.duplicate, retained || (recovered ? editorDraft : null));
+        return;
       }
       if (purchaseTaskResolved) workflows?.clearPurchaseTaskOperation(body.operationId, body);
-      const catalogSave = editReview?.action === 'alreadyOwn';
-      const staleCatalogSave = catalogSave && error.response?.code === 'stale_version';
-      const uncertainCatalogSave = catalogSave && uncertain;
-      if (attempt.isCurrent() && (staleCatalogSave || uncertainCatalogSave || automaticHoldReview &&
+      const staleEdit = body.action === 'edit' && (error.response?.code === 'stale_version' || recovered && error.status === 409);
+      const uncertainEdit = body.action === 'edit' && uncertain;
+      if (attempt.isCurrent() && (staleEdit || uncertainEdit || automaticHoldReview &&
           (error.status === 409 || error.status === 403 || error.status === 404 || uncertain || recordedProviderOutcome))) {
         const retainedDraft = editor?.captureDraft();
-        const refreshMessage = staleCatalogSave
+        const refreshMessage = staleEdit
           ? 'The request changed before your edits were saved. Refresh before continuing.'
-          : uncertainCatalogSave ? 'The save outcome could not be confirmed. Refresh before continuing.'
+          : uncertainEdit ? 'The save outcome could not be confirmed. Refresh before continuing.'
           : error.status === 403 || error.status === 404
           ? 'Staff access or request availability changed. Refresh the current request before continuing.'
           : uncertain ? 'The automatic-hold save outcome could not be confirmed. Refresh before continuing.'
             : 'The request changed before the automatic-hold review was saved. Refresh before continuing.';
-        const uncertainSave = uncertainCatalogSave ? attempt : null;
+        const uncertainSave = uncertainEdit ? attempt : null;
         if (uncertainSave) recordReceipt(attempt, `${refreshMessage} Sign in again to check the authoritative result before retrying.`);
         requireAutomaticHoldReviewRefresh(snapshot, reviewScrollTop, refreshMessage, retainedDraft, true, uncertainSave);
         const refreshed = await refreshAutomaticHoldReview(snapshot, reviewScrollTop, retainedDraft, uncertainSave);
         if (refreshed && attempt.isCurrent()) {
           await refreshQueue({ skipDeepLink: true, silent: true });
-          if (attempt.isCurrent()) announce(staleCatalogSave
+          if (attempt.isCurrent()) announce(staleEdit
             ? 'Current request state refreshed. Your unsaved edits are still in the editor.'
-            : uncertainCatalogSave ? 'Current request state refreshed. Review your edits before trying again.'
+            : uncertainEdit ? 'Current request state refreshed. Review your edits before trying again.'
             : 'Current request state refreshed. Review the saved automatic-hold outcome before continuing.', 'warning');
         }
         return { outcome: uncertain ? 'uncertain' : 'rejected', message: refreshMessage, code: error.response?.code };
@@ -635,13 +641,15 @@ export function createTitleDetailController({ host, sessionIdentity, polarisLook
     if (!review?.isCurrent()) return;
     if (!review.detailLoaded) {
       const message = 'The attempted change was not saved because another open request has this BIB. Current details could not refresh; reload this request before deciding whether to close it.';
-      if (retained) {
+      if (retained && attempt.body.action === 'edit') {
+        requireAutomaticHoldReviewRefresh(attempt.snapshot, lease.content.querySelector('.request-middle')?.scrollTop ?? 0, message, retained);
+      } else if (retained) {
         editor.showBibLinkError(message, true);
         showBibLinkOutcome(message, true);
       }
       announce(message, 'error'); return;
     }
-    if (retained) editor.showBibLinkError('The BIB association and Already own action were not saved because another open request has this BIB. Your selected BIB and other edits remain unsaved.');
+    if (retained && attempt.body.action === 'alreadyOwn') editor.showBibLinkError('The BIB association and Already own action were not saved because another open request has this BIB. Your selected BIB and other edits remain unsaved.');
     const snapshot = current, mounted = lease, child = workflows;
     const live = () => review.isCurrent() && mounted.isCurrent() && current === snapshot;
     const label = duplicate && typeof duplicate.id === 'string' && /^\d+$/.test(duplicate.id)
