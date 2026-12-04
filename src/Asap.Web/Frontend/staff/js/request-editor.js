@@ -312,11 +312,17 @@ export function createRequestEditor({ context, configuration, polarisLookup, ann
       verified: isVerifiedDraft(request) ? verifiedBib : null,
       linking, needsReload: linkNeedsReload
     });
+    const lockedDrafts = [];
     if (retained) {
-      for (const [key, saved] of Object.entries(retained.fields || {})) {
-        if (!controls[key]) continue;
-        if (controls[key].type === 'checkbox') controls[key].checked = saved;
-        else controls[key].value = saved;
+      for (const [key, draftValue] of Object.entries(retained.fields || {})) {
+        const control = controls[key];
+        if (!control) continue;
+        if (control.disabled) {
+          if (draftValue !== baseline[key]) lockedDrafts.push([key, draftValue]);
+          continue;
+        }
+        if (control.type === 'checkbox') control.checked = draftValue;
+        else control.value = draftValue;
       }
       customFieldControls = renderCustomFieldEditor(customFields, request, configuration, format.value, customFieldControls);
       for (const [key, saved] of Object.entries(retained.customFields || {})) {
@@ -380,8 +386,8 @@ export function createRequestEditor({ context, configuration, polarisLookup, ann
         ? `Pending changes (not saved): ${changed.join(', ')}.`
         : 'No pending changes.';
       pendingPreview.hidden = !editorDirty;
-      saveState.textContent = editorDirty ? 'Unsaved changes' : 'All changes saved';
-      saveState.dataset.state = editorDirty ? 'dirty' : 'clean';
+      saveState.textContent = editorDirty ? 'Unsaved changes' : lockedDrafts.length ? 'Some edits could not be saved' : 'All changes saved';
+      saveState.dataset.state = editorDirty ? 'dirty' : lockedDrafts.length ? 'error' : 'clean';
       save.disabled = Boolean(refreshRequiredMessage) || !editorDirty;
       revert.disabled = Boolean(refreshRequiredMessage) || !editorDirty;
       onDirtyChange(editorDirty, holdChanged);
@@ -392,6 +398,15 @@ export function createRequestEditor({ context, configuration, polarisLookup, ann
     });
     listen(form, 'input', updatePreview);
     listen(form, 'change', updatePreview);
+    if (lockedDrafts.length) {
+      const labels = { identifier: 'Unsaved identifier', bib: 'Unsaved BIB ID', autohold: 'Unsaved automatic-hold setting' };
+      form.append(element('div', { className: 'blocked-callout wide' }, [
+        element('p', { role: 'alert', text: 'The request changed and these fields are now locked. Copy your unsaved values before continuing.' }),
+        ...lockedDrafts.map(([key, draftValue]) => labeledInput(labels[key], element('input', {
+          readonly: '', value: typeof draftValue === 'boolean' ? (draftValue ? 'On' : 'Off') : draftValue, placeholder: '(cleared)'
+        })))
+      ]));
+    }
     form.append(
       labeledInput('Title', title),
       labeledInput('Author', author),

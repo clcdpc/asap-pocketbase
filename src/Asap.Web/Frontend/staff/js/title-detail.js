@@ -315,7 +315,7 @@ export function createTitleDetailController({ host, sessionIdentity, polarisLook
     } finally { attempt.pending = false; releaseAttempt(attempt); restore(); }
   }
 
-  function requireAutomaticHoldReviewRefresh(snapshot, scrollTop, message, retainedDraft, focus = true) {
+  function requireAutomaticHoldReviewRefresh(snapshot, scrollTop, message, retainedDraft, focus = true, uncertainSave = null) {
     automaticHoldRefreshMessage = message;
     editor?.requireAuthoritativeRefresh(message);
     workflows?.blockAutomaticHoldReview();
@@ -324,7 +324,7 @@ export function createTitleDetailController({ host, sessionIdentity, polarisLook
     const retry = commandButton('Retry current request', 'refresh', async () => {
       if (retry.disabled || !retry.isConnected || !isCurrentSelection(snapshot) || hasPendingMutation()) return;
       retry.disabled = true;
-      await refreshAutomaticHoldReview(snapshot, scrollTop, retainedDraft);
+      await refreshAutomaticHoldReview(snapshot, scrollTop, retainedDraft, uncertainSave);
       if (retry.isConnected) retry.disabled = false;
     });
     panel.append(element('div', { className: 'automatic-hold-review-refresh' }, [
@@ -356,7 +356,7 @@ export function createTitleDetailController({ host, sessionIdentity, polarisLook
     return true;
   }
 
-  async function refreshAutomaticHoldReview(snapshot, scrollTop, retainedDraft = null) {
+  async function refreshAutomaticHoldReview(snapshot, scrollTop, retainedDraft = null, uncertainSave = null) {
     const mounted = lease, owner = actor, generation = getNavigationGeneration(), scope = getScope();
     const stillCurrent = () => isPresentationCurrent(mounted, owner) && isNavigationCurrent(generation) &&
       getScope() === scope && current?.id === snapshot.id && Boolean(automaticHoldRefreshMessage);
@@ -376,13 +376,14 @@ export function createTitleDetailController({ host, sessionIdentity, polarisLook
       } else {
         host.focusClose();
       }
+      if (uncertainSave) clearReceipt(uncertainSave);
       return true;
     } catch (error) {
       if (!stillCurrent() || isAbortError(error)) return false;
       const message = error.status === 401 || error.status === 403 || error.status === 404
         ? 'Current request details are unavailable in this staff session or scope. Retry before continuing.'
         : 'Current request details could not refresh. Retry before continuing.';
-      requireAutomaticHoldReviewRefresh(snapshot, scrollTop, message, editor?.captureDraft() ?? retainedDraft);
+      requireAutomaticHoldReviewRefresh(snapshot, scrollTop, message, editor?.captureDraft() ?? retainedDraft, true, uncertainSave);
       announce(message, 'error');
       return false;
     }
@@ -503,22 +504,28 @@ export function createTitleDetailController({ host, sessionIdentity, polarisLook
         if (attempt.isCurrent()) await showDuplicateRecovery(attempt, error.response.duplicate, retained); return;
       }
       if (purchaseTaskResolved) workflows?.clearPurchaseTaskOperation(body.operationId, body);
-      const staleCatalogSave = editReview?.action === 'alreadyOwn' && error.response?.code === 'stale_version';
-      if (attempt.isCurrent() && (staleCatalogSave || automaticHoldReview &&
+      const catalogSave = editReview?.action === 'alreadyOwn';
+      const staleCatalogSave = catalogSave && error.response?.code === 'stale_version';
+      const uncertainCatalogSave = catalogSave && uncertain;
+      if (attempt.isCurrent() && (staleCatalogSave || uncertainCatalogSave || automaticHoldReview &&
           (error.status === 409 || error.status === 403 || error.status === 404 || uncertain || recordedProviderOutcome))) {
         const retainedDraft = editor?.captureDraft();
         const refreshMessage = staleCatalogSave
           ? 'The request changed before your edits were saved. Refresh before continuing.'
+          : uncertainCatalogSave ? 'The save outcome could not be confirmed. Refresh before continuing.'
           : error.status === 403 || error.status === 404
           ? 'Staff access or request availability changed. Refresh the current request before continuing.'
           : uncertain ? 'The automatic-hold save outcome could not be confirmed. Refresh before continuing.'
             : 'The request changed before the automatic-hold review was saved. Refresh before continuing.';
-        requireAutomaticHoldReviewRefresh(snapshot, reviewScrollTop, refreshMessage, retainedDraft);
-        const refreshed = await refreshAutomaticHoldReview(snapshot, reviewScrollTop, retainedDraft);
+        const uncertainSave = uncertainCatalogSave ? attempt : null;
+        if (uncertainSave) recordReceipt(attempt, `${refreshMessage} Sign in again to check the authoritative result before retrying.`);
+        requireAutomaticHoldReviewRefresh(snapshot, reviewScrollTop, refreshMessage, retainedDraft, true, uncertainSave);
+        const refreshed = await refreshAutomaticHoldReview(snapshot, reviewScrollTop, retainedDraft, uncertainSave);
         if (refreshed && attempt.isCurrent()) {
           await refreshQueue({ skipDeepLink: true, silent: true });
           if (attempt.isCurrent()) announce(staleCatalogSave
             ? 'Current request state refreshed. Your unsaved edits are still in the editor.'
+            : uncertainCatalogSave ? 'Current request state refreshed. Review your edits before trying again.'
             : 'Current request state refreshed. Review the saved automatic-hold outcome before continuing.', 'warning');
         }
         return { outcome: uncertain ? 'uncertain' : 'rejected', message: refreshMessage, code: error.response?.code };

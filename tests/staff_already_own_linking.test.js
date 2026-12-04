@@ -18,7 +18,7 @@ async function setup(ui, initial = source) {
   let exact = body => ({ requestId: body.requestId, libraryOrgId: body.libraryOrgId, bibId: body.bibId,
     title: 'Catalog title', version: current.version });
   let detailRead = null;
-  const calls = [], lookups = [], announcements = [];
+  const calls = [], lookups = [], announcements = [], receipts = [];
   const controller = createTitleDetailController({ host, sessionIdentity: identity,
     polarisLookup: { open: context => lookups.push(context), close() {}, invalidate() {} },
     copyCreation: { close: () => true, invalidate() {}, hasPendingMutation: () => false },
@@ -26,7 +26,9 @@ async function setup(ui, initial = source) {
     isNavigationCurrent: () => true, getNavigationGeneration: () => 1, getScope: () => '2',
     onAlign: async () => ({ scope: '2', commit: () => 1 }), onOpened() {}, onClosed() {},
     getFocusReturn: () => null, refreshQueue: async () => true, queueSequence: () => 1,
-    rememberOpened() {}, forgetUnavailable() {}, onReceipt() {}, clearReceipt() {}, request: async (path, init = {}) => {
+    rememberOpened() {}, forgetUnavailable() {},
+    onReceipt: (message, owner, attempt) => receipts.push(['record', attempt]),
+    clearReceipt: attempt => receipts.push(['clear', attempt]), request: async (path, init = {}) => {
       calls.push({ path, init });
       if (path.endsWith('/bib-lookup')) return exact(init.body);
       if (init.method) return mutate(init.body);
@@ -47,7 +49,7 @@ async function setup(ui, initial = source) {
     button('Search Polaris catalog').click();
     lookups.at(-1).apply({ bibId: 9001, title: 'Catalog title' }, { bibId: 9001, title: 'Catalog title' });
   };
-  return { controller, identity, root, calls, lookups, announcements, button, input, change, apply,
+  return { controller, identity, root, calls, lookups, announcements, receipts, button, input, change, apply,
     posts: () => calls.filter(c => c.path.endsWith('/action')),
     setExact: fn => { exact = fn; },
     setMutation: fn => { mutate = fn; }, setCurrent: next => { current = next; }, failDetail: yes => { failDetail = yes; },
@@ -246,6 +248,68 @@ async function setup(ui, initial = source) {
       t.button('Save changes').click(); await settle();
       assert.equal(t.posts()[0].init.body.version, 'v2');
       assert.equal(t.posts()[0].init.body.notes, 'Keep my latest draft');
+    } finally { t.dispose(); }
+  });
+
+  await fixture(async ui => {
+    const initial = { ...source, bibid: 9001, bibidStaffVerified: true };
+    const t = await setup(ui, initial);
+    try {
+      t.change('Identifier', 'Unsaved identifier');
+      t.setCurrent({ ...initial, version: 'v2', status: 'hold_placed', capabilities: { ...initial.capabilities,
+        canEditIdentifier: false, canChangeBib: false, allowedActions: ['edit', 'close'] } });
+      t.button('Already own').click(); await settle();
+      t.change('BIB ID', '9002');
+      t.button('Retry current request').click(); await settle();
+
+      assert.equal(ui.get('#request-dialog-status').textContent, 'Hold placed');
+      assert.equal(t.input('Identifier').disabled, true);
+      assert.equal(t.input('Identifier').value, 'STAFF-ID');
+      assert.equal(t.input('BIB ID').disabled, true);
+      assert.equal(t.input('BIB ID').value, '9001');
+      assert.equal(t.input('Unsaved identifier').value, 'Unsaved identifier');
+      assert.equal(t.input('Unsaved BIB ID').value, '9002');
+      assert.equal(t.input('Unsaved identifier').readOnly, true);
+      assert.doesNotMatch(t.root.querySelector('.request-save-state').textContent, /All changes saved/);
+      assert.equal(t.button('Save changes').disabled, true);
+      assert.equal(t.posts().length, 0);
+    } finally { t.dispose(); }
+  });
+
+  for (const [committed, failFirstRead] of [[false, false], [false, true], [true, false]]) await fixture(async ui => {
+    const initial = { ...source, bibid: 9001 };
+    const t = await setup(ui, initial);
+    try {
+      t.change('Notes', 'Keep through a lost response');
+      t.button('Already own').click(); await settle();
+      assert.ok(t.button('Confirm and move to Pending hold'));
+      t.setMutation(body => {
+        if (committed) t.setCurrent({ ...initial, version: 'v2', notes: body.notes });
+        t.failDetail(failFirstRead);
+        throw new TypeError('Failed to fetch');
+      });
+      t.button('Save changes').click(); await settle();
+      if (failFirstRead) {
+        assert.equal(t.input('Notes').value, 'Keep through a lost response');
+        assert.equal(t.button('Save changes').disabled, true);
+        assert.equal(t.button('Confirm and move to Pending hold').disabled, true);
+        assert.deepEqual(t.receipts.map(([action]) => action), ['record']);
+        t.failDetail(false);
+        t.button('Retry current request').click(); await settle();
+      }
+
+      assert.equal(t.input('Notes').value, 'Keep through a lost response');
+      assert.equal(t.controller.isDirty(), !committed);
+      assert.equal(t.button('Save changes').disabled, committed);
+      assert.deepEqual(t.receipts.map(([action]) => action), ['record', 'clear']);
+      assert.equal(t.receipts[0][1], t.receipts[1][1]);
+      assert.equal(t.posts().length, 1, 'Recovery only reads the request');
+      if (!committed) {
+        t.setMutation(body => ({ committed: true, request: { ...initial, version: 'v2', notes: body.notes } }));
+        t.button('Save changes').click(); await settle();
+        assert.equal(t.posts()[1].init.body.notes, 'Keep through a lost response');
+        assert.equal(t.controller.isDirty(), false);
+      }
     } finally { t.dispose(); }
   });
 
