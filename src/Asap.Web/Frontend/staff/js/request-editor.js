@@ -11,6 +11,7 @@ export function createRequestEditor({ context, configuration, polarisLookup, ann
   let formEvents = null, linkNeedsReload = false;
   let refreshRequiredMessage = null, saveControl = null, revertControl = null, saveStateControl = null;
   let beginBibLink = () => {}, cancelBibLink = () => false, captureDraft = () => null, showBibLinkError = () => {}, needsBibLinkReload = () => false;
+  const isAutomaticHoldDraftChanged = () => Boolean(editControls?.autohold?.checked) !== Boolean(request.autohold);
   function isVerifiedDraft(request) {
     return verifiedBib?.requestId === String(request.id) &&
       verifiedBib.version === request.version &&
@@ -118,6 +119,7 @@ export function createRequestEditor({ context, configuration, polarisLookup, ann
     const linkHelp = element('p', { id: `request-${request.id}-bib-link-help`,
       text: 'Search Polaris and use the matching verified BIB in this form. The final action saves only the BIB association and Already own decision. Other request edits remain unsaved.' });
     const linkStatus = element('p', { id: `request-${request.id}-bib-link-status`, role: 'status', 'aria-live': 'polite' });
+    const linkHoldWarning = element('p', { role: 'alert', hidden: true, text: 'Save the automatic-hold change before continuing.' });
     let linking = false, linkReturnFocus = null;
     needsBibLinkReload = () => linkNeedsReload;
     const completeLink = commandButton(linkNeedsReload ? 'Reload current request'
@@ -131,6 +133,10 @@ export function createRequestEditor({ context, configuration, polarisLookup, ann
           showBibLinkError('Current request details could not be loaded. Reload before retrying the action.', true);
           completeLink.focus();
         }
+        return;
+      }
+      if (isAutomaticHoldDraftChanged()) {
+        updatePreview();
         return;
       }
       if (!admit({ consumes: draft })) {
@@ -155,7 +161,7 @@ export function createRequestEditor({ context, configuration, polarisLookup, ann
     linkPanel.append(element('h3', { id: `request-${request.id}-bib-link-heading`, text: 'Link a catalog record to continue' }),
       linkHelp, element('p', { text: request.autohold ? 'Saving the verified BIB moves this request to Pending hold.'
         : 'Automatic hold placement is off. Saving the verified BIB closes this request without placing a hold.' }),
-      linkStatus, element('div', { className: 'form-actions' }, [completeLink, cancelLink]));
+      linkStatus, linkHoldWarning, element('div', { className: 'form-actions' }, [completeLink, cancelLink]));
     showBibLinkError = (message, needsReload = false) => {
       if (!isCurrent()) return;
       linkStatus.textContent = message;
@@ -201,7 +207,7 @@ export function createRequestEditor({ context, configuration, polarisLookup, ann
             linkStatus.setAttribute('role', 'status');
             linkStatus.textContent = linkNeedsReload
               ? `BIB ${selected.bibId} is verified. Reload the current request before making another change.`
-              : `BIB ${selected.bibId} is verified. Use the final action to save it and ${request.autohold ? 'move to Pending hold' : 'close without a hold'}.`;
+              : `BIB ${selected.bibId} is verified.`;
           }
         }
       };
@@ -359,7 +365,10 @@ export function createRequestEditor({ context, configuration, polarisLookup, ann
       if ((publication.value.trim() || null) !== (request.publication || null)) changed.push('publication timing');
       if (exactDate.value !== (request.exactPublicationDate || '')) changed.push('exact publication date');
       if (format.value !== (request.format || '')) changed.push('format');
-      if (autohold.checked !== Boolean(request.autohold)) changed.push('automatic hold');
+      const holdChanged = isAutomaticHoldDraftChanged();
+      if (holdChanged) changed.push('automatic hold');
+      linkHoldWarning.hidden = !holdChanged || linkNeedsReload;
+      if (!linkNeedsReload) completeLink.disabled = holdChanged;
       if (notes.value !== baselineNotes) changed.push('notes');
       if ([...customFieldControls].some(([key, control]) => control.mode !== 'hidden' &&
           control.input.value.trim() !== customFieldValue(request.customFields?.[key]).trim())) changed.push('custom fields');
@@ -375,7 +384,7 @@ export function createRequestEditor({ context, configuration, polarisLookup, ann
       saveState.dataset.state = editorDirty ? 'dirty' : 'clean';
       save.disabled = Boolean(refreshRequiredMessage) || !editorDirty;
       revert.disabled = Boolean(refreshRequiredMessage) || !editorDirty;
-      onDirtyChange(editorDirty, autohold.checked !== Boolean(request.autohold));
+      onDirtyChange(editorDirty, holdChanged);
     }
     listen(format, 'change', () => {
       customFieldControls = renderCustomFieldEditor(customFields, request, configuration, format.value, customFieldControls);
@@ -481,7 +490,7 @@ export function createRequestEditor({ context, configuration, polarisLookup, ann
     loadResearch: () => loadResearchConfiguration(request),
     isDirty: () => editorDirty, draft: () => editorDraft,
     hasSavedBibInForm: () => positivePolarisId(editControls?.bib.value) === request.bibid,
-    isAutomaticHoldDraftChanged: () => Boolean(editControls?.autohold?.checked) !== Boolean(request.autohold),
+    isAutomaticHoldDraftChanged,
     requireAuthoritativeRefresh(message) {
       refreshRequiredMessage = message;
       if (saveControl?.isConnected) saveControl.disabled = true;

@@ -58,6 +58,82 @@ async function setup(ui, initial = source) {
 }
 
 (async () => {
+  await fixture(async ui => {
+    const t = await setup(ui, { ...source, bibid: 9001, bibidStaffVerified: true });
+    try {
+      t.button('Already own').click(); await settle();
+      const autoHold = t.input('Automatically place hold');
+      autoHold.click();
+      t.button('Search for a different record').click();
+      t.lookups.at(-1).apply({ bibId: 9002 }, { bibId: 9002 });
+      assert.equal(t.final().disabled, true, 'Replacement BIB confirmation waits for the hold preference');
+      assert.match(t.root.querySelector('.bib-link-panel [role=alert]:not([hidden])').textContent, /Save the automatic-hold change/);
+      t.final().click();
+      assert.equal(t.posts().length, 0);
+      autoHold.click();
+      assert.equal(t.final().disabled, false, 'Reverting to the saved preference releases confirmation');
+      autoHold.checked = false;
+      t.final().click();
+      assert.equal(t.posts().length, 0, 'The final action also rechecks the current checkbox value');
+      autoHold.click();
+      t.setMutation(() => ({ committed: true, request: { ...source, status: 'pending_hold',
+        version: 'v2', bibid: 9002, bibidStaffVerified: true } }));
+      t.final().click(); await settle();
+      assert.deepEqual(t.posts().map(call => call.init.body), [
+        { version: 'v1', action: 'alreadyOwn', bibid: 9002, staffSelectedBibId: 9002 }
+      ]);
+    } finally { t.dispose(); }
+  });
+
+  for (const dismiss of ['BIB edit', 'search']) await fixture(async ui => {
+    const initial = { ...source, bibid: 9001, autohold: false };
+    const t = await setup(ui, initial);
+    try {
+      t.button('Already own').click(); await settle();
+      t.input('Automatically place hold').click();
+      t.setMutation(() => {
+        t.setCurrent({ ...initial, version: 'v2', autohold: true });
+        t.failDetail(true);
+        return { committed: true, refreshUnavailable: true, finalStatus: 'suggestion', request: null };
+      });
+      t.button('Save changes').click(); await settle();
+      assert.ok(t.button('Retry current request'));
+      if (dismiss === 'BIB edit') t.change('BIB ID', '9002');
+      else t.button('Search for a different record').click();
+      assert.equal(t.root.querySelector('.action-choice'), null);
+      assert.ok(t.button('Retry current request'), 'Retry survives dismissal of the match review');
+      t.change('Notes', 'Keep through recovery');
+      t.failDetail(false);
+      t.button('Retry current request').click(); await settle();
+      assert.equal(t.button('Retry current request'), undefined);
+      assert.equal(t.root.querySelector('.action-choice'), null, 'A refresh cannot revive a dismissed review');
+      assert.equal(t.input('BIB ID').value, dismiss === 'BIB edit' ? '9002' : '9001');
+      assert.equal(t.input('Notes').value, 'Keep through recovery');
+      assert.equal(t.button('Save changes').disabled, false);
+      assert.deepEqual(t.posts().map(call => call.init.body.action), ['edit']);
+    } finally { t.dispose(); }
+  });
+
+  for (const moveFocus of [false, true]) await fixture(async ui => {
+    const initial = { ...source, bibid: 9001, autohold: false };
+    const t = await setup(ui, initial);
+    try {
+      t.button('Already own').click(); await settle();
+      t.input('Automatically place hold').click();
+      let finish;
+      t.setExact(() => new Promise(resolve => { finish = resolve; }));
+      t.setMutation(() => ({ committed: true, request: { ...initial, autohold: true, version: 'v2' } }));
+      t.button('Save changes').click(); await settle();
+      const heading = t.root.querySelector('.action-choice h3');
+      assert.equal(document.activeElement, heading, 'Focus waits on the heading during the new lookup');
+      const search = t.button('Search for a different record');
+      if (moveFocus) search.focus();
+      finish({ bibId: 9001, requestId: initial.id, libraryOrgId: 2, version: 'v2', title: 'Verified title' });
+      await settle();
+      assert.equal(document.activeElement, moveFocus ? search : t.button('Confirm and move to Pending hold'));
+    } finally { t.dispose(); }
+  });
+
   for (const bibid of [null, -2]) await fixture(async ui => {
     const t = await setup(ui, { ...source, bibid });
     try {
@@ -108,7 +184,8 @@ async function setup(ui, initial = source) {
       assert.equal(panel.querySelector('[type=submit]'), null);
       resolveLookup({ requestId: source.id, libraryOrgId: 2, version: 'v1', bibId: 9001,
         title: 'Catalog <title>', author: verified ? 'Returned author' : null,
-        publication: verified ? '2026' : null, edition: 'Second edition' });
+        publication: verified ? '2026' : null, edition: 'Second edition',
+        queueActions: { useBib: { allowed: false, blockingReason: 'holdings_unavailable' } } });
       await settle();
       assert.equal(panel.querySelector('h3').textContent, 'Confirm the catalog match');
       assert.equal(panel.querySelector('[role=status]').textContent, 'Is this the right catalog record for this request?');
@@ -131,7 +208,7 @@ async function setup(ui, initial = source) {
     } finally { t.dispose(); }
   });
 
-  for (const change of ['new lookup', 'different request', 'BIB draft', 'signed out', 'new version']) await fixture(async ui => {
+  for (const change of ['new lookup', 'different request', 'BIB draft', 'signed out', 'new version', 'changed during lookup']) await fixture(async ui => {
     const t = await setup(ui, { ...source, bibid: 9001 });
     try {
       let finish;
@@ -146,11 +223,12 @@ async function setup(ui, initial = source) {
       else if (change === 'BIB draft') t.change('BIB ID', '9002');
       else if (change === 'signed out') t.controller.signedOut();
       finish({ requestId: '91', libraryOrgId: 2, version: change === 'new version' ? 'v2' : 'v1',
-        bibId: 9001, title: 'Obsolete catalog result' });
+        bibId: 9001, title: 'Obsolete catalog result',
+        queueActions: change === 'changed during lookup' ? { useBib: { allowed: false, blockingReason: 'stale_version' } } : undefined });
       await settle();
       assert.doesNotMatch(t.root.textContent, /Obsolete catalog result/);
       assert.equal(t.root.querySelector('.action-choice [type=submit]'), null);
-      if (change === 'new version') assert.match(old.textContent, /Reopen the request/);
+      if (change === 'new version' || change === 'changed during lookup') assert.match(old.textContent, /Reopen the request/);
       else assert.equal(old.isConnected, false);
       assert.equal(t.posts().length, 0);
     } finally { t.dispose(); }

@@ -165,29 +165,19 @@ export function createRequestWorkflows({ context, editor, announce, request: sen
 
   function captureAutomaticHoldReview() {
     const choice = actionChoice;
-    if (!choice?.automaticHoldChanged || !dependsOnAutomaticHold(choice.action, choice.request)) return null;
+    if (!choice || !dependsOnAutomaticHold(choice.action, choice.request)) return null;
     return Object.freeze({ requestId: String(choice.request.id), status: choice.request.status,
       bibid: choice.request.bibid == null ? null : String(choice.request.bibid), action: choice.action,
       emailPurchaseReminder: choice.input?.type === 'checkbox' ? choice.input.checked : undefined });
   }
 
-  function requireAutomaticHoldReviewRefresh(message, retry) {
+  function blockAutomaticHoldReview() {
     const choice = actionChoice;
     if (!choice?.panel.isConnected) return;
     choice.refreshRequired = true;
     if (choice.submit) {
       choice.submit.disabled = true;
     }
-    choice.panel.querySelector('.automatic-hold-review-refresh')?.remove();
-    const retryButton = commandButton('Retry current request', 'refresh', async () => {
-      if (retryButton.disabled || actionChoice !== choice || !isCurrentDialogRequest()) return;
-      retryButton.disabled = true;
-      await retry();
-      if (actionChoice === choice && retryButton.isConnected) retryButton.disabled = false;
-    });
-    choice.panel.append(element('div', { className: 'automatic-hold-review-refresh' }, [
-      element('p', { role: 'alert', text: message }), retryButton
-    ]));
   }
 
   function showForm(form, cancel) {
@@ -481,7 +471,8 @@ export function createRequestWorkflows({ context, editor, announce, request: sen
       const record = await exactBibLookup(send, scope, bibId, load.signal);
       if (!live() || !load.isCurrent()) return;
       if (record?.bibId !== bibId || record.requestId !== scope.requestId ||
-          record.libraryOrgId !== scope.libraryOrgId || record.version !== request.version) {
+          record.libraryOrgId !== scope.libraryOrgId || record.version !== request.version ||
+          record.queueActions?.useBib?.blockingReason === 'stale_version') {
         status.textContent = 'The request or catalog match changed. Reopen the request to check its current BIB ID.';
         return;
       }
@@ -889,7 +880,7 @@ export function createRequestWorkflows({ context, editor, announce, request: sen
     preservedDraftsForEditorSave,
     captureAutomaticHoldReview,
     restoreAutomaticHoldReview,
-    requireAutomaticHoldReviewRefresh,
+    blockAutomaticHoldReview,
     runAction: (action, options = {}) => runAction(request, action, undefined, {}, null,
       options.returnFocus || null, options.confirmed === true),
     startAction(action) {
