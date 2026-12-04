@@ -36,6 +36,11 @@ function Assert-AsapDirectorySeparation {
     param([string] $WebPath, [string[]] $PersistentPaths)
 
     $web = [IO.Path]::GetFullPath($WebPath)
+    foreach ($physical in @($web) + $PersistentPaths) {
+        for ($item = [IO.DirectoryInfo]::new($physical); $item; $item = $item.Parent) {
+            if ($item.LinkTarget) { throw "IIS and persistent directory paths must be physical: '$($item.FullName)'." }
+        }
+    }
     foreach ($path in $PersistentPaths) {
         if (-not [IO.Path]::IsPathFullyQualified($path)) { throw 'Persistent paths must be absolute.' }
         $directory = [IO.Path]::GetFullPath($path)
@@ -45,9 +50,6 @@ function Assert-AsapDirectorySeparation {
                 throw "Persistent directory '$directory' must be separate from IIS content '$web'."
             }
         }
-        for ($item = [IO.DirectoryInfo]::new($directory); $item; $item = $item.Parent) {
-            if ($item.LinkTarget) { throw "Persistent directory has a linked path component '$($item.FullName)'." }
-        }
     }
 }
 
@@ -56,9 +58,9 @@ function Assert-AsapIisContentSeparation {
 
     foreach ($site in Get-Website) {
         $paths = @($site.PhysicalPath)
-        $paths += @(Get-WebApplication -Site $site.Name | ForEach-Object { $_.PhysicalPath })
         $paths += @(Get-WebVirtualDirectory -Site $site.Name | ForEach-Object { $_.PhysicalPath })
         foreach ($app in Get-WebApplication -Site $site.Name) {
+            $paths += $app.PhysicalPath
             $paths += @(Get-WebVirtualDirectory -Site $site.Name -Application $app.Path.TrimStart('/') | ForEach-Object { $_.PhysicalPath })
         }
         foreach ($path in $paths) {

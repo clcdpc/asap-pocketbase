@@ -1,7 +1,6 @@
 using System.Text.Json;
 using System.Text.Json.Nodes;
 using Asap.Web.Infrastructure.Configuration;
-using Microsoft.Extensions.Configuration;
 
 namespace Asap.Tests.Unit;
 
@@ -139,6 +138,21 @@ public sealed class ExternalConfigurationLoaderTests
         finally
         {
             contentRoot.Delete(recursive: true);
+        }
+    }
+
+    [TestMethod]
+    public void UnreadableFileReturnsSafeError()
+    {
+        var directory = Directory.CreateTempSubdirectory("asap-unreadable-config-");
+        try
+        {
+            var result = ExternalConfigurationLoader.LoadLocal(directory.FullName, directory.FullName, allowFileWithinContentRoot: true);
+            CollectionAssert.AreEqual(new[] { "config_file_unavailable" }, result.Errors.ToArray());
+        }
+        finally
+        {
+            directory.Delete();
         }
     }
 

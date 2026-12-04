@@ -97,6 +97,8 @@ function Test-AsapHostAccess {
         # Path, required runtime rights, forbidden runtime rights, required runner rights.
         @($Paths.Web, ($read -bor $traverse), $mutate, ($read -bor $createFile -bor $createDirectory)),
         @($Paths.ApplicationConfig, $read, $mutate, $read),
+        @((Split-Path -Parent $Paths.ApplicationConfig), $traverse, $mutate, $traverse),
+        @((Split-Path -Parent (Split-Path -Parent $Paths.ApplicationConfig)), $traverse, $mutate, $traverse),
         @($Paths.DeploymentConfig, 0, ($read -bor $mutate), $read),
         @($Paths.Keys, ($read -bor $createFile), 0, $traverse),
         @($Paths.Logs, ($read -bor $createFile), 0, 0),
