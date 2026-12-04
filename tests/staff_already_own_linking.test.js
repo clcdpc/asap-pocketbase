@@ -571,6 +571,7 @@ async function setup(ui, initial = source, configuration = {
       t.setDetailRead(null);
       t.setExact(body => ({ ...body, version: saved.version, title: 'Current catalog match' }));
       t.button('Retry current request').click(); await settle();
+      assert.equal(t.queueRefreshes(), 1, 'Retry refreshes the queue before the original read finishes');
       assert.equal(t.input('Notes').disabled, false);
       t.change('Notes', 'Note typed after retry');
 
@@ -578,7 +579,9 @@ async function setup(ui, initial = source, configuration = {
       assert.equal(t.input('Notes').value, 'Note typed after retry');
       assert.equal(t.button('Save changes').disabled, false);
       assert.equal(t.posts().length, 1);
-      assert.equal(t.queueRefreshes(), 1, 'The committed save still refreshes the queue');
+      assert.equal(t.queueRefreshes(), 2, 'The committed save still refreshes the queue');
+      assert.deepEqual(t.receipts.map(([action]) => action), ['record', 'clear']);
+      assert.equal(t.receipts[0][1], t.receipts[1][1]);
     } finally { t.dispose(); }
   });
 

@@ -1112,6 +1112,74 @@ test('changed BIB or identifier cannot inherit authoritative verification', () =
   assert.equal(JSON.parse(reads[0].init.body).bibId, 9001);
   assert.equal(ui.get('.edit-form input[maxlength="100"]').value, '9780000000002');
 }));
+
+test('Already own retry refreshes the queue after a concurrent close', () => fixture(`?request=${id}`, async ui => {
+  const closedTab = ui.get('[data-status="closed"]');
+  const closedCount = () => closedTab.querySelector('.status-count').textContent.trim();
+  assert.equal(closedCount(), '(0)');
+  ui.setApi(({ pathname, request }) => {
+    if (!pathname.endsWith('/bib-lookup')) return;
+    Object.assign(request, { version: 'v2', status: 'closed' });
+    return response(200, { bibId: 9001, requestId: id, libraryOrgId: request.libraryOrgId,
+      version: request.version, title: 'Catalog title' });
+  });
+  [...document.querySelectorAll('.action-bar button')].find(button => button.textContent.trim() === 'Already own').click();
+  await until(() => ui.get('.automatic-hold-review-refresh button'), 'stale lookup offers a retry');
+  ui.get('.automatic-hold-review-refresh button').click();
+  await until(() => ui.get('#request-dialog-status').textContent === 'Closed', 'request reflects the concurrent close');
+  await ui.closeDetail();
+  assert.equal(closedTab.getAttribute('aria-selected'), 'true');
+  await until(() => closedCount() === '(1)' && ui.get('#request-grid .request-title-link')?.textContent === 'Saved title',
+    'the closed queue displays the moved request without a manual refresh');
+  assert.equal(ui.calls.filter(call => call.url.endsWith('/action')).length, 0);
+}));
+
+test('Already own retry keeps a newer uncertain save visible at sign-in', () => fixture(`?request=${id}`, async ui => {
+  let finishLookup, finishFirstRead, saves = 0;
+  ui.setApi(({ pathname, request }) => {
+    if (pathname.endsWith('/bib-lookup')) {
+      const match = { bibId: 9001, requestId: id, libraryOrgId: request.libraryOrgId,
+        version: request.version, title: 'Catalog title' };
+      if (saves) return response(200, match);
+      return new Promise(resolve => { finishLookup = () => resolve(response(200, { ...match,
+        queueActions: { useBib: { blockingReason: 'stale_version' } } })); });
+    }
+    if (pathname.endsWith(`/title-requests/${id}`)) {
+      if (saves === 2) return response(503, { message: 'Details temporarily unavailable' });
+      if (saves === 1 && !finishFirstRead) {
+        const saved = { ...request };
+        return new Promise(resolve => { finishFirstRead = () => resolve(response(200, saved)); });
+      }
+    }
+    if (saves === 2 && pathname.endsWith('/title-requests')) return response(401, { code: 'staff_session_invalid' });
+  });
+  ui.setOperation(({ init }) => {
+    saves += 1;
+    if (saves === 2) throw new TypeError('Failed to fetch');
+    Object.assign(ui.readRequest(), { version: 'v2', notes: JSON.parse(init.body).notes });
+    return response(200, { committed: true, request: null, refreshUnavailable: true, finalStatus: 'suggestion' });
+  });
+
+  [...document.querySelectorAll('.action-bar button')].find(button => button.textContent.trim() === 'Already own').click();
+  await until(() => finishLookup, 'catalog lookup is in flight');
+  ui.edit('.edit-form textarea', 'First note');
+  ui.get('.request-save-footer button[type="submit"]').click();
+  await until(() => finishFirstRead, 'committed first save is waiting on details');
+  finishLookup();
+  await until(() => ui.get('.automatic-hold-review-refresh button'), 'stale lookup offers a retry');
+  ui.get('.automatic-hold-review-refresh button').click();
+  await until(() => ui.get('.action-choice button[type="submit"]') && !ui.get('#refresh-queue').disabled,
+    'retry restores the review for the saved request');
+
+  ui.edit('.edit-form textarea', 'Second note');
+  ui.get('.request-save-footer button[type="submit"]').click();
+  await until(() => /could not refresh/.test(ui.get('.automatic-hold-review-refresh [role="alert"]')?.textContent),
+    'second save and its recovery read both lose their results');
+  finishFirstRead();
+  await until(() => ui.get('#workspace').hidden, 'late first read ends in a session-expired queue refresh');
+  assert.match(ui.get('#signed-out-message').textContent, /The save outcome could not be confirmed/);
+}));
+
 test('explicit revert keeps the detail and clears only the discarded draft', () => fixture(`?request=${id}`, async ui => {
   ui.edit('.edit-form input', 'Unsaved title');
   [...document.querySelectorAll('.request-save-footer button')].find(button => button.textContent === 'Revert changes').click(); await settle();

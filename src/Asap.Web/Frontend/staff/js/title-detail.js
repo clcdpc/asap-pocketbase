@@ -324,7 +324,9 @@ export function createTitleDetailController({ host, sessionIdentity, polarisLook
     const retry = commandButton('Retry current request', 'refresh', async () => {
       if (retry.disabled || !retry.isConnected || !isCurrentSelection(snapshot) || hasPendingMutation()) return;
       retry.disabled = true;
-      await refreshAutomaticHoldReview(snapshot, scrollTop, retainedDraft, uncertainSave);
+      if (await refreshAutomaticHoldReview(snapshot, scrollTop, retainedDraft, uncertainSave)) {
+        await refreshQueue({ skipDeepLink: true, silent: true });
+      }
       if (retry.isConnected) retry.disabled = false;
     });
     panel.append(element('div', { className: 'automatic-hold-review-refresh' }, [
@@ -437,8 +439,7 @@ export function createTitleDetailController({ host, sessionIdentity, polarisLook
       const patronNotification = notificationOutcome(result.patronNotificationStatus, result.patronNotificationReason, 'Purchase approval email');
       let message = `${successMessage}${purchaseTaskId ? ` Task ${purchaseTaskId}.` : ''}${status ? ` Final state: ${statusLabel(status)}.` : ''}${notification.text}${patronNotification.text}`;
       if (purchaseTaskOperation) workflows?.clearPurchaseTaskOperation(body.operationId, body);
-      const committedReceipt = `${message} Sign in again to review the committed request.`;
-      recordReceipt(attempt, committedReceipt, Boolean(detail));
+      recordReceipt(attempt, `${message} Sign in again to review the committed request.`, Boolean(detail));
       if (!attempt.isCurrent()) return;
       if (!detail) {
         const load = reads.begin('detail');
@@ -450,10 +451,9 @@ export function createTitleDetailController({ host, sessionIdentity, polarisLook
       }
       if (!attempt.isCurrent()) return;
       if (current !== snapshot) {
-        // Recovery can replace the editor while the post-save details read is still pending.
-        recordReceipt(attempt, committedReceipt, Boolean(current.version));
+        // Recovery has replaced this editor. Keep the receipt in its original order.
         releaseAttempt(attempt);
-        await refreshQueue({ skipDeepLink: true, silent: true });
+        if (await refreshQueue({ skipDeepLink: true, silent: true }) === true) clearReceipt(attempt);
         return { outcome: 'committed' };
       }
       if (detail?.status && detail.status !== status) message = `${successMessage} Final state: ${statusLabel(detail.status)}.${notification.text}${patronNotification.text}`;
