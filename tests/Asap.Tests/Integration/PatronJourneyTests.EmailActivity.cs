@@ -117,10 +117,10 @@ public sealed partial class PatronJourneyTests
         try
         {
             await ExecuteNonQueryAsync("""
-                INSERT INTO asap.ExternalSearchProviderOverride (LibraryOrganizationId, ExternalSearchProviderId, IsEnabled, UrlTemplate)
-                SELECT library.Id, provider.Id, 1, library.UrlTemplate
-                FROM (VALUES (2, 'https://local.example.org/search?q={{title}}'),
-                             (@foreign, 'https://foreign.example.org/titles?q={{title}}')) library(Id, UrlTemplate)
+                INSERT INTO asap.ExternalSearchProviderOverride (LibraryOrganizationId, ExternalSearchProviderId, IsEnabled, Label, UrlTemplate)
+                SELECT library.Id, provider.Id, 1, library.Label, library.UrlTemplate
+                FROM (VALUES (2, 'Search the local collection', 'https://local.example.org/search?q={{title}}'),
+                             (@foreign, NULL, 'https://foreign.example.org/titles?q={{title}}')) library(Id, Label, UrlTemplate)
                 CROSS JOIN asap.ExternalSearchProvider provider WHERE provider.ProviderKey = 'catalog_title_search';
                 """, ("@foreign", foreignLibraryId));
             var accepted = await service.CreateForStaffAsync(actor, 2,
@@ -155,8 +155,8 @@ public sealed partial class PatronJourneyTests
                 StringAssert.Contains(row.BodyText!, "\n\nA patron submitted a new purchase request to Test Library.");
                 StringAssert.Contains(row.BodyHtml!, "<br><br>Title:");
                 StringAssert.Contains(row.BodyText!, persistedTitle);
-                StringAssert.Contains(row.BodyText!, $"Search the catalog: {catalogUrl}");
-                StringAssert.Contains(row.BodyHtml!, $"<a href=\"{catalogUrl}\">Search the catalog</a>");
+                StringAssert.Contains(row.BodyText!, $"Search the local collection: {catalogUrl}");
+                StringAssert.Contains(row.BodyHtml!, $"<a href=\"{catalogUrl}\">Search the local collection</a>");
                 Assert.IsFalse(row.BodyText.Contains("foreign.example.org", StringComparison.Ordinal));
                 StringAssert.Contains(row.BodyText!, "Activity Author");
                 StringAssert.Contains(row.BodyText!, "Test Library");
@@ -196,8 +196,8 @@ public sealed partial class PatronJourneyTests
             Assert.AreEqual("updated", assignment.Code);
             var assignedMail = await context.EmailOutbox.AsNoTracking().SingleAsync(item => item.Id == assignment.DispatchOutboxIds!.Single());
             Assert.AreEqual(super.Id, assignedMail.RecipientStaffUserId);
-            StringAssert.Contains(assignedMail.BodyHtml!, $"<a href=\"{catalogUrl}\">Search the catalog</a>");
-            StringAssert.Contains(assignedMail.BodyText!, $"Search the catalog: {catalogUrl}");
+            StringAssert.Contains(assignedMail.BodyHtml!, $"<a href=\"{catalogUrl}\">Search the local collection</a>");
+            StringAssert.Contains(assignedMail.BodyText!, $"Search the local collection: {catalogUrl}");
         }
         finally
         {

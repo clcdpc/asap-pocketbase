@@ -22,10 +22,13 @@ public sealed partial class PatronJourneyTests
             INSERT INTO [asap].[Organization] ([Id],[DisplayName],[OrganizationCodeId],[ParentOrganizationId],[IsActive])
             VALUES (@library,N'Title layout library',2,1,1);
             INSERT INTO asap.ExternalSearchProviderOverride (LibraryOrganizationId, ExternalSearchProviderId, IsEnabled, Label, UrlTemplate)
-            SELECT @library, Id, CASE WHEN ProviderKey IN ('external_search_1','external_search_2','external_search_4') THEN 1 ELSE 0 END,
+            SELECT @library, Id, CASE WHEN ProviderKey IN ('external_search_1','external_search_2','external_search_3','external_search_4') THEN 1 ELSE 0 END,
                 CASE ProviderKey WHEN 'external_search_1' THEN 'Local index' WHEN 'external_search_2' THEN 'Catalog'
+                    WHEN 'external_search_3' THEN 'Invalid destination'
                     WHEN 'external_search_4' THEN 'ConsortiumBibliographicResearchDirectoryWithALongLabel' END,
                 CASE WHEN ProviderKey = 'external_search_1' THEN 'https://research.example.test/?q={{title}}&id={{identifier}}'
+                    WHEN ProviderKey = 'external_search_2' THEN 'https://research.example.test/#search|{{title}}|{{identifier}}'
+                    WHEN ProviderKey = 'external_search_3' THEN 'http://192.168.1.300/search?q={{title}}'
                     ELSE 'https://research.example.test/catalog/{{identifier}}' END
             FROM asap.ExternalSearchProvider;
             """, ("@library", library));

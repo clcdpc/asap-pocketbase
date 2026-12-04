@@ -21,21 +21,22 @@ public sealed class StaffEmailTemplateRendererTests
         {
             new(2, "both", true, "Both", "https://both.test/?title={{title}}&id={{identifier}}", 10),
             new(3, "local", true, "Search <Local> & partners", "https://local.test/?q={{title}}&lang=en", 20),
-            new(1, "catalog_title_search", true, "Library catalog", "https://catalog.test/t/{{title}}", 0),
+            new(1, "catalog_title_search", true, "Library catalog", "https://catalog.test/t/{{title}}#Café books|{{title}}|%7C", 0),
             new(4, "disabled", false, "Disabled", "https://disabled.test/", 30),
             new(5, "blank", true, "Empty URL", " ", 40),
             new(6, "empty-label", true, " ", "https://empty.test/", 50)
         };
         var links = StaffSearchProvider.Resolve(providers, title, null);
-        var catalog = "https://catalog.test/t/" + encoded.Replace("%27", "'");
+        var pathTitle = encoded.Replace("%27", "'");
+        var catalog = $"https://catalog.test/t/{pathTitle}#Caf%C3%A9%20books|{pathTitle}|%7C";
         var local = "https://local.test/?q=" + encoded;
-        CollectionAssert.AreEqual(new[] { new StaffResearchLink("Search the catalog", catalog),
+        CollectionAssert.AreEqual(new[] { new StaffResearchLink("Library catalog", catalog),
             new StaffResearchLink("Search <Local> & partners", local + "&lang=en") }, links.ToArray());
         var request = new StaffEmailRequestValues(2, "https://staff.example.org/staff/", "Casey", null, null,
             "Local", "17", null, "suggestion", null, title, null, "Print", links);
         var mail = StaffEmailTemplateRenderer.RenderRequest(template, request);
-        StringAssert.Contains(mail.BodyText, $"Title: {title}\nSearch the catalog: {catalog}\nSearch <Local> & partners: {local}&lang=en\nFormat: Print");
-        StringAssert.Contains(mail.BodyHtml, $"<a href=\"{System.Text.Encodings.Web.HtmlEncoder.Default.Encode(catalog)}\">Search the catalog</a> · <a href=\"{local}&amp;lang=en\">Search &lt;Local&gt; &amp; partners</a><br>Format: Print");
+        StringAssert.Contains(mail.BodyText, $"Title: {title}\nLibrary catalog: {catalog}\nSearch <Local> & partners: {local}&lang=en\nFormat: Print");
+        StringAssert.Contains(mail.BodyHtml, $"<a href=\"{System.Text.Encodings.Web.HtmlEncoder.Default.Encode(catalog)}\">Library catalog</a> · <a href=\"{local}&amp;lang=en\">Search &lt;Local&gt; &amp; partners</a><br>Format: Print");
         StringAssert.Contains(mail.BodyHtml, "<a href=\"https://staff.example.org/staff/?request=17&amp;stage=suggestion&amp;scope=2\">View request in ASAP</a>");
         var empty = StaffEmailTemplateRenderer.RenderRequest(template, request with { ResearchLinks = [] });
         StringAssert.Contains(empty.BodyText, $"Title: {title}\nFormat: Print");
@@ -49,12 +50,13 @@ public sealed class StaffEmailTemplateRendererTests
     {
         string[] invalid = ["javascript:{{title}}", "https://user:pass@host.test/{{title}}",
             "https://{{title}}.test/path", "https:///x", "https://[broken/path", "https://site.test/\\x",
+            "http://192.168.1.300/search?q={{title}}", "https://catalog.123/?q={{title}}",
             "https://site.test/?q={{patronId}}", "https://site.test/?q={{title}", "https://site.test/\tx"];
         var providers = invalid.Select((url, i) => new EffectiveExternalSearchProvider(i, "bad", true, "Bad", url, i))
             .Append(new(20, "catalog_title_search", true, "BIB", "https://bad.test/bib/123", 20))
             .Append(new(21, "catalog_title_search", true, "Both", "https://bad.test/{{title}}/{{identifier}}", 21))
-            .Append(new(22, "title", true, "Title", "https://good.test/?q={{title}}", 22));
-        CollectionAssert.AreEqual(new[] { new StaffResearchLink("Title", "https://good.test/?q=Book") },
+            .Append(new(22, "title", true, "Title", "https://192.0.2.1/?q={{title}}", 22));
+        CollectionAssert.AreEqual(new[] { new StaffResearchLink("Title", "https://192.0.2.1/?q=Book") },
             StaffSearchProvider.Resolve(providers, "Book", "123").ToArray());
         Assert.AreEqual("researchLinks", StaffEmailTemplateCatalog.FindUnsupportedPlaceholder(
             StaffEmailTemplateCatalog.PurchaseReminder, "{{researchLinks}}"));

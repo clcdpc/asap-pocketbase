@@ -219,10 +219,13 @@ const scenarios = [
       const longUrl = 'https://example.com/search?q={{title}}&context=' + 'long-value-'.repeat(50);
       await rows.first().getByLabel('Label', { exact: true }).fill('Draft provider');
       await rows.first().getByLabel('URL template', { exact: true }).fill(longUrl);
-      await rows.first().getByLabel('Enabled', { exact: true }).uncheck();
+      const enabled = rows.first().getByLabel('Enabled', { exact: true });
+      const draftEnabled = !await enabled.isChecked();
+      await enabled.setChecked(draftEnabled);
       await rows.first().getByRole('button', { name: 'Move down', exact: true }).click();
       assert.deepEqual(await rows.nth(1).evaluate(n => [n.dataset.providerId, n.dataset.providerKey]), identities[0]);
       assert.equal(await rows.nth(1).getByLabel('URL template', { exact: true }).inputValue(), longUrl);
+      assert.equal(await rows.nth(1).getByLabel('Enabled', { exact: true }).isChecked(), draftEnabled);
       while (await rows.count() > 1) await rows.last().getByRole('button', { name: 'Delete', exact: true }).click();
       await evidence(t, t.id + '-one', '#external-search-provider-help');
       await rows.first().getByRole('button', { name: 'Delete', exact: true }).click();

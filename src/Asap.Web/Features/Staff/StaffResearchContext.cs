@@ -1,3 +1,4 @@
+using System.Net;
 using System.Text.RegularExpressions;
 using Asap.Web.Features.Patron;
 
@@ -23,11 +24,20 @@ public sealed partial record StaffSearchProvider(string Key, string Label, strin
         return (Key != CatalogKey || UrlTemplate.Contains("{{title}}") && !UrlTemplate.Contains("{{identifier}}")) &&
             FixedHttpAuthority().IsMatch(UrlTemplate) && !UrlTemplate.Any(char.IsControl) &&
             probe.IndexOfAny(['{', '}', '\\']) < 0 && Uri.TryCreate(probe, UriKind.Absolute, out var uri) &&
-            uri.Host.Length > 0 && uri.UserInfo.Length == 0;
+            uri.Host.Length > 0 && uri.UserInfo.Length == 0 &&
+            (!NumericHostSuffix().IsMatch(uri.Host) || IPAddress.TryParse(uri.Host.TrimEnd('.'), out _));
     }
 
-    [GeneratedRegex(@"^https?://[^/\s\\?#@{}]+(?:[/#?]|$)", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant)]
+    [GeneratedRegex(@"^https?://[^/\s\\?#@%{}]+(?:[/#?]|$)", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant)]
     private static partial Regex FixedHttpAuthority();
+
+    // Browsers parse a host ending in a number as IPv4, even when System.Uri accepts it as DNS.
+    [GeneratedRegex(@"(?:^|\.)(?:[0-9]+|0[xX][0-9a-fA-F]*)\.?$")]
+    private static partial Regex NumericHostSuffix();
+
+    // Keep literal fragment delimiters and existing percent escapes distinct from encoded lookup values.
+    [GeneratedRegex("""[^!-~]+|["<>`]""")]
+    private static partial Regex FragmentCharactersToEscape();
 
     internal static IReadOnlyList<StaffResearchLink> Resolve(IEnumerable<EffectiveExternalSearchProvider> providers,
         string? title, string? identifier)
@@ -47,8 +57,13 @@ public sealed partial record StaffSearchProvider(string Key, string Label, strin
             if (Uri.TryCreate(expanded, UriKind.Absolute, out var url))
             {
                 // The browser's HTTP(S) URL serializer escapes apostrophes in the query only.
-                var href = url.GetLeftPart(UriPartial.Path) + url.Query.Replace("'", "%27") + url.Fragment;
-                links.Add(new(provider.Key == CatalogKey ? "Search the catalog" : provider.Label, href));
+                var href = url.GetLeftPart(UriPartial.Path) + url.Query.Replace("'", "%27");
+                var fragmentStart = expanded.IndexOf('#');
+                if (fragmentStart >= 0)
+                {
+                    href += FragmentCharactersToEscape().Replace(expanded[fragmentStart..], match => Uri.EscapeDataString(match.Value));
+                }
+                links.Add(new(provider.Label, href));
             }
         }
         return links;
