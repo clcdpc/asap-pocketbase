@@ -150,10 +150,11 @@ public sealed partial class PatronJourneyTests
         using var client = factory.CreateClient();
         var root = Path.GetDirectoryName(TestArtifactPaths.FindRepositoryFile("Asap.sln"))!;
         var artifacts = Path.Combine(root, ".artifacts", "i439", $"already-own-link-{Guid.NewGuid():N}");
+        const string concurrentNote = "Concurrent saved note";
         var (exitCode, stdout, stderr) = await RunBrowserScriptAsync(root, "already-own-linking.cjs",
             client.BaseAddress!.GetLeftPart(UriPartial.Authority), artifacts,
             new[] { actor.Id.ToString(CultureInfo.InvariantCulture), actor.EntraTenantId.ToString(), actor.AuthenticationEmail }
-                .Concat(fixtures.Select(item => item.Source.Id.ToString(CultureInfo.InvariantCulture))).ToArray());
+                .Concat(fixtures.Select(item => item.Source.Id.ToString(CultureInfo.InvariantCulture))).Append(concurrentNote).ToArray());
         Assert.AreEqual(0, exitCode, $"{artifacts}{Environment.NewLine}{stdout}{Environment.NewLine}{stderr}");
         using var report = JsonDocument.Parse(await File.ReadAllTextAsync(Path.Combine(artifacts, "browser-results.json")));
         Assert.IsTrue(report.RootElement.GetProperty("staleRetry").GetBoolean());
@@ -171,7 +172,8 @@ public sealed partial class PatronJourneyTests
             Assert.IsTrue(saved.BibIdStaffVerified);
             Assert.AreEqual(item.Source.AutoHold, saved.AutoHold);
             Assert.AreEqual(item.Source.Title, saved.Title, "Catalog linking must not silently save unrelated title drafts.");
-            Assert.AreEqual(item.Source.Notes, saved.Notes);
+            Assert.AreEqual(item == existing ? concurrentNote : item.Source.Notes, saved.Notes,
+                "Catalog linking must preserve the saved notes and keep the request draft separate.");
             Assert.AreEqual(1, await verify.TitleRequestEvents.CountAsync(row => row.TitleRequestId == saved.Id && row.EventType == "status_changed"));
             var notificationKey = $"staff-patron-action:already_owned:{saved.Id}:";
             Assert.AreEqual(1, await verify.EmailOutbox.CountAsync(row => row.BusinessKey!.StartsWith(notificationKey)));

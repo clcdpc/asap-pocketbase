@@ -4,7 +4,7 @@ const fs = require('node:fs/promises');
 const path = require('node:path');
 const { chromium } = require('playwright');
 const { decideConfirmation, rejectNativeDialogs } = require('./confirmation.cjs');
-const [baseURL, artifacts, staffId, tenantId, email, missing, invalid, stale, unknown, optout, existing, duplicate] = process.argv.slice(2);
+const [baseURL, artifacts, staffId, tenantId, email, missing, invalid, stale, unknown, optout, existing, duplicate, concurrentNote] = process.argv.slice(2);
 
 (async () => {
   await fs.mkdir(artifacts, { recursive: true });
@@ -338,7 +338,7 @@ const [baseURL, artifacts, staffId, tenantId, email, missing, invalid, stale, un
     const beforeNoteEdit = await getDetail(existing);
     const concurrentNoteEdit = await context.request.post(`${baseURL}/api/asap/staff/title-requests/${existing}/action`, {
       headers: { 'X-ASAP-Antiforgery': session.antiforgeryToken },
-      data: { version: beforeNoteEdit.version, action: 'edit', notes: 'Concurrent saved note' }
+      data: { version: beforeNoteEdit.version, action: 'edit', notes: concurrentNote }
     });
     assert.equal(concurrentNoteEdit.status(), 200, await concurrentNoteEdit.text());
     const exactRead = page.waitForRequest(request => request.url().endsWith('/staff/bib-lookup'));
@@ -347,7 +347,7 @@ const [baseURL, artifacts, staffId, tenantId, email, missing, invalid, stale, un
     assert.deepEqual((await exactRead).postDataJSON(), { requestId: existing, libraryOrgId: 2, mode: 'bib', bibId: 9001, includePatronHolds: false });
     await requestModal(page).getByRole('button', { name: 'Retry current request', exact: true }).press('Enter');
     await alreadyOwnReview.getByRole('heading', { name: 'Confirm the catalog match' }).waitFor();
-    assert.equal(await note.inputValue(), 'Concurrent saved note');
+    assert.equal(await note.inputValue(), concurrentNote);
     assert.equal(await requestModal(page).getByLabel('Unsaved notes', { exact: true }).inputValue(), 'Review this note separately');
     await scan('already-own-mobile-note-conflict', page, false, '.request-recovered-drafts');
     await requestModal(page).getByRole('button', { name: 'Use draft for notes', exact: true }).press('Enter');
