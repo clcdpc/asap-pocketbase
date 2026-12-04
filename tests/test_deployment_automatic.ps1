@@ -174,6 +174,7 @@ try {
     # freshness, dispatch/plan gates, outcomes and durable state writing are real.
     $main = ($ast.EndBlock.Statements | Where-Object { $_ -isnot [Management.Automation.Language.FunctionDefinitionAst] } |
         ForEach-Object { $_.Extent.Text }) -join "`n"
+    Copy-Item (Join-Path (Split-Path -Parent $scriptPath) 'Get-AsapDeploymentDirectory.ps1') $fixture
     $harness = Join-Path $fixture 'entrypoint.ps1'
     $preamble = @'
 param([string] $Mode, [string] $ScriptPath, [string] $EventsPath)

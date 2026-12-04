@@ -25,7 +25,15 @@ if (ClcConfigurationCommandLine.TryHandle(args, Program.ApplicationDirectoryName
     return exitCode;
 }
 
-var builder = WebApplication.CreateBuilder();
+// WebApplicationFactory supplies its per-host fixture settings as arguments.
+var hostEnvironment = Environment.GetEnvironmentVariable("DOTNET_ENVIRONMENT")
+    ?? Environment.GetEnvironmentVariable("ASPNETCORE_ENVIRONMENT")
+    ?? Environments.Production;
+var builder = WebApplication.CreateBuilder(new WebApplicationOptions
+{
+    EnvironmentName = hostEnvironment,
+    Args = string.Equals(hostEnvironment, "Testing", StringComparison.OrdinalIgnoreCase) ? args : []
+});
 builder.Services.ConfigureHttpJsonOptions(options =>
 {
     options.SerializerOptions.AllowDuplicateProperties = false;

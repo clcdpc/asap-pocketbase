@@ -214,6 +214,10 @@ try {
         $configAcl.AddAccessRule([Security.AccessControl.FileSystemAccessRule]::new($sid,
             [Security.AccessControl.FileSystemRights]::Read, [Security.AccessControl.AccessControlType]::Allow))
         Set-FixtureAcl $configPath $configAcl
+        . (Join-Path (Split-Path -Parent $scriptPath) 'Test-AsapHostAccess.ps1')
+        $granted = [Asap.HostAccess]::Granted((Get-Acl $configPath).GetSecurityDescriptorBinaryForm(),
+            $sid.Value, @('S-1-5-32-568'))
+        Assert-True (($granted -band 1) -and -not ($granted -band 2)) 'Read-only preflight must distinguish read from write access.'
         $aclPath = Join-Path $aclRoot 'deployment-state.json'
         $marker = "$aclPath.in-progress"
         $candidate = @{ Manifest = $manifest; ZipHash = 'b' * 64 }

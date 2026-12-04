@@ -2,6 +2,7 @@ using System.Net;
 using System.Text.Json;
 using Microsoft.AspNetCore.DataProtection;
 using Microsoft.AspNetCore.Mvc.Testing;
+using Microsoft.AspNetCore.Hosting;
 using Microsoft.Extensions.DependencyInjection;
 
 namespace Asap.Tests.Integration;
@@ -14,7 +15,8 @@ public sealed class HealthEndpointTests
     [TestInitialize]
     public void Initialize()
     {
-        _factory = new WebApplicationFactory<Program>();
+        _factory = new WebApplicationFactory<Program>().WithWebHostBuilder(builder =>
+            builder.UseSetting("Asap:ConfigFile", Path.Combine(Path.GetTempPath(), Guid.NewGuid() + ".json")));
     }
 
     [TestCleanup]
