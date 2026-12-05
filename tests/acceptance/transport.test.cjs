@@ -8,6 +8,7 @@ const https = require('node:https');
 const { execFile } = require('node:child_process');
 const { promisify } = require('node:util');
 const { openReviewerBrowser, verifyStaffSession } = require('./helpers/authentication.cjs');
+const { titleQueuePath } = require('./helpers/staff-queue.cjs');
 const execute = promisify(execFile);
 let directory, tls;
 before(async () => {
@@ -48,7 +49,7 @@ test('trusted API bootstrap shares the browser cookie jar without exposing crede
   t.mock.method(fs, 'readFile', (file, ...args) => file === '/review/auth/credential' ?
     Promise.resolve(credential) : originalRead(file, ...args));
   const requests = [];
-  const session = { authenticated: true, accessAllowed: true, staff: {
+  const session = { authenticated: true, accessAllowed: true, antiforgeryToken: 'synthetic-antiforgery', staff: {
     id: '17', role: 'super_admin', organizationId: 1, tenantId: 'synthetic-tenant', authenticationEmail: 'REVIEWER@EXAMPLE.ORG'
   } };
   const server = https.createServer(tls, (req, res) => {
@@ -60,8 +61,16 @@ test('trusted API bootstrap shares the browser cookie jar without exposing crede
       res.writeHead(204); res.end();
     } else if (req.url === '/api/asap/staff/session') {
       res.setHeader('Content-Type', 'application/json'); res.end(JSON.stringify(session));
-    } else if (req.url.startsWith('/api/asap/staff/title-requests')) {
-      res.setHeader('Content-Type', 'application/json'); res.end(JSON.stringify({ scope: '2' }));
+    } else if (req.url === titleQueuePath) {
+      assert.equal(req.method, 'POST');
+      assert.equal(req.headers['x-asap-antiforgery'], session.antiforgeryToken);
+      let body = '';
+      req.setEncoding('utf8');
+      req.on('data', data => { body += data; });
+      req.on('end', () => {
+        assert.deepEqual(JSON.parse(body), { scope: '2', status: 'suggestion' });
+        res.setHeader('Content-Type', 'application/json'); res.end(JSON.stringify({ scope: '2' }));
+      });
     } else { res.setHeader('Content-Type', 'text/html'); res.end('<!doctype html><title>Transport only</title><main id="workspace">Cookie storage probe</main>'); }
   });
   await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
