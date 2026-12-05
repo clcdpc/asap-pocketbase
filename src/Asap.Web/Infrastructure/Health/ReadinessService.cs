@@ -71,6 +71,10 @@ public sealed class ReadinessService(
 
             return ReadinessResult.Ready;
         }
+        catch (Exception exception) when (SqlReadCancellation.Matches(exception, cancellationToken))
+        {
+            throw new OperationCanceledException("SQL readiness check was cancelled.", exception, cancellationToken);
+        }
         catch (Exception exception) when (exception is not OperationCanceledException)
         {
             logger.LogWarning(exception, "SQL readiness check failed.");

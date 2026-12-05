@@ -28,7 +28,7 @@ export function createWorkflowApp() {
   const detailHost = createDetailHost({ root: get('#request-dialog') });
   const shell = createStaffShell({ root: document, sessionIdentity,
     getContext: () => navigation.context(), settingsScope: () => settings.currentScope(), operationsScope: () => operations.currentScope(),
-    findTitle: id => titleQueue.find(id), openRecentTitle: intent => navigation.openRecentTitle(intent),
+    openRecentTitle: intent => navigation.openRecentTitle(intent),
     onViewIntent: name => navigation.switchView(name), onSignOutIntent: () => session.signOut()
   });
   const announce = shell.announce, onReceipt = shell.recordReceipt, clearReceipt = shell.clearReceipt;

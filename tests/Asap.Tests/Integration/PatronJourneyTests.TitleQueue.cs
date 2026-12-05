@@ -1,12 +1,20 @@
 using System.Buffers.Binary;
+using System.Data;
+using System.Data.Common;
 using System.Net;
 using System.Net.Http.Json;
 using System.Text;
+using System.Threading.Channels;
 using Asap.Web.Features.Staff;
 using Asap.Web.Infrastructure.Data;
+using Microsoft.AspNetCore.Builder;
+using Microsoft.AspNetCore.Hosting;
+using Microsoft.AspNetCore.Http;
 using Microsoft.Data.SqlClient;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.EntityFrameworkCore.Diagnostics;
 using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.DependencyInjection.Extensions;
 
 namespace Asap.Tests.Integration;
 
@@ -135,6 +143,42 @@ public sealed partial class PatronJourneyTests
             Assert.AreEqual(new RelatedRequestCount("closed", local, "Queue North", 1), row.RelatedRequests.StatusAndLibraryCounts.Single());
             Assert.AreEqual(tag.Label, row.CatalogLookup!.Label);
 
+            const string recentPath = "/api/asap/staff/title-requests/recent";
+            var recentIds = $"ids={suggestions[0].Id}&ids={closed[0].Id}&ids={other.Id}&ids={long.MaxValue}";
+            var ownTitles = new[] { new RecentTitleRequest($"{suggestions[0].Id}", suggestions[0].Title), new RecentTitleRequest($"{closed[0].Id}", closed[0].Title) };
+            using var authorizedRecent = await super.GetAsync($"{recentPath}?scope=all&{recentIds}");
+            Assert.AreEqual(HttpStatusCode.OK, authorizedRecent.StatusCode, await authorizedRecent.Content.ReadAsStringAsync());
+            Assert.IsTrue(authorizedRecent.Headers.CacheControl?.NoStore);
+            CollectionAssert.AreEquivalent(ownTitles.Append(new RecentTitleRequest($"{other.Id}", other.Title)).ToArray(),
+                (await authorizedRecent.Content.ReadFromJsonAsync<RecentTitleRequest[]>())!);
+            using var forgedRecent = await staff.GetAsync($"{recentPath}?scope={foreign}&{recentIds}");
+            Assert.AreEqual(HttpStatusCode.OK, forgedRecent.StatusCode);
+            CollectionAssert.AreEquivalent(ownTitles, (await forgedRecent.Content.ReadFromJsonAsync<RecentTitleRequest[]>())!);
+            using var selectedRecent = await super.GetAsync($"{recentPath}?scope={foreign}&{recentIds}");
+            Assert.AreEqual(HttpStatusCode.OK, selectedRecent.StatusCode);
+            CollectionAssert.AreEqual(new[] { new RecentTitleRequest($"{other.Id}", other.Title) },
+                (await selectedRecent.Content.ReadFromJsonAsync<RecentTitleRequest[]>())!);
+            var staffAccount = setup.StaffUsers.Where(item => item.Id == localActor.Id);
+            await staffAccount.ExecuteUpdateAsync(set => set.SetProperty(item => item.OrganizationId, foreign));
+            try
+            {
+                Assert.HasCount(0, await service.GetRecentAsync(localActor, LibraryScope.All, [suggestions[0].Id], CancellationToken.None),
+                    "A request carrying pre-transfer identity evidence cannot read the former library's summary.");
+                using var moved = await staff.GetAsync($"{recentPath}?scope=all&{recentIds}");
+                Assert.AreEqual(HttpStatusCode.OK, moved.StatusCode);
+                CollectionAssert.AreEqual(new[] { new RecentTitleRequest($"{other.Id}", other.Title) },
+                    (await moved.Content.ReadFromJsonAsync<RecentTitleRequest[]>())!);
+            }
+            finally
+            {
+                await staffAccount.ExecuteUpdateAsync(set => set.SetProperty(item => item.OrganizationId, local));
+            }
+            foreach (var invalidIds in new[] { "ids=0", "ids=9223372036854775808", string.Join('&', Enumerable.Repeat($"ids={row.Id}", 9)) })
+            {
+                using var invalidRecent = await super.GetAsync($"{recentPath}?{invalidIds}");
+                Assert.AreEqual(HttpStatusCode.BadRequest, invalidRecent.StatusCode);
+            }
+
             var all = (await service.ListAsync(actor, LibraryScope.All, CancellationToken.None, new(Search: "%_[~]", Similarity: "similar")))!;
             Assert.AreEqual(2, all.Items.Single().RelatedRequests!.Count);
             CollectionAssert.AreEqual(new[]
@@ -203,6 +247,9 @@ public sealed partial class PatronJourneyTests
 
             var lastId = suggestions[^1].Id;
             await setup.TitleRequests.Where(item => item.Id == lastId).ExecuteDeleteAsync();
+            using var deletedRecent = await staff.GetAsync($"{recentPath}?ids={lastId}");
+            Assert.AreEqual(HttpStatusCode.OK, deletedRecent.StatusCode);
+            Assert.HasCount(0, (await deletedRecent.Content.ReadFromJsonAsync<RecentTitleRequest[]>())!);
             var clamped = (await service.ListAsync(actor, scope, CancellationToken.None, new(Page: 3)))!;
             Assert.AreEqual(2, clamped.Page);
             Assert.AreEqual(50, clamped.Total);
@@ -220,6 +267,114 @@ public sealed partial class PatronJourneyTests
             await setup.Organizations.Where(item => item.Id == local || item.Id == foreign)
                 .ExecuteUpdateAsync(setters => setters.SetProperty(item => item.IsActive, false));
         }
+    }
+
+    [TestMethod]
+    public async Task TitleQueueCancelledReadsReleaseSqlAndLeaveOverlappingStaffReadsHealthy()
+    {
+        const string path = "/api/asap/staff/title-requests/queue";
+        await using var fixture = await SeedPolarisQueueAsync();
+        var accessor = new HttpContextAccessor();
+        var probe = new QueueCancellationProbe(accessor);
+        await using var scoped = factory!.WithWebHostBuilder(builder => builder.ConfigureServices(services =>
+        {
+            services.RemoveAll<IHttpContextAccessor>();
+            services.AddSingleton<IHttpContextAccessor>(accessor);
+            services.AddSingleton<IStartupFilter>(probe);
+            services.AddDbContextFactory<AsapDbContext>(options => options.AddInterceptors(probe));
+        }));
+        scoped.UseKestrel(options => options.Listen(IPAddress.Loopback, 0));
+        using var staff = await PolarisQueueClientAsync(fixture.Actor, scoped);
+        using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(35));
+        await using var observer = new SqlConnection(databaseConnectionString);
+        await observer.OpenAsync(deadline.Token);
+        foreach (var (boundary, search, newestStage) in new[]
+        {
+            ("readiness", fixture.Source.Title, RequestStatus.Closed),
+            ("staff", fixture.Source.Author!, RequestStatus.OutstandingPurchase),
+            ("page", fixture.Source.Title, RequestStatus.Closed),
+            ("page", fixture.Source.Author!, RequestStatus.OutstandingPurchase),
+            ("page", fixture.Source.Barcode, RequestStatus.Suggestion)
+        })
+        {
+            using var cancellation = CancellationTokenSource.CreateLinkedTokenSource(deadline.Token);
+            using var request = new HttpRequestMessage(HttpMethod.Post, path) { Content = JsonContent.Create(new TitleQueueQuery(Search: search)) };
+            request.Headers.Add(QueueCancellationProbe.Header, boundary);
+            var pending = staff.SendAsync(request, cancellation.Token);
+            var session = await probe.Waiting.Reader.ReadAsync(deadline.Token);
+            await using var waiting = new SqlCommand("SELECT [wait_type] FROM sys.dm_exec_requests WHERE [session_id] = @session;", observer);
+            waiting.Parameters.AddWithValue("@session", session);
+            while (await waiting.ExecuteScalarAsync(deadline.Token) is not "WAITFOR")
+            {
+                await Task.Delay(15, deadline.Token);
+            }
+
+            var overlapping = staff.PostAsJsonAsync(path, new TitleQueueQuery(Status: newestStage, Search: fixture.Source.Barcode), deadline.Token);
+            await cancellation.CancelAsync();
+            await Assert.ThrowsAsync<OperationCanceledException>(() => pending);
+            Assert.AreEqual(StatusCodes.Status499ClientClosedRequest, await probe.Completed.Reader.ReadAsync(deadline.Token), boundary);
+            await using var transactions = new SqlCommand("""
+                SELECT COUNT(*) FROM sys.dm_tran_session_transactions WHERE [session_id] = @session AND [is_user_transaction] = 1;
+                """, observer);
+            transactions.Parameters.AddWithValue("@session", session);
+            Assert.AreEqual(0, Convert.ToInt32(await transactions.ExecuteScalarAsync(deadline.Token)), boundary);
+
+            using var next = await overlapping;
+            Assert.AreEqual(HttpStatusCode.OK, next.StatusCode, await next.Content.ReadAsStringAsync(deadline.Token));
+            Assert.AreEqual(newestStage, (await next.Content.ReadFromJsonAsync<TitleQueueResult>(deadline.Token))!.Status);
+            using var detail = await staff.GetAsync($"/api/asap/staff/title-requests/{fixture.Source.Id}", deadline.Token);
+            Assert.AreEqual(HttpStatusCode.OK, detail.StatusCode, await detail.Content.ReadAsStringAsync(deadline.Token));
+            Assert.AreEqual(fixture.Source.Title, (await detail.Content.ReadFromJsonAsync<TitleRequestDto>(deadline.Token))!.Title);
+        }
+
+        using var refreshed = await staff.PostAsJsonAsync(path, new TitleQueueQuery(Search: fixture.Source.Barcode), deadline.Token);
+        Assert.AreEqual(HttpStatusCode.OK, refreshed.StatusCode, await refreshed.Content.ReadAsStringAsync(deadline.Token));
+        Assert.AreEqual($"{fixture.Source.Id}", (await refreshed.Content.ReadFromJsonAsync<TitleQueueResult>(deadline.Token))!.Items.Single().Id);
+    }
+
+    private sealed class QueueCancellationProbe(IHttpContextAccessor accessor) : DbCommandInterceptor, IStartupFilter
+    {
+        public const string Header = "X-ASAP-Test-Queue-Cancel";
+        public Channel<int> Waiting { get; } = Channel.CreateUnbounded<int>();
+        public Channel<int> Completed { get; } = Channel.CreateUnbounded<int>();
+
+        public override ValueTask<InterceptionResult<DbDataReader>> ReaderExecutingAsync(DbCommand command,
+            CommandEventData eventData, InterceptionResult<DbDataReader> result, CancellationToken cancellationToken = default)
+        {
+            var boundary = accessor.HttpContext?.Request.Headers[Header].ToString();
+            var selected = boundary switch
+            {
+                "readiness" => command.CommandText.Contains("[asap].[SchemaVersion]", StringComparison.Ordinal),
+                "staff" => command.CommandText.Contains("[asap].[StaffUser]", StringComparison.Ordinal),
+                "page" => command.Transaction?.IsolationLevel == IsolationLevel.Snapshot && command.CommandText.Contains("OFFSET", StringComparison.Ordinal),
+                _ => false
+            };
+            if (selected)
+            {
+                command.CommandText = "WAITFOR DELAY '00:00:20';\n" + command.CommandText;
+                Waiting.Writer.TryWrite(((SqlConnection)command.Connection!).ServerProcessId);
+            }
+            return ValueTask.FromResult(result);
+        }
+
+        public Action<IApplicationBuilder> Configure(Action<IApplicationBuilder> next) => app =>
+        {
+            app.Use(async (context, invoke) =>
+            {
+                try
+                {
+                    await invoke(context);
+                }
+                finally
+                {
+                    if (context.Request.Headers.ContainsKey(Header))
+                    {
+                        Completed.Writer.TryWrite(context.Response.StatusCode);
+                    }
+                }
+            });
+            next(app);
+        };
     }
 
     [TestMethod]

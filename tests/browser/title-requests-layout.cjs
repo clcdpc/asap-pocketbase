@@ -81,8 +81,10 @@ async function selectStage(page, stage) {
   } else {
     await page.getByText(`Showing 1 to ${expected} of ${expected} results`, { exact: true }).waitFor();
     await page.waitForFunction(expected => {
-      const titles = [...document.querySelectorAll('#request-grid tbody .request-title-link')].map(node => node.textContent);
-      return titles.length === expected.length && expected.every(title => titles.some(value => value.includes(title)));
+      const grid = document.querySelector('#request-grid');
+      const titles = [...grid.querySelectorAll('tbody .request-title-link')].map(node => node.textContent);
+      return grid.getAttribute('aria-busy') === 'false' && titles.length === expected.length &&
+        expected.every(title => titles.some(value => value.includes(title)));
     }, expectedTitles[stage]);
   }
   if (stage === 'suggestion') {
@@ -101,7 +103,7 @@ async function measure(page, name, width, stage) {
   const root = page.locator('#request-grid');
   const wrapper = root.locator('.gridjs-wrapper');
   await page.waitForFunction(() => {
-    const region = document.querySelector('#request-grid .gridjs-wrapper');
+    const region = document.querySelector('#request-grid[aria-busy="false"] .gridjs-wrapper');
     return region?.getAttribute('role') === 'region' && region.tabIndex === 0;
   });
   await wrapper.focus();
@@ -698,6 +700,12 @@ async function verifyActionColumnSizingAndCleanFlows(page, fixture, artifacts) {
         cssZoom
       };
       report.resizeOnly.push(await measure(zoomPage, 'native-200-resize-only', width, 'closed'));
+      const zoomWrapper = zoomPage.locator('#request-grid .gridjs-wrapper');
+      const previousWrapper = await zoomWrapper.elementHandle();
+      await zoomPage.locator('#refresh-queue').dispatchEvent('click');
+      await zoomPage.waitForFunction(previous => !previous.isConnected &&
+        document.querySelector('#request-grid[aria-busy="false"] .gridjs-wrapper') === document.activeElement, previousWrapper);
+      await previousWrapper.dispose();
       for (const stage of ['closed', 'hold_placed']) {
         await selectStage(zoomPage, stage);
         const metric = await measure(zoomPage, 'native-200-1440', width, stage);

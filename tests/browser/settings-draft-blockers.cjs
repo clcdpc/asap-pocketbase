@@ -2,6 +2,7 @@
 const assert = require('node:assert/strict');
 const fs = require('node:fs/promises');
 const path = require('node:path');
+const { isReadRequest } = require('../acceptance/helpers/staff-queue.cjs');
 const { decideConfirmation, rejectNativeDialogs } = require('./confirmation.cjs');
 
 // Runs against the production host and the owning native test's isolated SQL
@@ -321,7 +322,7 @@ async function verifyNative200(args, staffId, witness) {
       });
       const page = context.pages()[0] || await context.newPage();
       page.on('pageerror', error => errors.push(error.message)); rejectNativeDialogs(page, errors);
-      page.on('request', request => { if (request.method() !== 'GET') mutations.push(request.url()); });
+      page.on('request', request => { if (!isReadRequest(request)) mutations.push(request.url()); });
       await page.goto(`${args.baseOrigin}/staff/?stage=settings&settingsScope=${args.scopeId}#settings-workflow`, { waitUntil: 'networkidle' });
       await page.waitForFunction(() => !document.getElementById('settings-form').hidden && !document.getElementById('settings-form').inert);
       const ratio = await page.evaluate(() => devicePixelRatio);

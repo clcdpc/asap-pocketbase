@@ -255,6 +255,7 @@ app.UseDefaultFiles();
 if (externalConfiguration is not null)
 {
     app.UseMiddleware<PatronContentSecurityPolicyMiddleware>();
+    app.UseMiddleware<StaffReadCancellationMiddleware>();
     app.UseMiddleware<BusinessReadinessMiddleware>();
 }
 app.UseFrontendStaticFiles();

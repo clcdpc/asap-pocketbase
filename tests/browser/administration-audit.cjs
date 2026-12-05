@@ -3,6 +3,7 @@ const assert = require('node:assert/strict');
 const fs = require('node:fs/promises');
 const path = require('node:path');
 const { chromium } = require('playwright');
+const { isReadRequest } = require('../acceptance/helpers/staff-queue.cjs');
 const { checkIncompleteDates } = require('./history-date-input.cjs');
 const { decideConfirmation, rejectNativeDialogs } = require('./confirmation.cjs');
 
@@ -31,7 +32,7 @@ async function main() {
     page.on('pageerror', error => report.pageErrors.push(error.message)); rejectNativeDialogs(page, report.pageErrors);
     page.on('request', request => {
       const url = new URL(request.url());
-      if (request.method() !== 'GET' && request.method() !== 'HEAD') report.writes++;
+      if (!isReadRequest(request)) report.writes++;
       if (url.pathname.endsWith('/staff/audit')) report.auditReads.push(Object.fromEntries(url.searchParams));
     });
     return page;

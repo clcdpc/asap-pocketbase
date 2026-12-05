@@ -2728,6 +2728,31 @@ test('Recent Requests honors the dirty Profile discard boundary', () =>
     assert.equal(ui.params().get('request'), id);
   }, { staff: { ...actorA, ...profileStaff, authenticationEmail: 'staff@example.org' } }));
 
+for (const retirement of ['sign-out', 'role change']) {
+  test(`Recent Requests drops a delayed title after ${retirement}`, () =>
+    fixture('?stage=suggestion&scope=2', async ui => {
+      await ui.open(); await ui.closeDetail();
+      let complete, signal;
+      ui.setApi(({ pathname, init }) => {
+        if (!pathname.endsWith('/title-requests/recent')) return;
+        signal = init.signal;
+        return new Promise(resolve => { complete = resolve; });
+      });
+      ui.get('#recent-work').open = true;
+      await until(() => complete, 'authorized summary is pending');
+      if (retirement === 'sign-out') ui.get('#sign-out').click();
+      else {
+        ui.setStaff({ role: 'staff', organizationId: 2 });
+        ui.get('#refresh-queue').click();
+      }
+      await until(() => ui.get('#workspace').hidden, 'the previous session is retired');
+      assert.equal(signal.aborted, true);
+      complete(response(200, [{ id, title: 'Retired title' }]));
+      await settle();
+      assert.equal(ui.get('#recent-request-list').textContent, '');
+    }, { staff: actorA }));
+}
+
 test('bulk access loss from a concurrent read retains the pending ledger until DELETE confirms, without attempting later items', () =>
   fixture('?stage=profile', async ui => {
     ui.get('[data-view="queue"]').click();

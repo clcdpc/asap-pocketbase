@@ -4,7 +4,6 @@ using System.Text.Json;
 using Asap.Web.Features.Email;
 using Asap.Web.Features.Patron;
 using Asap.Web.Infrastructure.Data;
-using Microsoft.Data.SqlClient;
 using Microsoft.EntityFrameworkCore;
 
 namespace Asap.Web.Features.Staff;
@@ -154,7 +153,7 @@ public sealed partial class TitleRequestViewService(IDbContextFactory<AsapDbCont
         {
             return await ReadRequestDetailAsync(staff, id, cancellationToken, scope, searchResult);
         }
-        catch (Exception exception) when (IsCanceledRead(exception, cancellationToken))
+        catch (Exception exception) when (SqlReadCancellation.Matches(exception, cancellationToken))
         {
             throw new OperationCanceledException("Request activity read was cancelled.", exception, cancellationToken);
         }
@@ -205,7 +204,7 @@ public sealed partial class TitleRequestViewService(IDbContextFactory<AsapDbCont
         {
             return await ReadRejectionTemplatesAsync(staff, id, cancellationToken);
         }
-        catch (Exception exception) when (IsCanceledRead(exception, cancellationToken))
+        catch (Exception exception) when (SqlReadCancellation.Matches(exception, cancellationToken))
         {
             throw new OperationCanceledException("Request template read was cancelled.", exception, cancellationToken);
         }
@@ -246,14 +245,6 @@ public sealed partial class TitleRequestViewService(IDbContextFactory<AsapDbCont
 
     internal static bool CanAccess(CurrentStaff staff, int organizationId) =>
         StaffEligibilityService.CanAccess(staff, organizationId);
-
-    private static bool IsCanceledRead(Exception exception, CancellationToken cancellationToken)
-    {
-        // EF can wrap SQL Server's batch-aborted error as a transient failure.
-        var sql = exception as SqlException ?? (exception as InvalidOperationException)?.InnerException as SqlException;
-        return cancellationToken.IsCancellationRequested && sql is { Errors.Count: > 0 } &&
-            sql.Errors.Cast<SqlError>().All(error => error is { Number: 0, Class: 11, State: 0 } or { Number: 3980, Class: 16, State: 1 });
-    }
 
     private async Task<IReadOnlyList<TitleRequestDto>> BuildDtosAsync(
         AsapDbContext context,

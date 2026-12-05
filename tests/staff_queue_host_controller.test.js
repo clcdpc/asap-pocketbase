@@ -63,7 +63,7 @@ const deferred = () => { let resolve; const promise = new Promise(done => { reso
       let context = Object.freeze({ scope: '2', status: 'suggestion', additionalCopyStatus: 'open', activeView: copy ? 'additional-copies' : 'queue' });
       const calls = [], notices = [], grids = [], opened = [];
       const shell = createStaffShell({ root: document, sessionIdentity: session, getContext: () => context,
-        settingsScope: () => 'system', operationsScope: () => '2', findTitle() {}, openRecentTitle() {},
+        settingsScope: () => 'system', operationsScope: () => '2', openRecentTitle() {},
         onViewIntent() {}, onSignOutIntent() {} });
       dom.window.gridjs = { h: () => null, Grid: class {
         constructor(config) {
@@ -72,7 +72,15 @@ const deferred = () => { let resolve; const promise = new Promise(done => { reso
             store: { getState: () => state, dispatch: change => { state = change(state); }, subscribe: () => () => {} } };
           grids.push(this);
         }
-        render() {} updateConfig(config) { Object.assign(this.config, config); return this; }
+        render(frame) { this.frame = frame; }
+        commit() {
+          const container = document.createElement('div'); container.className = 'gridjs-container';
+          const table = container.appendChild(document.createElement('table'));
+          const body = table.createTBody(), rows = this.config.data;
+          for (let index = 0; index < Math.max(1, rows.length); index++) body.insertRow();
+          this.config.store.dispatch(state => ({ ...state, status: 3, data: { rows } }));
+          this.frame.append(container);
+        }
         forceRender() { return this; } destroy() { this.destroyed = true; }
       } };
       const owner = (copy ? createCopyQueue : createTitleQueue)({ root: get(copy ? '#additional-copy-view' : '#queue-view'),
@@ -93,6 +101,12 @@ const deferred = () => { let resolve; const promise = new Promise(done => { reso
       const reply = (call, result) => call.pending.resolve(copy ? result : titleQueuePage(call.init.body, result));
       reply(calls[1], { items: [{ id, title: 'Current', status: copy ? 'open' : 'suggestion' }], scope: '3', status: 'open' });
       assert.equal(await current, true);
+      if (!copy) {
+        assert.equal(get('#request-grid').getAttribute('aria-busy'), 'true');
+        assert.match(get('#app-status').textContent, /Loading authorized requests/);
+        grids.at(-1).commit(); await Promise.resolve();
+        assert.equal(get('#request-grid').getAttribute('aria-busy'), 'false');
+      }
       assert.equal(get('#app-status').textContent, '', 'successful owning load clears its transient feedback');
       shell.announce('A newer save succeeded.', 'success');
       calls[0].pending.resolve({ items: [{ id: '91', title: 'Old', status: 'suggestion' }], scope: '2' }); await old;

@@ -74,13 +74,15 @@ function createQueueGrid(options, container, onDisplay, canDisplay = null) {
       frame.remove(); cleanup();
     } };
     const display = () => {
+      const active = container.contains(document.activeElement) ? document.activeElement : null;
+      displayed?.retire();
       container.replaceChildren(frame);
       displayed = revision;
-      onDisplay?.(frame, configuration);
+      onDisplay?.(frame, configuration, active);
     };
     if (stage) {
       // A status selection filters accepted rows. Grid.js first mounts an empty
-      // body, then commits data asynchronously. Keep the previous frame inert
+      // body, then commits data asynchronously. Keep the previous rows inert
       // until the replacement has committed its own rows, including an empty result.
       const present = () => {
         const state = grid.config.store.getState(), body = frame.querySelector('tbody');
@@ -88,7 +90,6 @@ function createQueueGrid(options, container, onDisplay, canDisplay = null) {
         if (disposed || retired || pending || canDisplay?.() === false || state.status !== 3 ||
             !body || body.rows.length !== Math.max(1, state.data?.rows.length ?? 0)) return;
         observer.disconnect(); unsubscribe();
-        displayed?.retire();
         display();
       };
       observer = new window.MutationObserver(present);
@@ -109,11 +110,7 @@ function createQueueGrid(options, container, onDisplay, canDisplay = null) {
       if (disposed) return;
       const sort = stage ? null : current.grid.config.store.getState().sort;
       if (current !== displayed) current.retire();
-      if (stage && displayed) {
-        displayed.frame.inert = true;
-        displayed.frame.setAttribute('aria-hidden', 'true');
-      }
-      else displayed?.retire();
+      if (stage) displayed?.frame.querySelector('tbody')?.setAttribute('inert', '');
       const pagination = options.pagination && { ...options.pagination, page };
       current = create({ ...options, data: rows, pagination }, sort, stage);
     },
@@ -126,27 +123,29 @@ function createQueueGrid(options, container, onDisplay, canDisplay = null) {
   };
 }
 
+function labelGrid(grid, regionLabel) {
+  const wrapper = grid.querySelector('.gridjs-wrapper');
+  if (!wrapper) return;
+  if (regionLabel) {
+    wrapper.tabIndex = 0;
+    wrapper.setAttribute('role', 'region');
+    wrapper.setAttribute('aria-label', regionLabel);
+  }
+  for (const header of wrapper.querySelectorAll('thead th')) {
+    const button = header.querySelector('button.gridjs-sort');
+    if (!button) continue;
+    const label = header.querySelector('.gridjs-th-content').textContent.trim();
+    const ascending = button.classList.contains('gridjs-sort-asc');
+    const descending = button.classList.contains('gridjs-sort-desc');
+    header.setAttribute('aria-sort', ascending ? 'ascending' : descending ? 'descending' : 'none');
+    const action = `Sort ${label} ${ascending ? 'descending' : 'ascending'}`;
+    button.setAttribute('aria-label', action);
+    button.title = action;
+  }
+}
+
 function bindGridAccessibility(root, getGrid, signal, regionLabel) {
-  const gridAccessibility = new window.MutationObserver(() => {
-    const wrapper = getGrid().querySelector('.gridjs-wrapper');
-    if (!wrapper) return;
-    if (regionLabel) {
-      wrapper.tabIndex = 0;
-      wrapper.setAttribute('role', 'region');
-      wrapper.setAttribute('aria-label', regionLabel);
-    }
-    for (const header of wrapper.querySelectorAll('thead th')) {
-      const button = header.querySelector('button.gridjs-sort');
-      if (!button) continue;
-      const label = header.querySelector('.gridjs-th-content').textContent.trim();
-      const ascending = button.classList.contains('gridjs-sort-asc');
-      const descending = button.classList.contains('gridjs-sort-desc');
-      header.setAttribute('aria-sort', ascending ? 'ascending' : descending ? 'descending' : 'none');
-      const action = `Sort ${label} ${ascending ? 'descending' : 'ascending'}`;
-      button.setAttribute('aria-label', action);
-      button.title = action;
-    }
-  });
+  const gridAccessibility = new window.MutationObserver(() => labelGrid(getGrid(), regionLabel));
   gridAccessibility.observe(root, { childList: true, subtree: true, attributes: true, attributeFilter: ['class'] });
 
   root.addEventListener('keydown', event => {
@@ -272,7 +271,7 @@ export function createTitleQueue({ root, sessionIdentity, claimsFilter, getConte
   const claimsControl = claimsFilter.bind(dom.claim, () => changeQuery());
   let pendingRefresh = null, hiddenResult = null, gridNeedsRender = false, libraryRevision = 0;
   let disposed = false, acceptingScope = false, targetGeneration = 0, lookupContext = null, searchTimer = null;
-  let renderedResult = null, restoreGridFocus = null, loadingQuery = null;
+  let renderedResult = null, clearLoading = null, loadingQuery = null;
   const gridAccessibility = bindGridAccessibility(root, () => dom.grid, events.signal, 'Title requests');
 
   function closeLookup() { if (lookupContext) polarisLookup?.close(lookupContext); lookupContext = null; }
@@ -286,6 +285,13 @@ export function createTitleQueue({ root, sessionIdentity, claimsFilter, getConte
     pendingRefresh = null;
     loadingQuery = null;
     dom.refresh.disabled = false;
+    finishLoading();
+  }
+
+  function finishLoading() {
+    dom.grid.setAttribute('aria-busy', 'false');
+    if (typeof clearLoading === 'function') clearLoading();
+    clearLoading = null;
   }
 
   function queryFor(context, scope = context.scope, resetFilters = false) {
@@ -359,6 +365,7 @@ export function createTitleQueue({ root, sessionIdentity, claimsFilter, getConte
     const available = state.countState === 'ready' && !state.stale &&
       state.result?.scope === getContext().scope && sessionIdentity.isCurrent(state.loadedOwner);
     const loading = state.countState === 'loading';
+    if (loading) dom.grid.setAttribute('aria-busy', 'true');
     if (!available) { dom.empty.hidden = true; renderNavigationCount(); }
     else {
       const context = getContext();
@@ -463,10 +470,11 @@ export function createTitleQueue({ root, sessionIdentity, claimsFilter, getConte
     }
     // A canceled authoritative reload still requires a read on navigation, while
     // accepted rows remain usable to open fresh details during that reload.
+    finishLoading();
     state.refreshRequired = true;
     state.countState = 'loading'; renderCounts();
     dom.refresh.disabled = true;
-    const clearLoading = !options.silent ? announce('Loading authorized requests...') : null;
+    clearLoading = !options.silent ? announce('Loading authorized requests...') : null;
     try {
       const resolution = resolveScope(owner, { silent: focusContext.activeView !== 'queue' });
       const review = typeof resolution === 'string' ? null : await resolution;
@@ -494,11 +502,12 @@ export function createTitleQueue({ root, sessionIdentity, claimsFilter, getConte
       return false;
     } finally {
       document.removeEventListener('focusin', moved);
-      if (typeof clearLoading === 'function') clearLoading();
       if (!disposed && load.isCurrent()) {
         loadingQuery = null;
+        // A staged grid can be superseded by Refresh while its rows remain busy.
         dom.refresh.disabled = false;
-        if (state.countState === 'loading') { state.countState = 'unavailable'; renderCounts(); }
+        if (state.countState === 'loading') { state.countState = 'unavailable'; renderCounts(); finishLoading(); }
+        else if (getContext().activeView !== 'queue') finishLoading();
       }
       const currentContext = getContext();
       if (restoreRefresh && !focusMoved && !disposed && load.isCurrent() && sessionIdentity.isCurrent(owner) &&
@@ -549,7 +558,7 @@ export function createTitleQueue({ root, sessionIdentity, claimsFilter, getConte
     // An older Grid.js render can finish after navigation; keep its container detached.
     dom.grid = detachGridContainer(dom.grid);
     state.grid = null;
-    renderedResult = null; restoreGridFocus = null;
+    renderedResult = null;
     populateTags();
     renderGrid();
   }
@@ -732,13 +741,9 @@ export function createTitleQueue({ root, sessionIdentity, claimsFilter, getConte
     gridNeedsRender = false;
     renderedResult = state.result;
     closeLookup(); onRendered();
+    dom.grid.setAttribute('aria-busy', 'true');
     const definitions = queueColumns();
     const rows = state.requests.map(request => definitions.map(column => column.value(request)));
-    const active = document.activeElement;
-    const header = active?.closest('th[data-queue-sort]');
-    if (dom.grid.contains(active)) {
-      restoreGridFocus = { column: header?.dataset.queueSort, button: active.tagName === 'BUTTON', label: active.title };
-    }
     if (!state.grid) {
       const owner = state.loadedOwner;
       state.grid = createQueueGrid({
@@ -748,11 +753,11 @@ export function createTitleQueue({ root, sessionIdentity, claimsFilter, getConte
         })),
         data: rows, autoWidth: false, sort: false,
         language: { noRecordsFound: 'No requests match these filters.' }
-      }, dom.grid, presentGrid, () => sameQuery(getContext()) && sessionIdentity.isCurrent(state.loadedOwner));
+      }, dom.grid, presentGrid, () => isReady(getContext()));
     } else state.grid.replaceRows(rows, 0, true);
   }
 
-  function presentGrid(frame) {
+  function presentGrid(frame, _configuration, previousFocus) {
     const result = state.result;
     for (const header of frame.querySelectorAll('th[data-queue-sort]')) {
       const sort = state.loadedQuery.sort.find(item => item.column === header.dataset.queueSort);
@@ -767,15 +772,22 @@ export function createTitleQueue({ root, sessionIdentity, claimsFilter, getConte
     }));
     dom.grid.hidden = result.total === 0;
     dom.empty.hidden = result.total !== 0 || !isReady(getContext());
-    if (restoreGridFocus && document.activeElement === document.body) {
-      const { column, button, label } = restoreGridFocus;
-      const header = column && frame.querySelector(`th[data-queue-sort="${column}"]`);
-      const target = header && result.total ? (button ? header.querySelector('button') : header)
-        : result.total > result.pageSize && [...frame.querySelectorAll('.gridjs-pages button:enabled')].find(item => item.title === label);
-      const currentPage = result.total > result.pageSize && frame.querySelector('.gridjs-currentPage');
-      (target || currentPage || dom.refresh).focus({ preventScroll: true });
+    labelGrid(frame, 'Title requests');
+    finishLoading();
+    if (previousFocus && document.activeElement === document.body && getContext().activeView === 'queue') {
+      let target = dom.refresh;
+      if (result.total > 0) {
+        const column = previousFocus.closest('th[data-queue-sort]')?.dataset.queueSort;
+        const header = column && frame.querySelector(`th[data-queue-sort="${column}"]`);
+        if (previousFocus.matches('.gridjs-wrapper')) target = frame.querySelector('.gridjs-wrapper');
+        else if (header) target = previousFocus.tagName === 'BUTTON' ? header.querySelector('button') : header;
+        else if (result.total > result.pageSize) {
+          target = [...frame.querySelectorAll('.gridjs-pages button:enabled')].find(item => item.title === previousFocus.title) ??
+            frame.querySelector('.gridjs-currentPage');
+        }
+      }
+      target?.focus({ preventScroll: true });
     }
-    restoreGridFocus = null;
   }
 
   root.addEventListener('click', event => {

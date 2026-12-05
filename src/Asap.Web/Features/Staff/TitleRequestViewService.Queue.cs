@@ -70,7 +70,7 @@ public sealed partial class TitleRequestViewService
         {
             return await ReadQueueAsync(staff, requestedScope, query ?? new TitleQueueQuery(), cancellationToken);
         }
-        catch (Exception exception) when (IsCanceledRead(exception, cancellationToken))
+        catch (Exception exception) when (SqlReadCancellation.Matches(exception, cancellationToken))
         {
             throw new OperationCanceledException("Title queue read was cancelled.", exception, cancellationToken);
         }

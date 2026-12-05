@@ -26,6 +26,7 @@ public static partial class TitleRequestEndpoints
     {
         var group = endpoints.MapGroup("/api/asap/staff/title-requests").RequireAuthorization();
         group.MapPost("/queue", ListAsync).AddEndpointFilter<StaffAntiforgeryFilter>();
+        group.MapGet("/recent", GetRecentAsync);
         group.MapGet("/closed-deletion-preview", PreviewClosedDeletionAsync);
         group.MapGet("/{id}", GetAsync);
         group.MapGet("/{id}/rejection-templates", RejectionTemplatesAsync);
@@ -531,6 +532,31 @@ public static partial class TitleRequestEndpoints
         return result is null
             ? Results.BadRequest(new { code = "invalid_scope", message = "The workflow scope is invalid." })
             : Results.Json(result);
+    }
+
+    private static async Task<IResult> GetRecentAsync(
+        HttpContext context, [FromQuery] string[] ids, string? scope, TitleRequestViewService views,
+        CancellationToken cancellationToken)
+    {
+        if (!LibraryScope.TryParse(scope, LibraryScope.All, out var parsedScope) || parsedScope.Kind == LibraryScopeKind.System)
+        {
+            return Results.BadRequest(new { code = "invalid_scope" });
+        }
+        if (ids.Length is < 1 or > 8)
+        {
+            return Results.BadRequest(new { code = "invalid_recent_ids" });
+        }
+        var requestIds = new long[ids.Length];
+        for (var index = 0; index < ids.Length; index++)
+        {
+            if (!long.TryParse(ids[index], NumberStyles.None, CultureInfo.InvariantCulture, out requestIds[index]) || requestIds[index] <= 0)
+            {
+                return Results.BadRequest(new { code = "invalid_recent_ids" });
+            }
+        }
+
+        context.Response.Headers.CacheControl = "no-store";
+        return Results.Json(await views.GetRecentAsync(Current(context), parsedScope, requestIds, cancellationToken));
     }
 
     private static async Task<IResult> PreviewClosedDeletionAsync(

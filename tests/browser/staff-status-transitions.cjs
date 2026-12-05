@@ -67,7 +67,7 @@ async function observe(page) {
         busy: !!grid.querySelector('.gridjs-container.gridjs-loading'),
         rows: [...grid.querySelectorAll('.request-title-link')].map(node => node.dataset.requestId),
         summary: document.querySelector('#request-grid .gridjs-summary')?.textContent,
-        inert: !!grid.firstElementChild?.inert };
+        inert: !!grid.querySelector('tbody[inert]') };
     };
     trace.observer = new MutationObserver(records => {
       for (const record of records) {
@@ -99,8 +99,9 @@ async function settled(page, rows) {
   await page.waitForFunction(expected => {
     const grid = document.querySelector('#request-grid');
     const actual = [...grid.querySelectorAll('.request-title-link')].map(node => node.dataset.requestId);
-    return grid.hidden === (expected.length === 0) && document.querySelector('#queue-empty').hidden === (expected.length > 0) &&
-      !grid.firstElementChild?.inert && !grid.querySelector('.gridjs-loading') &&
+    return grid.getAttribute('aria-busy') === 'false' && !document.querySelector('#refresh-queue').disabled &&
+      grid.hidden === (expected.length === 0) && document.querySelector('#queue-empty').hidden === (expected.length > 0) &&
+      !grid.querySelector('tbody[inert], .gridjs-loading') &&
       !!grid.querySelector('.request-title-link, .gridjs-notfound') && JSON.stringify(actual) === JSON.stringify(expected);
   }, rows);
 }
@@ -160,6 +161,7 @@ exports.verify = async ({ page, context, baseURL, library, scan }) => {
     // Real sorting and paging after repeated remounts at 4x CPU.
     const grid = page.locator('#request-grid');
     await grid.locator('th:nth-child(2) button').click();
+    await grid.locator('th:nth-child(2)[aria-sort="ascending"]').waitFor();
     await page.waitForFunction(() => document.querySelector('#request-grid .request-title-link')?.textContent === 'Quick-create source');
     await grid.getByRole('button', { name: 'Next', exact: true }).click();
     await page.waitForFunction(() => document.querySelector('#request-grid .request-title-link')?.textContent === 'Table browser record 24');
@@ -183,13 +185,20 @@ exports.verify = async ({ page, context, baseURL, library, scan }) => {
     await page.evaluate(() => { window.titleTrace.holdNextGrid = true; });
     await page.locator('#status-tabs [data-status="closed"]').click();
     await page.waitForFunction(() => window.titleTrace.gridHeld);
+    assert.equal(await grid.getAttribute('aria-busy'), 'true', 'The staged grid is still loading after its SQL read.');
     await page.locator('#refresh-queue').click();
     await settled(page, expected('closed'));
     assert.equal(await grid.locator('.gridjs-currentPage').textContent(), '1',
       'Refresh during a pending status reset cannot inherit the previous status page.');
+    const acceptedFrame = await grid.locator('table').elementHandle();
+    await page.locator('#request-search').focus();
     await page.evaluate(() => window.titleTrace.releaseGrid());
     await page.waitForFunction(() => window.titleTrace.events.some(event => event.type === 'destroy' && event.id === window.titleTrace.gridHeld));
     await settled(page, expected('closed'));
+    assert.equal(await acceptedFrame.evaluate(node => node.isConnected), true, 'The retired grid cannot replace its successor.');
+    await acceptedFrame.dispose();
+    assert.equal(await page.locator('#request-search').evaluate(node => node === document.activeElement), true,
+      'The retired grid cannot take focus from the search field.');
     await page.locator('#status-tabs [data-status="suggestion"]').click();
     await settled(page, expected('suggestion'));
     report.pendingStatusRefresh = true;
