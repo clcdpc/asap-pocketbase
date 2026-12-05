@@ -86,21 +86,21 @@ function Initialize-AsapHostPermissions {
     $rights = Get-AsapRuntimeDirectoryRights
     if (-not $IncludeCapture) { $rights.Remove('EmailCapture') }
     $inherit = [InheritanceFlags]'ContainerInherit, ObjectInherit'
-    $managedPaths = @(foreach ($name in $rights.Keys) {
-        $path = if ($name -eq '.') { $Root } else { Join-Path $Root $name }
+    $managedPaths = @(foreach ($entry in $rights.GetEnumerator()) {
+        $path = if ($entry.Key -eq '.') { $Root } else { Join-Path $Root $entry.Key }
         $directory = [IO.Directory]::CreateDirectory($path)
         try {
             $acl = [DirectorySecurity]::new()
             # OWNER RIGHTS suppresses implicit permission changes without changing ownership.
             $acl.SetSecurityDescriptorSddlForm('D:P(A;OICI;FA;;;BA)(A;OICI;FA;;;SY)(A;OICI;RC;;;OW)', [AccessControlSections]::Access)
-            if ($rights[$name]) {
-                $flags = if ($name -eq '.') { [InheritanceFlags]::None } else { $inherit }
-                $acl.AddAccessRule([FileSystemAccessRule]::new($RuntimeSid, $rights[$name], $flags, 'None', 'Allow'))
+            if ($entry.Value) {
+                $flags = if ($entry.Key -eq '.') { [InheritanceFlags]::None } else { $inherit }
+                $acl.AddAccessRule([FileSystemAccessRule]::new($RuntimeSid, $entry.Value, $flags, 'None', 'Allow'))
             }
             [IO.FileSystemAclExtensions]::SetAccessControl($directory, $acl)
         }
         catch { throw "Could not apply the ASAP directory ACL at '$path'. $($_.Exception.Message)" }
-        $runtime = if ($rights[$name]) { [string] $rights[$name] } else { 'no data access' }
+        $runtime = if ($entry.Value) { [string] $entry.Value } else { 'no data access' }
         Write-Host "Applied Administrators and SYSTEM Full Control and runtime $runtime to '$path'."
         $path
     })
@@ -116,6 +116,9 @@ function Initialize-AsapHostPermissions {
     }
 
     foreach ($name in @('Staging', 'Backups')) {
-        [void] [IO.Directory]::CreateDirectory((Join-Path $Root "Deployment\$name"))
+        $path = Join-Path $Root "Deployment\$name"
+        if (-not ($Existing | Where-Object FullName -eq $path)) {
+            [void] [IO.Directory]::CreateDirectory($path)
+        }
     }
 }

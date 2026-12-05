@@ -289,7 +289,7 @@ function Initialize-HostFiles {
     $appPath = Join-Path $configRoot 'application.json'
     $standardDeploymentRoot = Join-Path $HostRoot 'Deployment'
     if ($RuntimeSid) {
-        $directoryNames = @((Get-AsapRuntimeDirectoryRights).Keys | Where-Object { $_ -ne '.' })
+        $directoryNames = @((Get-AsapRuntimeDirectoryRights).GetEnumerator() | Where-Object Key -ne '.' | ForEach-Object Key)
         $existing = @(if (Test-Path -LiteralPath $HostRoot) { Get-AsapAclInventory $HostRoot $directoryNames })
         foreach ($name in $directoryNames + @('Deployment/Staging', 'Deployment/Backups')) {
             $null = Get-AsapAclPath (Join-Path $HostRoot $name)
