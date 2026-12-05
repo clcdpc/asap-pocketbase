@@ -4,10 +4,12 @@
 
 On the production web server, install:
 
-- IIS, including management tools and the WebAdministration PowerShell module.
-- .NET 10 ASP.NET Core Hosting Bundle.
-- PowerShell 7.5 or newer.
-- SqlPackage and ODBC sqlcmd.
+- [IIS (Web Server role)](https://learn.microsoft.com/en-us/windows-server/networking/core-network-guide/cncg/server-certs/install-the-web-server-web1), including management tools and the WebAdministration PowerShell module.
+- [.NET 10 ASP.NET Core Hosting Bundle](https://dotnet.microsoft.com/en-us/download/dotnet/10.0) — select **Hosting Bundle** under ASP.NET Core Runtime for Windows. Install IIS first; repair the bundle if it was installed before IIS.
+- [PowerShell 7.5 or newer](https://learn.microsoft.com/en-us/powershell/scripting/install/install-powershell-on-windows#install-the-msi-package) — use a supported stable Windows x64 MSI.
+- [SqlPackage](https://learn.microsoft.com/en-us/sql/tools/sqlpackage/sqlpackage-download) — use the standalone Windows download or MSI.
+- [Microsoft ODBC Driver for SQL Server](https://learn.microsoft.com/en-us/sql/connect/odbc/download-odbc-driver-for-sql-server) — install before sqlcmd.
+- [Microsoft Command Line Utilities for SQL Server (ODBC sqlcmd)](https://learn.microsoft.com/en-us/sql/tools/sqlcmd/sqlcmd-download-install#download-and-install-sqlcmd-odbc) — use the Windows x64 ODBC version, not Go sqlcmd.
 
 Provision two dedicated domain accounts:
 
