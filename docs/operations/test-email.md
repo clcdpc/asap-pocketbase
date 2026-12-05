@@ -82,7 +82,7 @@ remain unverified; current configuration cannot retrospectively certify them.
 For DEVWEB file capture, set the host-wide `EmailSafety.CapturePath` in
 `application.json` to the protected `C:\ProgramData\clc-asap\EmailCapture`
 directory. Local development defaults to `.artifacts/dev-email` when the
-setting is omitted. See [DEVWEB commissioning](../implementation/test-iis-activation.md#apply-filesystem-and-certificate-permissions)
+setting is omitted. See [DEVWEB commissioning](../deployment/test-iis-activation.md#apply-filesystem-and-certificate-permissions)
 for permissions and existing-host migration.
 
 An operator must explicitly configure `EmailSafety.DeliveryMode` as `postmark`,
@@ -103,7 +103,7 @@ messages, or requires staff to invoke a script/API/Hangfire job for each test.
 ## Controlled human acceptance — pending
 
 No live provider request or mailbox receipt is established by deterministic
-tests. Issue #293 remains open until an authorized human records these results:
+tests. Live acceptance remains pending until an authorized operator records these results:
 
 1. Confirm an approved controlled notification mailbox, explicit live mode,
    approved sender and System token, saved settings and running email worker.

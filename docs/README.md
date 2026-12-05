@@ -6,8 +6,10 @@ This directory contains maintained application contracts, deployment guides, and
 
 - [Patron identity](architecture/patron-identity.md) — native Polaris identity, barcode aliases, and notification/fulfillment correlation.
 - [Polaris mutations](architecture/polaris-mutations.md) — pickup and hold write boundaries, dispatch evidence, and uncertain outcomes.
-- [Polaris search](architecture/polaris-search.md) — catalog research, exact BIB lookup, holdings, and direct queue actions.
+- [Polaris search](architecture/polaris-search.md) — catalog research, exact BIB lookup, holdings, purchase discovery, and direct queue actions.
 - [Staff search](architecture/staff-search.md) — scoped staff search, matching, ranking, paging, and stale-result behavior.
+- [Staff workflows](architecture/staff-workflows.md) — staff scope, patron-code eligibility, UI state ownership, and mutation boundaries.
+- [Email notifications](architecture/email-notifications.md) — staff notification producers, recipients, template scope, and outbox behavior.
 
 The higher-level system design is in the repository's [architecture](../ARCHITECTURE.md), [stack](../STACK.md), [product](../PRODUCT.md), and [design](../DESIGN.md) documents.
 
