@@ -11,7 +11,8 @@
     <PackageReference Include="Microsoft.EntityFrameworkCore.SqlServer" />
     <PackageReference Include="Microsoft.AspNetCore.Authentication.OpenIdConnect" />
     <PackageReference Include="Microsoft.SqlServer.DacFx" />
-    <PackageReference Include="NLog.Web.AspNetCore" />
+    <PackageReference Include="Clc.Configuration" />
+    <PackageReference Include="Clc.Logging" />
     <!-- Override SqlClient's vulnerable transitive CMS dependency. -->
     <PackageReference Include="System.Security.Cryptography.Pkcs" />
   </ItemGroup>
@@ -29,6 +30,7 @@
              Link="Database\Hangfire\1.8.25\%(RecursiveDir)%(Filename)%(Extension)"
              CopyToOutputDirectory="PreserveNewest"
              CopyToPublishDirectory="PreserveNewest" />
+    <Content Remove="**\deployment.json;**\deployment-state.json*;**\key-*.xml;**\EmailCapture\**;**\Keys\**;**\Logs\**;**\*.pfx;**\*.log;**\*.eml" />
     <Content Remove=".artifacts\dev-email\**\*" />
     <None Remove=".artifacts\dev-email\**\*" />
   </ItemGroup>

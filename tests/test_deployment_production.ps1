@@ -36,7 +36,7 @@ if ($Root) {
                 webPayloadSha256 = (Get-WebPayloadIdentity -WebRoot $web).Hash; dacpacSha256 = 'd' * 64 }
         }
     }
-    function Test-PublishedApplicationConfigPath {}
+    function Test-PublishedApplicationConfiguration {}
     function Test-IisConfiguration {}
     function Get-HangfireSchemaVersion { return 9 }
     function New-DacpacPlan { return @{ ReportPath = 'fixture' } }
@@ -74,7 +74,9 @@ if ($Root) {
     $ReadinessTimeoutSeconds = 1; $ReadinessPollSeconds = 1
     $env:GITHUB_OUTPUT = Join-Path $Root 'outputs'
     $main = $ast.EndBlock.Statements | Where-Object { $_ -isnot [Management.Automation.Language.FunctionDefinitionAst] }
-    & ([scriptblock]::Create(($main.Extent.Text -join [Environment]::NewLine)))
+    # Retain the deployed script's directory for sibling helper imports.
+    $entrypoint = ($main.Extent.Text -join [Environment]::NewLine).Replace('$PSScriptRoot', '$(Split-Path -Parent $scriptPath)')
+    & ([scriptblock]::Create($entrypoint))
     exit 0
 }
 

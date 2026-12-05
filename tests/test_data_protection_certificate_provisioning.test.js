@@ -30,7 +30,7 @@ assert.match(provisioning, /#Requires -Version 7\.0/);
 assert.match(provisioning, /\[Parameter\(Mandatory = \$true\)\][\s\S]*\[string\] \$RuntimeIdentity/);
 assert.match(provisioning, /\[Parameter\(Mandatory = \$true\)\][\s\S]*\[string\] \$PfxBackupPath/);
 assert.ok(provisioning.includes("[string] $EnvironmentName = 'Test'"));
-assert.ok(provisioning.includes("[string] $ApplicationConfigPath = 'C:\\ProgramData\\clc-asap\\Config\\application.json'"));
+assert.ok(provisioning.includes("GetFolderPath('CommonApplicationData')"));
 assert.ok(!provisioning.match(/param\([\s\S]*\$PfxPassword/), 'the PFX password must not be a command-line parameter');
 assert.ok(provisioning.includes("Read-Host 'Enter a password for the Data Protection recovery PFX' -AsSecureString"));
 assert.ok(provisioning.includes("Read-Host 'Confirm the Data Protection recovery PFX password' -AsSecureString"));

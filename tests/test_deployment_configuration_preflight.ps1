@@ -3,6 +3,7 @@ Set-StrictMode -Version Latest
 $DeploymentTarget = 'Dev'
 
 $repositoryRoot = Split-Path -Parent $PSScriptRoot
+. (Join-Path $repositoryRoot 'scripts/deployment/Get-AsapDeploymentDirectory.ps1')
 $deploymentScriptPath = Join-Path $repositoryRoot 'scripts/deployment/Deploy-Asap.ps1'
 $tokens = $null
 $parseErrors = $null
@@ -25,7 +26,7 @@ $functionNames = @(
     'Get-WebPayloadItem',
     'Get-WebPayloadIdentity',
     'Test-DeploymentArchive',
-    'Test-PublishedApplicationConfigPath',
+    'Test-PublishedApplicationConfiguration',
     'Get-SqlConnectionDetails',
     'Get-SqlCmdArguments',
     'Read-ExternalConfiguration',
@@ -75,6 +76,48 @@ function Assert-ThrowsLike {
     }
 
     throw "Expected an error like '$Pattern'."
+}
+
+& {
+    $bootstrap = Join-Path $repositoryRoot 'scripts/deployment/Initialize-AsapHost.ps1'
+    $bootstrapAst = [System.Management.Automation.Language.Parser]::ParseFile($bootstrap, [ref] $null, [ref] $null)
+    $reader = $bootstrapAst.Find({
+        param($node)
+        $node -is [System.Management.Automation.Language.FunctionDefinitionAst] -and
+            $node.Name -ceq 'Get-AsapIisProcessModel'
+    }, $true)
+    Invoke-Expression $reader.Extent.Text
+
+    function Get-PSDrive { [CmdletBinding()] param([string] $Name) }
+    function Get-PSSession {
+        [CmdletBinding()]
+        param([string] $Name)
+        if ($Name -cne 'WinPSCompatSession') { throw 'Expected the WebAdministration compatibility session.' }
+        return 'compatibility fixture'
+    }
+    function Get-Item { throw 'The caller has no IIS drive.' }
+    function Invoke-Command {
+        [CmdletBinding()]
+        param([string] $Session, [scriptblock] $ScriptBlock, [object[]] $ArgumentList)
+        if ($Session -cne 'compatibility fixture') { throw 'Expected the compatibility session fixture.' }
+        function Get-Item {
+            [CmdletBinding()]
+            param([string] $LiteralPath)
+            if ($LiteralPath -cne 'IIS:\AppPools\ASAP') { throw 'Expected the selected IIS pool.' }
+            [pscustomobject]@{ processModel = @{
+                identityType = 'SpecificUser'
+                userName = 'FIXTURE\asap-runtime'
+                manualGroupMembership = $false
+            } }
+        }
+        & $ScriptBlock @ArgumentList
+    }
+
+    $model = Get-AsapIisProcessModel 'ASAP'
+    if ($model.IdentityType -cne 'SpecificUser' -or $model.UserName -cne 'FIXTURE\asap-runtime' -or
+        $model.ManualGroupMembership) {
+        throw 'The host check must read the selected pool identity and group settings through the compatibility session.'
+    }
 }
 
 $sqlArguments = @(
@@ -140,13 +183,13 @@ if ($script:appPoolStateReads -ne 2) {
 
 $fixtureRoot = Join-Path ([IO.Path]::GetTempPath()) ("asap-deployment-config-test-" + [guid]::NewGuid().ToString('N'))
 $webRoot = Join-Path $fixtureRoot 'web'
-$externalRoot = Join-Path $fixtureRoot 'External'
+$externalRoot = Join-Path $fixtureRoot 'Config'
 try {
     New-Item -ItemType Directory -Force -Path $webRoot, $externalRoot | Out-Null
     $externalPath = Join-Path $externalRoot 'application.json'
     $keysPath = Join-Path $externalRoot 'keys'
     New-Item -ItemType Directory -Path $keysPath | Out-Null
-    $application = @{ DataProtectionKeysPath = $keysPath; LogPath = $externalRoot }
+    $application = @{ DataProtectionKeysPath = $keysPath; LogPath = (Join-Path $fixtureRoot 'Logs') }
     foreach ($environment in @(@{}, @{ IsNonProduction = $false }, @{ IsNonProduction = 'true' }, @{ IsNonProduction = 1 })) {
         $external = @{ Environment = $environment; Application = $application }
         [IO.File]::WriteAllText($externalPath, ($external | ConvertTo-Json -Depth 4))
@@ -179,20 +222,24 @@ try {
     if ($validated.Environment.IsNonProduction -ne $true) {
         throw 'Preflight must retain the validated external configuration.'
     }
-    $normalizedVariant = [IO.Path]::Combine($externalRoot, 'nested', '..', 'APPLICATION.json')
-    $appsettings = @{
-        Asap = @{
-            ConfigFile = $normalizedVariant
+    $script:publishedValidationExit = 0
+    $script:publishedValidationCalls = 0
+    function dotnet {
+        if ($args[0] -ne (Join-Path $webRoot 'Asap.Web.dll')) { throw 'Unexpected published assembly.' }
+        if ($args.Count -eq 2 -and $args[1] -ceq '--clc-appdata-directory') {
+            $script:LASTEXITCODE = 0
+            return $fixtureRoot
         }
-    } | ConvertTo-Json -Depth 3
-    [IO.File]::WriteAllText(
-        (Join-Path $webRoot 'appsettings.json'),
-        $appsettings,
-        [Text.UTF8Encoding]::new($false))
-
-    Test-PublishedApplicationConfigPath `
-        -WebRoot $webRoot `
-        -ExternalApplicationConfigPath $externalPath
+        if ($args.Count -ne 3 -or $args[1] -cne '--asap-validate-configuration' -or
+            $args[2] -cne $externalPath) { throw 'Unexpected validation command.' }
+        $script:publishedValidationCalls++
+        $script:LASTEXITCODE = $script:publishedValidationExit
+    }
+    $checkPublished = { Test-PublishedApplicationConfiguration -WebRoot $webRoot -ExternalApplicationConfigPath $externalPath }
+    & $checkPublished
+    $script:publishedValidationExit = 1
+    Assert-ThrowsLike $checkPublished '*Published application rejected the external configuration*'
+    if ($script:publishedValidationCalls -ne 2) { throw 'Both matching-path candidates must run application validation.' }
 
     $DeploymentTarget = 'Production'
     $external.EmailSafety = @{ DeliveryMode = 'postmark' }
@@ -216,7 +263,30 @@ try {
     Assert-ThrowsLike { Read-HostConfiguration $configFile } '*IsNonProduction=false*'
     $external.Environment.IsNonProduction = $false
     $external | ConvertTo-Json | Set-Content $externalPath
-    $null = Read-HostConfiguration $configFile
+    # Bind the actual entrypoint parameters without starting deployment or touching a commissioned host.
+    $bindConfigPath = [scriptblock]::Create($scriptAst.ParamBlock.Extent.Text + "`n" + '$ConfigPath')
+    $installerArguments = @{
+        DeploymentTarget = 'Production'; DeploymentZip = $deploymentScriptPath
+        ExpectedZipSha256 = 'a' * 64; ExpectedCommitSha = 'b' * 40; ExpectedDeploymentLabel = 'v1.2.3'
+    }
+    $previousRunnerConfig = $env:ASAP_DEPLOYMENT_CONFIG_PATH
+    try {
+        $env:ASAP_DEPLOYMENT_CONFIG_PATH = $configFile
+        $boundPath = & $bindConfigPath @installerArguments
+        if ($boundPath -cne $configFile) { throw 'Installer must select the named host config from the runner environment.' }
+        $hostConfig = Read-HostConfiguration $boundPath
+        if ($hostConfig.ExternalApplicationConfigPath -cne $externalPath -or
+            $hostConfig.StatePath -cne (Join-Path $externalRoot 'deployment-state.json')) {
+            throw 'The runner-selected host must retain the commissioned application config and receipt paths.'
+        }
+        $env:ASAP_DEPLOYMENT_CONFIG_PATH = 'relative.json'
+        if ((& $bindConfigPath @installerArguments -ConfigPath $configFile) -cne $configFile) {
+            throw 'Explicit ConfigPath must take precedence over the runner environment.'
+        }
+    }
+    finally {
+        $env:ASAP_DEPLOYMENT_CONFIG_PATH = $previousRunnerConfig
+    }
     foreach ($role in @('AsapDatabase', 'HangfireDatabase')) {
         $external.ConnectionStrings[$role] = $connection.Replace('Server=fixture', 'Server=other')
         $external | ConvertTo-Json | Set-Content $externalPath
@@ -231,7 +301,7 @@ try {
         $readConfig = { Read-ExternalConfiguration -ApplicationConfigPath $externalPath -DeploymentPath $webRoot }
         $external.Application.Remove('LogPath')
         $external | ConvertTo-Json | Set-Content $externalPath
-        Assert-ThrowsLike $readConfig '*Application.LogPath*'
+        $null = & $readConfig
         foreach ($invalidPath in @($null, ' ', 'relative/logs', @($externalRoot), ($externalRoot + [char]0))) {
             $external.Application.LogPath = $invalidPath
             $external | ConvertTo-Json | Set-Content $externalPath
@@ -242,7 +312,7 @@ try {
             $external | ConvertTo-Json | Set-Content $externalPath
             Assert-ThrowsLike $readConfig '*Application.LogPath must be outside*'
         }
-        $sibling = Join-Path $fixtureRoot 'web-logs'
+        $sibling = Join-Path $fixtureRoot 'Logs'
         $external.Application.LogPath = $sibling
         $external | ConvertTo-Json | Set-Content $externalPath
         $validated = & $readConfig
@@ -273,14 +343,85 @@ try {
 
     Assert-ThrowsLike `
         -Action {
-            Test-PublishedApplicationConfigPath `
+            Test-PublishedApplicationConfiguration `
                 -WebRoot $webRoot `
                 -ExternalApplicationConfigPath (Join-Path $externalRoot 'different.json')
         } `
-        -Pattern 'Published Asap:ConfigFile * does not match ExternalApplicationConfigPath *'
+        -Pattern 'Discovered configuration * does not match ExternalApplicationConfigPath *'
+    if ($script:publishedValidationCalls -ne 2) { throw 'Path mismatch must stop before application validation.' }
 
     if (Test-PathWithin -CandidatePath $externalPath -DirectoryPath $webRoot) {
         throw 'The external application configuration fixture must remain outside the replaceable web path.'
+    }
+
+    if ($IsWindows) {
+        $layout = Join-Path $fixtureRoot 'layout'
+        $legacy = (New-Item -ItemType Directory -Path (Join-Path $layout 'Config') -Force).FullName
+        $canonical = (New-Item -ItemType Directory -Path (Join-Path $layout 'Deployment')).FullName
+        [IO.File]::WriteAllText((Join-Path $canonical 'deployment.json'), '{}')
+        $orphan = Join-Path $legacy 'deployment-state.json.bak'
+        [IO.File]::WriteAllText($orphan, 'retained')
+        Assert-ThrowsLike { Get-AsapDeploymentDirectory $layout } '*Deployment evidence exists without deployment.json*'
+
+        $originalAcl = Get-Acl -LiteralPath $legacy
+        $restrictedAcl = Get-Acl -LiteralPath $legacy
+        $sid = [Security.Principal.WindowsIdentity]::GetCurrent().User
+        $restrictedAcl.AddAccessRule([Security.AccessControl.FileSystemAccessRule]::new($sid,
+            [Security.AccessControl.FileSystemRights]::ListDirectory, [Security.AccessControl.AccessControlType]::Deny))
+        try {
+            Set-Acl -LiteralPath $legacy -AclObject $restrictedAcl
+            if ([IO.File]::ReadAllText($orphan) -cne 'retained') { throw 'Fixture must still allow access by exact name.' }
+            Assert-ThrowsLike { Get-AsapDeploymentDirectory $layout } '*Cannot inspect deployment evidence*'
+        }
+        finally {
+            Set-Acl -LiteralPath $legacy -AclObject $originalAcl
+        }
+        [IO.File]::Delete($orphan)
+        if ((Get-AsapDeploymentDirectory $layout) -cne $canonical) { throw 'An empty readable legacy directory must allow canonical deployment.' }
+
+        . (Join-Path $repositoryRoot 'scripts/deployment/Test-AsapHostAccess.ps1')
+        $logs = New-Item -ItemType Directory -Path (Join-Path $fixtureRoot 'Logs')
+        $accessSection = [Security.AccessControl.AccessControlSections]::Access
+        $originalLogsDacl = (Get-Acl -LiteralPath $logs.FullName).GetSecurityDescriptorSddlForm($accessSection)
+        $logsAcl = [Security.AccessControl.DirectorySecurity]::new()
+        $logsAcl.SetAccessRuleProtection($true, $false)
+        $rights = [Security.AccessControl.FileSystemRights]
+        $logsAcl.AddAccessRule([Security.AccessControl.FileSystemAccessRule]::new($sid,
+            ($rights::ReadAndExecute -bor $rights::Write), 'ObjectInherit', 'None', 'Allow'))
+        $checkLogs = { Test-AsapLogAccess $logs.FullName $sid.Value @() }
+        try {
+            [IO.FileSystemAclExtensions]::SetAccessControl($logs, $logsAcl)
+            Assert-ThrowsLike $checkLogs '*must inherit delete access on new log files*'
+            $logsAcl.AddAccessRule([Security.AccessControl.FileSystemAccessRule]::new($sid,
+                $rights::Delete, 'ObjectInherit', 'InheritOnly', 'Allow'))
+            [IO.FileSystemAclExtensions]::SetAccessControl($logs, $logsAcl)
+            & $checkLogs
+            if (Get-ChildItem -LiteralPath $logs.FullName -Force) { throw 'Log permission validation must be read-only.' }
+
+            $archive = [IO.FileInfo]::new((Join-Path $logs.FullName ((Split-Path -Leaf $fixtureRoot) + '-2026-12-04.001.log')))
+            [IO.File]::WriteAllText($archive.FullName, 'retained')
+            $archiveAcl = Get-Acl -LiteralPath $archive.FullName
+            $denyDelete = [Security.AccessControl.FileSystemAccessRule]::new($sid, $rights::Delete, 'Deny')
+            $archiveAcl.AddAccessRule($denyDelete)
+            try {
+                [IO.FileSystemAclExtensions]::SetAccessControl($archive, $archiveAcl)
+                Assert-ThrowsLike $checkLogs '*must have delete access to log file*'
+                $logsAcl.AddAccessRule([Security.AccessControl.FileSystemAccessRule]::new($sid,
+                    $rights::DeleteSubdirectoriesAndFiles, 'Allow'))
+                [IO.FileSystemAclExtensions]::SetAccessControl($logs, $logsAcl)
+                & $checkLogs
+            }
+            finally {
+                $archiveAcl.RemoveAccessRuleSpecific($denyDelete)
+                [IO.FileSystemAclExtensions]::SetAccessControl($archive, $archiveAcl)
+            }
+        }
+        finally {
+            $restoredAcl = [Security.AccessControl.DirectorySecurity]::new()
+            $restoredAcl.SetSecurityDescriptorSddlForm($originalLogsDacl, $accessSection)
+            [IO.FileSystemAclExtensions]::SetAccessControl($logs, $restoredAcl)
+        }
+        Write-Host 'Windows log access preflight verified inherited Delete, existing file denial and parent DeleteChild.'
     }
 }
 finally {
@@ -297,6 +438,7 @@ try {
     New-Item -ItemType Directory -Force -Path $databaseRoot, $deploymentRoot, $hangfireRoot | Out-Null
     [IO.File]::WriteAllText((Join-Path $webRoot 'Asap.Web.dll'), 'web', [Text.UTF8Encoding]::new($false))
     [IO.File]::WriteAllText((Join-Path $databaseRoot 'Asap.Database.dacpac'), 'dacpac', [Text.UTF8Encoding]::new($false))
+    Copy-Item (Join-Path $repositoryRoot 'scripts/deployment/Get-AsapDeploymentDirectory.ps1') $deploymentRoot
     [IO.File]::WriteAllText((Join-Path $deploymentRoot 'Deploy-Asap.ps1'), 'deployment', [Text.UTF8Encoding]::new($false))
     [IO.File]::WriteAllText((Join-Path $hangfireRoot 'install.sql'), 'hangfire', [Text.UTF8Encoding]::new($false))
 

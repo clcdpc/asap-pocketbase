@@ -40,11 +40,8 @@ verified initial test-IIS activation and its evidence limits are recorded below.
    dotnet run --project src/Asap.Web/Asap.Web.csproj --launch-profile https
    ```
 
-   Checked-in `appsettings.json` contains the permanent IIS default, while
-   `appsettings.Development.json` overrides only `Asap:ConfigFile` with
-   `Development.local.json`. That ignored file is the actual local operational
-   configuration. The application serves the staff and patron portals and
-   exposes `/health/live` and `/health/ready`.
+   Development reads the private file with the shared configuration reader. Local hosts log to stderr.
+   The application serves both portals and exposes `/health/live` and `/health/ready`.
 
 3. Apply the current DACPAC to a development SQL database using the normal
    SQL Server deployment tooling before exercising persistence features.
@@ -52,6 +49,39 @@ verified initial test-IIS activation and its evidence limits are recorded below.
 Operational configuration, Data Protection keys, and logs belong outside the
 application directory. The application does not create or overwrite those
 files during deployment.
+
+## Deployed configuration and logs
+
+ASAP uses Clc.Configuration 0.1.0-beta.7 to load one restart-only snapshot from
+`<CommonApplicationData>/clc-asap/Config/application.json`. Run
+`dotnet Asap.Web.dll --clc-appdata-directory` in the publish directory to print the
+effective root before provisioning. A deployment-specific name belongs in
+`ClcConfiguration.ApplicationDirectoryName` in the payload's adjacent `appsettings.json`.
+Include that identity in the qualified payload before hashing. The installer checks
+its discovery output against the commissioned configuration and asks the staged app
+to validate the file before activation.
+For a named IIS layout, set `ASAP_DEPLOYMENT_CONFIG_PATH` on the deployment runner service
+to the absolute path of its commissioned `deployment.json`. A manual `-ConfigPath`
+argument takes precedence.
+Operational values belong in the external file. The host ignores ambient overrides.
+
+Clc.Logging 0.2.0-beta.2 writes local timestamps with offsets, category, level,
+correlation ID when present, message and exception details to
+`Logs/<application-directory-name>-yyyy-MM-dd.log`. Write failures and overlapping
+writers on Windows fall back to the Application event log. Local hosts use stderr.
+Existing logs stay in place. The file policy defaults to
+10 MiB rollover, 30 days and 300 archives. Edit `Logging:File` keys `Enabled`,
+`MaxFileSizeBytes`, `RetentionDays` and `MaxArchiveFiles` in the external JSON.
+`Logging:LogLevel` accepts Microsoft category prefixes and named levels.
+ASAP, Hangfire and Microsoft.Hosting.Lifetime default to Information, all other
+categories to Warning. Existing validated category-specific Debug/Trace
+`LogLevelOverrides` continue to work. A native setting for the same category wins.
+
+A missing, unreadable or malformed deployed file stops startup and reports a redacted
+configuration diagnostic on stderr. A parsed file that fails ASAP validation keeps
+readiness unhealthy, with business services and workers disabled. Restart after corrections.
+See the [production commissioning guide](docs/implementation/production-iis.md)
+and [DEVWEB upgrade prerequisites](docs/implementation/test-iis-activation.md#existing-devweb-upgrade).
 
 ## Build and test
 

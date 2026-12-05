@@ -79,6 +79,7 @@ try {
     }
     $connection = 'Server=fixture-alias;Database=AsapTest;Integrated Security=True;Encrypt=True'
     $config = [pscustomobject]@{
+        PersistentDirectories = @((Join-Path $fixture 'backups'))
         IisSiteName = 'ASAP'; IisAppPoolName = 'ASAP'; DeploymentPath = Join-Path $fixture 'web'
         BackupRoot = Join-Path $fixture 'backups'; StatePath = Join-Path $fixture 'state.json'
         ExternalApplicationConfigPath = Join-Path $fixture 'application.json'
@@ -96,9 +97,16 @@ try {
     # Exercise actual IIS preflight against disposable management boundaries.
     function Import-Module { [CmdletBinding()] param($Name) Assert-True ($Name -eq 'WebAdministration') 'IIS preflight may import only its management module.' }
     $script:sitePath = $config.DeploymentPath; $script:sitePool = 'ASAP'; $script:poolPresent = $true
-    function Get-Website { [CmdletBinding()] param($Name) [pscustomobject]@{ PhysicalPath = $script:sitePath; ApplicationPool = $script:sitePool } }
+    . (Join-Path (Split-Path -Parent $scriptPath) 'Get-AsapDeploymentDirectory.ps1')
+    function Get-WebApplication { param($Site) }
+    $script:virtualPath = $null
+    function Get-WebVirtualDirectory { param($Site) if ($script:virtualPath) { [pscustomobject]@{ PhysicalPath = $script:virtualPath } } }
+    function Get-Website { [CmdletBinding()] param($Name) [pscustomobject]@{ Name = 'ASAP'; PhysicalPath = $script:sitePath; ApplicationPool = $script:sitePool } }
     function Get-WebAppPoolState { [CmdletBinding()] param($Name) if ($script:poolPresent) { return [pscustomobject]@{ Value = 'Started' } } }
     Test-IisConfiguration -Config $config
+    $script:virtualPath = $config.BackupRoot
+    Assert-Failure { Test-IisConfiguration -Config $config } '*must be separate*'
+    $script:virtualPath = $null
     $script:sitePath = Join-Path $fixture 'wrong-site'
     Assert-Failure { Test-IisConfiguration -Config $config } '*physical path*'
     $script:sitePath = $config.DeploymentPath; $script:sitePool = 'Other'
@@ -278,6 +286,7 @@ try {
         ForEach-Object { $_.Extent.Text }) -join "`n"
     $data = @{ Config = $config; Archive = $archive; Plan = $plan } | ConvertTo-Json -Depth 10 -Compress
     $encodedData = [Convert]::ToBase64String([Text.Encoding]::UTF8.GetBytes($data))
+    Copy-Item (Join-Path (Split-Path -Parent $scriptPath) 'Get-AsapDeploymentDirectory.ps1') $fixture
     $harness = Join-Path $fixture 'entrypoint.ps1'
     $preamble = @'
 param([string] $Mode, [string] $ScriptPath, [string] $EncodedData, [string] $EventsPath)
@@ -295,7 +304,7 @@ function Read-HostConfiguration {
     return $data.Config
 }
 function Test-DeploymentArchive { param($ZipPath, $ExpectedHash, $ExpectedCommit, $ExpectedLabel, $StagingPath) Event 'archive'; return $data.Archive }
-function Test-PublishedApplicationConfigPath { param($WebRoot, $ExternalApplicationConfigPath) Event 'pointer' }
+function Test-PublishedApplicationConfiguration { param($WebRoot, $ExternalApplicationConfigPath) Event 'pointer' }
 function Test-IisConfiguration { param($Config) Event 'iis' }
 function Assert-SqlDataLossTarget { param($Config, $ExpectedTarget) Event 'target'; return $data.Plan.Context.target }
 function New-DacpacPlan { param($Config, $Archive, $Target, $OutputDirectory, [switch] $AllowSqlDataLoss) Event "plan:$([bool] $AllowSqlDataLoss)"; return $data.Plan }

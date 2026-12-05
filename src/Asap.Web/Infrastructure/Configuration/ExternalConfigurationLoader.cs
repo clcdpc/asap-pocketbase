@@ -1,16 +1,16 @@
-using Microsoft.Extensions.Configuration;
+using Clc.Configuration;
 
 namespace Asap.Web.Infrastructure.Configuration;
 
 public static class ExternalConfigurationLoader
 {
-    public static ConfigurationLoadResult Load(
-        IConfiguration bootstrapConfiguration,
+    public static ConfigurationLoadResult LoadLocal(
+        string? configuredPath,
         string contentRootPath,
         bool allowFileWithinContentRoot,
-        bool allowSqlAuthenticationForTesting = false)
+        bool allowSqlAuthenticationForTesting = false,
+        Microsoft.Extensions.Configuration.ConfigurationManager? hostConfiguration = null)
     {
-        var configuredPath = bootstrapConfiguration["Asap:ConfigFile"];
         if (string.IsNullOrWhiteSpace(configuredPath))
         {
             return ConfigurationLoadResult.Invalid("config_file_not_configured");
@@ -29,6 +29,56 @@ public static class ExternalConfigurationLoader
             return ConfigurationLoadResult.Invalid("config_file_path_invalid");
         }
 
+        try
+        {
+            var snapshot = ClcConfigurationReader.LoadFromFile(Program.ApplicationDirectoryName, fullPath);
+            hostConfiguration?.AddConfiguration(snapshot);
+            return Bind(snapshot, fullPath, contentRootPath, allowFileWithinContentRoot, allowSqlAuthenticationForTesting);
+        }
+        catch (ClcConfigurationException error)
+        {
+            var code = error.Reason switch
+            {
+                ClcConfigurationErrorReason.MissingFile => "config_file_not_found",
+                ClcConfigurationErrorReason.UnreadableFile => "config_file_unavailable",
+                _ => "config_file_json_invalid"
+            };
+            return new ConfigurationLoadResult(null, fullPath, [code]);
+        }
+    }
+
+    internal static ConfigurationLoadResult BindDeployed(IConfiguration snapshot, string fullPath, string webRoot)
+    {
+        var result = Bind(snapshot, fullPath, webRoot, allowFileWithinContentRoot: false);
+        if (result.Value?.Application.LogPath is not { } logPath)
+        {
+            return result;
+        }
+
+        var expected = Path.GetFullPath(Path.Combine(Path.GetDirectoryName(fullPath)!, "..", "Logs"));
+        try
+        {
+            if (Path.TrimEndingDirectorySeparator(Path.GetFullPath(logPath)).Equals(expected,
+                OperatingSystem.IsWindows() ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal))
+            {
+                return result;
+            }
+        }
+        catch (Exception error) when (error is ArgumentException or NotSupportedException or PathTooLongException)
+        {
+            return ConfigurationLoadResult.Invalid("log_path_invalid");
+        }
+
+        return ConfigurationLoadResult.Invalid("log_path_must_match_application_logs");
+    }
+
+    private static ConfigurationLoadResult Bind(
+        IConfiguration externalRoot,
+        string fullPath,
+        string contentRootPath,
+        bool allowFileWithinContentRoot,
+        bool allowSqlAuthenticationForTesting = false)
+    {
         if (!allowFileWithinContentRoot && IsWithin(fullPath, contentRootPath))
         {
             return new ConfigurationLoadResult(
@@ -39,11 +89,6 @@ public static class ExternalConfigurationLoader
 
         try
         {
-            var externalRoot = new ConfigurationBuilder()
-                .SetBasePath(Path.GetDirectoryName(fullPath)!)
-                .AddJsonFile(Path.GetFileName(fullPath), optional: false, reloadOnChange: false)
-                .Build();
-
             var value = new ExternalConfiguration();
             externalRoot.Bind(value);
             var errors = ExternalConfigurationValidator.Validate(
@@ -69,22 +114,6 @@ public static class ExternalConfigurationLoader
                 errors.Count == 0 ? value : null,
                 fullPath,
                 errors);
-        }
-        catch (FileNotFoundException)
-        {
-            return new ConfigurationLoadResult(null, fullPath, ["config_file_not_found"]);
-        }
-        catch (DirectoryNotFoundException)
-        {
-            return new ConfigurationLoadResult(null, fullPath, ["config_file_not_found"]);
-        }
-        catch (InvalidDataException)
-        {
-            return new ConfigurationLoadResult(null, fullPath, ["config_file_json_invalid"]);
-        }
-        catch (FormatException)
-        {
-            return new ConfigurationLoadResult(null, fullPath, ["config_file_json_invalid"]);
         }
         catch (UnauthorizedAccessException)
         {

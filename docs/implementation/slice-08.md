@@ -57,10 +57,10 @@ tested SHA, validates the ZIP safely, and gates the isolated labels
 `self-hosted`, `windows`, `x64`, `asap-test-iis` on
 `vars.ASAP_TEST_DEPLOYMENT_ENABLED == 'true'` for matching tag pushes or
 `workflow_dispatch`. The host script uses
-`C:\ProgramData\clc-asap\Config\deployment.json`, external application
+the commissioned `Deployment\deployment.json` (legacy DEVWEB uses `Config\deployment.json`), external application
 configuration at `C:\ProgramData\clc-asap\Config\application.json`, and adjacent
-`deployment-state.json`. It verifies that the staged `appsettings.json`
-`Asap:ConfigFile` pointer and deployment `ExternalApplicationConfigPath` agree; see
+`deployment-state.json`. It verifies that the staged application’s
+shared directory discovery result and deployment `ExternalApplicationConfigPath` agree; see
 [Test IIS Deployment Activation](test-iis-activation.md) for the later
 one-time runner task and the no-live-evidence boundary.
 

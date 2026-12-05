@@ -20,7 +20,7 @@ param(
     [ValidateNotNullOrEmpty()]
     [string] $ExpectedDeploymentLabel,
 
-    [string] $ConfigPath = 'C:\ProgramData\clc-asap\Config\deployment.json',
+    [string] $ConfigPath = $env:ASAP_DEPLOYMENT_CONFIG_PATH,
 
     [ValidateRange(1, 600)]
     [int] $ReadinessTimeoutSeconds = 120,
@@ -50,6 +50,8 @@ if ($ValidateOnly -and $CheckDeploymentEligibility) {
 if ($CheckDeploymentEligibility -and $SqlPlanOnly) {
     throw 'Deployment eligibility checks cannot be combined with SQL plan diagnostics.'
 }
+
+. (Join-Path $PSScriptRoot 'Get-AsapDeploymentDirectory.ps1')
 
 function Get-Sha256Hex {
     param(
@@ -471,7 +473,7 @@ function Test-DeploymentArchive {
             throw "Deployment ZIP contains an unexpected file: $relative"
         }
 
-        if ($relative -match '(?i)(^|/)(node_modules|pb_data|\.git)(/|$)|(^|/)(application|deployment)\.json$|pocketbase|Asap\.Migration|dev-email|\.(pfx|p12|key|pem)$') {
+        if ($relative -match '(?i)(^|/)(node_modules|pb_data|\.git)(/|$)|(^|/)(application|deployment)\.json$|pocketbase|Asap\.Migration|dev-email|(^|/)(Logs|Keys|EmailCapture)(/|$)|(^|/)(Development\.local\.json|deployment-state\.json(\.in-progress)?|key-[^/]+\.xml)$|\.(log|eml|pfx|p12|key|pem)$') {
             throw "Deployment ZIP contains a forbidden deployment file: $relative"
         }
     }
@@ -484,6 +486,7 @@ function Test-DeploymentArchive {
     if (-not (Test-Path -LiteralPath $manifestPath -PathType Leaf) -or
         -not (Test-Path -LiteralPath $webRoot -PathType Container) -or
         -not (Test-Path -LiteralPath $deploymentScriptPath -PathType Leaf) -or
+        -not (Test-Path -LiteralPath (Join-Path $StagingPath 'deployment/Get-AsapDeploymentDirectory.ps1') -PathType Leaf) -or
         -not (Test-Path -LiteralPath $hangfireScriptPath -PathType Leaf) -or
         -not (Test-Path -LiteralPath $dacpacPath -PathType Leaf) -or
         -not (Test-Path -LiteralPath (Join-Path $webRoot 'Asap.Web.dll') -PathType Leaf)) {
@@ -561,7 +564,7 @@ function Test-DeploymentArchive {
     }
 }
 
-function Test-PublishedApplicationConfigPath {
+function Test-PublishedApplicationConfiguration {
     param(
         [Parameter(Mandatory = $true)]
         [string] $WebRoot,
@@ -570,32 +573,20 @@ function Test-PublishedApplicationConfigPath {
         [string] $ExternalApplicationConfigPath
     )
 
-    $appsettingsPath = Join-Path $WebRoot 'appsettings.json'
-    if (-not (Test-Path -LiteralPath $appsettingsPath -PathType Leaf)) {
-        throw 'Published web payload is missing appsettings.json.'
+    $dll = Join-Path $WebRoot 'Asap.Web.dll'
+    $root = @(& dotnet $dll --clc-appdata-directory)
+    if ($LASTEXITCODE -ne 0 -or $root.Count -ne 1 -or -not [IO.Path]::IsPathFullyQualified([string] $root[0])) {
+        throw 'Published application directory discovery failed.'
     }
-
-    try {
-        $bootstrapConfiguration = Get-Content -LiteralPath $appsettingsPath -Raw | ConvertFrom-Json
-    }
-    catch {
-        throw 'Published appsettings.json is not valid JSON.'
-    }
-
-    $asapProperty = $bootstrapConfiguration.PSObject.Properties['Asap']
-    if ($null -eq $asapProperty -or $null -eq $asapProperty.Value) {
-        throw 'Published appsettings.json is missing Asap.ConfigFile.'
-    }
-
-    $publishedConfigPath = Get-FullPath `
-        -Path (Get-RequiredText -Object $asapProperty.Value -Name 'ConfigFile') `
-        -Name 'Published Asap.ConfigFile'
-    $deploymentConfigPath = Get-FullPath `
-        -Path $ExternalApplicationConfigPath `
-        -Name 'ExternalApplicationConfigPath'
-
+    $publishedConfigPath = Join-Path $root[0] 'Config/application.json'
+    $deploymentConfigPath = Get-FullPath $ExternalApplicationConfigPath 'ExternalApplicationConfigPath'
     if (-not $publishedConfigPath.Equals($deploymentConfigPath, [StringComparison]::OrdinalIgnoreCase)) {
-        throw "Published Asap:ConfigFile '$publishedConfigPath' does not match ExternalApplicationConfigPath '$deploymentConfigPath'."
+        throw "Discovered configuration '$publishedConfigPath' does not match ExternalApplicationConfigPath '$deploymentConfigPath'."
+    }
+
+    & dotnet $dll --asap-validate-configuration $deploymentConfigPath
+    if ($LASTEXITCODE -ne 0) {
+        throw 'Published application rejected the external configuration.'
     }
 }
 
@@ -731,16 +722,27 @@ function Read-ExternalConfiguration {
     }
 
     $logPath = $configuration.Application.PSObject.Properties['LogPath']
-    if ($null -eq $logPath -or $logPath.Value -isnot [string] -or [string]::IsNullOrWhiteSpace($logPath.Value)) {
+    $configDirectory = Split-Path -Parent $ApplicationConfigPath
+    $expectedLogs = Join-Path (Split-Path -Parent $configDirectory) 'Logs'
+    if ($null -eq $logPath) {
+        $logs = $expectedLogs
+    }
+    elseif ($logPath.Value -isnot [string] -or [string]::IsNullOrWhiteSpace($logPath.Value)) {
         throw 'Set Application.LogPath to an absolute directory path outside the replaceable web path.'
     }
+    else {
+        $logs = $logPath.Value
+    }
     # Compare the original absolute path so a volume root retains its separator.
-    $null = Get-FullPath -Path $logPath.Value -Name 'Application.LogPath'
-    if (Test-PathWithin -CandidatePath $logPath.Value -DirectoryPath $DeploymentPath) {
+    $null = Get-FullPath -Path $logs -Name 'Application.LogPath'
+    if (Test-PathWithin -CandidatePath $logs -DirectoryPath $DeploymentPath) {
         throw 'Application.LogPath must be outside the replaceable web path.'
     }
 
-    $physicalPaths = @($DeploymentPath)
+    if (-not $expectedLogs.Equals([IO.Path]::TrimEndingDirectorySeparator([IO.Path]::GetFullPath($logs)), [StringComparison]::OrdinalIgnoreCase)) {
+        throw 'Application.LogPath must match the shared application Logs directory.'
+    }
+    $physicalPaths = @($DeploymentPath, $keysPath, $configDirectory, $expectedLogs)
     $email = $configuration.PSObject.Properties['EmailSafety']
     $mode = if ($email -and $email.Value) { $email.Value.PSObject.Properties['DeliveryMode'] }
     if (-not $mode -or $mode.Value -cne 'postmark') {
@@ -759,7 +761,7 @@ function Read-ExternalConfiguration {
     }
     foreach ($path in $physicalPaths) {
         for ($dir = [IO.DirectoryInfo]::new($path); $null -ne $dir; $dir = $dir.Parent) {
-            if ($dir.Attributes -band [IO.FileAttributes]::ReparsePoint) {
+            if ($dir.Exists -and $dir.Attributes -band [IO.FileAttributes]::ReparsePoint) {
                 throw "Deployment directories require physical paths without links. Found a link at '$($dir.FullName)'."
             }
         }
@@ -873,12 +875,18 @@ function Get-DevSqlOverrideSettings {
 }
 
 function Read-HostConfiguration {
-    param(
-        [Parameter(Mandatory = $true)]
-        [string] $Path
-    )
+    param([string] $Path)
 
-    $configPath = Get-FullPath -Path $Path -Name 'ConfigPath'
+    $hostRoot = if ($Path) {
+        Split-Path -Parent (Split-Path -Parent (Get-FullPath $Path 'ConfigPath'))
+    }
+    else {
+        Join-Path ([Environment]::GetFolderPath('CommonApplicationData')) 'clc-asap'
+    }
+    $configPath = Join-Path (Get-AsapDeploymentDirectory $hostRoot) 'deployment.json'
+    if ($Path -and $configPath -ne [IO.Path]::GetFullPath($Path)) {
+        throw 'ConfigPath must select the commissioned canonical or legacy deployment configuration.'
+    }
     if (-not (Test-Path -LiteralPath $configPath -PathType Leaf)) {
         throw "Host deployment configuration was not found at $configPath."
     }
@@ -926,6 +934,15 @@ function Read-HostConfiguration {
 
     $externalConfiguration = Read-ExternalConfiguration -ApplicationConfigPath $applicationConfigPath -DeploymentPath $deploymentPath
 
+    $applicationConfigDirectory = Split-Path -Parent $applicationConfigPath
+    $persistent = @((Split-Path -Parent $configPath), $applicationConfigDirectory,
+        $externalConfiguration.Application.DataProtectionKeysPath,
+        (Join-Path (Split-Path -Parent $applicationConfigDirectory) 'Logs'), $stagingRoot, $backupRoot)
+    if ($externalConfiguration.EmailSafety.DeliveryMode -cne 'postmark') {
+        $persistent += $externalConfiguration.EmailSafety.CapturePath
+    }
+    Assert-AsapDirectorySeparation $deploymentPath $persistent
+
     $readinessText = Get-RequiredText -Object $config -Name 'ReadinessUrl'
     try {
         $readinessUri = [Uri]::new($readinessText, [UriKind]::Absolute)
@@ -969,6 +986,8 @@ function Read-HostConfiguration {
     $sqlCmdPath = Resolve-ToolPath -ConfiguredPath (Get-RequiredText -Object $config -Name 'SqlCmdPath') -Name 'sqlcmd'
 
     [pscustomobject]@{
+        PersistentDirectories = $persistent
+        PlanDirectory = if ((Split-Path -Leaf (Split-Path -Parent $configPath)) -eq 'Deployment') { $stagingRoot }
         ConfigPath = $configPath
         StatePath = $statePath
         IisSiteName = Get-RequiredText -Object $config -Name 'IisSiteName'
@@ -1436,6 +1455,7 @@ function Test-IisConfiguration {
             }
         }
 
+        Assert-AsapIisContentSeparation $Config.PersistentDirectories
         $poolState = Get-WebAppPoolState -Name $Config.IisAppPoolName -ErrorAction Stop
         if ($null -eq $poolState) {
             throw 'Configured IIS application pool was not found.'
@@ -1758,7 +1778,7 @@ if ($CheckDeploymentEligibility) {
             -ExpectedCommit $ExpectedCommitSha `
             -ExpectedLabel $ExpectedDeploymentLabel `
             -StagingPath $eligibilityStagingPath
-        Test-PublishedApplicationConfigPath `
+        Test-PublishedApplicationConfiguration `
             -WebRoot $archive.WebRoot `
             -ExternalApplicationConfigPath $hostConfig.ExternalApplicationConfigPath
         $null = Test-IisConfiguration -Config $hostConfig
@@ -1814,7 +1834,7 @@ try {
         -ExpectedCommit $ExpectedCommitSha `
         -ExpectedLabel $ExpectedDeploymentLabel `
         -StagingPath $stagingPath
-    Test-PublishedApplicationConfigPath `
+    Test-PublishedApplicationConfiguration `
         -WebRoot $archive.WebRoot `
         -ExternalApplicationConfigPath $hostConfig.ExternalApplicationConfigPath
     $null = Test-IisConfiguration -Config $hostConfig
@@ -1829,6 +1849,13 @@ try {
         Assert-AutomaticDeploymentEligible -Commit $ExpectedCommitSha -State $state
     }
     $sqlPlan = $null
+    if ($hostConfig.PSObject.Properties['PlanDirectory'] -and $hostConfig.PlanDirectory -and
+        $env:GITHUB_RUN_ID -match '^[0-9]+$' -and $env:GITHUB_RUN_ATTEMPT -match '^[0-9]+$') {
+        $SqlPlanOutputDirectory = Join-Path $hostConfig.PlanDirectory "sql-plan-$env:GITHUB_RUN_ID-$env:GITHUB_RUN_ATTEMPT"
+        if ($env:GITHUB_OUTPUT) {
+            Add-Content -LiteralPath $env:GITHUB_OUTPUT -Value "sql_plan_directory=$SqlPlanOutputDirectory"
+        }
+    }
     if ($SqlPlanOnly -or $allowSqlDataLoss) {
         $target = Assert-SqlDataLossTarget -Config $hostConfig -ExpectedTarget ($hostConfig.SqlDataLossTarget | ConvertTo-Json -Compress)
         if ($allowSqlDataLoss) {

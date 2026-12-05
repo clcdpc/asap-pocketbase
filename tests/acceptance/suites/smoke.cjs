@@ -2,8 +2,7 @@
 const assert = require('node:assert/strict');
 const { requireFixture } = require('../helpers/environment.cjs');
 const { checkpoint } = require('../helpers/accessibility.cjs');
-const { detail, json, openFixture, actionButton, submit } = require('../helpers/assertions.cjs');
-const { waitForConfirmation } = require('../../browser/confirmation.cjs');
+const { detail, json, openFixture, actionButton, inlineConfirmation, submit } = require('../helpers/assertions.cjs');
 const { human } = require('./pr410.cjs');
 
 function initialRequest(request, fixture) {
@@ -44,10 +43,8 @@ const scenarios = [
     initialRequest(before, fixture);
     await t.page.locator('#request-dialog').getByRole('heading', { name: before.title, exact: true }).waitFor();
     await (await actionButton(t.page, 'Close silently')).click();
-    const decision = await waitForConfirmation(t.page);
-    const dialog = t.page.locator('#confirmation-dialog[open]');
-    await dialog.getByRole('heading', { name: 'Close silently', exact: true }).waitFor();
-    assert.match(decision.message(), /without a rejection email/);
+    const dialog = await inlineConfirmation(t.page, 'Close silently');
+    assert.match(await dialog.textContent(), /without a rejection email/);
     assert.equal(t.mutations.length, 0, 'Confirmation precedes server mutation');
     const outcome = await submit(t.page, dialog.getByRole('button', { name: 'Close silently', exact: true }), fixture, 200);
     assert.equal(outcome.committed, true, 'Closure response confirms a commit');

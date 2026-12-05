@@ -23,9 +23,9 @@ test('review HostingStartup loads through additional deps without changing Web d
   await fs.copyFile(path.join(providers, 'Asap.ReviewProviders.dll'), path.join(target, 'Asap.ReviewProviders.dll'));
   let output = '', exit;
   try {
-    await promisify(execFile)('dotnet', [path.join(target, 'Asap.Web.dll'), '--Asap:ConfigFile=' + path.join(target, 'absent.json')],
+    await promisify(execFile)('dotnet', [path.join(target, 'Asap.Web.dll')],
       { cwd: target, timeout: 15000, windowsHide: true, maxBuffer: 1024 * 1024,
-        env: { ...process.env, ASPNETCORE_ENVIRONMENT: 'Testing', ASPNETCORE_URLS: 'http://127.0.0.1:0',
+        env: { ...process.env, ASPNETCORE_ENVIRONMENT: 'Testing', Asap__ConfigFile: path.join(target, 'absent.json'), ASPNETCORE_URLS: 'http://127.0.0.1:0',
           Testing__UseDeterministicPatronProvider: 'true', ASPNETCORE_HOSTINGSTARTUPASSEMBLIES: 'Asap.ReviewProviders',
           DOTNET_ADDITIONAL_DEPS: path.join(providers, 'Asap.ReviewProviders.deps.json') } });
   } catch (error) { output = String(error.stdout) + String(error.stderr); exit = error.code; }

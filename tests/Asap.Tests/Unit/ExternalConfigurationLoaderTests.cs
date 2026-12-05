@@ -1,7 +1,6 @@
 using System.Text.Json;
 using System.Text.Json.Nodes;
 using Asap.Web.Infrastructure.Configuration;
-using Microsoft.Extensions.Configuration;
 
 namespace Asap.Tests.Unit;
 
@@ -9,35 +8,13 @@ namespace Asap.Tests.Unit;
 public sealed class ExternalConfigurationLoaderTests
 {
     [TestMethod]
-    public void DevelopmentAppsettingsOverridesPermanentConfigFileDefault()
-    {
-        var webRoot = Path.Combine(FindRepositoryRoot(), "src", "Asap.Web");
-        var configuration = new ConfigurationBuilder()
-            .SetBasePath(webRoot)
-            .AddJsonFile("appsettings.json", optional: false)
-            .AddJsonFile("appsettings.Development.json", optional: false)
-            .Build();
-
-        Assert.AreEqual("Development.local.json", configuration["Asap:ConfigFile"]);
-
-        var permanentConfiguration = new ConfigurationBuilder()
-            .SetBasePath(webRoot)
-            .AddJsonFile("appsettings.json", optional: false)
-            .Build();
-        Assert.AreEqual(
-            @"C:\ProgramData\clc-asap\Config\application.json",
-            permanentConfiguration["Asap:ConfigFile"]);
-    }
-
-    [TestMethod]
     public void LoadsOneStartupOnlyJsonFile()
     {
         using var file = TemporaryFile.WithContent(
             JsonSerializer.Serialize(TestConfigurationFactory.Create()));
-        var bootstrap = Bootstrap(file.Path);
 
-        var result = ExternalConfigurationLoader.Load(
-            bootstrap,
+        var result = ExternalConfigurationLoader.LoadLocal(
+            file.Path,
             Path.GetDirectoryName(file.Path)!,
             allowFileWithinContentRoot: true);
 
@@ -60,7 +37,7 @@ public sealed class ExternalConfigurationLoaderTests
             ConfigurationLoadResult Load()
             {
                 File.WriteAllText(configPath, JsonSerializer.Serialize(config));
-                return ExternalConfigurationLoader.Load(Bootstrap(configPath), web.FullName, allowFileWithinContentRoot: false);
+                return ExternalConfigurationLoader.LoadLocal(configPath, web.FullName, allowFileWithinContentRoot: false);
             }
 
             foreach (var path in new[] { null, "relative", web.FullName, web.CreateSubdirectory("capture").FullName })
@@ -91,8 +68,8 @@ public sealed class ExternalConfigurationLoaderTests
         configuration.ConnectionStrings.HangfireDatabase = configuration.ConnectionStrings.AsapDatabase;
         using var file = TemporaryFile.WithContent(JsonSerializer.Serialize(configuration));
 
-        var strictResult = ExternalConfigurationLoader.Load(
-            Bootstrap(file.Path),
+        var strictResult = ExternalConfigurationLoader.LoadLocal(
+            file.Path,
             Path.GetDirectoryName(file.Path)!,
             allowFileWithinContentRoot: true);
         Assert.IsFalse(strictResult.IsValid);
@@ -100,8 +77,8 @@ public sealed class ExternalConfigurationLoaderTests
             strictResult.Errors.ToList(),
             "asap_database_integrated_security_required");
 
-        var trustedTestingResult = ExternalConfigurationLoader.Load(
-            Bootstrap(file.Path),
+        var trustedTestingResult = ExternalConfigurationLoader.LoadLocal(
+            file.Path,
             Path.GetDirectoryName(file.Path)!,
             allowFileWithinContentRoot: true,
             allowSqlAuthenticationForTesting: true);
@@ -115,8 +92,8 @@ public sealed class ExternalConfigurationLoaderTests
         document.Remove("PatronLoginRateLimit");
         using var file = TemporaryFile.WithContent(document.ToJsonString());
 
-        var result = ExternalConfigurationLoader.Load(
-            Bootstrap(file.Path),
+        var result = ExternalConfigurationLoader.LoadLocal(
+            file.Path,
             Path.GetDirectoryName(file.Path)!,
             allowFileWithinContentRoot: true);
 
@@ -130,8 +107,8 @@ public sealed class ExternalConfigurationLoaderTests
     {
         using var file = TemporaryFile.WithContent("{ invalid json");
 
-        var result = ExternalConfigurationLoader.Load(
-            Bootstrap(file.Path),
+        var result = ExternalConfigurationLoader.LoadLocal(
+            file.Path,
             Path.GetDirectoryName(file.Path)!,
             allowFileWithinContentRoot: true);
 
@@ -148,8 +125,8 @@ public sealed class ExternalConfigurationLoaderTests
             var path = Path.Combine(contentRoot.FullName, "environment.json");
             File.WriteAllText(path, JsonSerializer.Serialize(TestConfigurationFactory.Create()));
 
-            var result = ExternalConfigurationLoader.Load(
-                Bootstrap(path),
+            var result = ExternalConfigurationLoader.LoadLocal(
+                path,
                 contentRoot.FullName,
                 allowFileWithinContentRoot: false);
 
@@ -165,10 +142,25 @@ public sealed class ExternalConfigurationLoaderTests
     }
 
     [TestMethod]
+    public void UnreadableFileReturnsSafeError()
+    {
+        var directory = Directory.CreateTempSubdirectory("asap-unreadable-config-");
+        try
+        {
+            var result = ExternalConfigurationLoader.LoadLocal(directory.FullName, directory.FullName, allowFileWithinContentRoot: true);
+            CollectionAssert.AreEqual(new[] { "config_file_unavailable" }, result.Errors.ToArray());
+        }
+        finally
+        {
+            directory.Delete();
+        }
+    }
+
+    [TestMethod]
     public void MissingPointerReturnsSafeError()
     {
-        var result = ExternalConfigurationLoader.Load(
-            new ConfigurationBuilder().Build(),
+        var result = ExternalConfigurationLoader.LoadLocal(
+            null,
             Path.GetTempPath(),
             allowFileWithinContentRoot: true);
 
@@ -183,33 +175,13 @@ public sealed class ExternalConfigurationLoaderTests
             System.IO.Path.GetTempPath(),
             $"missing-asap-config-{Guid.NewGuid():N}.json");
 
-        var result = ExternalConfigurationLoader.Load(
-            Bootstrap(path),
+        var result = ExternalConfigurationLoader.LoadLocal(
+            path,
             System.IO.Path.GetTempPath(),
             allowFileWithinContentRoot: true);
 
         Assert.IsFalse(result.IsValid);
         CollectionAssert.AreEqual(new[] { "config_file_not_found" }, result.Errors.ToArray());
-    }
-
-    private static IConfiguration Bootstrap(string path) =>
-        new ConfigurationBuilder()
-            .AddInMemoryCollection(new Dictionary<string, string?>
-            {
-                ["Asap:ConfigFile"] = path
-            })
-            .Build();
-
-    private static string FindRepositoryRoot()
-    {
-        var directory = new DirectoryInfo(AppContext.BaseDirectory);
-        while (directory is not null && !File.Exists(Path.Combine(directory.FullName, "Asap.sln")))
-        {
-            directory = directory.Parent;
-        }
-
-        return directory?.FullName
-            ?? throw new InvalidOperationException("Could not locate the repository root.");
     }
 
     private sealed class TemporaryFile : IDisposable

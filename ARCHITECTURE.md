@@ -6,7 +6,7 @@ ASAP is an ASP.NET Core 10 application targeting .NET 10. `Asap.Web` owns the
 HTTP host, Entra authentication, authorization, feature services, JSON APIs,
 static frontend delivery, email outbox orchestration, and Hangfire recurring
 jobs. External infrastructure/bootstrap configuration is loaded from an
-ACL-controlled JSON file through `Asap:ConfigFile`; ordinary application data
+ACL-controlled Config/application.json snapshot through Clc.Configuration. Clc.Logging uses the same deployment identity and writes persistent plaintext logs. Ordinary application data
 and settings live in SQL Server.
 
 The frontend is a vanilla JavaScript, HTML, and CSS application with patron

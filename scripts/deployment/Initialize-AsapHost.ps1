@@ -8,13 +8,15 @@ param(
 
     [switch] $Initialize,
     [switch] $ContractSelfTest,
+    [string] $DeploymentIdentity,
 
     [Parameter(DontShow = $true)]
-    [string] $RootPath = 'C:\ProgramData\clc-asap'
+    [string] $RootPath = (Join-Path ([Environment]::GetFolderPath('CommonApplicationData')) 'clc-asap')
 )
 
 $ErrorActionPreference = 'Stop'
 Set-StrictMode -Version Latest
+. (Join-Path $PSScriptRoot 'Get-AsapDeploymentDirectory.ps1')
 $script:ValidationErrors = [System.Collections.Generic.List[string]]::new()
 $script:InitializationRequired = $false
 
@@ -45,8 +47,10 @@ $applicationTemplateJson = @'
   "Application": {
     "BusinessTimeZone": "America/New_York",
     "DataProtectionKeysPath": "REPLACE-DATA-PROTECTION-KEYS-PATH",
-    "DataProtectionKeyEncryptionCertificateThumbprint": "REPLACE-DATA-PROTECTION-CERTIFICATE-THUMBPRINT",
-    "LogPath": "REPLACE-LOG-PATH"
+    "DataProtectionKeyEncryptionCertificateThumbprint": "REPLACE-DATA-PROTECTION-CERTIFICATE-THUMBPRINT"
+  },
+  "Logging": {
+    "File": { "MaxFileSizeBytes": 10485760, "RetentionDays": 30, "MaxArchiveFiles": 300 }
   },
   "EmailSafety": {
     "DeliveryMode": "capture",
@@ -229,8 +233,7 @@ function New-ApplicationTemplate {
     else {
         $template.EmailSafety.CapturePath = Join-Path $HostRoot 'EmailCapture'
     }
-    $template.Application.DataProtectionKeysPath = Join-Path $HostRoot 'DataProtection-Keys'
-    $template.Application.LogPath = Join-Path $HostRoot 'Logs'
+    $template.Application.DataProtectionKeysPath = Join-Path $HostRoot 'Keys'
 
     return $template
 }
@@ -240,12 +243,12 @@ function New-DeploymentTemplate {
 
     $template = [ordered]@{
         DeploymentTarget = $DeploymentTarget
-        IisSiteName = 'ASAP'
-        IisAppPoolName = 'ASAP'
+        IisSiteName = 'asap'
+        IisAppPoolName = 'asap'
         AllowSqlDataLoss = $false
-        DeploymentPath = 'D:\Sites\ASAP'
-        StagingRoot = Join-Path $HostRoot 'Staging'
-        BackupRoot = Join-Path $HostRoot 'Backups'
+        DeploymentPath = Join-Path $HostRoot 'Application'
+        StagingRoot = Join-Path $HostRoot 'Deployment/Staging'
+        BackupRoot = Join-Path $HostRoot 'Deployment/Backups'
         ExternalApplicationConfigPath = Join-Path $HostRoot 'Config\application.json'
         ReadinessUrl = 'https://REPLACE-HOST.example.invalid/health/ready'
         AsapDatabaseConnectionString = 'Server=REPLACE-SQL-SERVER;Database=REPLACE-ASAP-DATABASE;Integrated Security=True;Encrypt=True;TrustServerCertificate=False'
@@ -283,14 +286,22 @@ function Initialize-HostFiles {
 
     $configRoot = Join-Path $HostRoot 'Config'
     $appPath = Join-Path $configRoot 'application.json'
-    $deployPath = Join-Path $configRoot 'deployment.json'
+    $deploymentRoot = Get-AsapDeploymentDirectory $HostRoot
+    $deployPath = Join-Path $deploymentRoot 'deployment.json'
     if ((Test-Path -LiteralPath $appPath) -and -not (Test-ApplicationTarget (Get-Content $appPath -Raw | ConvertFrom-Json))) {
         throw 'Existing application environment does not match the selected deployment target.'
     }
     if ((Test-Path -LiteralPath $deployPath) -and -not (Test-DeploymentTarget (Get-Content $deployPath -Raw | ConvertFrom-Json))) {
         throw 'Existing host deployment target does not match the selected deployment target.'
     }
-    $directories = @('', 'Config', 'DataProtection-Keys', 'Logs', 'Staging', 'Backups')
+    if (Test-Path -LiteralPath $deployPath -PathType Leaf) {
+        if (-not (Test-Path -LiteralPath $appPath -PathType Leaf)) {
+            throw 'Restore the missing commissioned application configuration before continuing.'
+        }
+        Write-Host 'Preserved commissioned host layout.'
+        return
+    }
+    $directories = @('Application', 'Config', 'Keys', 'Logs', 'Deployment/Staging', 'Deployment/Backups')
     if ($DeploymentTarget -eq 'Dev') { $directories += 'EmailCapture' }
     foreach ($name in $directories) {
         $directory = if ($name) { Join-Path $HostRoot $name } else { $HostRoot }
@@ -452,8 +463,31 @@ function Test-DotNetHosting {
     }
 }
 
+function Get-AsapIisProcessModel {
+    param([string] $PoolName)
+
+    $readProcessModel = {
+        param([string] $Name)
+
+        $model = (Get-Item -LiteralPath "IIS:\AppPools\$Name" -ErrorAction Stop).processModel
+        [pscustomobject]@{
+            IdentityType = [string] $model.identityType
+            UserName = [string] $model.userName
+            ManualGroupMembership = [bool] $model.manualGroupMembership
+        }
+    }
+
+    if (Get-PSDrive -Name IIS -ErrorAction SilentlyContinue) {
+        return & $readProcessModel $PoolName
+    }
+
+    # WebAdministration can expose the IIS provider only in the compatibility session.
+    $session = Get-PSSession -Name WinPSCompatSession -ErrorAction Stop
+    Invoke-Command -Session $session -ScriptBlock $readProcessModel -ArgumentList $PoolName -ErrorAction Stop
+}
+
 function Test-IisConfiguration {
-    param([object] $Deployment)
+    param([object] $Deployment, [string[]] $PersistentPaths, [hashtable] $AccessPaths)
 
     if (-not $IsWindows) {
         Add-ValidationError 'IIS validation must run on the provisioned Windows host.'
@@ -476,6 +510,34 @@ function Test-IisConfiguration {
         return
     }
 
+    try {
+        Assert-AsapIisContentSeparation $PersistentPaths
+    }
+    catch {
+        Add-ValidationError $_.Exception.Message
+    }
+    if ($DeploymentIdentity) {
+        try {
+            $processModel = Get-AsapIisProcessModel $poolName
+            $runtime = switch ($processModel.IdentityType) {
+                'SpecificUser' { $processModel.UserName }
+                'ApplicationPoolIdentity' { "IIS AppPool\$poolName" }
+                default { throw 'Use a dedicated runtime identity for the ASAP application pool.' }
+            }
+            $runtimeSid = ([Security.Principal.NTAccount] $runtime).Translate([Security.Principal.SecurityIdentifier])
+            $deploySid = ([Security.Principal.NTAccount] $DeploymentIdentity).Translate([Security.Principal.SecurityIdentifier])
+            if ($runtimeSid -eq $deploySid) { throw 'The runtime and deployment accounts must be distinct.' }
+            $poolSid = ([Security.Principal.NTAccount] "IIS AppPool\$poolName").Translate([Security.Principal.SecurityIdentifier])
+            $workerGroups = @($poolSid.Value)
+            if (-not $processModel.ManualGroupMembership) { $workerGroups += 'S-1-5-32-568' }
+            . (Join-Path $PSScriptRoot 'Test-AsapHostAccess.ps1')
+            Test-AsapHostAccess $accessPaths $runtimeSid.Value $workerGroups $deploySid.Value
+        }
+        catch { Add-ValidationError $_.Exception.Message }
+    }
+    else {
+        Add-ValidationError 'Specify -DeploymentIdentity with the runner service account to validate runtime and deployment permissions.'
+    }
     $site = Get-Website -Name $siteName -ErrorAction SilentlyContinue
 
     if (-not $site) {
@@ -518,20 +580,19 @@ function Test-HostPrerequisites {
 
     $configRoot = Join-Path $HostRoot 'Config'
     $applicationPath = Join-Path $configRoot 'application.json'
-    $keysPath = Join-Path $HostRoot 'DataProtection-Keys'
+    $deploymentRoot = Get-AsapDeploymentDirectory $HostRoot
     $logsPath = Join-Path $HostRoot 'Logs'
 
-    foreach ($name in @('Config', 'DataProtection-Keys', 'Logs', 'Staging', 'Backups')) {
-        $directory = Join-Path $HostRoot $name
-
-        if (-not (Test-Path -LiteralPath $directory -PathType Container)) {
+    $application = Read-JsonConfiguration $applicationPath 'application.json'
+    $deployment = Read-JsonConfiguration (Join-Path $deploymentRoot 'deployment.json') 'deployment.json'
+    $keysPath = Get-NestedValue $application @('Application', 'DataProtectionKeysPath')
+    foreach ($directory in @($configRoot, $keysPath, $logsPath, (Get-Value $deployment 'StagingRoot'), (Get-Value $deployment 'BackupRoot'))) {
+        if (-not $directory -or -not [IO.Path]::IsPathFullyQualified($directory) -or
+            -not (Test-Path -LiteralPath $directory -PathType Container)) {
             $script:InitializationRequired = $true
-            Add-ValidationError "Required ASAP directory is missing: $directory"
+            Add-ValidationError "Required ASAP directory is missing or invalid: $directory"
         }
     }
-
-    $application = Read-JsonConfiguration $applicationPath 'application.json'
-    $deployment = Read-JsonConfiguration (Join-Path $configRoot 'deployment.json') 'deployment.json'
 
     if ($application) {
         if (-not (Test-ApplicationTarget $application)) {
@@ -541,17 +602,14 @@ function Test-HostPrerequisites {
             Add-ValidationError 'application.json contains an unchanged REPLACE-* placeholder.'
         }
 
-        if (-not (Test-EquivalentPath (Get-NestedValue $application @('Application', 'DataProtectionKeysPath')) $keysPath)) {
-            Add-ValidationError "Application.DataProtectionKeysPath must be '$keysPath'."
-        }
-
-        if (-not (Test-EquivalentPath (Get-NestedValue $application @('Application', 'LogPath')) $logsPath)) {
+        $configuredLogs = Get-NestedValue $application @('Application', 'LogPath')
+        if ($null -ne $configuredLogs -and -not (Test-EquivalentPath $configuredLogs $logsPath)) {
             Add-ValidationError "Application.LogPath must be '$logsPath'."
         }
 
         if ((Get-NestedValue $application @('EmailSafety', 'DeliveryMode')) -cne 'postmark') {
-            $capturePath = Join-Path $HostRoot 'EmailCapture'
-            if (-not (Test-EquivalentPath (Get-NestedValue $application @('EmailSafety', 'CapturePath')) $capturePath) -or
+            $capturePath = Get-NestedValue $application @('EmailSafety', 'CapturePath')
+            if (-not $capturePath -or -not [IO.Path]::IsPathFullyQualified($capturePath) -or
                 -not (Test-Path -LiteralPath $capturePath -PathType Container)) {
                 Add-ValidationError "Set EmailSafety.CapturePath to the commissioned directory '$capturePath'."
             }
@@ -575,14 +633,8 @@ function Test-HostPrerequisites {
                 }
             }
         }
-        foreach ($contract in @(
-            @{ Name = 'StagingRoot'; Expected = Join-Path $HostRoot 'Staging' },
-            @{ Name = 'BackupRoot'; Expected = Join-Path $HostRoot 'Backups' },
-            @{ Name = 'ExternalApplicationConfigPath'; Expected = $applicationPath }
-        )) {
-            if (-not (Test-EquivalentPath (Get-Value $deployment $contract.Name) $contract.Expected)) {
-                Add-ValidationError "$($contract.Name) must be '$($contract.Expected)'."
-            }
+        if (-not (Test-EquivalentPath (Get-Value $deployment 'ExternalApplicationConfigPath') $applicationPath)) {
+            Add-ValidationError "ExternalApplicationConfigPath must be '$applicationPath'."
         }
 
         $deploymentDirectory = Require-Text (Get-Value $deployment 'DeploymentPath') 'DeploymentPath'
@@ -625,7 +677,25 @@ function Test-HostPrerequisites {
     Test-DotNetHosting
 
     if ($deployment) {
-        Test-IisConfiguration $deployment
+        $persistent = @($configRoot, $deploymentRoot, $keysPath, $logsPath,
+            (Get-Value $deployment 'BackupRoot'), (Get-Value $deployment 'StagingRoot'))
+        if ((Get-NestedValue $application @('EmailSafety', 'DeliveryMode')) -ceq 'capture') {
+            $persistent += Get-NestedValue $application @('EmailSafety', 'CapturePath')
+        }
+        $accessPaths = @{
+            Web = Get-Value $deployment 'DeploymentPath'
+            ApplicationConfig = $applicationPath
+            DeploymentConfig = Join-Path $deploymentRoot 'deployment.json'
+            Receipt = Join-Path $deploymentRoot 'deployment-state.json'
+            Keys = $keysPath
+            Logs = $logsPath
+            Staging = Get-Value $deployment 'StagingRoot'
+            Backups = Get-Value $deployment 'BackupRoot'
+        }
+        if ((Get-NestedValue $application @('EmailSafety', 'DeliveryMode')) -ceq 'capture') {
+            $accessPaths.Capture = Get-NestedValue $application @('EmailSafety', 'CapturePath')
+        }
+        Test-IisConfiguration $deployment $persistent $accessPaths
     }
 
     return $script:ValidationErrors.Count -eq 0
@@ -637,7 +707,7 @@ function Invoke-ContractSelfTest {
     try {
         Initialize-HostFiles $testRoot
 
-        foreach ($name in @('Config', 'DataProtection-Keys', 'Logs', 'Staging', 'Backups')) {
+        foreach ($name in @('Application', 'Config', 'Keys', 'Logs', 'Deployment/Staging', 'Deployment/Backups')) {
             if (-not (Test-Path -LiteralPath (Join-Path $testRoot $name) -PathType Container)) {
                 throw "Initialization did not create $name."
             }
@@ -690,7 +760,7 @@ if ($Initialize) {
     Write-Host 'ASAP-owned files and directories are initialized.'
     Write-Host '1. Edit application.json and deployment.json.'
     Write-Host '2. Manually provision IIS, certificates, identities, ACLs, SQL, Entra, and the GitHub Actions runner.'
-    Write-Host "3. Rerun this script with -DeploymentTarget $DeploymentTarget to perform read-only validation."
+    Write-Host "3. Rerun this script with -DeploymentTarget $DeploymentTarget -DeploymentIdentity <runner-account> to perform read-only validation."
 
     return
 }
