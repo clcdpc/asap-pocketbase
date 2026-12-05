@@ -49,8 +49,9 @@ CREATE TABLE [asap].[TitleRequest]
     [UpdatedUtc] datetime2(7) NOT NULL,
     [RowVersion] rowversion NOT NULL,
     [PatronIdSnapshot] int NULL,
-    [SimilarityIdentifier] AS CONVERT(varbinary(200), [asap].[NormalizeRequestSimilarity]([Identifier])) PERSISTED,
-    [SimilarityTitle] AS [asap].[NormalizeRequestSimilarity]([Title]) PERSISTED,
+    -- Empty binary represents no key and keeps computed-column nullability stable across DACPAC deployments.
+    [SimilarityIdentifier] AS ISNULL(CONVERT(varbinary(200), [asap].[NormalizeRequestSimilarity]([Identifier])), 0x) PERSISTED NOT NULL,
+    [SimilarityTitle] AS ISNULL([asap].[NormalizeRequestSimilarity]([Title]), 0x) PERSISTED NOT NULL,
     CONSTRAINT [FK_TitleRequest_LibraryOrganization] FOREIGN KEY ([LibraryOrganizationId]) REFERENCES [asap].[Organization]([Id]),
     CONSTRAINT [FK_TitleRequest_PatronOrganization] FOREIGN KEY ([PatronOrganizationId]) REFERENCES [asap].[Organization]([Id]),
     CONSTRAINT [FK_TitleRequest_StaffLibraryOrganization] FOREIGN KEY ([StaffLibraryOrganizationIdCreatedBy]) REFERENCES [asap].[Organization]([Id]),

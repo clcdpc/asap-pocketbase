@@ -138,12 +138,16 @@ public sealed partial class DatabaseBaselineTests
         try
         {
             var before = await Scalar(connection, linkedIds);
+            const string similarity = """
+                SELECT CONVERT(nvarchar(500), SimilarityTitle) FROM [asap].[TitleRequest] WHERE LibraryOrganizationId = 549;
+                """;
             for (var deployment = 0; deployment < 2; deployment++)
             {
                 new DacpacDeploymentService().Deploy(_databaseConnectionString, _dacpacPath);
                 Assert.AreEqual(expected, await Scalar(connection, definitions));
                 Assert.AreEqual(before, await Scalar(connection, linkedIds));
                 Assert.AreEqual("Local label", await Scalar(connection, "SELECT Label FROM [asap].[WorkflowTag] WHERE Code = N'fixture_549' AND SortOrder = 91;"));
+                Assert.AreEqual("existingsuggestion", await Scalar(connection, similarity));
             }
         }
         finally
