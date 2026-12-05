@@ -111,8 +111,8 @@ public sealed partial class TitleRequestViewService
             var related = SimilarityPopulation(context, scope.OrganizationId);
             var hasRelated = related.Where(source =>
                 source.BibId != null && related.Any(other => other.Id != source.Id && other.BibId == source.BibId) ||
-                source.IdentifierKey.Length > 0 && related.Any(other => other.Id != source.Id && other.IdentifierKey == source.IdentifierKey) ||
-                source.TitleKey.Length > 0 && related.Any(other => other.Id != source.Id && other.TitleKey == source.TitleKey))
+                EF.Functions.DataLength(source.IdentifierKey) > 0 && related.Any(other => other.Id != source.Id && other.IdentifierKey == source.IdentifierKey) ||
+                EF.Functions.DataLength(source.TitleKey) > 0 && related.Any(other => other.Id != source.Id && other.TitleKey == source.TitleKey))
                 .Select(source => source.Id);
             filtered = query.Similarity == "similar"
                 ? filtered.Where(item => hasRelated.Contains(item.Id))
@@ -341,7 +341,7 @@ public sealed partial class TitleRequestViewService
         var sources = SimilarityPopulation(context, null).Where(item => ids.Contains(item.Id));
         var identifiers = from source in sources
                           join other in candidates on source.IdentifierKey equals other.IdentifierKey
-                          where source.IdentifierKey.Length > 0 && source.Id != other.Id
+                          where EF.Functions.DataLength(source.IdentifierKey) > 0 && source.Id != other.Id
                           select new { SourceId = source.Id, other.Id, other.Status, other.LibraryOrganizationId };
         var bibs = from source in sources
                    join other in candidates on source.BibId equals other.BibId
@@ -349,7 +349,7 @@ public sealed partial class TitleRequestViewService
                    select new { SourceId = source.Id, other.Id, other.Status, other.LibraryOrganizationId };
         var titles = from source in sources
                      join other in candidates on source.TitleKey equals other.TitleKey
-                     where source.TitleKey.Length > 0 && source.Id != other.Id
+                     where EF.Functions.DataLength(source.TitleKey) > 0 && source.Id != other.Id
                      select new { SourceId = source.Id, other.Id, other.Status, other.LibraryOrganizationId };
         // UNION deduplicates requests found by multiple keys before status/library aggregation.
         var counts = await (from match in identifiers.Union(bibs).Union(titles)
