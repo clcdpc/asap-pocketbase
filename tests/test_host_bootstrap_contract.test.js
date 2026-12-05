@@ -3,6 +3,7 @@ const childProcess = require('child_process');
 const fs = require('fs');
 const os = require('os');
 const path = require('path');
+const { stripVTControlCharacters } = require('util');
 
 const root = path.resolve(__dirname, '..');
 const bootstrap = path.join(root, 'scripts', 'deployment', 'Initialize-AsapHost.ps1');
@@ -232,6 +233,9 @@ try {
   fs.unlinkSync(legacyConfig);
   checkLegacy(false);
 
+  fs.writeFileSync(deploymentPath, JSON.stringify({
+    ...generatedDeployment, DeploymentPath: hostRoot, IisSiteName: 'REPLACE-IIS-SITE'
+  }));
   const beforeValidation = snapshotTree(hostRoot);
   const validation = childProcess.spawnSync(
     'pwsh',
@@ -239,6 +243,8 @@ try {
     { encoding: 'utf8', cwd: isolatedRoot }
   );
   assert.notStrictEqual(validation.status, 0, 'blocking validation failures should return nonzero');
+  const validationMessage = stripVTControlCharacters(validation.stderr).replace(/\r?\n\s*\|\s*/g, ' ');
+  assert.match(validationMessage, /persistent directory .* must be separate from IIS content/i);
   assert.deepStrictEqual(snapshotTree(hostRoot), beforeValidation, 'default validation must remain read-only');
 } finally {
   fs.rmSync(isolatedRoot, { recursive: true, force: true });

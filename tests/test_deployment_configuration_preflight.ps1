@@ -287,6 +287,11 @@ try {
     finally {
         $env:ASAP_DEPLOYMENT_CONFIG_PATH = $previousRunnerConfig
     }
+    $config.BackupRoot = $fixtureRoot
+    $config | ConvertTo-Json | Set-Content $configFile
+    Assert-ThrowsLike { Read-HostConfiguration $configFile } '*Persistent directory*must be separate from IIS content*'
+    $config.BackupRoot = $externalRoot
+    $config | ConvertTo-Json | Set-Content $configFile
     foreach ($role in @('AsapDatabase', 'HangfireDatabase')) {
         $external.ConnectionStrings[$role] = $connection.Replace('Server=fixture', 'Server=other')
         $external | ConvertTo-Json | Set-Content $externalPath

@@ -79,7 +79,6 @@ try {
     }
     $connection = 'Server=fixture-alias;Database=AsapTest;Integrated Security=True;Encrypt=True'
     $config = [pscustomobject]@{
-        PersistentDirectories = @((Join-Path $fixture 'backups'))
         IisSiteName = 'ASAP'; IisAppPoolName = 'ASAP'; DeploymentPath = Join-Path $fixture 'web'
         BackupRoot = Join-Path $fixture 'backups'; StatePath = Join-Path $fixture 'state.json'
         ExternalApplicationConfigPath = Join-Path $fixture 'application.json'
@@ -97,16 +96,9 @@ try {
     # Exercise actual IIS preflight against disposable management boundaries.
     function Import-Module { [CmdletBinding()] param($Name) Assert-True ($Name -eq 'WebAdministration') 'IIS preflight may import only its management module.' }
     $script:sitePath = $config.DeploymentPath; $script:sitePool = 'ASAP'; $script:poolPresent = $true
-    . (Join-Path (Split-Path -Parent $scriptPath) 'Get-AsapDeploymentDirectory.ps1')
-    function Get-WebApplication { param($Site) }
-    $script:virtualPath = $null
-    function Get-WebVirtualDirectory { param($Site) if ($script:virtualPath) { [pscustomobject]@{ PhysicalPath = $script:virtualPath } } }
     function Get-Website { [CmdletBinding()] param($Name) [pscustomobject]@{ Name = 'ASAP'; PhysicalPath = $script:sitePath; ApplicationPool = $script:sitePool } }
     function Get-WebAppPoolState { [CmdletBinding()] param($Name) if ($script:poolPresent) { return [pscustomobject]@{ Value = 'Started' } } }
     Test-IisConfiguration -Config $config
-    $script:virtualPath = $config.BackupRoot
-    Assert-Failure { Test-IisConfiguration -Config $config } '*must be separate*'
-    $script:virtualPath = $null
     $script:sitePath = Join-Path $fixture 'wrong-site'
     Assert-Failure { Test-IisConfiguration -Config $config } '*physical path*'
     $script:sitePath = $config.DeploymentPath; $script:sitePool = 'Other'

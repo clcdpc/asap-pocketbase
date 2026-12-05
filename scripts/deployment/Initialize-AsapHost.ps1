@@ -487,7 +487,7 @@ function Get-AsapIisProcessModel {
 }
 
 function Test-IisConfiguration {
-    param([object] $Deployment, [string[]] $PersistentPaths, [hashtable] $AccessPaths)
+    param([object] $Deployment, [hashtable] $AccessPaths)
 
     if (-not $IsWindows) {
         Add-ValidationError 'IIS validation must run on the provisioned Windows host.'
@@ -510,12 +510,6 @@ function Test-IisConfiguration {
         return
     }
 
-    try {
-        Assert-AsapIisContentSeparation $PersistentPaths
-    }
-    catch {
-        Add-ValidationError $_.Exception.Message
-    }
     if ($DeploymentIdentity) {
         try {
             $processModel = Get-AsapIisProcessModel $poolName
@@ -682,6 +676,14 @@ function Test-HostPrerequisites {
         if ((Get-NestedValue $application @('EmailSafety', 'DeliveryMode')) -ceq 'capture') {
             $persistent += Get-NestedValue $application @('EmailSafety', 'CapturePath')
         }
+        if ($deploymentDirectory) {
+            try {
+                Assert-AsapDirectorySeparation $deploymentDirectory $persistent
+            }
+            catch {
+                Add-ValidationError $_.Exception.Message
+            }
+        }
         $accessPaths = @{
             Web = Get-Value $deployment 'DeploymentPath'
             ApplicationConfig = $applicationPath
@@ -695,7 +697,7 @@ function Test-HostPrerequisites {
         if ((Get-NestedValue $application @('EmailSafety', 'DeliveryMode')) -ceq 'capture') {
             $accessPaths.Capture = Get-NestedValue $application @('EmailSafety', 'CapturePath')
         }
-        Test-IisConfiguration $deployment $persistent $accessPaths
+        Test-IisConfiguration $deployment $accessPaths
     }
 
     return $script:ValidationErrors.Count -eq 0

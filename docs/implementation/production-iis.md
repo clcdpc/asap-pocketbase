@@ -60,7 +60,7 @@ the absolute path of the commissioned `deployment.json`.
 
 ## Validate, release and verify
 
-Run `.\Initialize-AsapHost.ps1 -DeploymentTarget Production -DeploymentIdentity DOMAIN\asap-deploy` for read-only host validation. Resolve every reported error. Under the intended identities, verify SQL connectivity, filesystem access and private-key access. Confirm the production hostname reaches only this site. Preserve the result with commissioning evidence.
+Run `.\Initialize-AsapHost.ps1 -DeploymentTarget Production -DeploymentIdentity DOMAIN\asap-deploy` for read-only host validation. The IIS checks cover the configured ASAP site, physical path, app pool and HTTPS binding. Host validation also checks that ASAP's persistent directories are separate from its deployment directory. Resolve every reported error. Under the intended identities, verify SQL connectivity, filesystem access and private-key access. Confirm the production hostname reaches only this site. Preserve the result with commissioning evidence.
 
 Prepare the Polaris host URL, access ID/key, staff domain, admin user/password, workstation and system Polaris user IDs, and organization/branch mappings. Configure them in their owning application settings. For Postmark, provision the verified sender, server token, protected System credential, scoped From addresses and intended delivery mode. Review queues and sandbox/live settings before admitting work. Keep provider canaries and any real patron or mailbox action under separate operational authorization. [Email operations and live-test procedure](../operations/test-email.md).
 
