@@ -271,7 +271,7 @@ export function createTitleDetailController({ host, sessionIdentity, polarisLook
       const latestDraft = ownerEditor.captureDraft() ?? retained;
       onUpdated(target.request);
       renderRequest(target.request, target.configuration, null, { ...latestDraft, needsReload: false });
-      if (!latestDraft.linking) host.focusClose();
+      if (!host.contains(document.activeElement)) host.focusClose();
       return true;
     } catch (error) {
       if (isCurrent() && !isAbortError(error) && error.status !== 401) {
@@ -385,6 +385,7 @@ export function createTitleDetailController({ host, sessionIdentity, polarisLook
       announce(message, 'error');
       return false;
     }
+    if (saveAttempt) recordReceipt(saveAttempt, undefined, true);
     if (await refreshQueue({ skipDeepLink: true, silent: true }) === true && saveAttempt) clearReceipt(saveAttempt);
     return true;
   }

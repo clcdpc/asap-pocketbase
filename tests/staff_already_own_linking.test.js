@@ -29,7 +29,7 @@ async function setup(ui, initial = source, configuration = {
     onAlign: async () => ({ scope: '2', commit: () => 1 }), onOpened() {}, onClosed() {},
     getFocusReturn: () => null, refreshQueue: async () => { queueRefreshes += 1; return true; }, queueSequence: () => 1,
     rememberOpened() {}, forgetUnavailable() {},
-    onReceipt: (message, owner, attempt) => receipts.push(['record', attempt]),
+    onReceipt: (message, owner, attempt) => receipts.push([message === undefined ? 'update' : 'record', attempt]),
     clearReceipt: attempt => receipts.push(['clear', attempt]), request: async (path, init = {}) => {
       calls.push({ path, init });
       if (path.endsWith('/bib-lookup')) return exact(init.body);
@@ -513,8 +513,9 @@ async function setup(ui, initial = source, configuration = {
       assert.equal(t.input('Notes').value, 'Keep through a lost response');
       assert.equal(t.controller.isDirty(), !committed);
       assert.equal(t.button('Save changes').disabled, committed);
-      assert.deepEqual(t.receipts.map(([action]) => action), ['record', 'clear']);
+      assert.deepEqual(t.receipts.map(([action]) => action), ['record', 'update', 'clear']);
       assert.equal(t.receipts[0][1], t.receipts[1][1]);
+      assert.equal(t.receipts[0][1], t.receipts[2][1]);
       assert.equal(t.posts().length, 1, 'Recovery only reads the request');
       if (!committed) {
         t.setMutation(body => ({ committed: true, request: { ...initial, version: 'v2', notes: body.notes } }));
@@ -945,6 +946,7 @@ async function setup(ui, initial = source, configuration = {
         `${perturb}: Reload must read authoritative request details`);
       assert.equal(ui.get('#request-dialog-status').textContent, 'Suggestion');
       assert.equal(t.final().textContent.trim(), 'Save Bib ID and move to Pending hold', 'Only a successful authoritative read releases the recovery gate');
+      assert.equal(document.activeElement, t.button('Search Polaris catalog'), 'Reload keeps focus in the restored linking panel');
     } finally { t.dispose(); }
   });
   await fixture(async ui => {
@@ -962,9 +964,13 @@ async function setup(ui, initial = source, configuration = {
       assert.equal(t.posts().length, 1, 'Other edits wait for an authoritative refresh after a committed response without details');
       t.failDetail(false);
       t.setCurrent({ ...source, version: 'v2', bibid: 9001, bibidStaffVerified: true, status: 'pending_hold' });
-      t.final().click(); await settle();
+      const reload = t.final();
+      reload.focus(); reload.click(); await settle();
       assert.equal(t.input('Notes').value, 'Keep draft when committed detail is unavailable');
       assert.equal(ui.get('#request-dialog-status').textContent, 'Pending hold');
+      assert.equal(t.root.open, true);
+      assert.equal(document.activeElement.id, 'close-request', 'Focus stays in the open dialog after reload');
+      assert.equal(t.posts().length, 1, 'Reload never resubmits the committed Already own action');
     } finally { t.dispose(); }
   });
   console.log('Already own linking: missing/invalid BIB, atomic action, drafts, errors, conflicts, retry, cancellation and stale context passed');

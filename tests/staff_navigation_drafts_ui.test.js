@@ -1134,14 +1134,17 @@ test('Already own retry refreshes the queue after a concurrent close', () => fix
   assert.equal(ui.calls.filter(call => call.url.endsWith('/action')).length, 0);
 }));
 
-for (const [scenario, confirmed, firstDetailFails, queueFailure] of [
+for (const [scenario, confirmed, firstDetailFails, queueFailure, retryQueue] of [
   ['keeps an uncertain save when the queue session expires', false, false, 401],
   ['keeps an uncertain save when details cannot refresh', false, true, null],
   ['clears an uncertain save after both reads succeed', false, false, null],
   ['clears a confirmed save after Retry current request', true, true, null],
-  ['keeps a confirmed save when Retry cannot refresh the queue', true, true, 503]
+  ['keeps a confirmed save when Retry cannot refresh the queue', true, true, 503],
+  ['clears an uncertain save after a later queue refresh', false, false, 503, true],
+  ['clears a confirmed save after a later queue refresh', true, true, 503, true]
 ]) test(`Save recovery ${scenario}`, () => fixture(`?request=${id}`, async ui => {
   const savedNote = 'Note from refreshed details';
+  const recoveryQueueRead = confirmed ? 2 : 1;
   let submitted = false, expireQueue = false, detailReads = 0, queueReads = 0, finishQueue;
   ui.setApi(({ pathname }) => {
     if (!submitted) return;
@@ -1151,7 +1154,7 @@ for (const [scenario, confirmed, firstDetailFails, queueFailure] of [
     if (pathname.endsWith('/title-requests')) {
       queueReads += 1;
       if (expireQueue) return response(401, { code: 'staff_session_invalid' });
-      if (queueFailure && (!confirmed || detailReads > 1)) {
+      if (queueFailure && queueReads === recoveryQueueRead) {
         return new Promise(resolve => { finishQueue = () => resolve(response(queueFailure, {
           code: queueFailure === 401 ? 'staff_session_invalid' : 'queue_unavailable'
         })); });
@@ -1186,10 +1189,16 @@ for (const [scenario, confirmed, firstDetailFails, queueFailure] of [
       finishQueue();
     }
     if (queueFailure !== 401) {
-      await until(() => queueReads === (confirmed ? 2 : 1) && !ui.get('#refresh-queue').disabled, 'recovery queue settled');
+      await until(() => queueReads === recoveryQueueRead && !ui.get('#refresh-queue').disabled, 'recovery queue settled');
     }
   } else {
     assert.equal(queueReads, 0);
+  }
+  if (retryQueue) {
+    assert.match(ui.get('#status-count-state').textContent, /Current requests unavailable/);
+    ui.get('#refresh-queue').click();
+    await until(() => queueReads === recoveryQueueRead + 1 && ui.get('#status-count-state').textContent === '',
+      'later queue refresh restored the counts');
   }
   if (queueFailure !== 401) {
     expireQueue = true;
@@ -1197,9 +1206,9 @@ for (const [scenario, confirmed, firstDetailFails, queueFailure] of [
   }
   await until(() => ui.get('#workspace').hidden, 'the sign-in screen is shown');
   const message = ui.get('#signed-out-message').textContent;
-  if (confirmed && queueFailure) {
+  if (!retryQueue && confirmed && queueFailure) {
     assert.match(message, /^Request changes saved\..*Sign in again to review the committed request\.$/);
-  } else if (!confirmed && (firstDetailFails || queueFailure)) {
+  } else if (!retryQueue && !confirmed && (firstDetailFails || queueFailure)) {
     assert.equal(message, 'The save outcome could not be confirmed. Refresh before continuing. Sign in again to check the authoritative result before retrying.');
   } else {
     assert.equal(message, 'Your staff session ended or no longer has access. Sign in again.');
