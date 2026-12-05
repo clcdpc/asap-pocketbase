@@ -1,84 +1,256 @@
-# Commission production IIS
+# Production IIS Deployment
 
-The existing Full CI workflow builds one release ZIP. Production activation is enabled separately from DEVWEB. An operator must commission the host, access controls, providers and recovery procedures before authorizing the first release.
+## 1. Install prerequisites
 
-## Provision the host
+On the production web server, install:
 
-1. On Windows Server, install IIS with WebAdministration, the .NET 10 Hosting Bundle, PowerShell 7.5 or newer, SqlPackage and ODBC sqlcmd. Use `asap` for the site and pool and `<CommonApplicationData>\clc-asap\Application` for the IIS physical path. Configure the pool for No Managed Code, a dedicated Windows runtime identity and the Production ASP.NET Core environment. Keep the runner on a separate deployment identity. The single pool must own all workers using these databases.
-2. Provision production DNS and a trusted TLS certificate. Bind the production hostname and port to this site. Confirm that the host itself resolves and trusts the HTTPS name used for readiness. Leave the pool stopped for initial setup.
-3. Copy `Initialize-AsapHost.ps1`, `Get-AsapDeploymentDirectory.ps1`, `Test-AsapHostAccess.ps1` and the Data Protection helper together to the server. Generate the two production examples in the host-owned ProgramData layout:
+- IIS, including management tools and the WebAdministration PowerShell module.
+- .NET 10 ASP.NET Core Hosting Bundle.
+- PowerShell 7.5 or newer.
+- SqlPackage and ODBC sqlcmd.
 
-   ```powershell
-   .\Initialize-AsapHost.ps1 -DeploymentTarget Production -Initialize
-   ```
+Provision two dedicated domain accounts:
 
-   Edit `C:\ProgramData\clc-asap\Config\application.json` and `C:\ProgramData\clc-asap\Deployment\deployment.json`. The initializer preserves existing files. Set the site, pool, actual deployment path and HTTPS `/health/ready` URL. Keep config, keys, logs, backups and staging outside the replaceable web directory. Apply the [shared filesystem and certificate ACL table](test-iis-activation.md#apply-filesystem-and-certificate-permissions), including the narrow receipt-replacement permissions.
-4. Provision a distinct Data Protection certificate with `New-AsapDataProtectionCertificate.ps1 -EnvironmentName Production -RuntimeIdentity <runtime-account> -PfxBackupPath <secured-new-pfx-path>`. Use the [certificate procedure](test-iis-activation.md#install-prerequisites-and-identities) to grant private-key access, verify the PFX, and retain its password separately. Back up the persistent key ring after first startup and on rotation. Both the key files and certificate are needed to recover protected settings and sessions.
-5. Register an Entra Web application with the production `https://<host>/signin-oidc` redirect and ID tokens enabled. Set the client ID, allowed tenant IDs and initial super-admin in application.json. Retain the production environment name, JSON boolean `IsNonProduction: false`, persistent key path, certificate thumbprint and shared log policy. Configure the intended timezone, schedules and limits.
+- **Runtime identity:** IIS application pool account.
+- **Deployment identity:** GitHub Actions runner service account.
 
-The initializer creates `Application`, `Config`, `Keys`, `Logs`,
-`Deployment/Staging` and `Deployment/Backups` under the OS common data directory.
-Successful receipts, pending markers and retained production SQL plans belong under
-`Deployment`. File capture also requires a protected `EmailCapture` directory.
-The IIS runtime needs read/execute on Application, read on application.json,
-modify on Keys and Logs, and access to the certificate private key. Reserve
-Deployment and write access to Application for the deployment identity.
+## 2. Initialize the application directories
 
-## Provision and protect SQL
+Copy the following files from `scripts/deployment` into a temporary directory on the server:
 
-On SQL Server 2022, pre-create empty ASAP and Hangfire databases, or one empty database for both roles. Choose recovery models, storage, backup frequency and retention with the DBA. The installer requires an existing user database and preserves its recovery model.
+- `Initialize-AsapHost.ps1`
+- `Get-AsapDeploymentDirectory.ps1`
+- `Test-AsapHostAccess.ps1`
+- `New-AsapDataProtectionCertificate.ps1`
 
-- Use Windows Integrated Security in both files. For each role the runtime and deployment connection strings must specify the same server and catalog. Use the standard generated connection options. Have the DBA independently identify each target with `SELECT SERVERPROPERTY('ServerName'), DB_NAME();` in the intended database. Enter the exact results, including case, in `deployment.json`. The initializer generates this section:
+Keep the scripts together. From an elevated PowerShell 7 session, run:
 
-  ```json
-  {
-    "DeploymentTarget": "Production",
-    "AllowSqlDataLoss": false,
-    "ProductionSqlTargets": {
-      "AsapDatabase": { "ServerName": "REPLACE-ASAP-SERVER-IDENTITY", "DatabaseName": "REPLACE-ASAP-DATABASE" },
-      "HangfireDatabase": { "ServerName": "REPLACE-HANGFIRE-SERVER-IDENTITY", "DatabaseName": "REPLACE-HANGFIRE-DATABASE" }
-    }
-  }
-  ```
+```powershell
+.\Initialize-AsapHost.ps1 -DeploymentTarget Production -Initialize
+```
 
-- Grant the runtime identity only application DML/EXECUTE and Hangfire runtime access. Pre-provision database users and appropriate grants for first startup. Keep database ownership, DDL and backup permissions off this account. Grant the deployment identity the scoped DACPAC/Hangfire installation rights, metadata visibility, and DBA-approved permissions for backup and verification. SQL Server's service identity needs space and read/write access to its default backup directory. Verify these permissions before enablement. [Microsoft backup checksums](https://learn.microsoft.com/en-us/sql/relational-databases/backup-restore/enable-or-disable-backup-checksums-during-backup-or-restore-sql-server) and [VERIFYONLY permissions](https://learn.microsoft.com/en-us/sql/t-sql/statements/restore-statements-verifyonly-transact-sql).
-- Before schema work on an existing database the installer takes a uniquely named full `COPY_ONLY` backup with checksums and runs `RESTORE VERIFYONLY WITH CHECKSUM`. It logs the database and filename. A shared database needs one backup. Only a database with no user objects, verified metadata visibility and no previous deployment receipt qualifies for the initial empty-database path. An unidentified populated database, a wrong target or a failed backup blocks activation before IIS stops. Include the backup files in operational retention and off-host protection. Rehearse an actual restore with the normal backup/log chain and recovery keys.
+This creates the following directory structure and configuration templates under the OS common application data directory:
 
-## Authorize releases in GitHub
+```text
+C:\ProgramData\clc-asap\
+    Application\
+    Config\
+        application.json
+    Keys\
+    Logs\
+    Deployment\
+        deployment.json
+        Staging\
+        Backups\
+```
 
-The serialized production job reads the last successful host receipt before SQL backups or activation. Major, minor and patch numbers determine release order, so a queued `v1.9.0` following `v1.10.0` fails. A retry of the same version requires the same full commit SHA. An invalid production receipt blocks the release. Preserve the receipt when provisioning or recovering the host.
+Existing configuration files are not overwritten. IIS, accounts, certificates and permissions are configured separately.
 
-1. Protect `main` with reviewed changes and the required **Build, test and package** check. Require trusted review of workflow, packaging and installer changes.
-2. Configure active tag rulesets covering stable version tags (a broader `v*.*.*` pattern also covers existing test releases, so account for DEV release actors). Restrict creation to the authorized release team or release app. Use separate update/deletion restrictions without a routine release-actor bypass. Preserve tag immutability and control administrative bypass.
-3. Create the `asap-production` environment with selected **tag** deployment restrictions, no branches, required production reviewers and prevention of self-review. Restrict bypass. A tag filter is only a coarse filter. The workflow also requires a new stable numeric `vX.Y.Z` push and checks the tag's current commit and its ancestry on main.
-4. Isolate the production Windows runner in a dedicated restricted runner group with the `asap-production` label. Grant access only to this repository and the reviewed `.github/workflows/dotnet.yml` at the authorized release ref. For an exact-ref allowlist, add the intended `@refs/tags/vX.Y.Z` before creating the protected tag and retire old entries under change control. Ensure branch/PR workflows and other repositories cannot schedule jobs on the host, including jobs that omit the environment. Verify the organization's runner-group workflow restrictions are available and enforced before bringing the runner online. [GitHub runner group access](https://docs.github.com/en/enterprise-cloud@latest/actions/how-tos/manage-runners/self-hosted-runners/manage-access).
-5. After host validation and approval, set the **repository** variable `ASAP_PRODUCTION_DEPLOYMENT_ENABLED` to exactly `true`. Leave it disabled during setup. Avoid environment overrides of this variable. Production has its own serialized, non-cancelling deployment queue.
+## 3. Configure IIS
 
-For a [named application layout](../../README.md#deployed-configuration-and-logs),
-set `ASAP_DEPLOYMENT_CONFIG_PATH` in the production runner service environment to
-the absolute path of the commissioned `deployment.json`.
+Create the IIS site and application pool using the following settings:
 
-## Validate, release and verify
+| Setting | Value |
+| --- | --- |
+| Site name | `asap` |
+| Application pool | `asap` |
+| Physical path | `C:\ProgramData\clc-asap\Application` |
+| .NET CLR version | No Managed Code |
+| Managed pipeline mode | Integrated |
+| Identity | Dedicated runtime account |
+| Maximum worker processes | 1 |
+| ASPNETCORE_ENVIRONMENT | `Production` |
 
-Run `.\Initialize-AsapHost.ps1 -DeploymentTarget Production -DeploymentIdentity DOMAIN\asap-deploy` for read-only host validation. The IIS checks cover the configured ASAP site, physical path, app pool and HTTPS binding. Host validation also checks that ASAP's persistent directories are separate from its deployment directory. Resolve every reported error. Under the intended identities, verify SQL connectivity, filesystem access and private-key access. Confirm the production hostname reaches only this site. Preserve the result with commissioning evidence.
+Configure production DNS and an HTTPS binding with a trusted certificate. Verify that the server resolves and trusts its own production hostname. This pool must own all workers using the databases.
 
-Prepare the Polaris host URL, access ID/key, staff domain, admin user/password, workstation and system Polaris user IDs, and organization/branch mappings. Configure them in their owning application settings. For Postmark, provision the verified sender, server token, protected System credential, scoped From addresses and intended delivery mode. Review queues and sandbox/live settings before admitting work. Keep provider canaries and any real patron or mailbox action under separate operational authorization. [Email operations and live-test procedure](../operations/test-email.md).
+Leave the application pool stopped.
 
-During the authorized release window, select the reviewed commit reachable from main, allow its release ref in the runner policy and have an authorized actor create and push its new stable tag. Inspect the tag run's exact SHA, all three Full CI suites, package validation and production environment approval. The host consumes the qualified ZIP after digest verification, checks the host and SQL identities, plans any DACPAC change, protects existing data, stops workers, installs schemas and starts the verified payload.
+Apply the [filesystem permissions](test-iis-activation.md#apply-filesystem-and-certificate-permissions) for both service accounts. Grant the deployment identity list/traverse and create-file access in `Deployment` and inherited read, write and delete access for the pending marker. Keep the runtime identity off deployment state and keep configuration files protected. Verify marker creation, reading and deletion under the actual runner account using a disposable sibling file.
 
-For a fresh database, have the initial super-admin ready to sign in as soon as the pool starts. Save the System Polaris settings and protected credentials during the ten-minute HTTPS readiness window. Settings access works once both schemas are healthy. Deployment readiness additionally requires locally usable Polaris configuration. Keep staff traffic closed during this step. If the window expires, follow the failed-release procedure.
+If using file capture, also create and protect `EmailCapture` outside IIS-served content.
 
-Confirm the production job reports `deployed` or `already-deployed`. Verify the receipt in `Deployment\deployment-state.json` matches the target, tag, SHA, ZIP digest and successful activation run. An exact-artifact retry leaves that receipt in place. It checks for an unresolved marker, hashes the installed web files against the qualified manifest, checks SQL and requires HTTPS readiness. A payload mismatch stops the retry for reconciliation. Confirm schema 13 at compatibility 160, Hangfire schema 9, staff Entra sign-in, effective library scope, logs and worker health. Record these alongside the release run. A skipped job produces no new receipt. Provider validation and recovery rehearsal have their own evidence.
+## 4. Configure Data Protection
 
-## Recover a failed release
+From the same elevated PowerShell session, run the certificate helper, substituting your runtime account and secure backup location:
 
-Inspect the failing step, SQL output and retained host SQL plan under `Deployment\Staging\sql-plan-<run>-<attempt>`. Prior web payloads are under `Deployment\Backups`. Preserve these, SQL backup filenames, the successful receipt and any receipt `.tmp` or `.bak` files. Planning and backup take place before activation. For a failure confined to that phase, confirm the marker is absent and the prior site is intact, correct the cause and retry the authorized tag run.
+```powershell
+.\New-AsapDataProtectionCertificate.ps1 `
+    -EnvironmentName Production `
+    -RuntimeIdentity 'DOMAIN\asap-runtime' `
+    -PfxBackupPath 'X:\SecureBackup\asap-production.pfx'
+```
 
-Immediately before stopping the pool, the installer exclusively creates and flushes `Deployment\deployment-state.json.in-progress` with the candidate tag, commit, ZIP digest and workflow run/attempt. Commission its ACL alongside the receipt. The deployment identity needs directory list/traverse and create-file rights and inherited read, write and delete access on the new marker. Keep the runtime identity off these files and retain the protected ACLs on the two configuration files. Verify create, read and delete under the actual runner identity with a disposable sibling during commissioning.
+The backup directory must already exist and be secured.
 
-The installer removes the marker only after schema verification, HTTPS readiness and publication of the successful receipt. Any marker, including an empty or incomplete one, blocks ordinary deployment. A stopped runner can leave the pool running and a receipt publication error can leave either receipt in place.
+The script provisions the certificate, grants private-key access, exports and verifies a recovery PFX and updates the certificate thumbprint in `application.json`.
 
-1. Suspend production approvals and confirm the deployment process has exited. Isolate traffic and workers. Keep the pool stopped while database and web compatibility are uncertain. Preserve the marker, all receipt candidates and the recovery evidence above outside the live paths.
-2. Have the DBA and application owner identify the actual databases, inspect schema changes and data against the retained plan, and compare installed web bytes to the qualified package. Correlate the marker, artifacts, logs and backups with the exact workflow run. For a partial deployment, complete the approved forward repair or perform operator-managed recovery with a compatible database, web payload and keys. A downgrade requires a separate recovery decision.
-3. Establish and document a consistent baseline before authorizing another run. Verify the full deployed DACPAC state as well as both schema versions, installed web identity and HTTPS readiness for an installed release. Reconcile the successful receipt with that verified release and its original qualification evidence. For an interrupted first installation, a retry from an empty baseline requires independently verified empty databases and the original pre-install web state.
-4. Record the baseline, evidence and operator approval. Only then archive the live marker outside `Deployment`, re-enable approvals and retry the authorized tag run. If the state cannot be established, retain the marker and continue operator-led recovery.
+Securely retain the PFX and its password separately. Back up the persistent `Keys` directory after first startup and on rotation. Both the keys and certificate are required for recovery.
+
+## 5. Prepare SQL Server
+
+Create empty production ASAP and Hangfire databases on SQL Server 2022. Both may use the same database.
+
+- Grant the runtime account application DML/EXECUTE and Hangfire runtime permissions only; no database ownership, DDL or backup rights.
+- Grant the deployment account schema installation, metadata visibility, backup and verification permissions.
+- Configure database recovery models and regular backups.
+- Verify SQL Server has sufficient space and access to its default backup directory.
+
+Do not manually install the database schemas. The deployment workflow handles this.
+
+Run the following against each intended database and retain the exact results, including case:
+
+```sql
+SELECT SERVERPROPERTY('ServerName'), DB_NAME();
+```
+
+These values are required in `deployment.json` to prevent deployment against an unintended database.
+
+## 6. Configure Microsoft Entra ID
+
+Create a production application registration with:
+
+- Web redirect URI: `https://<production-hostname>/signin-oidc`
+- ID tokens enabled under the Web authentication implicit/hybrid settings.
+- Appropriate tenant access.
+
+Record the application client ID, allowed tenant IDs and initial super-admin account.
+
+An Entra client secret is not required.
+
+## 7. Complete the configuration files
+
+### Application configuration
+
+Edit:
+
+`C:\ProgramData\clc-asap\Config\application.json`
+
+Complete all remaining placeholders, including:
+
+- ASAP and Hangfire SQL connection strings.
+- Entra client ID and allowed tenants.
+- Initial super-admin details.
+
+Review the Data Protection settings, business timezone, logging settings and background job schedules.
+
+Retain `Environment.Name` as `Production` and `Environment.IsNonProduction` as `false`.
+
+### Deployment configuration
+
+Edit:
+
+`C:\ProgramData\clc-asap\Deployment\deployment.json`
+
+Complete:
+
+- IIS site, application pool and physical path, if different from the defaults.
+- HTTPS readiness URL: `https://<production-hostname>/health/ready`
+- ASAP and Hangfire deployment connection strings.
+- `ProductionSqlTargets` using the exact SQL server and database identities recorded earlier.
+- SqlPackage and sqlcmd paths, if not available on PATH.
+
+Use Windows Integrated Security. The application and deployment connection strings must target the same databases.
+
+Retain `DeploymentTarget` as `Production` and `AllowSqlDataLoss` as `false`.
+
+## 8. Configure GitHub Actions
+
+| Setting | Required configuration |
+| --- | --- |
+| Environment | `asap-production` |
+| Runner labels | `self-hosted`, `windows`, `x64`, `asap-production` |
+| Deployment trigger | New stable `vX.Y.Z` tag |
+| Repository variable | `ASAP_PRODUCTION_DEPLOYMENT_ENABLED` |
+| Required CI check | Build, test and package |
+
+Configure the following protections:
+
+- Require reviewed changes and successful CI on `main`.
+- Restrict release tag creation to authorized actors. Use separate update/deletion restrictions without routine release-actor bypass. Account for DEV tags if the ruleset uses `v*.*.*`.
+- Restrict the production environment to selected release tags, not branches; require reviewers, prevent self-review and restrict bypass.
+- Restrict the production runner group to this repository and the reviewed `.github/workflows/dotnet.yml` at authorized release refs. Branch and PR workflows must not have access, even if they omit the environment.
+
+See [GitHub runner group access](https://docs.github.com/en/enterprise-cloud@latest/actions/how-tos/manage-runners/self-hosted-runners/manage-access).
+
+Do not bring the production runner online until these restrictions are enforced.
+
+Leave `ASAP_PRODUCTION_DEPLOYMENT_ENABLED` disabled until host validation passes. Do not override the repository variable at environment scope.
+
+For a [nonstandard named application directory](../../README.md#deployed-configuration-and-logs), set `ASAP_DEPLOYMENT_CONFIG_PATH` in the runner service environment to the absolute path of the commissioned `deployment.json`.
+
+## 9. Validate the host
+
+Run the initializer without `-Initialize`, specifying the actual deployment account:
+
+```powershell
+.\Initialize-AsapHost.ps1 `
+    -DeploymentTarget Production `
+    -DeploymentIdentity 'DOMAIN\asap-deploy'
+```
+
+Resolve all reported errors.
+
+Verify SQL connectivity, filesystem permissions, certificate access and logging (including Windows Application event-log fallback) under the intended service accounts. Confirm that persistent application data is not exposed through IIS and that the production hostname reaches only the intended site. Record the validation results.
+
+## 10. Deploy the first release
+
+Before deploying, have the production Polaris credentials, connection settings, organization mappings and Postmark configuration ready.
+
+1. Set the repository variable `ASAP_PRODUCTION_DEPLOYMENT_ENABLED` to `true` after host validation and approval.
+2. Select the reviewed commit on `main`.
+3. Authorize the intended `@refs/tags/vX.Y.Z` release ref in the production runner group; retire old entries under change control.
+4. Have an authorized actor create and push a new stable release tag, such as `v1.0.0` if unused.
+5. Verify the exact commit, all three Full CI suites and package validation, then approve the production deployment.
+
+The workflow builds and verifies the release package, installs the database schemas, deploys the application files and starts IIS.
+
+**First deployment:** Sign in as the initial super-admin and save the System Polaris settings and credentials within the ten-minute readiness window. Keep general staff and patron access restricted until validation is complete.
+
+## 11. Verify the deployment
+
+- [ ] Production deployment reports `deployed` or `already-deployed`.
+- [ ] `/health/ready` returns HTTP 200.
+- [ ] `Deployment\deployment-state.json` matches the target, release tag, commit, package digest and successful deployment run.
+- [ ] No unresolved `.in-progress` marker remains.
+- [ ] ASAP schema 13, compatibility level 160, and Hangfire schema 9 are installed.
+- [ ] Staff Entra sign-in and library access work.
+- [ ] Application logs and background workers operate correctly.
+- [ ] Polaris integration has been tested.
+- [ ] Postmark configuration and delivery have been tested.
+- [ ] Database, Data Protection and configuration backups are protected.
+
+Review queued work and sandbox/live email settings before admitting traffic. Use controlled test requests and recipients with separate authorization for real provider mutations and email delivery. See the [email testing procedure](../operations/test-email.md).
+
+## Subsequent deployments
+
+Create and push a new stable release tag using the same authorization procedure. Host initialization does not need to be repeated.
+
+The deployment workflow verifies release identity and ordering, preserves the database recovery model, protects existing databases before schema changes, and replaces the application files while preserving configuration, keys and logs. Preserve the successful receipt; older tags and same-version tags pointing at different commits are rejected. Exact-artifact retries check the installed files, SQL and readiness.
+
+Existing databases requiring schema changes receive a full `COPY_ONLY` backup with checksums and `RESTORE VERIFYONLY WITH CHECKSUM` before activation. Only verified empty databases with no prior receipt qualify for the initial-install exemption. Retain backups off-host according to the production backup policy and rehearse an actual restore with the normal backup/log chain and recovery keys.
+
+## Failed deployments
+
+Review the GitHub Actions failure and retained deployment evidence:
+
+| Location | Contents |
+| --- | --- |
+| `Logs` | Application logs |
+| `Deployment\Staging` | SQL plans and staged files |
+| `Deployment\Backups` | Previous application files |
+| `Deployment\deployment-state.json` | Last successful deployment |
+| `Deployment\deployment-state.json.in-progress` | Unresolved deployment attempt |
+
+For a preflight failure with no pending marker and no changes to the existing installation, correct the problem and retry the authorized release.
+
+If a pending marker exists (even if empty or malformed):
+
+1. Suspend production approvals and confirm the deployment process has exited.
+2. Isolate traffic and stop the application pool.
+3. Preserve the marker, receipts (including `.tmp` and `.bak` candidates), SQL plans, backup filenames and backups.
+4. With the DBA and application owner, establish a consistent database and application baseline through forward repair or compatible recovery. Treat a downgrade as a separate recovery decision.
+5. Verify the full DACPAC state, both schema versions, installed application bytes against the qualified artifact, deployment receipt and readiness as applicable. For an interrupted first installation, retry from an empty baseline only after verifying empty databases and the original pre-install web state.
+
+Archive the pending marker outside `Deployment` only after the recovered state has been verified, documented and approved. If the baseline is uncertain, retain the marker. Do not delete it simply to permit another deployment.
+
+Do not restart an older application against a potentially incompatible database.
