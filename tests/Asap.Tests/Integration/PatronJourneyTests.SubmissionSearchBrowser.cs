@@ -57,7 +57,8 @@ public sealed partial class PatronJourneyTests
                         {
                             Assert.AreEqual(calls, provider.Calls.Count, "Initial search, copy selection and BIB-bearing title selection invoke no provider.");
                         }
-                        Assert.IsTrue(provider.Calls.Skip(calls).All(item => item.Operation == TestingPolarisOperation.PatronCodes),
+                        Assert.IsTrue(provider.Calls.Skip(calls).All(item =>
+                            item.Operation is TestingPolarisOperation.PatronCodes or TestingPolarisOperation.PromotionToms),
                             "Only explicit Settings reference-list GETs may read the deterministic reference provider.");
                         Assert.HasCount(0, dispatcher!.EnqueuedIds);
                         readOnlyVerified = true;
@@ -85,9 +86,15 @@ public sealed partial class PatronJourneyTests
             Assert.IsTrue(report.RootElement.GetProperty("dirtyCopy").GetBoolean());
             Assert.IsTrue(report.RootElement.GetProperty("staleDetails").GetBoolean());
             Assert.AreEqual(2, report.RootElement.GetProperty("nativeZoom").GetArrayLength());
-            Assert.AreEqual(report.RootElement.GetProperty("referenceReads").GetArrayLength(), provider.Calls.Count - calls,
+            var referenceReads = report.RootElement.GetProperty("referenceReads").EnumerateArray()
+                .Select(item => new Uri(item.GetString()!).AbsolutePath switch
+                {
+                    "/api/asap/staff/polaris/patron-codes" => TestingPolarisOperation.PatronCodes,
+                    "/api/asap/staff/polaris/promotion-toms" => TestingPolarisOperation.PromotionToms,
+                    var path => throw new InvalidOperationException($"Unexpected Settings reference request: {path}")
+                }).ToArray();
+            CollectionAssert.AreEquivalent(referenceReads, provider.Calls.Skip(calls).Select(item => item.Operation).ToArray(),
                 "Every provider read must correspond to an explicit existing Settings reference-list HTTP read, never search or selection.");
-            Assert.IsTrue(provider.Calls.Skip(calls).All(item => item.Operation == TestingPolarisOperation.PatronCodes));
             Assert.HasCount(0, dispatcher!.EnqueuedIds);
             TestContext.WriteLine($"Search rendered application evidence: {directory}");
         }
