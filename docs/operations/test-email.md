@@ -82,8 +82,8 @@ remain unverified; current configuration cannot retrospectively certify them.
 For DEVWEB file capture, set the host-wide `EmailSafety.CapturePath` in
 `application.json` to the protected `C:\ProgramData\clc-asap\EmailCapture`
 directory. Local development defaults to `.artifacts/dev-email` when the
-setting is omitted. See [DEVWEB commissioning](../deployment/test-iis-activation.md#apply-filesystem-and-certificate-permissions)
-for permissions and existing-host migration.
+setting is omitted. See [DEVWEB commissioning](../deployment/test-iis-activation.md#complete-applicationjson)
+for the existing-host capture procedure.
 
 An operator must explicitly configure `EmailSafety.DeliveryMode` as `postmark`,
 save an approved System credential and sender identity, permit the controlled
