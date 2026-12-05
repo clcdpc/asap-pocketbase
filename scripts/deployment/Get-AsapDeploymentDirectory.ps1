@@ -61,19 +61,3 @@ function Assert-AsapDirectorySeparation {
         }
     }
 }
-
-function Assert-AsapIisContentSeparation {
-    param([string[]] $PersistentPaths)
-
-    foreach ($site in Get-Website) {
-        $paths = @($site.PhysicalPath)
-        $paths += @(Get-WebVirtualDirectory -Site $site.Name | ForEach-Object { $_.PhysicalPath })
-        foreach ($app in Get-WebApplication -Site $site.Name) {
-            $paths += $app.PhysicalPath
-            $paths += @(Get-WebVirtualDirectory -Site $site.Name -Application $app.Path.TrimStart('/') | ForEach-Object { $_.PhysicalPath })
-        }
-        foreach ($path in $paths) {
-            Assert-AsapDirectorySeparation ([Environment]::ExpandEnvironmentVariables($path)) $PersistentPaths
-        }
-    }
-}

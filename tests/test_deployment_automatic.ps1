@@ -169,9 +169,8 @@ try {
         else { Assert-Failure { Test-DeploymentArchive @arguments } '*' }
     }
 
-    # Run the actual entrypoint statements in isolated processes. Only archive,
-    # host/SQL/IIS and GitHub HTTP boundaries are replaced; authorization,
-    # freshness, dispatch/plan gates, outcomes and durable state writing are real.
+    # Run the actual entrypoint statements in isolated processes with disposable
+    # archive, host/SQL/IIS and GitHub HTTP fixtures.
     $main = ($ast.EndBlock.Statements | Where-Object { $_ -isnot [Management.Automation.Language.FunctionDefinitionAst] } |
         ForEach-Object { $_.Extent.Text }) -join "`n"
     Copy-Item (Join-Path (Split-Path -Parent $scriptPath) 'Get-AsapDeploymentDirectory.ps1') $fixture
@@ -294,7 +293,7 @@ function Read-HostConfiguration {
         ProductionSqlTargets = @{ AsapDatabase = @{ ServerName = 'SQL'; DatabaseName = 'App' }; HangfireDatabase = @{ ServerName = 'SQL'; DatabaseName = 'Jobs' } }
         StagingRoot = Split-Path -Parent $EventsPath; StatePath = $script:statePath
         DeploymentPath = "$EventsPath.web"; BackupRoot = "$EventsPath.backups"
-        ExternalApplicationConfigPath = 'fixture'; IisAppPoolName = 'ASAP'; ReadinessUrl = 'https://devasap.clcohio.org/health/ready'
+        ExternalApplicationConfigPath = 'fixture'; IisSiteName = 'ASAP'; IisAppPoolName = 'ASAP'; ReadinessUrl = 'https://devasap.clcohio.org/health/ready'
         ExternalConfiguration = 'fixture'; SqlCmdPath = 'fixture'; SqlPackagePath = 'fixture'
         AsapDatabaseConnectionString = 'fixture'; HangfireDatabaseConnectionString = 'fixture'
     }
@@ -310,7 +309,23 @@ function Test-PublishedApplicationConfiguration {
     Event 'pointer'
     if ($Mode -in @('invalid-config', 'preflight-invalid-config')) { throw 'Published application rejected the external configuration.' }
 }
-function Test-IisConfiguration { param($Config) Event 'iis' }
+function Import-Module {
+    [CmdletBinding()] param([string] $Name)
+    if ($Name -cne 'WebAdministration') { throw "Unexpected management module: $Name" }
+}
+function Get-Website {
+    [CmdletBinding()] param([string] $Name)
+    if ($Name -cne 'ASAP') { throw 'Only the configured IIS site is available.' }
+    Event 'iis'
+    return @{ PhysicalPath = "$EventsPath.web"; ApplicationPool = 'ASAP' }
+}
+function Get-WebApplication { throw 'IIS application enumeration is unavailable.' }
+function Get-WebVirtualDirectory { throw 'IIS virtual directory enumeration is unavailable.' }
+function Get-WebBinding {
+    [CmdletBinding()] param([string] $Name, [string] $Protocol)
+    if ($Name -cne 'ASAP' -or $Protocol -cne 'https') { throw 'Expected the configured HTTPS site.' }
+    return @{ bindingInformation = '*:443:devasap.clcohio.org' }
+}
 function Read-DeploymentState {
     param($StatePath)
     $script:stateReads++
@@ -395,7 +410,7 @@ function Invoke-AsapDeployment {
                 if ($mode -eq 'preflight-cancelled') { Assert-True ($outputText -like '*fixture cancellation*') 'Preflight cancellation must retain its original cancellation reason.' }
             }
             else {
-                Assert-True ($exitCode -eq 0) "Eligibility preflight $mode failed: $output"
+                Assert-True ($exitCode -eq 0 -and $events -contains 'iis') "Expected a successful eligibility check against the configured IIS site for $mode. Output: $output"
                 Assert-True ($events -notcontains 'recovery-write' -and -not ($events -like 'activation:*') -and
                     -not ($events -like 'plan:*') -and -not (Test-Path "$eventsPath.state.json")) "$mode must remain read-only and must not write deployment state."
                 if ($mode -in @('preflight-eligible', 'preflight-manual-main', 'preflight-tagged')) {

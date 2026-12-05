@@ -986,7 +986,6 @@ function Read-HostConfiguration {
     $sqlCmdPath = Resolve-ToolPath -ConfiguredPath (Get-RequiredText -Object $config -Name 'SqlCmdPath') -Name 'sqlcmd'
 
     [pscustomobject]@{
-        PersistentDirectories = $persistent
         PlanDirectory = if ((Split-Path -Leaf (Split-Path -Parent $configPath)) -eq 'Deployment') { $stagingRoot }
         ConfigPath = $configPath
         StatePath = $statePath
@@ -1455,7 +1454,6 @@ function Test-IisConfiguration {
             }
         }
 
-        Assert-AsapIisContentSeparation $Config.PersistentDirectories
         $poolState = Get-WebAppPoolState -Name $Config.IisAppPoolName -ErrorAction Stop
         if ($null -eq $poolState) {
             throw 'Configured IIS application pool was not found.'

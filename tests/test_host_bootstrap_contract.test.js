@@ -232,6 +232,9 @@ try {
   fs.unlinkSync(legacyConfig);
   checkLegacy(false);
 
+  fs.writeFileSync(deploymentPath, JSON.stringify({
+    ...generatedDeployment, DeploymentPath: hostRoot, IisSiteName: 'REPLACE-IIS-SITE'
+  }));
   const beforeValidation = snapshotTree(hostRoot);
   const validation = childProcess.spawnSync(
     'pwsh',
@@ -239,6 +242,7 @@ try {
     { encoding: 'utf8', cwd: isolatedRoot }
   );
   assert.notStrictEqual(validation.status, 0, 'blocking validation failures should return nonzero');
+  assert.match(validation.stderr.replace(/\r?\n\s*\|\s*/g, ' '), /persistent directory .* must be separate from IIS content/i);
   assert.deepStrictEqual(snapshotTree(hostRoot), beforeValidation, 'default validation must remain read-only');
 } finally {
   fs.rmSync(isolatedRoot, { recursive: true, force: true });

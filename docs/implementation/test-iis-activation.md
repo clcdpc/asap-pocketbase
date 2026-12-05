@@ -198,8 +198,8 @@ and that operators can retrieve ASAP fallback events during commissioning.
 
 Protect the `EmailCapture` DACL before enabling capture. Remove inherited
 general-user access, retain administrator and SYSTEM control, and make the
-runtime file rights inheritable by files. Keep the directory outside every
-IIS site and virtual directory. Captured HTML includes addresses and message bodies.
+runtime file rights inheritable by files. Keep the directory separate from the
+ASAP deployment path. Captured HTML includes addresses and message bodies.
 
 Restrict configuration-file modification to administrators. Grant the
 deployment identity permission to query the `ASAP` site and app pool and to
@@ -386,9 +386,12 @@ pwsh -File .\Initialize-AsapHost.ps1 -DeploymentTarget Dev -DeploymentIdentity D
 
 Validation checks the ProgramData layout and JSON, unchanged placeholders,
 canonical path and pointer contracts, the Data Protection certificate in
-`LocalMachine\My`, .NET 10 Hosting Bundle, PowerShell and SQL tools, IIS
-site/app pool/path, and HTTPS binding. Application domain validation remains
-owned by `ExternalConfigurationValidator` at startup. Validation does not
+`LocalMachine\My`, .NET 10 Hosting Bundle, PowerShell and SQL tools. IIS
+validation covers the configured ASAP site, physical path, app pool and HTTPS
+binding. Host validation also checks that the ASAP configuration, keys, logs,
+email captures, staging and backups are separate from the deployment directory.
+Application domain validation remains owned by `ExternalConfigurationValidator`
+at startup. Validation does not
 repair or create anything and exits nonzero for blocking failures.
 Validation is read-only. A failed validation never
 triggers initialization or any other mutating setup.
