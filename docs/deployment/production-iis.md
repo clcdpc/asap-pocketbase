@@ -13,10 +13,12 @@ On the production web server, install:
 
 ## 2. Provision service accounts
 
-Provision two dedicated domain accounts with separate, non-administrator access.
+Provision two dedicated Windows service accounts. The operator creates the
+accounts and manages local group membership.
 
-- **Runtime identity:** IIS application pool account.
-- **Deployment identity:** GitHub Actions runner service account.
+- Run the IIS application pool as a non-administrator runtime account.
+- Run the GitHub Actions runner service as a deployment account in local
+  Administrators. Its filesystem access comes from that group.
 
 ## 3. Initialize the application directories and permissions
 
@@ -34,11 +36,12 @@ Keep the scripts together. From an elevated PowerShell 7 session, run:
 .\Initialize-AsapHost.ps1 `
     -DeploymentTarget Production `
     -Initialize `
-    -RuntimeIdentity 'DOMAIN\asap-runtime' `
-    -DeploymentIdentity 'DOMAIN\asap-deploy'
+    -RuntimeIdentity 'DOMAIN\asap-runtime'
 ```
 
-The command creates the directories and JSON templates under the OS common application data directory and applies NTFS permissions before IIS setup.
+The command creates the directories and JSON templates under the OS common
+application data directory and applies NTFS permissions before IIS setup.
+Automated ACL provisioning requires this directory layout.
 
 ```text
 C:\ProgramData\clc-asap\
@@ -49,45 +52,40 @@ C:\ProgramData\clc-asap\
     Logs\
     Deployment\
         deployment.json
+        deployment-state.json (written by deployment)
         Staging\
         Backups\
+    EmailCapture\ (optional)
 ```
 
-On an already initialized host, rerun the same command with deployments and the
-app pool stopped. It applies permissions in place and preserves the existing
-layout, configuration, keys, logs, and deployment evidence. Resolve any reported
-path or custom ACL conflicts before retrying. Omitting both identities creates
-only the directories and templates.
+On an existing standard-layout host, stop the app pool and pause deployments
+before rerunning the same command. Reruns restore ACL inheritance in the managed
+directories while preserving configuration, keys, logs, and deployment evidence.
+Omit `-RuntimeIdentity` to create directories and templates only.
 
 ### Permissions reference
 
 Administrators and SYSTEM retain Full Control.
 
-| Resource | Runtime identity | Deployment identity |
-| --- | --- | --- |
-| ASAP host root | List and traverse | List and traverse |
-| `Application` | Read and execute | Modify contents |
-| `Config\application.json` | Read | Read |
-| `Keys`, `Logs` | Create, modify, and delete files | Read and traverse |
-| `Deployment` | None | List, traverse, and create files |
-| `Deployment\deployment.json` | None | Read |
-| Receipts, pending marker, and temporary/backup siblings | None | Read, write, rename, delete, and change file permissions for receipt replacement |
-| `Deployment\Staging`, `Deployment\Backups` | None | Modify contents |
-| `EmailCapture` when configured | Create, modify, and delete captures | Read directory attributes and traverse |
+| Directory | Runtime identity |
+| --- | --- |
+| ASAP host root | Read, list, and traverse on the root only |
+| `Application`, `Config` | Read and execute |
+| `Keys`, `Logs` | Modify |
+| `Deployment` | None |
+| `EmailCapture` when configured | Modify |
 
-Both configuration files have protected ACLs. The configuration and receipt
-parent directories withhold Delete Child from both service accounts. A new
-receipt sibling inherits its writer's replacement rights through Creator Owner.
-For optional file capture, set `EmailSafety.DeliveryMode` to `capture`
-and `EmailSafety.CapturePath` to a dedicated directory under the ASAP host
-root, then rerun initialization before enabling delivery.
+For optional file capture, set `EmailSafety.DeliveryMode` to `capture` and
+`EmailSafety.CapturePath` to the `EmailCapture` directory directly under
+the host root. Rerun initialization before enabling delivery.
 
 ### Named application directories
 
 Run `dotnet Asap.Web.dll --clc-appdata-directory` from the qualified payload to
-identify the host root and pass that exact directory to initialization and
-validation with `-RootPath`. Set `ASAP_DEPLOYMENT_CONFIG_PATH` in the runner
-service environment to the absolute path of the commissioned `deployment.json`.
+identify the named host root under common application data and pass that
+directory to initialization and validation with `-RootPath`. Set the runner
+service's `ASAP_DEPLOYMENT_CONFIG_PATH` to the commissioned `deployment.json`
+absolute path.
 The installer verifies the published application's discovery output against
 `ExternalApplicationConfigPath`.
 
@@ -219,7 +217,8 @@ Leave `ASAP_PRODUCTION_DEPLOYMENT_ENABLED` disabled until host validation passes
 
 ## 10. Validate the host
 
-Run read-only validation with the commissioned accounts.
+From elevated PowerShell, validate the non-administrator runtime account and
+the deployment account in local Administrators. Validation is read-only.
 
 ```powershell
 .\Initialize-AsapHost.ps1 `

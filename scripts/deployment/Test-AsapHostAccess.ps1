@@ -1,3 +1,6 @@
+using namespace System.Security.AccessControl
+using namespace System.Security.Principal
+
 # Windows Authz expands domain and local groups for the two commissioned accounts.
 # Include the extra SIDs IIS assigns to its worker token when checking the runtime.
 if (-not ('Asap.HostAccess' -as [type])) {
@@ -43,7 +46,7 @@ namespace Asap {
             // User, managed service account, or a Windows service/app-pool identity.
             bool virtualAccount = result.Value.Split('-').Length == 9 &&
                 (result.Value.StartsWith("S-1-5-80-") || result.Value.StartsWith("S-1-5-82-"));
-            if (use != 1 && use != 9 && result.Value != "S-1-5-19" && result.Value != "S-1-5-20" && !virtualAccount) {
+            if (use != 1 && use != 9 && result.Value != "S-1-5-18" && result.Value != "S-1-5-19" && result.Value != "S-1-5-20" && !virtualAccount) {
                 throw new ArgumentException("Specify a service account, not a group.");
             }
             return result;
@@ -156,6 +159,47 @@ namespace Asap {
 '@
 }
 
+function Get-AsapRuntimeDirectoryRights {
+    [ordered]@{
+        '.' = [FileSystemRights]::ReadAndExecute
+        Application = [FileSystemRights]::ReadAndExecute
+        Config = [FileSystemRights]::ReadAndExecute
+        Keys = [FileSystemRights]::Modify
+        Logs = [FileSystemRights]::Modify
+        Deployment = 0
+        EmailCapture = [FileSystemRights]::Modify
+    }
+}
+
+function Resolve-AsapServiceSid {
+    param([string] $Identity, [string] $Parameter)
+
+    if ([string]::IsNullOrWhiteSpace($Identity)) {
+        throw "$Parameter requires a Windows service account name."
+    }
+    try { return [Asap.HostAccess]::ServiceSid($Identity) }
+    catch { throw "Cannot resolve $Parameter '$Identity' as a Windows service account. $($_.Exception.GetBaseException().Message)" }
+}
+
+function Assert-AsapAccountRole {
+    param([string] $Sid, [switch] $Deployment)
+
+    $acl = [FileSecurity]::new()
+    $sddl = 'O:SYG:SYD:(A;;FR;;;BA)'
+    if (-not $Deployment) {
+        # SYSTEM and operator groups can bypass filesystem restrictions.
+        $sddl += '(A;;FR;;;SY)(A;;FR;;;BO)(A;;FR;;;SO)(A;;FR;;;AO)'
+    }
+    $acl.SetSecurityDescriptorSddlForm($sddl)
+    $privileged = [Asap.HostAccess]::Granted($acl.GetSecurityDescriptorBinaryForm(), $Sid, @()) -band [int] [FileSystemRights]::ReadData
+    if ($Deployment -and -not $privileged) {
+        throw "Deployment identity $Sid must be a local administrator."
+    }
+    if (-not $Deployment -and $privileged) {
+        throw "Runtime identity $Sid must be a non-administrator account without privileged operator membership."
+    }
+}
+
 function Test-AsapLogAccess {
     param([string] $Path, [string] $RuntimeSid, [string[]] $WorkerGroups)
 
@@ -187,37 +231,88 @@ function Test-AsapLogAccess {
 
 function Test-AsapHostAccess {
     param([hashtable] $Paths, [string] $RuntimeSid, [string[]] $WorkerGroups, [string] $DeploySid)
-    $mutate = 0xD0156 # write/append, extended attributes, delete child, attributes, delete, DACL, owner
-    $deleteOrControl = 0xD0040
-    $read = 1
-    $createFile = 2
-    $createDirectory = 4
-    $traverse = 32
+
+    Assert-AsapAccountRole $RuntimeSid
+    Assert-AsapAccountRole $DeploySid -Deployment
+    $rights = Get-AsapRuntimeDirectoryRights
+    $control = [FileSystemRights]'ChangePermissions, TakeOwnership'
+    $mutate = $control -bor [FileSystemRights]'Write, Delete, DeleteSubdirectoriesAndFiles'
+    $private = $mutate -bor [FileSystemRights]'ReadData, ReadExtendedAttributes, ReadAttributes, ExecuteFile'
+    $delete = [FileSystemRights]::Delete
     $configDirectory = Split-Path -Parent $Paths.ApplicationConfig
     $hostRoot = Split-Path -Parent $configDirectory
     $receiptDirectory = Split-Path -Parent $Paths.Receipt
-    $receiptDirectoryForbidden = if ($receiptDirectory -eq $configDirectory) { $mutate } else { $read -bor $mutate }
+    $legacy = $receiptDirectory -eq $configDirectory
+    $rootRights = if ($legacy) { [FileSystemRights]::Traverse } else { $rights['.'] }
+    $configRights = if ($legacy) { [FileSystemRights]::Traverse } else { $rights.Config }
     $checks = @(
-        # Path, required/forbidden runtime rights, required/forbidden runner rights.
-        @($Paths.Web, ($read -bor $traverse), $mutate, ($read -bor $createFile -bor $createDirectory), 0),
-        @($Paths.ApplicationConfig, $read, $mutate, $read, $mutate),
-        @($configDirectory, $traverse, $mutate, ($read -bor $traverse), $deleteOrControl),
-        @($hostRoot, $traverse, $mutate, $traverse, $deleteOrControl),
-        @($Paths.DeploymentConfig, 0, ($read -bor $mutate), $read, $mutate),
-        @($Paths.Keys, ($read -bor $createFile), 0, $traverse, 0),
-        @($Paths.Staging, 0, ($read -bor $mutate), ($read -bor $createDirectory), 0),
-        @($Paths.Backups, 0, ($read -bor $mutate), ($read -bor $createDirectory), 0),
-        @($receiptDirectory, 0, $receiptDirectoryForbidden, ($read -bor $createFile -bor $traverse), $deleteOrControl)
+        @($hostRoot, $rootRights, $mutate),
+        @($Paths.Web, $rights.Application, $mutate),
+        @($configDirectory, $configRights, $mutate),
+        @($Paths.ApplicationConfig, [FileSystemRights]::Read, $mutate),
+        @($Paths.DeploymentConfig, 0, $private)
     )
-    if ($Paths.ContainsKey('Capture')) { $checks += ,@($Paths.Capture, ($read -bor $createFile), 0, $traverse, 0) }
-    if (Test-Path -LiteralPath $Paths.Receipt) { $checks += ,@($Paths.Receipt, 0, ($read -bor $mutate), ($read -bor 65536), 0) }
+
+    $writable = @{ Keys = $Paths.Keys; Logs = $Paths.Logs }
+    if ($Paths.ContainsKey('Capture')) { $writable.EmailCapture = $Paths.Capture }
+    foreach ($entry in $writable.GetEnumerator()) {
+        $required = if ($legacy) { [FileSystemRights]'ReadData, CreateFiles' } else { $rights[$entry.Key] -band (-bnot $delete) }
+        $checks += ,@($entry.Value, $required, $control)
+    }
+    $checks += @(foreach ($item in Get-ChildItem -LiteralPath $Paths.Web -Force -Recurse) {
+        ,@($item.FullName, $rights.Application, $mutate)
+    })
+
+    $privateDirectories = @($Paths.Staging, $Paths.Backups)
+    if ($legacy) {
+        $checks += @(foreach ($item in Get-ChildItem -LiteralPath $receiptDirectory -Force -File -Filter 'deployment-state.json*') {
+            ,@($item.FullName, 0, $private)
+        })
+    }
+    else {
+        $privateDirectories = @($receiptDirectory) + @($privateDirectories | Where-Object {
+            (Split-Path -Parent $_) -ne $receiptDirectory
+        })
+    }
+    $checks += @(foreach ($directory in $privateDirectories) {
+        ,@($directory, 0, $private)
+        foreach ($item in Get-ChildItem -LiteralPath $directory -Force -Recurse) {
+            ,@($item.FullName, 0, $private)
+        }
+    })
+    $grants = [Collections.Generic.Dictionary[string, int]]::new([StringComparer]::Ordinal)
     foreach ($check in $checks) {
         $sd = (Get-Acl -LiteralPath $check[0] -ErrorAction Stop).GetSecurityDescriptorBinaryForm()
-        Assert-AsapAccess $check[0] 'Runtime' $RuntimeSid ([Asap.HostAccess]::Granted($sd, $RuntimeSid, $WorkerGroups)) $check[1] $check[2]
-        Assert-AsapAccess $check[0] 'Deployment' $DeploySid ([Asap.HostAccess]::Granted($sd, $DeploySid, @())) $check[3] $check[4]
+        $key = [Convert]::ToBase64String($sd)
+        if (-not $grants.ContainsKey($key)) {
+            $grants[$key] = [Asap.HostAccess]::Granted($sd, $RuntimeSid, $WorkerGroups)
+        }
+        Assert-AsapAccess $check[0] 'Runtime' $RuntimeSid $grants[$key] $check[1] $check[2]
     }
-    $parent = (Get-Acl -LiteralPath $receiptDirectory).GetSecurityDescriptorBinaryForm()
-    $replacementRights = [int] [Security.AccessControl.FileSystemRights]'Read, Write, Delete, ChangePermissions, Synchronize'
+    foreach ($entry in $writable.GetEnumerator()) {
+        $sd = (Get-Acl -LiteralPath $entry.Value -ErrorAction Stop).GetSecurityDescriptorBinaryForm()
+        $required = $rights[$entry.Key]
+        if ([Asap.HostAccess]::Granted($sd, $RuntimeSid, $WorkerGroups) -band [int] [FileSystemRights]::DeleteSubdirectoriesAndFiles) {
+            $required = $required -band (-bnot $delete)
+        }
+        $newFileAccess = [Asap.HostAccess]::GrantedOnNewFile($sd, $RuntimeSid, $WorkerGroups)
+        Assert-AsapAccess "a new file in '$($entry.Value)'" 'Runtime' $RuntimeSid $newFileAccess $required 0
+    }
+
+    $deployChecks = @(
+        @($Paths.Web, [FileSystemRights]'ReadAndExecute, Write'),
+        @($Paths.DeploymentConfig, [FileSystemRights]::Read),
+        @($Paths.Staging, [FileSystemRights]'ReadAndExecute, Write'),
+        @($Paths.Backups, [FileSystemRights]'ReadAndExecute, Write'),
+        @($receiptDirectory, [FileSystemRights]'ReadAndExecute, CreateFiles')
+    )
+    if (Test-Path -LiteralPath $Paths.Receipt) { $deployChecks += ,@($Paths.Receipt, [FileSystemRights]'Read, Delete') }
+    foreach ($check in $deployChecks) {
+        $sd = (Get-Acl -LiteralPath $check[0] -ErrorAction Stop).GetSecurityDescriptorBinaryForm()
+        Assert-AsapAccess $check[0] 'Deployment' $DeploySid ([Asap.HostAccess]::Granted($sd, $DeploySid, @())) $check[1] 0
+    }
+    $parent = (Get-Acl -LiteralPath $receiptDirectory -ErrorAction Stop).GetSecurityDescriptorBinaryForm()
+    $replacementRights = [FileSystemRights]'Read, Write, Delete, ChangePermissions, Synchronize'
     $replacementAccess = [Asap.HostAccess]::GrantedOnNewFile($parent, $DeploySid, @())
     Assert-AsapAccess "a new receipt sibling in '$receiptDirectory'" 'Deployment' $DeploySid $replacementAccess $replacementRights 0
     Test-AsapLogAccess $Paths.Logs $RuntimeSid $WorkerGroups

@@ -1,3 +1,5 @@
+param([switch] $RequireHostAclCoverage)
+
 $ErrorActionPreference = 'Stop'
 Set-StrictMode -Version Latest
 $DeploymentTarget = 'Dev'
@@ -16,7 +18,7 @@ function Set-FixtureAcl([string] $Path, [Security.AccessControl.FileSystemSecuri
 function Get-Failure([scriptblock] $Action) {
     try { & $Action }
     catch { return $_.Exception.Message }
-    throw 'Expected receipt publication failure.'
+    throw 'Expected operation to fail.'
 }
 if ($IsWindows) {
     # Actual-token access probes, plus a security-only handle acquired before
@@ -82,25 +84,9 @@ $script:fault = ''
 $script:lastTemporary = ''; $script:lastBackup = ''
 $script:nativePublicationFailure = $null
 $script:daclRecovery = $null
-$roleFixtureRecovery = [Collections.Generic.List[object]]::new()
-
-function Set-RoleFixtureAcl([string] $Path, [string] $Role, $RuntimeSid, $DeploySid) {
-    $directory = [IO.Directory]::Exists($Path)
-    $roleFixtureRecovery.Add([pscustomobject]@{
-        Handle = [ReceiptNativeAccess]::HoldDaclRestore($Path, $directory)
-        Descriptor = (Get-Acl -LiteralPath $Path).GetSecurityDescriptorBinaryForm()
-    })
-    $acl = if ($directory) { [Security.AccessControl.DirectorySecurity]::new() } else { [Security.AccessControl.FileSecurity]::new() }
-    $acl.SetAccessRuleProtection($true, $false)
-    foreach ($rule in Get-AsapAclRules $Role $RuntimeSid $DeploySid) {
-        # Restrict the actual test token to the role even on an elevated runner.
-        if ($rule.IdentityReference.Value -ne 'S-1-5-32-544') { $acl.AddAccessRule($rule) }
-    }
-    Set-FixtureAcl $Path $acl
-}
 
 function Get-FixtureAclSnapshot([string] $Path) {
-    $items = @(Get-Item -LiteralPath $Path) + @(Get-ChildItem -LiteralPath $Path -Recurse -Force)
+    $items = @(Get-Item -LiteralPath $Path -Force) + @(Get-ChildItem -LiteralPath $Path -Recurse -Force)
     return ($items | Sort-Object FullName | ForEach-Object {
         $content = if (-not $_.PSIsContainer) { (Get-FileHash -LiteralPath $_.FullName).Hash }
         "$($_.FullName) | $((Get-Acl -LiteralPath $_.FullName).Sddl) | $content"
@@ -121,163 +107,233 @@ function Get-FixtureGranted([string] $Path, [string] $Sid, [string[]] $Groups = 
     [Asap.HostAccess]::Granted((Get-Acl -LiteralPath $Path).GetSecurityDescriptorBinaryForm(), $Sid, $Groups)
 }
 
-function Test-HostInitializationAcls {
-    param([string] $Fixture, [string] $Initializer)
+function Test-LegacyHostAcls {
+    param([string] $Root, [string] $Web, [string] $Initializer, $RuntimeSid, $DeploySid)
 
-    $runtimeSid = [Security.Principal.SecurityIdentifier] 'S-1-5-19'
-    $deploySid = [Security.Principal.SecurityIdentifier] 'S-1-5-20'
-    $identities = @{
-        RuntimeIdentity = $runtimeSid.Translate([Security.Principal.NTAccount]).Value
-        DeploymentIdentity = $deploySid.Translate([Security.Principal.NTAccount]).Value
-    }
-    $workerGroups = @('S-1-5-32-568')
-    $fresh = Join-Path $Fixture 'fresh-production'
-    foreach ($invalid in @(
-        @{ RuntimeIdentity = $identities.RuntimeIdentity },
-        @{ DeploymentIdentity = $identities.DeploymentIdentity },
-        @{ RuntimeIdentity = ''; DeploymentIdentity = $identities.DeploymentIdentity },
-        @{ RuntimeIdentity = 'ASAP-ACCOUNT-DOES-NOT-EXIST'; DeploymentIdentity = $identities.DeploymentIdentity },
-        @{ RuntimeIdentity = ([Security.Principal.SecurityIdentifier] 'S-1-5-32-545').Translate([Security.Principal.NTAccount]).Value
-           DeploymentIdentity = $identities.DeploymentIdentity },
-        @{ RuntimeIdentity = $identities.RuntimeIdentity; DeploymentIdentity = $identities.RuntimeIdentity }
-    )) {
-        $message = Get-Failure { & $Initializer -DeploymentTarget Production -Initialize -RootPath $fresh @invalid }
-        Assert-True ($message -match 'together|requires a Windows service account|Cannot resolve|distinct') "Unexpected identity diagnostic: $message"
-        Assert-True (-not (Test-Path -LiteralPath $fresh)) 'Invalid identities must fail before filesystem changes.'
-    }
-
-    & $Initializer -DeploymentTarget Production -Initialize -RootPath $fresh @identities
-    $freshPaths = Get-HostFixturePaths $fresh
-    Test-AsapHostAccess $freshPaths $runtimeSid.Value $workerGroups $deploySid.Value
-    foreach ($path in @($freshPaths.ApplicationConfig, $freshPaths.DeploymentConfig)) {
-        Assert-True (Get-Acl -LiteralPath $path).AreAccessRulesProtected "Configuration ACL must be protected at '$path'."
-    }
-    $webFile = Join-Path $freshPaths.Web 'Asap.Web.dll'
-    [IO.File]::WriteAllText($webFile, 'fixture web payload')
-    $webAcl = Get-Acl -LiteralPath $webFile
-    $workerAce = $webAcl.GetAccessRules($false, $true, [Security.Principal.SecurityIdentifier]) |
-        Where-Object { $_.IdentityReference -eq $runtimeSid }
-    Assert-True (@($workerAce).Count -eq 1 -and ((Get-FixtureGranted $webFile $runtimeSid.Value $workerGroups) -band 0x21) -eq 0x21) 'New web files must inherit access through the runtime SID.'
-    Assert-True (-not ((Get-FixtureGranted $webFile $runtimeSid.Value $workerGroups) -band 0xD0156)) 'Runtime must lack web file mutation rights.'
-    $before = Get-FixtureAclSnapshot $fresh
-    $validation = & (Join-Path $PSHOME 'pwsh.exe') -NoProfile -File $Initializer -DeploymentTarget Production -RootPath $fresh @identities 2>&1
-    Assert-True ($LASTEXITCODE -ne 0 -and "$validation" -match 'unchanged REPLACE-') 'Validation must report the unfinished fixture configuration.'
-    Assert-True ((Get-FixtureAclSnapshot $fresh) -ceq $before) 'Validation must preserve filesystem contents and ACLs.'
-    & $Initializer -DeploymentTarget Production -Initialize -RootPath $fresh @identities
-    Assert-True ((Get-FixtureAclSnapshot $fresh) -ceq $before) 'Repeated ACL provisioning must leave the same ACLs and contents.'
-
-    $existing = Join-Path $Fixture 'previous-production'
-    $plain = & $Initializer -DeploymentTarget Production -Initialize -RootPath $existing 6>&1 | Out-String
-    Assert-True ($plain -match 'ACL provisioning was skipped') 'Directory-only initialization must report its scope.'
-    $paths = Get-HostFixturePaths $existing
-    Assert-True (-not (Get-Acl -LiteralPath $paths.ApplicationConfig).AreAccessRulesProtected) 'Directory-only initialization must retain default inheritance.'
-    $capture = Join-Path $existing 'EmailCapture'
-    $app = Get-Content -LiteralPath $paths.ApplicationConfig -Raw | ConvertFrom-Json
-    $app.EmailSafety.DeliveryMode = 'capture'
-    Add-Member -InputObject $app.EmailSafety -NotePropertyName CapturePath -NotePropertyValue $capture
-    $app | ConvertTo-Json -Depth 12 | Set-Content -LiteralPath $paths.ApplicationConfig
-    $pending = "$($paths.Receipt).in-progress"
-    $receiptBackup = "$($paths.Receipt).$('a' * 32).bak"
-    $priorData = @{
-        $paths.Receipt = 'existing receipt'; $pending = 'pending marker'; $receiptBackup = 'old receipt'
-        "$($paths.Keys)\existing.xml" = 'existing key'; "$($paths.Logs)\previous.log" = 'existing log'
-        "$($paths.Web)\Asap.Web.dll" = 'existing application'
-        "$($paths.Staging)\deployment.sql" = 'existing plan'; "$($paths.Backups)\Asap.Web.dll" = 'existing backup'
-    }
-    foreach ($file in $priorData.Keys) { [IO.File]::WriteAllText($file, $priorData[$file]) }
-    $configurationBefore = @($paths.ApplicationConfig, $paths.DeploymentConfig | Get-FileHash).Hash
-    $keyFile = Join-Path $paths.Keys 'existing.xml'
-    $oldKeyAcl = Get-Acl -LiteralPath $keyFile
-    $oldKeyAcl.SetAccessRuleProtection($true, $false)
-    $oldKeyAcl.AddAccessRule((Get-AsapAclRule ([Security.Principal.WindowsIdentity]::GetCurrent().User) FullControl))
-    $oldKeyAcl.AddAccessRule((Get-AsapAclRule 'S-1-1-0' FullControl))
-    Set-FixtureAcl $keyFile $oldKeyAcl
-    & $Initializer -DeploymentTarget Production -Initialize -RootPath $existing @identities
-    foreach ($file in $priorData.Keys) {
-        Assert-True ([IO.File]::ReadAllText($file) -ceq $priorData[$file]) "Existing data must be preserved at '$file'."
-    }
-    Assert-True ((@($paths.ApplicationConfig, $paths.DeploymentConfig | Get-FileHash).Hash -join ',') -eq
-        ($configurationBefore -join ',')) 'Both configuration files must remain byte-for-byte intact.'
-    $paths.Capture = $capture
-    Test-AsapHostAccess $paths $runtimeSid.Value $workerGroups $deploySid.Value
-    $captured = Join-Path $capture 'captured.eml'
-    [IO.File]::WriteAllText($captured, 'fixture email')
-    foreach ($file in @($paths.DeploymentConfig, $paths.Receipt, $pending, $receiptBackup, "$($paths.Backups)\Asap.Web.dll")) {
-        Assert-True ((Get-FixtureGranted $file $runtimeSid.Value $workerGroups) -eq 0) "Runtime must lack access to '$file'."
-    }
-    foreach ($file in @($keyFile, "$($paths.Logs)\previous.log", $captured)) {
-        Assert-True (((Get-FixtureGranted $file $runtimeSid.Value $workerGroups) -band 0x10003) -eq 0x10003) "Runtime must have read/write/delete rights on '$file'."
-    }
-    Assert-True ((Get-FixtureGranted $captured $deploySid.Value) -eq 0) 'Deployment must lack access to captured messages.'
-    $generalUser = 'S-1-5-32-545'
-    foreach ($file in @($keyFile, $captured, $paths.ApplicationConfig, $paths.Receipt)) {
-        Assert-True ((Get-FixtureGranted $file $generalUser @('S-1-1-0', 'S-1-5-11')) -eq 0) "General users must lack access to '$file'."
-    }
-    foreach ($file in @($paths.ApplicationConfig, $paths.DeploymentConfig, $keyFile, $captured, $pending, $receiptBackup)) {
-        foreach ($sid in @('S-1-5-32-544', 'S-1-5-18')) {
-            Assert-True (((Get-FixtureGranted $file $sid) -band 0x1F01FF) -eq 0x1F01FF) "Administrator and SYSTEM Full Control is required on '$file'."
+    $paths = Get-HostFixturePaths $Root "$Root\Config"
+    $paths.Web = $Web
+    $paths.Keys = "$Root\DataProtection-Keys"
+    $paths.Staging = "$Root\Staging"
+    $paths.Backups = "$Root\Backups"
+    $legacyRights = [ordered]@{}
+    $legacyRights[$Root] = 'Traverse'
+    $legacyRights["$Root\Config"] = 'Traverse'
+    $legacyRights[$Web] = 'ReadAndExecute'
+    $legacyRights[$paths.Keys] = 'Modify'
+    $legacyRights[$paths.Logs] = 'Modify'
+    $legacyRights[$paths.Staging] = $null
+    $legacyRights[$paths.Backups] = $null
+    foreach ($entry in $legacyRights.GetEnumerator()) {
+        $directory = [IO.Directory]::CreateDirectory($entry.Key)
+        $acl = [Security.AccessControl.DirectorySecurity]::new()
+        $acl.SetSecurityDescriptorSddlForm('D:P(A;OICI;FA;;;BA)(A;OICI;FA;;;SY)', 'Access')
+        if ($entry.Value) {
+            $inheritance = if ($entry.Value -eq 'Traverse') { 'None' } else { 'ContainerInherit, ObjectInherit' }
+            $acl.AddAccessRule([Security.AccessControl.FileSystemAccessRule]::new($RuntimeSid, $entry.Value, $inheritance, 'None', 'Allow'))
         }
+        [IO.FileSystemAclExtensions]::SetAccessControl($directory, $acl)
     }
-
-    $legacy = Join-Path $Fixture 'named-devweb'
-    $legacyWeb = Join-Path $Fixture 'IIS-site'
-    $legacyPaths = Get-HostFixturePaths $legacy "$legacy\Config"
-    $legacyPaths.Web = $legacyWeb
-    $legacyPaths.Keys = "$legacy\DataProtection-Keys"
-    $legacyPaths.Staging = "$legacy\Staging"
-    $legacyPaths.Backups = "$legacy\Backups"
-    $legacyPaths.Capture = "$legacy\EmailCapture"
-    foreach ($directory in @($legacyWeb, "$legacy\Config", $legacyPaths.Keys, $legacyPaths.Logs, $legacyPaths.Staging, $legacyPaths.Backups, $legacyPaths.Capture)) {
-        [void] [IO.Directory]::CreateDirectory($directory)
-    }
-    [IO.File]::WriteAllText("$legacyWeb\Asap.Web.dll", 'fixture legacy payload')
-    [IO.File]::WriteAllText("$legacyWeb\web.config", '<configuration />')
+    [IO.File]::WriteAllText("$Web\Asap.Web.dll", 'fixture legacy payload')
     @{
         Environment = @{ Name = 'Test'; IsNonProduction = $true }
-        Application = @{ DataProtectionKeysPath = $legacyPaths.Keys; LogPath = $legacyPaths.Logs }
-        EmailSafety = @{ DeliveryMode = 'capture'; CapturePath = $legacyPaths.Capture }
-    } | ConvertTo-Json | Set-Content -LiteralPath $legacyPaths.ApplicationConfig
+        Application = @{ DataProtectionKeysPath = $paths.Keys; LogPath = $paths.Logs }
+        EmailSafety = @{ DeliveryMode = 'postmark' }
+    } | ConvertTo-Json | Set-Content -LiteralPath $paths.ApplicationConfig
     @{
-        DeploymentPath = $legacyPaths.Web; StagingRoot = $legacyPaths.Staging; BackupRoot = $legacyPaths.Backups
-        ExternalApplicationConfigPath = $legacyPaths.ApplicationConfig
-    } | ConvertTo-Json | Set-Content -LiteralPath $legacyPaths.DeploymentConfig
-    & $Initializer -DeploymentTarget Dev -Initialize -RootPath $legacy @identities
-    Test-AsapHostAccess $legacyPaths $runtimeSid.Value $workerGroups $deploySid.Value
-    Assert-True (-not (Test-Path -LiteralPath "$legacy\Deployment")) 'Legacy named host paths must remain authoritative.'
+        DeploymentPath = $paths.Web; StagingRoot = $paths.Staging; BackupRoot = $paths.Backups
+        ExternalApplicationConfigPath = $paths.ApplicationConfig
+    } | ConvertTo-Json | Set-Content -LiteralPath $paths.DeploymentConfig
+    $appAcl = Get-Acl -LiteralPath $paths.ApplicationConfig
+    $appAcl.AddAccessRule([Security.AccessControl.FileSystemAccessRule]::new($RuntimeSid, 'Read', 'Allow'))
+    Set-FixtureAcl $paths.ApplicationConfig $appAcl
 
-    $unrelated = Join-Path $Fixture 'unrelated'
-    [void] [IO.Directory]::CreateDirectory($unrelated)
-    $unrelatedFile = Join-Path $unrelated 'outside.txt'
-    [IO.File]::WriteAllText($unrelatedFile, 'outside ACL scope')
-    $outsideBefore = Get-FixtureAclSnapshot $unrelated
-    $junction = Join-Path $freshPaths.Backups 'junction'
-    $hardLink = Join-Path $freshPaths.Web 'hard-linked.txt'
+    $before = Get-FixtureAclSnapshot $Root
+    $webBefore = Get-FixtureAclSnapshot $Web
+    Test-AsapHostAccess $paths $RuntimeSid.Value @('S-1-5-32-568') $DeploySid.Value
+    $message = Get-Failure {
+        & $Initializer -DeploymentTarget Dev -Initialize -RootPath $Root -RuntimeIdentity $RuntimeSid.Translate([Security.Principal.NTAccount]).Value
+    }
+    Assert-True ($message -match 'standard ASAP layout') "Legacy layout must be rejected for ACL provisioning. $message"
+    Assert-True ((Get-FixtureAclSnapshot $Root) -ceq $before -and (Get-FixtureAclSnapshot $Web) -ceq $webBefore) 'Legacy validation and provisioning refusal must preserve both trees.'
+}
+
+function Test-HostInitializationAcls {
+    param([string] $Fixture, [string] $Initializer, $Manifest)
+
+    $DeploymentTarget = 'Production'
+    $runtimeSid = [Security.Principal.SecurityIdentifier] 'S-1-5-19'
+    $deploySid = [Security.Principal.WindowsIdentity]::GetCurrent().User
+    $runtime = $runtimeSid.Translate([Security.Principal.NTAccount]).Value
+    $deployment = $deploySid.Translate([Security.Principal.NTAccount]).Value
+    $workerGroups = @('S-1-5-32-568')
+    $operator = [Security.Principal.WindowsPrincipal] [Security.Principal.WindowsIdentity]::GetCurrent()
+    $elevated = $operator.IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)
+
+    $plain = Join-Path $Fixture 'templates-only'
+    $output = & $Initializer -DeploymentTarget Production -Initialize -RootPath $plain 6>&1 | Out-String
+    Assert-True ($output -match 'Directory and template initialization completed') 'Template-only initialization must report its scope.'
+    Assert-True (-not (Get-Acl -LiteralPath "$plain\Config\application.json").AreAccessRulesProtected) 'Templates must inherit default permissions without a runtime identity.'
+
+    $invalid = @(
+        @{ Parameters = @{ DeploymentIdentity = $deployment; RuntimeIdentity = $runtime }; Message = 'only for read-only' }
+        @{ Parameters = @{ RuntimeIdentity = '' }; Message = 'requires a Windows service account' }
+        @{ Parameters = @{ RuntimeIdentity = 'ASAP-ACCOUNT-DOES-NOT-EXIST' }; Message = 'Cannot resolve' }
+        @{ Parameters = @{ RuntimeIdentity = ([Security.Principal.SecurityIdentifier] 'S-1-5-32-545').Translate([Security.Principal.NTAccount]).Value }; Message = 'not a group' }
+        @{ Parameters = @{ RuntimeIdentity = ([Security.Principal.SecurityIdentifier] 'S-1-5-18').Translate([Security.Principal.NTAccount]).Value }; Message = 'non-administrator' }
+    )
+    if ($elevated) {
+        $invalid += @{ Parameters = @{ RuntimeIdentity = $deployment }; Message = 'non-administrator' }
+    }
+    $absent = Join-Path $Fixture 'refused'
+    foreach ($case in $invalid) {
+        $parameters = $case.Parameters
+        $message = Get-Failure { & $Initializer -DeploymentTarget Production -Initialize -RootPath $absent @parameters }
+        Assert-True ($message -match $case.Message) "Unexpected identity diagnostic: $message"
+        Assert-True (-not (Test-Path -LiteralPath $absent)) 'Invalid identities must fail before filesystem changes.'
+    }
+    if (-not $elevated) {
+        if ($RequireHostAclCoverage) { throw 'Run the native host ACL fixtures in elevated PowerShell.' }
+        Write-Host 'Native host provisioning fixtures require elevated PowerShell. Template-only and identity rejection checks passed.'
+        return
+    }
+
+    $commonData = [Environment]::GetFolderPath('CommonApplicationData')
+    $prefix = 'asap-acl-test-' + [guid]::NewGuid().ToString('N')
+    $root = Join-Path $commonData "$prefix-canonical"
+    $legacy = Join-Path $commonData "$prefix-legacy"
     try {
-        $null = New-Item -ItemType Junction -Path $junction -Target $unrelated
-        $message = Get-Failure { & $Initializer -DeploymentTarget Production -Initialize -RootPath $fresh @identities }
-        Assert-True ($message -match 'reparse point') 'A nested reparse point must block provisioning.'
-        [IO.Directory]::Delete($junction)
-        $null = New-Item -ItemType HardLink -Path $hardLink -Target $unrelatedFile
-        $message = Get-Failure { & $Initializer -DeploymentTarget Production -Initialize -RootPath $fresh @identities }
-        Assert-True ($message -match 'hard link') 'A hard link to an unrelated file must block provisioning.'
+        $initialize = { & $Initializer -DeploymentTarget Production -Initialize -RootPath $root -RuntimeIdentity $runtime }
+        & $initialize
+        $paths = Get-HostFixturePaths $root
+        $capture = Join-Path $root 'EmailCapture'
+        Assert-True (-not (Test-Path -LiteralPath $capture)) 'Fresh Postmark commissioning must omit the optional capture directory.'
+        Test-AsapHostAccess $paths $runtimeSid.Value $workerGroups $deploySid.Value
+        $message = Get-Failure { Test-AsapHostAccess $paths $runtimeSid.Value $workerGroups 'S-1-5-20' }
+        Assert-True ($message -match 'must be a local administrator') "Non-admin deployment identity must fail its prerequisite. $message"
+
+        $app = Get-Content -LiteralPath $paths.ApplicationConfig -Raw | ConvertFrom-Json
+        $app.EmailSafety.DeliveryMode = 'capture'
+        Add-Member -InputObject $app.EmailSafety -NotePropertyName CapturePath -NotePropertyValue $capture
+        $app | ConvertTo-Json -Depth 12 | Set-Content -LiteralPath $paths.ApplicationConfig
+        $webFile = Join-Path $paths.Web 'Asap.Web.dll'
+        $keyFile = Join-Path $paths.Keys 'existing.xml'
+        $logFile = Join-Path $paths.Logs "$prefix-canonical-2026-12-04.001.log"
+        $stageFile = Join-Path $paths.Staging 'deployment.sql'
+        $backupFile = Join-Path $paths.Backups 'Asap.Web.dll'
+        $dataFiles = @($webFile, $keyFile, $logFile, $stageFile, $backupFile)
+        foreach ($file in $dataFiles) { [IO.File]::WriteAllText($file, "Existing fixture $file") }
+        foreach ($file in @($keyFile, $webFile)) {
+            $oldAcl = Get-Acl -LiteralPath $file
+            $oldAcl.SetAccessRuleProtection($true, $true)
+            $oldAcl.AddAccessRule([Security.AccessControl.FileSystemAccessRule]::new(
+                [Security.Principal.SecurityIdentifier] 'S-1-1-0', 'Modify', 'Allow'))
+            Set-FixtureAcl $file $oldAcl
+        }
+        $message = Get-Failure { Test-AsapHostAccess $paths $runtimeSid.Value $workerGroups $deploySid.Value }
+        Assert-True ($message -match 'Asap.Web.dll.*Forbidden rights') "Validation must detect a writable published file. $message"
+
+        $receiptArguments = @{ Path = $paths.Receipt; Manifest = $Manifest; ZipHash = 'b' * 64 }
+        Write-DeploymentState @receiptArguments
+        $updatedManifest = [pscustomobject]@{
+            versionOrLabel = 'test-admin-replacement'; commitSha = $Manifest.commitSha; dacpacSha256 = $Manifest.dacpacSha256
+        }
+        Write-DeploymentState @receiptArguments -Manifest $updatedManifest
+        Assert-True ((Read-DeploymentState -StatePath $paths.Receipt).versionOrLabel -ceq $updatedManifest.versionOrLabel) 'Administrators must be able to replace inherited receipts.'
+        $marker = "$($paths.Receipt).in-progress"
+        $archive = @{ Manifest = $Manifest; ZipHash = 'b' * 64 }
+        New-ProductionDeploymentMarker -Path $marker -Archive $archive
+        $markerText = [IO.File]::ReadAllText($marker)
+        $null = Get-Failure { New-ProductionDeploymentMarker -Path $marker -Archive $archive }
+        Assert-True ([IO.File]::ReadAllText($marker) -ceq $markerText) 'Exclusive creation must preserve the existing deployment marker.'
+
+        $files = $dataFiles + @($paths.ApplicationConfig, $paths.DeploymentConfig, $paths.Receipt, $marker)
+        $before = @(foreach ($file in $files) { "$((Get-FileHash -LiteralPath $file).Hash) $((Get-Acl -LiteralPath $file).Owner)" })
+        & $initialize
+        $after = @(foreach ($file in $files) { "$((Get-FileHash -LiteralPath $file).Hash) $((Get-Acl -LiteralPath $file).Owner)" })
+        Assert-True (($before -join ',') -ceq ($after -join ',')) 'Rerun must preserve existing contents and owners.'
+        $paths.Capture = $capture
+        Test-AsapHostAccess $paths $runtimeSid.Value $workerGroups $deploySid.Value
+
+        $captured = Join-Path $capture 'sample.eml'
+        [IO.File]::WriteAllText($captured, 'fixture email')
+        $read = [Security.AccessControl.FileSystemRights]'ReadAndExecute, Synchronize'
+        $modify = [Security.AccessControl.FileSystemRights]'Modify, Synchronize'
+        $expected = @{
+            $root = $read; "$root\Config" = $read; $paths.Web = $read
+            $paths.ApplicationConfig = $read; $webFile = $read
+            $paths.Keys = $modify; $paths.Logs = $modify; $capture = $modify
+            $keyFile = $modify; $logFile = $modify; $captured = $modify
+            "$root\Deployment" = 0; $paths.Staging = 0; $paths.Backups = 0
+            $paths.DeploymentConfig = 0; $paths.Receipt = 0; $marker = 0; $stageFile = 0; $backupFile = 0
+        }
+        foreach ($entry in $expected.GetEnumerator()) {
+            $access = Get-FixtureGranted $entry.Key $runtimeSid.Value $workerGroups
+            Assert-True ($access -eq [int] $entry.Value) "Unexpected effective runtime rights on '$($entry.Key)': $access"
+            Assert-True ((Get-FixtureGranted $entry.Key 'S-1-5-20' @('S-1-1-0', 'S-1-5-11', 'S-1-5-32-545')) -eq 0) "Unexpected general-user access to '$($entry.Key)'."
+            foreach ($sid in @($deploySid.Value, 'S-1-5-18')) {
+                Assert-True ((Get-FixtureGranted $entry.Key $sid) -eq 0x1F01FF) "Administrator and SYSTEM Full Control required on '$($entry.Key)'."
+            }
+        }
+        foreach ($file in $files + @($captured)) {
+            Assert-True (-not (Get-Acl -LiteralPath $file).AreAccessRulesProtected) "Expected inherited permissions on '$file'."
+        }
+        [IO.File]::Delete($marker)
+        $before = Get-FixtureAclSnapshot $root
+        $validation = & (Join-Path $PSHOME 'pwsh.exe') -NoProfile -File $Initializer -DeploymentTarget Production -RootPath $root -RuntimeIdentity $runtime -DeploymentIdentity $deployment 2>&1
+        Assert-True ($LASTEXITCODE -ne 0 -and "$validation" -match 'unchanged REPLACE-') 'Validation must report unfinished configuration.'
+        Assert-True ((Get-FixtureAclSnapshot $root) -ceq $before) 'Validation must preserve contents and ACLs.'
+        & $initialize
+        Assert-True ((Get-FixtureAclSnapshot $root) -ceq $before) 'Repeated provisioning must converge on the same ACLs and files.'
+
+        $unreconciledAcl = Get-Acl -LiteralPath $keyFile
+        $unreconciledAcl.AddAccessRule([Security.AccessControl.FileSystemAccessRule]::new(
+            [Security.Principal.SecurityIdentifier] 'S-1-1-0', 'Read', 'Allow'))
+        Set-FixtureAcl $keyFile $unreconciledAcl
+        $before = Get-FixtureAclSnapshot $root
+        $unrelated = Join-Path $Fixture 'unrelated'
+        [void] [IO.Directory]::CreateDirectory($unrelated)
+        $outsideFile = Join-Path $unrelated 'outside.txt'
+        [IO.File]::WriteAllText($outsideFile, 'outside ACL scope')
+        $outsideBefore = Get-FixtureAclSnapshot $unrelated
+        $message = Get-Failure { & $Initializer -DeploymentTarget Production -Initialize -RootPath $unrelated -RuntimeIdentity $runtime }
+        Assert-True ($message -match 'directly under') "Provisioning must reject a root outside CommonApplicationData. $message"
+        foreach ($type in @('Junction', 'SymbolicLink', 'HardLink')) {
+            $link = Join-Path $paths.Backups "fixture-$type"
+            $target = if ($type -eq 'Junction') { $unrelated } else { $outsideFile }
+            $null = New-Item -ItemType $type -Path $link -Target $target
+            try {
+                $message = Get-Failure $initialize
+                Assert-True ($message -match 'reparse point or hard link') "Provisioning must reject $type before applying ACLs. $message"
+            }
+            finally {
+                if ($type -eq 'Junction') { [IO.Directory]::Delete($link) } else { [IO.File]::Delete($link) }
+            }
+        }
+        Assert-True ((Get-FixtureAclSnapshot $root) -ceq $before) 'Unsafe links must leave commissioned contents and ACLs intact.'
+
+        $original = [IO.File]::ReadAllText($paths.DeploymentConfig)
+        foreach ($invalidPath in @(@('DeploymentPath', $unrelated), @('BackupRoot', $paths.Staging), @('StagingRoot', "$root\Staging"))) {
+            $config = $original | ConvertFrom-Json
+            $config.($invalidPath[0]) = $invalidPath[1]
+            $config | ConvertTo-Json -Depth 12 | Set-Content -LiteralPath $paths.DeploymentConfig
+            $current = Get-FixtureAclSnapshot $root
+            $message = Get-Failure $initialize
+            Assert-True ($message -match "$($invalidPath[0]) must be ") "Wrong configured path must block provisioning. $message"
+            Assert-True ((Get-FixtureAclSnapshot $root) -ceq $current) 'Wrong configured paths must not change commissioned contents or ACLs.'
+        }
+        [IO.File]::WriteAllText($paths.DeploymentConfig, $original)
+        Assert-True ((Get-FixtureAclSnapshot $unrelated) -ceq $outsideBefore) 'Unsafe layouts must leave the unrelated tree intact.'
+        Test-LegacyHostAcls $legacy (Join-Path $Fixture 'legacy-web') $Initializer $runtimeSid $deploySid
+        Write-Host 'Native Windows canonical and legacy ACL fixtures and administrative receipt and marker operations passed.'
     }
     finally {
-        if ([IO.Directory]::Exists($junction)) { [IO.Directory]::Delete($junction) }
-        [IO.File]::Delete($hardLink)
+        foreach ($path in @($root, $legacy)) {
+            if ([IO.Path]::GetDirectoryName($path) -ne $commonData -or [IO.Path]::GetFileName($path) -cnotmatch '^asap-acl-test-[0-9a-f]{32}-(canonical|legacy)$') {
+                throw "Unexpected native ACL fixture cleanup path '$path'."
+            }
+            if ([IO.Directory]::Exists($path)) { [IO.Directory]::Delete($path, $true) }
+        }
     }
-    Assert-True ((Get-FixtureAclSnapshot $fresh) -ceq $before) 'Link rejection must preserve the commissioned ACLs and files.'
-    $deploy = Get-Content -LiteralPath $freshPaths.DeploymentConfig -Raw | ConvertFrom-Json
-    $deploy.DeploymentPath = $unrelated
-    $deploy | ConvertTo-Json -Depth 12 | Set-Content -LiteralPath $freshPaths.DeploymentConfig
-    $message = Get-Failure { & $Initializer -DeploymentTarget Production -Initialize -RootPath $fresh @identities }
-    Assert-True ($message -match 'must contain the commissioned ASAP web payload') 'Unrecognized external IIS content must be out of scope.'
-    $deploy.DeploymentPath = $freshPaths.Web
-    $deploy.BackupRoot = $freshPaths.Staging
-    $deploy | ConvertTo-Json -Depth 12 | Set-Content -LiteralPath $freshPaths.DeploymentConfig
-    $message = Get-Failure { & $Initializer -DeploymentTarget Production -Initialize -RootPath $fresh @identities }
-    Assert-True ($message -match 'Overlapping ASAP') 'Overlapping commissioned paths must be rejected.'
-    Assert-True ((Get-FixtureAclSnapshot $unrelated) -ceq $outsideBefore) 'Unsafe paths must not change unrelated ACLs.'
-    Write-Host 'Native Windows fresh, repeat, existing-data, legacy, read-only and unsafe-layout ACL fixtures passed.'
 }
 function Publish-DeploymentStateFile {
     param($TemporaryPath, $Path, $BackupPath)
@@ -382,7 +438,7 @@ try {
     if ($IsWindows) {
         $provisioner = Split-Path -Parent $scriptPath
         . (Join-Path $provisioner 'Set-AsapHostPermissions.ps1')
-        Test-HostInitializationAcls $fixture (Join-Path $provisioner 'Initialize-AsapHost.ps1')
+        Test-HostInitializationAcls $fixture (Join-Path $provisioner 'Initialize-AsapHost.ps1') $manifest
 
         # Real native sharing failure: replacement cannot rename a receipt whose
         # open handle does not permit FILE_SHARE_DELETE.
@@ -393,20 +449,16 @@ try {
         Assert-True ($message -like '*Could not publish receipt*' -and [IO.File]::Exists($script:lastTemporary)) 'Native sharing failure must retain temporary receipt.'
         Assert-True ([Convert]::ToBase64String([IO.File]::ReadAllBytes($path)) -ceq [Convert]::ToBase64String($old)) 'Native sharing failure preserves old complete bytes.'
 
-        # Exercise the commissioned receipt and configuration ACLs using the actual token.
+        # Isolate native receipt publication faults from the parent's DeleteChild right.
         $aclRoot = Join-Path $fixture 'acl'
         New-Item -ItemType Directory -Path $aclRoot | Out-Null
         $sid = [Security.Principal.WindowsIdentity]::GetCurrent().User
-        $other = [Security.Principal.SecurityIdentifier] 'S-1-5-19'
-        $configPaths = @()
-        foreach ($name in @('application.json', 'deployment.json')) {
-            $configPath = Join-Path $aclRoot $name
-            [IO.File]::WriteAllText($configPath, 'configuration stays read-only')
-            $configPaths += $configPath
-            $role = if ($name -eq 'application.json') { 'ApplicationConfig' } else { 'DeploymentConfig' }
-            Set-RoleFixtureAcl $configPath $role $other $sid
-        }
-        Set-RoleFixtureAcl $aclRoot LegacyConfig $other $sid
+        $directoryAcl = [Security.AccessControl.DirectorySecurity]::new()
+        $directoryAcl.SetAccessRuleProtection($true, $false)
+        $directoryRights = [Security.AccessControl.FileSystemRights]::FullControl -bxor [Security.AccessControl.FileSystemRights]::DeleteSubdirectoriesAndFiles
+        $directoryAcl.AddAccessRule([Security.AccessControl.FileSystemAccessRule]::new(
+            $sid, $directoryRights, 'ContainerInherit, ObjectInherit', 'None', 'Allow'))
+        Set-FixtureAcl $aclRoot $directoryAcl
         $aclPath = Join-Path $aclRoot 'deployment-state.json'
         $marker = "$aclPath.in-progress"
         $candidate = @{ Manifest = $manifest; ZipHash = 'b' * 64 }
@@ -425,15 +477,6 @@ try {
         $originalDacl = (Get-Acl -LiteralPath $aclPath).GetSecurityDescriptorSddlForm([Security.AccessControl.AccessControlSections]::Access)
         Write-DeploymentState @aclArguments
         Assert-True ((Get-Acl -LiteralPath $aclPath).Sddl -ceq $originalSddl) 'Native replacement must preserve protected receipt DACL exactly.'
-        foreach ($configPath in $configPaths) {
-            $null = Get-Failure { [IO.File]::WriteAllText($configPath, 'forbidden') }
-            $null = Get-Failure { [IO.File]::Delete($configPath) }
-            $replacement = "$configPath.tmp"
-            [IO.File]::WriteAllText($replacement, 'forbidden replacement')
-            $null = Get-Failure { [IO.File]::Move($replacement, $configPath, $true) }
-            [IO.File]::Delete($replacement)
-            Assert-True ([IO.File]::ReadAllText($configPath) -ceq 'configuration stays read-only') 'Receipt rights must not grant write/delete/replace on protected configuration.'
-        }
         # Prove plain read/write is insufficient: replacement additionally needs
         # delete permission on the receipt (no parent DeleteChild fallback).
         $deniedAcl = Get-Acl -LiteralPath $aclPath
@@ -500,21 +543,10 @@ try {
         $script:fault = ''
         Assert-True ($cleanupWarnings.Count -eq 1 -and $cleanupWarnings[0].ToString().Contains($script:lastBackup) -and
             [IO.File]::Exists($script:lastBackup) -and [IO.File]::Exists($aclPath)) 'Confirmed publication with failed backup cleanup must retain the backup and diagnose its path.'
-        foreach ($role in @('Logs', 'Keys', 'Capture')) {
-            $directory = Join-Path $fixture $role
-            [void] [IO.Directory]::CreateDirectory($directory)
-            Set-RoleFixtureAcl $directory $role $sid $other
-            $original = Join-Path $directory 'file.tmp'
-            $rotated = Join-Path $directory 'file.archive'
-            [IO.File]::WriteAllText($original, 'fixture data')
-            [IO.File]::Move($original, $rotated)
-            [IO.File]::AppendAllText($rotated, ' updated')
-            Assert-True ([IO.File]::ReadAllText($rotated) -ceq 'fixture data updated') "$role file operations must succeed as runtime."
-            [IO.File]::Delete($rotated)
-        }
-        Write-Host 'Native Windows marker, receipt replacement, protected configuration, and runtime file operations passed.'
+        Write-Host 'Native Windows marker, receipt replacement and recovery fixtures passed.'
     }
-    else { Write-Host 'Windows ACL/sharing fixtures require native Windows; not covered by this platform.' }
+    elseif ($RequireHostAclCoverage) { throw 'The native host ACL fixtures require Windows.' }
+    else { Write-Host 'Windows ACL and sharing fixtures require native Windows.' }
     Write-Host 'Deployment receipt creation, replacement, encoding, failure and recovery-retention fixtures passed.'
 }
 finally {
@@ -529,11 +561,6 @@ finally {
         try { [ReceiptNativeAccess]::RestoreDacl($script:daclRecovery.Handle, $script:daclRecovery.Descriptor) }
         catch { $cleanupFailures.Add("Handle-based DACL restoration: $($_.Exception.Message)") }
         finally { $script:daclRecovery.Handle.Dispose() }
-    }
-    foreach ($recovery in $roleFixtureRecovery) {
-        try { [ReceiptNativeAccess]::RestoreDacl($recovery.Handle, $recovery.Descriptor) }
-        catch { $cleanupFailures.Add("Role fixture DACL restoration: $($_.Exception.Message)") }
-        finally { $recovery.Handle.Dispose() }
     }
     if ($IsWindows -and (Test-Path -LiteralPath $resolvedFixture)) {
         # Restore only disposable fixture ACLs so failure cases cannot obstruct

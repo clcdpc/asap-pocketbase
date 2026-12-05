@@ -63,8 +63,10 @@ orphaned deployment evidence, or an unreadable evidence directory blocks preflig
 
 If these checks pass, existing operational JSON and keys can remain unchanged.
 Point any external JSON log parser at the new plaintext format before enabling it.
-Restart after edits. Moving DEVWEB to the fresh-host layout is an optional,
-separate maintenance operation with backups and receipt reconciliation.
+Restart after edits. Legacy DEVWEB deployments can continue deploying and
+running read-only validation with their current layout. Moving DEVWEB to
+the fresh-host layout is a separate maintenance operation with backups and
+receipt reconciliation.
 
 ## Step 1 - Install prerequisites and provision service accounts
 
@@ -73,10 +75,12 @@ Hosting Bundle, PowerShell 7, SqlPackage, and ODBC sqlcmd. Prepare DNS, a truste
 TLS certificate, and network access to GitHub, SQL Server, Entra ID, and required
 providers. See the [prerequisite downloads](production-iis.md#1-install-prerequisites).
 
-Provision two dedicated, non-administrator domain accounts for the test app pool
-and the GitHub Actions runner service. Use the runtime account for web and SQL
-runtime access and the deployment account for staging, activation, and deployment
-SQL.
+Provision two dedicated Windows service accounts. The operator creates the
+accounts and manages local group membership. Use a non-administrator runtime
+account for the app pool and SQL runtime access. Run the GitHub Actions service
+as the deployment account in local Administrators for staging and activation.
+It receives filesystem access through Administrators. Grant deployment SQL
+permissions separately.
 
 ## Step 2 - Initialize directories and permissions
 
@@ -89,11 +93,11 @@ one directory on the host. Run from that directory in elevated PowerShell 7.
 .\Initialize-AsapHost.ps1 `
     -DeploymentTarget Dev `
     -Initialize `
-    -RuntimeIdentity 'DOMAIN\asap-test' `
-    -DeploymentIdentity 'DOMAIN\asap-deploy'
+    -RuntimeIdentity 'DOMAIN\asap-test'
 ```
 
-The script creates the ASAP-owned structure and safe configuration templates:
+The script creates the ASAP-owned structure and configuration templates under
+the operating system's common application data directory.
 
 ```text
 C:\ProgramData\clc-asap\
@@ -110,10 +114,10 @@ C:\ProgramData\clc-asap\
 ```
 
 The script applies the [filesystem permissions](production-iis.md#permissions-reference)
-and preserves existing JSON, data, and commissioned paths. On existing DEVWEB,
-rerun the same command with the app pool and deployments stopped. The legacy
-`Config\deployment.json` stays in place, and an external IIS path must contain
-the installed ASAP payload. Resolve any reported path or custom ACL conflicts.
+for the standard layout only. On a standard-layout host, stop the app pool and
+pause deployments before rerunning the command to restore inheritance while
+preserving existing configuration and data. Omit `-RuntimeIdentity` to create
+directories and templates only.
 `deployment-state.json` is absent initially; deployment writes it only after a
 successful readiness check.
 
@@ -209,9 +213,9 @@ commit it or place it under `C:\ProgramData\clc-asap\Application`.
 The published application resolves this file through Clc.Configuration.
 
 For an existing DEVWEB host using file capture, preserve its protected capture
-directory. When moving capture out of the legacy web directory, set
-`EmailSafety.CapturePath` to `C:\ProgramData\clc-asap\EmailCapture` and rerun
-initialization to create and protect it. Stop the old pool while reviewing `.artifacts\dev-email`
+directory. When moving capture out of a legacy web directory, create and secure
+the new capture directory outside IIS and set `EmailSafety.CapturePath` to that
+directory. Stop the old pool while reviewing `.artifacts\dev-email`
 under the commissioned IIS physical path. If it contains messages, preserve
 them in operator-approved protected storage, verify the copy and clear the
 old directory before restarting or deploying. DEVWEB excludes the legacy
