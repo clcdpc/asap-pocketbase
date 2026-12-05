@@ -294,11 +294,17 @@ public sealed partial class PatronJourneyTests
             ("staff", fixture.Source.Author!, RequestStatus.OutstandingPurchase),
             ("page", fixture.Source.Title, RequestStatus.Closed),
             ("page", fixture.Source.Author!, RequestStatus.OutstandingPurchase),
-            ("page", fixture.Source.Barcode, RequestStatus.Suggestion)
+            ("page", fixture.Source.Barcode, RequestStatus.Suggestion),
+            ("catalog", fixture.Source.Title, RequestStatus.Suggestion)
         })
         {
             using var cancellation = CancellationTokenSource.CreateLinkedTokenSource(deadline.Token);
-            using var request = new HttpRequestMessage(HttpMethod.Post, path) { Content = JsonContent.Create(new TitleQueueQuery(Search: search)) };
+            using var request = boundary == "catalog"
+                ? new HttpRequestMessage(HttpMethod.Post, "/api/asap/staff/bib-lookup")
+                {
+                    Content = JsonContent.Create(new { requestId = $"{fixture.Source.Id}", bibId = 9001, mode = "bib" })
+                }
+                : new HttpRequestMessage(HttpMethod.Post, path) { Content = JsonContent.Create(new TitleQueueQuery(Search: search)) };
             request.Headers.Add(QueueCancellationProbe.Header, boundary);
             var pending = staff.SendAsync(request, cancellation.Token);
             var session = await probe.Waiting.Reader.ReadAsync(deadline.Token);
@@ -345,7 +351,7 @@ public sealed partial class PatronJourneyTests
             var selected = boundary switch
             {
                 "readiness" => command.CommandText.Contains("[asap].[SchemaVersion]", StringComparison.Ordinal),
-                "staff" => command.CommandText.Contains("[asap].[StaffUser]", StringComparison.Ordinal),
+                "staff" or "catalog" => command.CommandText.Contains("[asap].[StaffUser]", StringComparison.Ordinal),
                 "page" => command.Transaction?.IsolationLevel == IsolationLevel.Snapshot && command.CommandText.Contains("OFFSET", StringComparison.Ordinal),
                 _ => false
             };

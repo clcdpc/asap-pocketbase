@@ -2618,6 +2618,15 @@ async function routeClosedTitleList(page, baseOrigin, id) {
   return () => page.unroute(path, handler);
 }
 
+function nextClosedTitlePage(page) {
+  const response = page.waitForResponse(candidate => new URL(candidate.url()).pathname === titleQueuePath &&
+    candidate.request().postDataJSON().status === 'closed');
+  return async () => {
+    assert.equal((await response).status(), 200);
+    await page.locator('#request-grid[aria-busy="false"]').waitFor({ state: 'attached' });
+  };
+}
+
 async function runClosedDeletionControls(browser, args, axeSource, report) {
   const highId = '9007199254741993';
   const nextId = '9007199254741994';
@@ -2675,12 +2684,14 @@ async function runClosedDeletionControls(browser, args, axeSource, report) {
     assert.equal(singleDeletes, 0, 'Opening the second delete review remains mutation-free.');
     const singleDeleteResponse = page.waitForResponse(response => response.request().method() === 'DELETE' &&
       new URL(response.url()).pathname === `/api/asap/staff/requests/${args.staleTitleAId}`);
+    const closedPageRefreshed = nextClosedTitlePage(page);
     await approvedDeleteReview.getByRole('button', { name: 'Delete permanently', exact: true }).click();
     const singleDeleteResult = await singleDeleteResponse;
     assert.equal(singleDeleteResult.status(), 200, await singleDeleteResult.text());
     assert.equal((await singleDeleteResult.json()).deleted, true);
     await page.locator('#request-dialog').waitFor({ state: 'hidden' });
     assert.equal(singleDeletes, 1);
+    await closedPageRefreshed();
     await page.unroute(detailRoutePattern, detailRoute);
     await restoreList();
     await page.unroute(deletePath, singleDeleteRoute);
@@ -3384,7 +3395,6 @@ async function runNavigationSupport(browser, args, axeSource, report) {
       ]));
     }, { staleId: staleRecentId, existingId: args.primaryRequestId });
     await page.locator('#refresh-queue').click();
-    await page.locator('#recent-request-list button').filter({ hasText: staleRecentId }).waitFor({ state: 'attached' });
     await page.locator('#recent-work summary').click();
     await page.locator('#recent-request-list button').filter({ hasText: staleRecentId }).click();
     await page.waitForFunction(id => !document.querySelector('#recent-request-list')?.textContent.includes(id),
@@ -4348,9 +4358,11 @@ async function runCurrentStaffPreferenceRevisions(browser, args, axeSource, repo
         assert.equal(await approve.isEnabled(), true, 'The current closed request remains authorized for deletion.');
         const response = page.waitForResponse(result => result.request().method() === 'DELETE' &&
           new URL(result.url()).pathname === deletePath);
+        const closedPageRefreshed = nextClosedTitlePage(page);
         await approve.click();
         const result = await response;
         assert.equal(result.status(), priorDeletes === 1 ? 409 : 200, await result.text());
+        await closedPageRefreshed();
       };
       await remove(); await page.locator('#request-dialog').waitFor({ state: 'hidden' });
       assert.equal(versions.length, 1, `${kind} uses the Staff Access revision on its first deliberate delete`);

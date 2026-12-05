@@ -7,9 +7,15 @@ public sealed class StaffReadCancellationMiddleware(RequestDelegate next)
     public async Task InvokeAsync(HttpContext context)
     {
         var request = context.Request;
-        if (!request.Path.StartsWithSegments("/api/asap/staff") ||
-            !(HttpMethods.IsGet(request.Method) || HttpMethods.IsPost(request.Method) &&
-                (request.Path == "/api/asap/staff/title-requests/queue" || request.Path == "/api/asap/staff/search")))
+        var path = request.Path;
+        // Queue navigation can abandon these reads when the selected projection changes.
+        var queueRead = HttpMethods.IsGet(request.Method) &&
+            (path.StartsWithSegments("/api/asap/staff/title-requests") || path == "/api/asap/staff/session" ||
+             path == "/api/asap/staff/organizations" || path == "/api/asap/staff/email-readiness") ||
+            HttpMethods.IsPost(request.Method) &&
+            (path == "/api/asap/staff/title-requests/queue" || path == "/api/asap/staff/search" ||
+             path == "/api/asap/staff/bib-lookup");
+        if (!queueRead)
         {
             await next(context);
             return;

@@ -219,8 +219,7 @@ export function createStaffShell({ root, sessionIdentity, getContext, settingsSc
   for (const tab of tabs) tab.addEventListener('click', () => onViewIntent(tab.dataset.view), { signal: events.signal });
   get('#sign-out').addEventListener('click', () => onSignOutIntent(), { signal: events.signal });
   dom.recent.addEventListener('toggle', () => {
-    if (dom.recent.open) void loadRecentTitles();
-    else if (recentKey) renderRecent();
+    if (recentKey) renderRecent();
   }, { signal: events.signal });
   return { announce, presentView, showWorkspace, showSignedOut, showAuthenticationFailure, showAuthenticationNotice, preferencesChanged, recordReceipt, clearReceipt, settingsRefreshed, queueRefreshed,
     rememberOpened, forgetUnavailable, refreshReadiness,
