@@ -41,7 +41,8 @@ export function createStaffShell({ root, sessionIdentity, getContext, settingsSc
   }
   function recordReceipt(message, owner, attempt, evidence = {}) {
     if (!attempt || !owner || !sessionIdentity.sameSession(owner, sessionIdentity.preferences() || lastOwner)) return;
-    receipts.set(attempt, { message, owner, ...evidence, sequence: ++receiptSequence });
+    const sequence = receipts.get(attempt)?.sequence ?? ++receiptSequence;
+    receipts.set(attempt, { message, owner, ...evidence, sequence });
     if (!disposed && dom.workspace.hidden) dom.message.textContent = latestReceipt()?.message || message;
   }
   function clearReceipt(attempt) {

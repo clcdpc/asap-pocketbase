@@ -603,7 +603,7 @@ public sealed partial class PolarisPatronProvider(
                 Clean(data.ISBN) ?? Clean(data.ISSN) ?? Clean(data.UPC?.FirstOrDefault()),
                 Clean(data.Publisher?.FirstOrDefault()))
             {
-                Edition = BibField("Edition"),
+                Edition = data.Edition.Select(Clean).FirstOrDefault(value => value is not null),
                 MaterialTypeId = material.MaterialTypeId,
                 PrimaryMaterialTypeId = primaryMaterial,
                 CatalogIdentifiers = data.BibGetRows.Where(row => row.Label?.Trim().ToUpperInvariant() is

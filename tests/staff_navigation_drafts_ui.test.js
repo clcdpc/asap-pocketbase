@@ -1134,8 +1134,82 @@ test('Already own retry refreshes the queue after a concurrent close', () => fix
   assert.equal(ui.calls.filter(call => call.url.endsWith('/action')).length, 0);
 }));
 
-test('Already own retry keeps a newer uncertain save visible at sign-in', () => fixture(`?request=${id}`, async ui => {
-  let finishLookup, finishFirstRead, saves = 0;
+for (const [scenario, confirmed, firstDetailFails, queueFailure] of [
+  ['keeps an uncertain save when the queue session expires', false, false, 401],
+  ['keeps an uncertain save when details cannot refresh', false, true, null],
+  ['clears an uncertain save after both reads succeed', false, false, null],
+  ['clears a confirmed save after Retry current request', true, true, null],
+  ['keeps a confirmed save when Retry cannot refresh the queue', true, true, 503]
+]) test(`Save recovery ${scenario}`, () => fixture(`?request=${id}`, async ui => {
+  const savedNote = 'Note from refreshed details';
+  let submitted = false, expireQueue = false, detailReads = 0, queueReads = 0, finishQueue;
+  ui.setApi(({ pathname }) => {
+    if (!submitted) return;
+    if (pathname.endsWith(`/title-requests/${id}`) && ++detailReads === 1 && firstDetailFails) {
+      return response(503, { message: 'Details temporarily unavailable' });
+    }
+    if (pathname.endsWith('/title-requests')) {
+      queueReads += 1;
+      if (expireQueue) return response(401, { code: 'staff_session_invalid' });
+      if (queueFailure && (!confirmed || detailReads > 1)) {
+        return new Promise(resolve => { finishQueue = () => resolve(response(queueFailure, {
+          code: queueFailure === 401 ? 'staff_session_invalid' : 'queue_unavailable'
+        })); });
+      }
+    }
+  });
+  ui.setOperation(() => {
+    submitted = true;
+    Object.assign(ui.readRequest(), { version: 'v2', autohold: true, notes: savedNote });
+    if (!confirmed) throw new TypeError('Failed to fetch');
+    return response(200, { committed: true, request: null, refreshUnavailable: true, finalStatus: 'suggestion' });
+  });
+
+  [...document.querySelectorAll('.action-bar button')].find(button => button.textContent.trim() === 'Already own').click();
+  await until(() => ui.get('.action-choice button[type="submit"]'), 'catalog review ready');
+  ui.get('.edit-form .form-field-checkbox input').click();
+  ui.get('.request-save-footer button[type="submit"]').click();
+  if (firstDetailFails) {
+    await until(() => /could not refresh/.test(ui.get('.automatic-hold-review-refresh [role="alert"]')?.textContent),
+      'details failed with Retry current request available');
+    assert.equal(ui.get('.edit-form textarea').value, '');
+    assert.equal(ui.get('.request-save-footer button[type="submit"]').disabled, true);
+  }
+  if (confirmed) {
+    await until(() => queueReads === 1 && !ui.get('#refresh-queue').disabled, 'initial queue refresh succeeded');
+    ui.get('.automatic-hold-review-refresh button').click();
+  }
+  if (!firstDetailFails || confirmed) {
+    await until(() => ui.get('.edit-form textarea').value === savedNote, 'authoritative details rendered');
+    if (queueFailure) {
+      await until(() => finishQueue, 'recovery queue is in flight');
+      finishQueue();
+    }
+    if (queueFailure !== 401) {
+      await until(() => queueReads === (confirmed ? 2 : 1) && !ui.get('#refresh-queue').disabled, 'recovery queue settled');
+    }
+  } else {
+    assert.equal(queueReads, 0);
+  }
+  if (queueFailure !== 401) {
+    expireQueue = true;
+    ui.get('#refresh-queue').click();
+  }
+  await until(() => ui.get('#workspace').hidden, 'the sign-in screen is shown');
+  const message = ui.get('#signed-out-message').textContent;
+  if (confirmed && queueFailure) {
+    assert.match(message, /^Request changes saved\..*Sign in again to review the committed request\.$/);
+  } else if (!confirmed && (firstDetailFails || queueFailure)) {
+    assert.equal(message, 'The save outcome could not be confirmed. Refresh before continuing. Sign in again to check the authoritative result before retrying.');
+  } else {
+    assert.equal(message, 'Your staff session ended or no longer has access. Sign in again.');
+  }
+  assert.equal(ui.calls.filter(call => call.url.endsWith('/action') && call.init.method === 'POST').length, 1,
+    'Recovery never resubmits the save');
+}, { request: { autohold: false } }));
+
+for (const lateQueueExpires of [false, true]) test(`Already own retry keeps a newer uncertain save after the older queue ${lateQueueExpires ? 'expires' : 'refreshes'}`, () => fixture(`?request=${id}`, async ui => {
+  let finishLookup, finishFirstRead, saves = 0, subsequentQueueReads = 0, expireQueue = lateQueueExpires;
   ui.setApi(({ pathname, request }) => {
     if (pathname.endsWith('/bib-lookup')) {
       const match = { bibId: 9001, requestId: id, libraryOrgId: request.libraryOrgId,
@@ -1151,7 +1225,10 @@ test('Already own retry keeps a newer uncertain save visible at sign-in', () => 
         return new Promise(resolve => { finishFirstRead = () => resolve(response(200, saved)); });
       }
     }
-    if (saves === 2 && pathname.endsWith('/title-requests')) return response(401, { code: 'staff_session_invalid' });
+    if (saves === 2 && pathname.endsWith('/title-requests')) {
+      subsequentQueueReads += 1;
+      if (expireQueue) return response(401, { code: 'staff_session_invalid' });
+    }
   });
   ui.setOperation(({ init }) => {
     saves += 1;
@@ -1176,8 +1253,15 @@ test('Already own retry keeps a newer uncertain save visible at sign-in', () => 
   await until(() => /could not refresh/.test(ui.get('.automatic-hold-review-refresh [role="alert"]')?.textContent),
     'second save and its recovery read both lose their results');
   finishFirstRead();
-  await until(() => ui.get('#workspace').hidden, 'late first read ends in a session-expired queue refresh');
+  if (!lateQueueExpires) {
+    await until(() => subsequentQueueReads === 1 && !ui.get('#refresh-queue').disabled, 'older queue refresh succeeded');
+    expireQueue = true;
+    ui.get('#refresh-queue').click();
+  }
+  await until(() => ui.get('#workspace').hidden, 'a queue refresh expires the session');
   assert.match(ui.get('#signed-out-message').textContent, /The save outcome could not be confirmed/);
+  assert.equal(ui.calls.filter(call => call.url.endsWith('/action') && call.init.method === 'POST').length, 2,
+    'Only the two deliberate saves submit a mutation');
 }));
 
 test('explicit revert keeps the detail and clears only the discarded draft', () => fixture(`?request=${id}`, async ui => {

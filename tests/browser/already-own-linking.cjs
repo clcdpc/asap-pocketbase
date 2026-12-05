@@ -326,6 +326,7 @@ const [baseURL, artifacts, staffId, tenantId, email, missing, invalid, stale, un
     await review.getByRole('button', { name: 'Retry' }).press('Enter');
     const closeMatch = review.getByRole('button', { name: 'Confirm and close without a hold' });
     await closeMatch.waitFor();
+    assert.equal(await review.locator('.polaris-metadata').textContent(), 'Author: Catalog author · Edition: Second edition · BIB: 9001');
     await page.setViewportSize({ width: 390, height: 844 });
     await scan('already-own-mobile-catalog-match', page, false, '.action-choice');
     const identifier = requestModal(page).getByLabel('Identifier', { exact: true });

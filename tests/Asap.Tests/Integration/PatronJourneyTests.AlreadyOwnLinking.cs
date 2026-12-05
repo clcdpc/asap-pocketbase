@@ -147,6 +147,8 @@ public sealed partial class PatronJourneyTests
         }
         missing.Provider.SetBibSearch("title", "Queue fixture", "", "", 2,
             new([new(9001, "Verified catalog title", "Catalog author", "2026", "Book", "CATALOG-ID")], 1));
+        missing.Provider.SetBib(9001, 2, new(true, "Catalog title 9001", "Catalog author", Format: "Book",
+            Identifier: "9780000000001", Publisher: "Catalog publisher") { Edition = "Second edition" });
         var actor = await ReadConfiguredSuperAdminAsync();
         using var client = factory.CreateClient();
         var root = Path.GetDirectoryName(TestArtifactPaths.FindRepositoryFile("Asap.sln"))!;
