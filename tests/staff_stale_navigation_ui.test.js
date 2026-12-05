@@ -1,3 +1,4 @@
+const { titleQueuePage } = require('./helpers/staff-controller.cjs');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const os = require('node:os');
@@ -69,7 +70,7 @@ async function until(predicate, message) {
     let staleCopyFetchStarted = false;
     let staleRecentRead = null;
     let countReply, countReads = 0;
-    global.fetch = async (url) => {
+    global.fetch = async (url, options = {}) => {
       if (url.includes('/additional-copies/counts?')) {
         countReads++;
         return countReply || response(200, { scope: '2', openCount: 123456, closedCount: 0 });
@@ -84,7 +85,7 @@ async function until(predicate, message) {
         }
         return response(200, { scope: '2', status, items: [], availableLibraries: [] });
       }
-      if (url.includes('/title-requests?')) return response(200, { scope: '2', items: [request(firstId), request(secondId)], organizations: [] });
+      if (url.endsWith('/title-requests/queue')) return response(200, titleQueuePage(options.body, { scope: '2', items: [request(firstId), request(secondId)], organizations: [] }));
       if (url.includes(`/title-requests/${firstId}`)) {
         if (staleRecentRead) return staleRecentRead.promise;
         return response(200, request(firstId));

@@ -19,6 +19,7 @@ export function createStaffShell({ root, sessionIdentity, getContext, settingsSc
   const tabs = [...root.querySelectorAll('.view-tab, #profile-button')];
   const profileEntry = tabs.find(tab => tab.dataset.view === 'profile');
   const reads = createLatestLoad(), events = new window.AbortController(), receipts = new Map();
+  const recentTitles = new Map();
   let lastOwner = null, recentKey = null, receiptSequence = 0, disposed = false, announcementSequence = 0;
 
   function announce(message, kind = '') {
@@ -113,8 +114,8 @@ export function createStaffShell({ root, sessionIdentity, getContext, settingsSc
     dom.recentList.replaceChildren();
     if (!items.length) { dom.recentList.append(element('p', { text: 'No recently opened requests.' })); return; }
     for (const item of items) {
-      const title = findTitle(item.id);
-      const button = element('button', { type: 'button', text: title ? `${title.title} · Request ${item.id}` : `Request ${item.id}`,
+      const title = findTitle(item.id)?.title ?? recentTitles.get(item.id);
+      const button = element('button', { type: 'button', text: title ? `${title} · Request ${item.id}` : `Request ${item.id}`,
         onclick: async () => {
           if (disposed || !button.isConnected || !sessionIdentity.isCurrent(owner)) return;
           dom.recent.open = false;
@@ -123,13 +124,17 @@ export function createStaffShell({ root, sessionIdentity, getContext, settingsSc
       dom.recentList.append(button);
     }
   }
-  function rememberOpened(id) {
+  function rememberOpened(id, title) {
     const store = storage();
     if (disposed || !sessionIdentity.actor() || !store || !recentKey || !validRequestId(id)) return;
-    rememberRecentRequest(store, recentKey, id); renderRecent();
+    const saved = rememberRecentRequest(store, recentKey, id);
+    recentTitles.set(id, title);
+    for (const key of recentTitles.keys()) if (!saved.some(item => item.id === key)) recentTitles.delete(key);
+    renderRecent();
   }
   function forgetUnavailable(id) {
     const store = storage(); if (!disposed && store && recentKey) forgetRecentRequest(store, recentKey, id);
+    recentTitles.delete(id);
     renderRecent();
   }
 
@@ -140,7 +145,7 @@ export function createStaffShell({ root, sessionIdentity, getContext, settingsSc
   }
   function showWorkspace(staff) {
     if (disposed) return;
-    if (!sessionIdentity.sameSession(lastOwner, staff)) receipts.clear();
+    if (!sessionIdentity.sameSession(lastOwner, staff)) { receipts.clear(); recentTitles.clear(); }
     lastOwner = staff; recentKey = recentStorageKey(staff); renderRecent();
     dom.signedOut.hidden = true; dom.workspace.hidden = false; dom.actions.hidden = false;
     if (profileEntry) profileEntry.hidden = false;
@@ -157,7 +162,7 @@ export function createStaffShell({ root, sessionIdentity, getContext, settingsSc
     refreshSignInHref();
     reads.begin('readiness').abort(); dom.readiness.hidden = true;
     const store = storage(); if (store && recentKey) { try { store.removeItem(recentKey); } catch { /* Storage may be unavailable. */ } }
-    recentKey = null; dom.recent.open = false; dom.recentList.replaceChildren();
+    recentKey = null; recentTitles.clear(); dom.recent.open = false; dom.recentList.replaceChildren();
     dom.message.textContent = latestReceipt()?.message || featureMessage || message || 'Sign in with your authorized library account.';
     if (dom.signInLabel) dom.signInLabel.textContent = 'Sign in with Microsoft';
     dom.signedOut.hidden = false; dom.workspace.hidden = true; dom.actions.hidden = !accessUnavailable;

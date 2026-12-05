@@ -4,7 +4,7 @@ const os = require('node:os');
 const path = require('node:path');
 const { pathToFileURL } = require('node:url');
 const { JSDOM } = require('jsdom');
-const { emailHistoryPage } = require('./helpers/staff-controller.cjs');
+const { emailHistoryPage, titleQueuePage } = require('./helpers/staff-controller.cjs');
 
 const root = path.resolve(__dirname, '..');
 const source = path.join(root, 'src', 'Asap.Web', 'Frontend');
@@ -154,9 +154,9 @@ function operationResult(url) {
         if (pending) return pending.promise;
         return response(200, queuePayload(scope));
       }
-      if (url.includes('/api/asap/staff/title-requests?')) {
-        const scope = new URL(`https://localhost${url}`).searchParams.get('scope') || 'all';
-        return response(200, titleRequestPayload(scope));
+      if (url.endsWith('/api/asap/staff/title-requests/queue')) {
+        const query = JSON.parse(options.body);
+        return response(200, titleQueuePage(query, titleRequestPayload(query.scope)));
       }
       if (url.includes('/email-operations') && !url.includes('/retry') && !url.includes('/test')) {
         const query = new URL(url, 'https://localhost').searchParams;
@@ -286,9 +286,9 @@ function operationResult(url) {
     document.querySelector('[data-view="queue"]').click();
     await settle();
     assert.equal(scope.value, '2', 'Title-request choice projections must not overwrite the independent Operations scope');
-    const titleRequest = requests.filter(item => item.url.includes('/api/asap/staff/title-requests?')).at(-1);
+    const titleRequest = requests.filter(item => item.url.endsWith('/api/asap/staff/title-requests/queue')).at(-1);
     assert.ok(titleRequest, 'switching to the request queue must load the actual TitleRequestView endpoint');
-    assert.equal(new URL(`https://localhost${titleRequest.url}`).searchParams.get('scope'), 'all',
+    assert.equal(JSON.parse(titleRequest.options.body).scope, 'all',
       'the request queue keeps its independent All-libraries scope while Operations remains scoped to Library Two');
     assert.deepEqual([...document.getElementById('library-scope').options].map(option => option.value), ['all', '2'],
       'the TitleRequestView OrganizationChoice projection must retain its authorized library');

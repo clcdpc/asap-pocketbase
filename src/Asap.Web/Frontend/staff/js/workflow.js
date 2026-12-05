@@ -78,13 +78,12 @@ export function createWorkflowApp() {
       queue: {
         activate: options => titleQueue.activate(options), deactivate: () => titleQueue.deactivate(),
         refresh: options => titleQueue.refresh(options), render: () => titleQueue.render(),
-        prepare: (context, detail) => titleQueue.prepare(context, detail), markStale: () => titleQueue.markStale(),
-        isReady: context => titleQueue.isReady(context),
+        prepare: (...args) => titleQueue.prepare(...args), markStale: () => titleQueue.markStale(),
+        isReady: (context, resetFilters) => titleQueue.isReady(context, resetFilters),
         reviewSession: owner => session.refreshCurrentStaff(owner, { ifChanged: true }),
         prepareDetail: (id, options) => titleDetail.prepare(id, options), presentDetail: (target, options, ticket) => titleDetail.present(target, null, options, ticket),
         refreshOnEntry: options => titleQueue.refreshOnEntry(options), setLibraries: libraries => populateScopes(libraries),
         find: id => titleQueue.find(id), libraryScope: id => titleQueue.libraryScope(id),
-        resetFilters: () => titleQueue.resetFilters(),
         openDetail: (id, opener, options = { align: true }) => titleDetail.open(id, opener, options),
         closeOverlay: () => detailHost.isOpen() ? detailHost.requestClose() : suggestion.isOpen() ? suggestion.close() : null
       },

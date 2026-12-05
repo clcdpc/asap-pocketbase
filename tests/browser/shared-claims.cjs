@@ -4,6 +4,7 @@ const fs = require('node:fs/promises');
 const path = require('node:path');
 const { chromium } = require('playwright');
 const { activateRowAction } = require('../acceptance/helpers/request-actions.cjs');
+const { titleQueuePath, readTitlePage } = require('../acceptance/helpers/staff-queue.cjs');
 const { rejectNativeDialogs } = require('./confirmation.cjs');
 const [baseURL, artifacts] = process.argv.slice(2);
 const stages = ['suggestion', 'outstanding_purchase', 'pending_hold', 'hold_placed', 'closed'];
@@ -99,9 +100,9 @@ const deferred = () => { let resolve; const promise = new Promise(done => { reso
     await matrix(page, fixture.library, fixture.first);
     await page.locator('#additional-copy-library-scope').selectOption(fixture.otherLibrary);
     await matrix(page, fixture.otherLibrary, fixture.first);
-    const allResponse = await context.request.get(`${baseURL}/api/asap/staff/title-requests?scope=all`);
+    const allResponse = await readTitlePage(context.request, baseURL, { scope: 'all' });
     assert.equal(allResponse.status(), 200); const all = await allResponse.json(); assert.equal(all.scope, 'all');
-    fixture.allCounts = stages.map(status => all.items.filter(item => item.status === status).length);
+    fixture.allCounts = stages.map(status => all.statusCounts[status] ?? 0);
     await page.locator('#additional-copy-claim-filter').selectOption('mine');
     await page.locator('#additional-copy-library-scope').selectOption('all');
     await rows(page, { copy: true, scope: 'all', status: 'closed', choice: 'mine' });
@@ -141,7 +142,7 @@ const deferred = () => { let resolve; const promise = new Promise(done => { reso
     await page.keyboard.press('Escape'); await page.locator('#request-dialog[open]').waitFor({ state: 'hidden' });
     await page.locator('#claim-filter').selectOption('mine'); await rows(page, { choice: 'mine' }); await scan(page, 'claims-desktop');
     const held = { started: deferred(), release: deferred(), completed: deferred() }; let holdNext = true;
-    await context.route('**/api/asap/staff/title-requests?*', async route => {
+    await context.route(`**${titleQueuePath}`, async route => {
       if (!holdNext) return route.continue(); holdNext = false;
       const response = await route.fetch(); held.started.resolve(); await held.release.promise;
       try { await route.fulfill({ response }); } catch (error) { if (!/closed|canceled|cancelled|invalid interception/i.test(error.message)) throw error; }
@@ -156,7 +157,8 @@ const deferred = () => { let resolve; const promise = new Promise(done => { reso
     assert.equal(await page.locator('#scope-field').isVisible(), false);
     for (const requested of ['all', fixture.otherLibrary]) {
       for (const queue of ['title-requests', 'additional-copies']) {
-        const response = await context.request.get(`${baseURL}/api/asap/staff/${queue}?scope=${requested}`);
+        const response = queue === 'title-requests' ? await readTitlePage(context.request, baseURL, { scope: requested })
+          : await context.request.get(`${baseURL}/api/asap/staff/${queue}?scope=${requested}`);
         assert.equal(response.status(), 200); const result = await response.json();
         assert.equal(result.scope, fixture.library); assert.ok(result.items.every(item => String(item.libraryOrgId) === fixture.library));
       }

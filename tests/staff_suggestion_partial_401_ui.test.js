@@ -1,3 +1,4 @@
+const { titleQueuePage } = require('./helpers/staff-controller.cjs');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const os = require('node:os');
@@ -76,8 +77,8 @@ async function until(predicate, message) {
           }
         });
       }
-      if (url.includes('/title-requests?')) {
-        return response(200, { scope: 'all', organizations: [{ id: 2, name: 'Test Library' }], items: [] });
+      if (url.endsWith('/title-requests/queue')) {
+        return response(200, titleQueuePage(options.body, { scope: 'all', organizations: [{ id: 2, name: 'Test Library' }], items: [] }));
       }
       if (url.endsWith('/suggestion-configuration?libraryOrgId=2')) {
         return response(200, { libraryOrgId: 2, libraryOrgName: 'Test Library', configuration });
@@ -145,7 +146,7 @@ async function until(predicate, message) {
     assert.match(document.getElementById('signed-out-message').textContent, /pickup location was changed successfully/i);
     assert.match(document.getElementById('signed-out-message').textContent, /sign in again/i);
     assert.doesNotMatch(document.getElementById('app-status').textContent, /suggestion .* created/i);
-    assert.equal(requests.some(item => item.url.includes('/title-requests/')), false,
+    assert.equal(requests.some(item => /\/title-requests\/\d+/.test(item.url)), false,
       'a failed create must not navigate to a request');
     const { authorizedJson } = await import(pathToFileURL(path.join(temporary, 'staff/js/http.js')).href);
     await assert.rejects(authorizedJson('/api/asap/staff/late-read'), error => error.status === 401);

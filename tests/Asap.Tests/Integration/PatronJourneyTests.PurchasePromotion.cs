@@ -440,7 +440,7 @@ public sealed partial class PatronJourneyTests
             Assert.AreEqual(staffVerified ? earlierResult : null, row.IsbnCheckResult);
             Assert.IsNull(row.IsbnCheckLastErrorCode);
             Assert.AreEqual(action == "edit", row.BibIdStaffVerified);
-            var grid = (await views.ListAsync(actor, LibraryScope.ForLibrary(scope), CancellationToken.None))!.Items.Single();
+            var grid = (await views.ListAsync(actor, LibraryScope.ForLibrary(scope), CancellationToken.None, new(Status: row.Status)))!.Items.Single();
             details = await views.GetAsync(actor, seeded.Id.ToString(), CancellationToken.None);
             string[] labels = staffVerified ? ["E-materials only", "Another patron requested this"] : ["Another patron requested this"];
             foreach (var dto in new[] { grid, details! })

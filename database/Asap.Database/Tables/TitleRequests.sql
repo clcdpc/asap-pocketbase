@@ -49,6 +49,8 @@ CREATE TABLE [asap].[TitleRequest]
     [UpdatedUtc] datetime2(7) NOT NULL,
     [RowVersion] rowversion NOT NULL,
     [PatronIdSnapshot] int NULL,
+    [SimilarityIdentifier] AS CONVERT(varbinary(200), [asap].[NormalizeRequestSimilarity]([Identifier])) PERSISTED,
+    [SimilarityTitle] AS [asap].[NormalizeRequestSimilarity]([Title]) PERSISTED,
     CONSTRAINT [FK_TitleRequest_LibraryOrganization] FOREIGN KEY ([LibraryOrganizationId]) REFERENCES [asap].[Organization]([Id]),
     CONSTRAINT [FK_TitleRequest_PatronOrganization] FOREIGN KEY ([PatronOrganizationId]) REFERENCES [asap].[Organization]([Id]),
     CONSTRAINT [FK_TitleRequest_StaffLibraryOrganization] FOREIGN KEY ([StaffLibraryOrganizationIdCreatedBy]) REFERENCES [asap].[Organization]([Id]),
@@ -79,6 +81,18 @@ GO
 
 CREATE INDEX [IX_TitleRequest_LibraryStatusCreated]
     ON [asap].[TitleRequest]([LibraryOrganizationId], [Status], [CreatedUtc], [Id]);
+GO
+
+CREATE INDEX [IX_TitleRequest_SimilarityIdentifier]
+    ON [asap].[TitleRequest]([SimilarityIdentifier], [LibraryOrganizationId]) INCLUDE ([Status]);
+GO
+
+CREATE INDEX [IX_TitleRequest_SimilarityTitle]
+    ON [asap].[TitleRequest]([SimilarityTitle], [LibraryOrganizationId]) INCLUDE ([Status]);
+GO
+
+CREATE INDEX [IX_TitleRequest_SimilarityBib]
+    ON [asap].[TitleRequest]([BibId], [LibraryOrganizationId]) INCLUDE ([Status]) WHERE [BibId] IS NOT NULL;
 GO
 
 CREATE INDEX [IX_TitleRequest_PatronLimit]

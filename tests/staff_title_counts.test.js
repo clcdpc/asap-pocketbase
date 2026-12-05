@@ -1,5 +1,5 @@
 const assert = require('node:assert/strict');
-const { fixture } = require('./helpers/staff-controller.cjs');
+const { fixture, titleQueuePage } = require('./helpers/staff-controller.cjs');
 const stages = ['suggestion', 'outstanding_purchase', 'pending_hold', 'hold_placed', 'closed'];
 const labels = ['Suggestions', 'Purchases', 'Pending holds', 'Placed holds', 'Closed'];
 const staff = { id: '20', tenantId: 'a', authenticationEmail: 'a@example.org', role: 'super_admin', organizationId: 1 };
@@ -19,7 +19,7 @@ const records = totals => totals.flatMap((total, index) => Array.from({ length: 
       constructor(options) {
         let state = { sort: null };
         this.config = { ...options, pipeline: { process: async () => null },
-          store: { getState: () => state, dispatch: update => { state = update(state); } } };
+          store: { getState: () => state, dispatch: update => { state = update(state); }, subscribe: () => () => {} } };
       }
       render() {} destroy() {}
     } };
@@ -50,7 +50,8 @@ const records = totals => totals.flatMap((total, index) => Array.from({ length: 
       assert.deepEqual(tabs().map(tab => tab.querySelector('.status-count').textContent), stages.map(() => loading ? '(…)' : '(—)'));
       assert.match(get('#status-count-state').textContent, loading ? /Counts loading/ : /requests unavailable/i);
     };
-    const reply = (totals, scope = context.scope, call = calls.at(-1)) => call.resolve({ scope, items: records(totals), organizations: [] });
+    const reply = (totals, scope = context.scope, call = calls.at(-1)) =>
+      call.resolve(titleQueuePage(call.init.body, { scope, items: records(totals) }, identity.preferences()?.id));
     try {
       assert.equal(get('#status-count-help'), null);
       assert.equal(get('#queue-automation'), null);
@@ -145,7 +146,7 @@ const records = totals => totals.flatMap((total, index) => Array.from({ length: 
       assert.equal(activeElement(), focusAnchor, 'A replaced staff identity cannot restore the old queue control.');
       const foreign = queue.refresh(); reply([0, 0, 0, 0, 0], 'all');
       assert.equal(await foreign, false); unavailable();
-      const own = queue.refresh(); assert.match(calls.at(-1).url, /scope=3$/);
+      const own = queue.refresh(); assert.equal(calls.at(-1).init.body.scope, '3');
       reply([0, 0, 5, 0, 0], '3'); assert.equal(await own, true); counts([0, 0, 5, 0, 0]);
       assert.equal(context.scope, '3', 'The server-resolved library is the accepted context.');
       const signoutRead = queue.refresh(); const signoutCall = calls.at(-1);
@@ -165,7 +166,7 @@ const records = totals => totals.flatMap((total, index) => Array.from({ length: 
 
       refreshControl.focus();
       const statusRead = queue.refresh(); const statusCall = calls.at(-1);
-      changeContext({ status: 'closed' }); unavailable();
+      changeContext({ status: 'closed' }); unavailable(true);
       statusCall.resolve({ scope: '3', items: records([0, 0, 0, 0, 0]), organizations: [] });
       assert.equal(await statusRead, false);
       assert.equal(activeElement(), focusAnchor, 'A status change prevents focus returning to an obsolete queue control.');

@@ -1,4 +1,5 @@
 'use strict';
+const { isReadRequest } = require('../acceptance/helpers/staff-queue.cjs');
 
 const assert = require('node:assert/strict');
 const fs = require('node:fs/promises');
@@ -54,7 +55,7 @@ async function main() {
     page.on('pageerror', error => report.pageErrors.push(error.message));
     rejectNativeDialogs(page, report.pageErrors);
     page.on('request', request => {
-      if (!['GET', 'HEAD', 'OPTIONS'].includes(request.method())) report.writes++;
+      if (!isReadRequest(request)) report.writes++;
     });
     page.on('response', response => {
       if (response.request().method() !== 'GET') return;

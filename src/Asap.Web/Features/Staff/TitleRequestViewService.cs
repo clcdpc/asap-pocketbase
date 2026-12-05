@@ -140,56 +140,9 @@ public sealed record TitleRequestDto(
     public string? QueueCommittedStatus { get; init; }
 }
 
-public sealed record TitleRequestScopeResult(
-    IReadOnlyList<TitleRequestDto> Items,
-    string Scope,
-    IReadOnlyList<OrganizationChoice> Organizations);
-
-
 public sealed partial class TitleRequestViewService(IDbContextFactory<AsapDbContext> contextFactory, TimeProvider timeProvider,
     StaffEligibilityService staffEligibility)
 {
-    public async Task<TitleRequestScopeResult?> ListAsync(
-        CurrentStaff staff,
-        LibraryScope scope,
-        CancellationToken cancellationToken)
-    {
-        await using var context = await contextFactory.CreateDbContextAsync(cancellationToken);
-        var organizations = await context.Organizations.AsNoTracking()
-            .Where(item => item.Id > LibraryScope.SystemOrganizationId &&
-                           item.OrganizationCodeId == OrganizationAuthority.LibraryOrganizationCodeId && item.IsActive)
-            .OrderBy(item => item.DisplayName)
-            .ThenBy(item => item.Id)
-            .Select(item => new OrganizationChoice(item.Id, item.DisplayName))
-            .ToListAsync(cancellationToken);
-
-        var resolvedScope = staff.Role == StaffRole.SuperAdmin ? scope : LibraryScope.ForLibrary(staff.OrganizationId);
-        if (resolvedScope.Kind == LibraryScopeKind.System ||
-            resolvedScope.Kind == LibraryScopeKind.Library && !organizations.Any(item => item.Id == resolvedScope.OrganizationId))
-        {
-            return null;
-        }
-        var organizationId = resolvedScope.OrganizationId;
-        var normalizedScope = resolvedScope.ToTransportValue();
-
-        var requestQuery = context.TitleRequests.AsNoTracking()
-            .Where(item => organizationId == null || item.LibraryOrganizationId == organizationId);
-        var rows = await requestQuery.Select(item => new { Request = item, PhaseEnteredAt = context.TitleRequestEvents
-                .Where(entry => entry.TitleRequestId == item.Id && entry.Status == item.Status && PhaseTransitionEvents.Contains(entry.EventType))
-                .OrderByDescending(entry => entry.CreatedUtc).ThenByDescending(entry => entry.Id)
-                .Select(entry => (DateTime?)entry.CreatedUtc).FirstOrDefault() ?? item.CreatedUtc })
-            .ToListAsync(cancellationToken);
-        var requests = rows.Select(item => item.Request).ToArray();
-        var items = await BuildDtosAsync(context, requests,
-            requests.Select(item => new RelatedRequestRead(item.Id, item.LibraryOrganizationId, item.Status,
-                item.Identifier, item.BibId, item.Title)).ToArray(), staff, organizationId, includeActivity: false, cancellationToken,
-            rows.ToDictionary(item => item.Request.Id, item => item.PhaseEnteredAt));
-        return new TitleRequestScopeResult(
-            items,
-            normalizedScope,
-            organizations);
-    }
-
     public async Task<TitleRequestDto?> GetAsync(
         CurrentStaff staff,
         string id,
@@ -201,8 +154,7 @@ public sealed partial class TitleRequestViewService(IDbContextFactory<AsapDbCont
         {
             return await ReadRequestDetailAsync(staff, id, cancellationToken, scope, searchResult);
         }
-        catch (SqlException exception) when (cancellationToken.IsCancellationRequested && exception.Errors.Count > 0 &&
-            exception.Errors.Cast<SqlError>().All(error => error.Number == 0 && error.Class == 11 && error.State == 0))
+        catch (Exception exception) when (IsCanceledRead(exception, cancellationToken))
         {
             throw new OperationCanceledException("Request activity read was cancelled.", exception, cancellationToken);
         }
@@ -236,12 +188,9 @@ public sealed partial class TitleRequestViewService(IDbContextFactory<AsapDbCont
         {
             return null;
         }
-        var relatedCandidates = await context.TitleRequests.AsNoTracking()
-            .Where(item => access.OrganizationId == null || item.LibraryOrganizationId == access.OrganizationId)
-            .Select(item => new RelatedRequestRead(item.Id, item.LibraryOrganizationId, item.Status, item.Identifier, item.BibId, item.Title))
-            .ToListAsync(cancellationToken);
+        var related = await LoadRelatedAsync(context, [request.Id], access.OrganizationId, cancellationToken);
         var copyScope = scope is null ? request.LibraryOrganizationId : access.OrganizationId;
-        var result = (await BuildDtosAsync(context, [request], relatedCandidates, staff, copyScope,
+        var result = (await BuildDtosAsync(context, [request], related, staff, copyScope,
             includeActivity: true, cancellationToken)).Single();
         await transaction.CommitAsync(cancellationToken);
         return result;
@@ -256,8 +205,7 @@ public sealed partial class TitleRequestViewService(IDbContextFactory<AsapDbCont
         {
             return await ReadRejectionTemplatesAsync(staff, id, cancellationToken);
         }
-        catch (SqlException exception) when (cancellationToken.IsCancellationRequested && exception.Errors.Count > 0 &&
-            exception.Errors.Cast<SqlError>().All(error => error.Number == 0 && error.Class == 11 && error.State == 0))
+        catch (Exception exception) when (IsCanceledRead(exception, cancellationToken))
         {
             throw new OperationCanceledException("Request template read was cancelled.", exception, cancellationToken);
         }
@@ -299,10 +247,18 @@ public sealed partial class TitleRequestViewService(IDbContextFactory<AsapDbCont
     internal static bool CanAccess(CurrentStaff staff, int organizationId) =>
         StaffEligibilityService.CanAccess(staff, organizationId);
 
+    private static bool IsCanceledRead(Exception exception, CancellationToken cancellationToken)
+    {
+        // EF can wrap SQL Server's batch-aborted error as a transient failure.
+        var sql = exception as SqlException ?? (exception as InvalidOperationException)?.InnerException as SqlException;
+        return cancellationToken.IsCancellationRequested && sql is { Errors.Count: > 0 } &&
+            sql.Errors.Cast<SqlError>().All(error => error is { Number: 0, Class: 11, State: 0 } or { Number: 3980, Class: 16, State: 1 });
+    }
+
     private async Task<IReadOnlyList<TitleRequestDto>> BuildDtosAsync(
         AsapDbContext context,
         IReadOnlyList<TitleRequest> requests,
-        IReadOnlyList<RelatedRequestRead> relatedCandidates,
+        IReadOnlyDictionary<long, RelatedRequestSummary> related,
         CurrentStaff staff,
         int? scopeOrganizationId,
         bool includeActivity,
@@ -317,9 +273,8 @@ public sealed partial class TitleRequestViewService(IDbContextFactory<AsapDbCont
         var libraryIds = requests.Select(item => item.LibraryOrganizationId).Distinct().ToArray();
         var providers = await PatronConfigurationService.LoadExternalSearchProvidersAsync(context, libraryIds, cancellationToken);
         var enabledProviders = providers.ToDictionary(pair => pair.Key, pair => StaffSearchProvider.Enabled(pair.Value));
-        var visibleOrganizationIds = relatedCandidates.Select(item => item.LibraryOrganizationId).Distinct().ToArray();
         var organizations = await context.Organizations.AsNoTracking()
-            .Where(item => visibleOrganizationIds.Contains(item.Id))
+            .Where(item => libraryIds.Contains(item.Id))
             .Select(item => new OrganizationChoice(item.Id, item.DisplayName))
             .ToDictionaryAsync(item => item.Id, cancellationToken);
         var workflowRows = await context.WorkflowSettings.AsNoTracking()
@@ -334,19 +289,6 @@ public sealed partial class TitleRequestViewService(IDbContextFactory<AsapDbCont
             .Where(item => item.OrganizationId == LibraryScope.SystemOrganizationId)
             .Select(item => new StaffResearchContext(item.LeapBibUrlPattern, item.LeapPatronUrlPattern, null))
             .SingleAsync(cancellationToken);
-        var relatedByKey = new Dictionary<string, List<RelatedRequestRead>>(StringComparer.Ordinal);
-        foreach (var candidate in relatedCandidates)
-        {
-            foreach (var key in SimilarityKeys(candidate.Identifier, candidate.BibId, candidate.Title))
-            {
-                if (!relatedByKey.TryGetValue(key, out var matching))
-                {
-                    matching = [];
-                    relatedByKey[key] = matching;
-                }
-                matching.Add(candidate);
-            }
-        }
         var formats = await context.MaterialFormats.AsNoTracking()
             .Where(item => requests.Select(request => request.MaterialFormatId).Contains(item.Id))
             .Select(item => new { item.Id, item.Code, item.Label })
@@ -430,21 +372,6 @@ public sealed partial class TitleRequestViewService(IDbContextFactory<AsapDbCont
                 .LastOrDefault() ?? request.CreatedUtc;
             formats.TryGetValue(request.MaterialFormatId, out var format);
             workflowRows.TryGetValue(request.LibraryOrganizationId, out var libraryWorkflow);
-            var related = SimilarityKeys(request.Identifier, request.BibId, request.Title)
-                .SelectMany(key => relatedByKey.GetValueOrDefault(key) ?? [])
-                .Where(candidate => candidate.Id != request.Id)
-                .DistinctBy(candidate => candidate.Id)
-                .ToList();
-            var relatedCounts = related
-                .GroupBy(item => new { item.Status, item.LibraryOrganizationId })
-                .Select(group => new RelatedRequestCount(
-                    group.Key.Status,
-                    group.Key.LibraryOrganizationId,
-                    organizations.GetValueOrDefault(group.Key.LibraryOrganizationId)?.Name ?? string.Empty,
-                    group.Count()))
-                .OrderBy(item => item.LibraryOrgName)
-                .ThenBy(item => item.Status)
-                .ToArray();
             IReadOnlyDictionary<string, JsonElement>? customFields;
             var customFieldsValid = true;
             try
@@ -559,7 +486,7 @@ public sealed partial class TitleRequestViewService(IDbContextFactory<AsapDbCont
                 OpenAdditionalCopyRequestId = visibleOpenCopy?.Id.ToString(CultureInfo.InvariantCulture),
                 PickupOperation = pendingPickup is null ? null : new PickupOperationSummary(pendingPickup.Id,
                     pendingPickup.State, pendingPickup.TargetBranchId, pendingPickup.TargetBranchName),
-                RelatedRequests = new RelatedRequestSummary(related.Count, relatedCounts),
+                RelatedRequests = related.GetValueOrDefault(request.Id) ?? new RelatedRequestSummary(0, []),
                 WorkflowContext = new RequestWorkflowContext(
                     libraryWorkflow?.AutoPromote ?? systemWorkflow?.AutoPromote == true,
                     libraryWorkflow?.OutstandingTimeoutEnabled ?? systemWorkflow?.OutstandingTimeoutEnabled == true,
@@ -571,43 +498,16 @@ public sealed partial class TitleRequestViewService(IDbContextFactory<AsapDbCont
             });
         }
 
-        return result
-            .OrderByDescending(item => item.PhaseEnteredAt)
-            .ThenByDescending(item => item.Updated)
-            .ThenByDescending(item => item.Created)
-            .ThenByDescending(item => long.Parse(item.Id))
-            .ToList();
+        return result;
     }
 
     private static readonly string[] PhaseTransitionEvents = ["status_changed", "promoted", "hold_placed", "fulfilled", "timeout_closed"];
 
-    private sealed record RelatedRequestRead(long Id, int LibraryOrganizationId, string Status, string? Identifier, int? BibId, string Title);
     private sealed record RequestEventRead(long Id, long TitleRequestId, string EventType, string? Status,
         string ActorType, string? ActorName, string? Message, DateTime CreatedUtc);
     private sealed record HoldOperationRead(long Id, long TitleRequestId, string State, string Phase, int AttemptNumber,
         long ExecutionEpoch, string PatronBarcodeSnapshot, int BibIdSnapshot, byte[] RowVersion, DateTime? LastRecoveryUtc,
         string? LastErrorCode, bool HasOwner, DateTime? LeaseExpiresUtc, DateTime? CompletedUtc, int? PolarisHoldId);
-
-    private static IEnumerable<string> SimilarityKeys(string? identifierValue, int? bibId, string titleValue)
-    {
-        var identifier = NormalizeSimilarityValue(identifierValue);
-        if (identifier.Length > 0)
-        {
-            yield return $"identifier:{identifier}";
-        }
-        if (bibId.HasValue)
-        {
-            yield return $"bib:{bibId.Value}";
-        }
-        var title = NormalizeSimilarityValue(titleValue);
-        if (title.Length > 0)
-        {
-            yield return $"title:{title}";
-        }
-    }
-
-    private static string NormalizeSimilarityValue(string? value) =>
-        new((value ?? string.Empty).Where(char.IsLetterOrDigit).Select(char.ToLowerInvariant).ToArray());
 
     private static IReadOnlyDictionary<string, JsonElement> ParseCustomFields(string? value)
         => TitleRequestCustomFieldsSnapshot.Parse(value);

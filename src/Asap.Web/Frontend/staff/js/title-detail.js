@@ -165,7 +165,7 @@ export function createTitleDetailController({ host, sessionIdentity, polarisLook
       if (isPresentationCurrent(mounted, owner) && mounted.content.contains(event.target)) drafts.touch(event.target);
     });
     onOpened(request, options); renderRequest(request, configuration, null, options.retainedEditor); mounted.show();
-    announce(`Opened ${request.title}.`); rememberOpened(request.id);
+    announce(`Opened ${request.title}.`); rememberOpened(request.id, request.title);
     if (options.action) workflows.startAction(options.action);
     return true;
   }

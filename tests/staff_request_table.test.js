@@ -1,6 +1,6 @@
 const assert = require('node:assert/strict');
 const path = require('node:path');
-const { fixture } = require('./helpers/staff-controller.cjs');
+const { fixture, titleQueuePage } = require('./helpers/staff-controller.cjs');
 const pause = () => new Promise(resolve => setTimeout(resolve, 15));
 let renderedGrid;
 let phase = 'initial';
@@ -170,7 +170,7 @@ async function until(predicate, message) {
       announce() {}, onOpen: (...args) => opened.push(args), onNewSuggestion: (...args) => created.push(args),
       polarisLookup: { open: value => searches.push(value), close: value => closed.push(value) },
       onScopeIntent() {}, onStatusIntent() {}, onScopeAccepted() {}, onLibraries() {}, onRefreshed() {}, onRendered() {},
-      request: async () => ({ items: data.map(item => ({ ...item })), scope: context.scope, organizations: [] }) });
+      request: async (url, init) => titleQueuePage(init.body, { items: data }, session.preferences().id) });
     const renderErrors = [], logError = console.error;
     let completed = false;
     console.error = (...args) => {
@@ -219,19 +219,20 @@ async function until(predicate, message) {
       assert.equal(header.getAttribute('aria-sort'), direction, name);
       assert.equal(header.querySelector('button').getAttribute('aria-label'), `Sort ${name} ${next}`, name);
     };
-    for (const header of headings.slice(0, 7)) {
-      assertSort(header, 'none', 'ascending');
-      header.focus();
+    for (const { dataset: { requestColumn } } of headings.slice(0, 7)) {
+      const currentHeader = () => get(`#request-grid th[data-request-column="${requestColumn}"]`);
+      assertSort(currentHeader(), 'none', 'ascending');
+      currentHeader().focus();
       for (const [direction, next, shiftKey] of [
         ['ascending', 'descending', false], ['descending', 'ascending', false], ['none', 'ascending', true]
       ]) {
-        header.dispatchEvent(new dom.window.KeyboardEvent('keydown', { key: 'Enter', which: 13, keyCode: 13, shiftKey, bubbles: true }));
-        await until(() => header.getAttribute('aria-sort') === direction, `Keyboard sort exposes ${direction}`);
-        assertSort(header, direction, next);
-        if (header.dataset.requestColumn === 'identifier' && direction === 'ascending') {
+        currentHeader().dispatchEvent(new dom.window.KeyboardEvent('keydown', { key: 'Enter', which: 13, keyCode: 13, shiftKey, bubbles: true }));
+        await until(() => currentHeader().getAttribute('aria-sort') === direction, `Keyboard sort exposes ${direction}`);
+        assertSort(currentHeader(), direction, next);
+        if (requestColumn === 'identifier' && direction === 'ascending') {
           assert.deepEqual(rows().slice(0, 3).map(row => row.cells[6].querySelector('.request-cell-text').textContent), ['000-123', '10', '2']);
         }
-        assert.equal(document.activeElement, header, 'Sorting retains its header focus');
+        assert.equal(document.activeElement, currentHeader(), 'Sorting retains its header focus');
       }
     }
     assert.equal(headings[7].hasAttribute('aria-sort'), false, 'Actions is unsortable');
@@ -313,8 +314,8 @@ async function until(predicate, message) {
     assert.equal(wrapper.tabIndex, 0); assert.equal(wrapper.getAttribute('role'), 'region');
     const stableCommand = first().querySelector('[data-request-action]'); stableCommand.focus();
     get('#request-grid th:nth-child(2) button').click();
-    await until(() => first()?.querySelector('.request-title-link')?.textContent === 'New authorized projection', 'An unchanged single row settles its Grid.js sort effects');
-    assert.equal(stableCommand.isConnected, false, 'Grid.js retires the prior cell when its sort pipeline replaces rows');
+    await until(() => !stableCommand.isConnected && first()?.querySelector('.request-title-link')?.textContent === 'New authorized projection', 'An unchanged single row accepts its sorted page');
+    assert.equal(stableCommand.isConnected, false, 'A newly accepted page retires the previous action controls');
     assert.equal(document.activeElement, get('#refresh-queue'), 'Retired cell focus returns to its connected queue control');
     const retiredOpens = opened.length; stableCommand.click();
     assert.equal(opened.length, retiredOpens, 'Retired sort controls cannot dispatch');

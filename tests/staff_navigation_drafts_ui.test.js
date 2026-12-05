@@ -4,7 +4,8 @@ const os = require('node:os');
 const path = require('node:path');
 const { pathToFileURL } = require('node:url');
 const { JSDOM } = require('jsdom');
-const { emailHistoryPage } = require('./helpers/staff-controller.cjs');
+const { emailHistoryPage, titleQueuePage } = require('./helpers/staff-controller.cjs');
+const postedCommand = call => call.init.method === 'POST' && !call.url.endsWith('/title-requests/queue');
 
 const frontend = path.join(__dirname, '..', 'src', 'Asap.Web', 'Frontend');
 let actorKey;
@@ -133,9 +134,15 @@ async function fixture(route, journey, options = {}) {
       calls.push({ url, init });
       const parsed = new URL(url, dom.window.location.href);
       const pathname = parsed.pathname;
+      const queueQuery = pathname.endsWith('/title-requests/queue') ? JSON.parse(init.body) : null;
+      if (queueQuery) parsed.searchParams.set('scope', queueQuery.scope);
       if (apiResponse) {
         const result = await apiResponse({ url, init, parsed, pathname, staff, request });
         if (result !== undefined) {
+          if (queueQuery && result.ok) {
+            const population = await result.json();
+            return response(result.status, Array.isArray(population.items) ? titleQueuePage(queueQuery, population, staff.id) : population);
+          }
           return pathname.endsWith('/email-operations') && result.ok
             ? response(result.status, emailHistoryPage({ libraries: organizations.filter(item => item.id > 1 && item.organizationCodeId === 2), ...await result.json() }, url))
             : result;
@@ -155,13 +162,24 @@ async function fixture(route, journey, options = {}) {
         return response(200, settingsSnapshot(requestedScope === '1' ? 'system' : requestedScope || 'system', organizations));
       }
       if (pathname.endsWith('/patron-codes')) return response(200, { data: [] });
-      if (pathname.endsWith('/title-requests') || pathname.endsWith('/additional-copies')) {
+      if (queueQuery) {
+        return response(200, titleQueuePage(queueQuery, {
+          organizations: organizations.filter(item => item.id > 1 && item.organizationCodeId === 2 && item.isActive),
+          items: options.titleItems || [request]
+        }, staff.id));
+      }
+      if (pathname.endsWith('/closed-deletion-preview')) {
+        const scope = parsed.searchParams.get('scope');
+        const items = (options.titleItems || [request]).filter(item => item.status === 'closed' &&
+          (scope === 'all' || scope === String(item.libraryOrgId)));
+        return response(200, { scope, items });
+      }
+      if (pathname.endsWith('/additional-copies')) {
         const scope = parsed.searchParams.get('scope') || 'all';
         return response(200, { scope, status: parsed.searchParams.get('status') || 'open',
           organizations: organizations.filter(item => item.id > 1 && item.organizationCodeId === 2 && item.isActive),
           availableLibraries: organizations.filter(item => item.id > 1 && item.organizationCodeId === 2 && item.isActive),
-          items: pathname.endsWith('/title-requests') ? options.titleItems || [request]
-            : options.copyItems || (options.copyRequest ? [copyRequest] : []) });
+          items: options.copyItems || (options.copyRequest ? [copyRequest] : []) });
       }
       if (pathname.endsWith(`/title-requests/${id}`)) {
         const scope = parsed.searchParams.get('scope');
@@ -277,7 +295,7 @@ test('Failed initial Requests count recovers on an Additional copies refresh wit
     await until(() => ui.get('#request-grid .request-title-link'), 'accepted hidden result available on entry');
     assert.equal(reads, 2, 'queue entry reuses the recovered scope');
   }, { copyRequest: {}, api: ({ pathname, request }) => {
-    if (pathname.endsWith('/title-requests')) {
+    if (pathname.endsWith('/title-requests/queue')) {
       reads++;
       return reads === 1 ? response(503, {}) : response(200, { scope: '2', items: [request], organizations: [] });
     }
@@ -290,8 +308,8 @@ test('Requests navigation shares an outstanding initial count with queue entry a
     claimedByStaffUserId: i < 8 ? null : '21', workflowTags: i < 4 ? ['Selected'] : [], relatedRequests: { count: i < 3 ? 1 : 0 }
   }));
   await fixture('?stage=profile', async ui => {
-    const count = value => assert.equal(ui.get('#requests-count').textContent, ` (${value})`);
-    const reads = () => ui.calls.filter(call => call.url.includes('/title-requests?'));
+    const count = value => until(() => ui.get('#requests-count').textContent === ` (${value})`, `Suggestions badge shows ${value}`);
+    const reads = () => ui.calls.filter(call => call.url.includes('/title-requests/queue'));
     assert.equal(reads().length, 1);
     assert.match(ui.get('#requests-count-state').textContent, /loading/);
     assert.equal(ui.get('#request-grid table'), null);
@@ -299,26 +317,33 @@ test('Requests navigation shares an outstanding initial count with queue entry a
     await until(() => !ui.get('#queue-view').hidden, 'entered Requests while loading');
     complete(response(200, { scope: 'all', items, organizations: [] }));
     await until(() => ui.get('.request-title-link'), 'accepted rows');
-    count(20); assert.equal(reads().length, 1);
+    await count(20); assert.equal(reads().length, 1);
     const select = (selector, value) => {
       const input = ui.get(selector); input.value = value; input.dispatchEvent(new ui.dom.window.Event('change'));
     };
-    select('#claim-filter', 'unclaimed'); count(8);
-    ui.edit('#request-search', 'Match'); count(5);
-    select('#tag-filter', 'Selected'); count(4);
-    select('#similar-filter', 'similar'); count(3);
+    select('#claim-filter', 'unclaimed'); await count(8);
+    const beforeSearch = reads().length;
+    ui.edit('#request-search', 'M'); ui.edit('#request-search', 'Mat'); ui.edit('#request-search', 'Match');
+    await count(5);
+    assert.equal(reads().length, beforeSearch + 1, 'Typing sends one debounced query.');
+    assert.equal(JSON.parse(reads().at(-1).init.body).search, 'Match');
+    select('#tag-filter', 'Selected'); await count(4);
+    select('#similar-filter', 'similar'); await count(3);
     ui.get('[data-status="outstanding_purchase"]').click();
     await until(() => ui.get('[data-status="outstanding_purchase"]').getAttribute('aria-selected') === 'true', 'Purchases selected');
-    count(8); select('#claim-filter', 'all'); count(20);
-    ui.edit('#request-search', 'absent'); select('#tag-filter', 'Selected'); count(20);
+    await count(8); select('#claim-filter', 'all'); await count(20);
+    ui.edit('#request-search', 'absent'); select('#tag-filter', 'Selected'); await count(20);
     ui.get('[data-status="suggestion"]').click();
-    await until(() => ui.get('.gridjs-summary')?.textContent === 'Showing 1 to 20 of 20 results', 'Suggestions restored');
-    ui.edit('#request-search', 'Match'); count(5);
-    ui.get('#profile-button').click(); await until(() => !ui.get('#profile-view').hidden, 'returned to Profile'); count(20);
+    await until(() => ui.get('[data-status="suggestion"]').getAttribute('aria-selected') === 'true' &&
+      !ui.get('#refresh-queue').disabled && ui.get('#request-grid .gridjs-summary')?.textContent === 'Showing 1 to 20 of 20 results',
+    'Suggestions restored');
+    ui.edit('#request-search', 'Match'); await count(5);
+    ui.get('#profile-button').click(); await until(() => !ui.get('#profile-view').hidden, 'returned to Profile'); await count(20);
     ui.get('[data-view="queue"]').click();
     await until(() => !ui.get('#queue-view').hidden && ui.get('.gridjs-summary')?.textContent === 'Showing 1 to 20 of 20 results', 'reset results');
-    count(20); assert.equal(reads().length, 1);
-  }, { api: ({ pathname }) => pathname.endsWith('/title-requests') ? new Promise(resolve => { complete = resolve; }) : undefined });
+    await count(20);
+  }, { titleItems: items,
+    api: ({ pathname }) => pathname.endsWith('/title-requests/queue') && !complete ? new Promise(resolve => { complete = resolve; }) : undefined });
 });
 for (const scope of ['system', '2']) {
   test(`Settings navigation recovery: ${scope} conflict discard requires a current version`, () =>
@@ -504,7 +529,7 @@ for (const settingsScope of ['system', '2']) {
       link.click(); await settle();
       assert.equal(ui.get('#settings-view').hidden, false, 'declining departure preserves Settings');
       assert.equal(ui.get('#email-from-name').value, 'Unsaved sender');
-      assert.equal(ui.calls.filter(call => call.init.method === 'POST').length, 0);
+      assert.equal(ui.calls.filter(postedCommand).length, 0);
       ui.allowDiscard(); link.click();
       await until(() => ui.get('#operations-view').hidden === false &&
         ui.dom.window.document.activeElement === ui.get('#email-operations-table'), 'scoped email log receives focus');
@@ -516,7 +541,7 @@ for (const settingsScope of ['system', '2']) {
       assert.equal(ui.get('#send-test-email').disabled, true, 'an unknown original outcome still blocks a new test after navigation');
       const list = ui.calls.filter(call => new URL(call.url, 'https://localhost').pathname.endsWith('/email-operations')).at(-1);
       assert.equal(new URL(list.url, 'https://localhost').searchParams.get('scope'), settingsScope === 'system' ? 'system' : '2');
-      assert.equal(ui.calls.filter(call => call.init.method === 'POST').length, 0, 'navigation never silently saves or resends');
+      assert.equal(ui.calls.filter(postedCommand).length, 0, 'navigation never silently saves or resends');
     }));
 }
 test('request email activity uses guarded reference navigation and preserves the saved test recovery scope', () => {
@@ -588,7 +613,7 @@ test('request email activity uses guarded reference navigation and preserves the
       'Accepted discard leaves the persisted Notes value untouched.');
     assert.doesNotMatch(notes.value, /Suppressed; no email sent|patron@example\.org/,
       'Request email history never contaminates the editable Notes draft.');
-    assert.equal(ui.calls.filter(call => call.init.method === 'POST').length, 0,
+    assert.equal(ui.calls.filter(postedCommand).length, 0,
       'Neither Cancel nor accepted discard saves or sends the request draft.');
   }, { staff, request: { activity, notes: 'Saved note <b>text</b>. Email evidence belongs in Activity.' },
     storage: new Map([[storageKey, JSON.stringify(stored)]]), api: ({ pathname, parsed }) => {
@@ -633,7 +658,7 @@ test('email operations navigation guards the original terminal test while Settin
     assert.equal(send.disabled, true, 'normal Operations departure cannot create a Send window in Settings');
     assert.equal(feedback.hidden, false); assert.match(feedback.textContent, /Checking the current test/);
     send.dispatchEvent(new ui.dom.window.Event('click')); await settle();
-    assert.equal(ui.calls.filter(call => call.init.method === 'POST').length, 0);
+    assert.equal(ui.calls.filter(postedCommand).length, 0);
     finishSettingsRead(response(503, { message: 'Exact test lookup unavailable' }));
     await until(() => JSON.parse(ui.dom.window.sessionStorage.getItem(key)).unconfirmed === true, 'the failed Settings lookup retains recovery');
     assert.equal(send.disabled, true); assert.match(feedback.textContent, /outcome is unconfirmed.*Another test remains blocked/);
@@ -641,7 +666,7 @@ test('email operations navigation guards the original terminal test while Settin
       deliveryMode: 'postmark', version: 'AAAAAAAAAAI=', canRetry: false }] }));
     await settle();
     send.dispatchEvent(new ui.dom.window.Event('click')); await settle();
-    assert.equal(ui.calls.filter(call => call.init.method === 'POST').length, 0);
+    assert.equal(ui.calls.filter(postedCommand).length, 0);
     assert.equal(JSON.parse(ui.dom.window.sessionStorage.getItem(key)).operationId, operationId);
     assert.equal(JSON.parse(ui.dom.window.sessionStorage.getItem(key)).unconfirmed, true,
       'the departed Operations pair cannot release the current Settings guard');
@@ -650,7 +675,7 @@ test('email operations navigation guards the original terminal test while Settin
       'a later valid exact result confirms the original request in Operations');
     assert.equal(JSON.parse(ui.dom.window.sessionStorage.getItem(key)).operationId, operationId);
     assert.equal(JSON.parse(ui.dom.window.sessionStorage.getItem(key)).unconfirmed, false);
-    assert.equal(ui.calls.filter(call => call.init.method === 'POST').length, 0);
+    assert.equal(ui.calls.filter(postedCommand).length, 0);
   }));
 test('email operations navigation blocks Settings scope changes until the original conflict can be saved', async () => {
   const staff = { id: '20', role: 'super_admin', organizationId: 1, tenantId: 'conflict-tenant',
@@ -737,13 +762,13 @@ test('email operations navigation keeps reload and same-scope restoration guarde
       assert.equal(send.disabled, true, `${restored ? 'reload' : 'first restoration'}: held reconciliation blocks Send`);
       assert.match(feedback.textContent, /Checking the current test/);
       send.dispatchEvent(new ui.dom.window.Event('click')); await settle();
-      assert.equal(ui.calls.filter(call => call.init.method === 'POST').length, 0);
+      assert.equal(ui.calls.filter(postedCommand).length, 0);
       finishRead(response(503, { message: 'Exact test lookup unavailable' }));
       await until(() => /outcome is unconfirmed/.test(feedback.textContent), 'failed reconciliation remains actionable');
       assert.equal(send.disabled, true); assert.equal(feedback.hidden, false);
       assert.match(feedback.textContent, /View email operations.*Another test remains blocked.*Reference/);
       send.dispatchEvent(new ui.dom.window.Event('click')); await settle();
-      assert.equal(ui.calls.filter(call => call.init.method === 'POST').length, 0);
+      assert.equal(ui.calls.filter(postedCommand).length, 0);
       const record = JSON.parse(ui.dom.window.sessionStorage.getItem(key));
       assert.equal(record.operationId, operationId); assert.equal(record.id, id);
       assert.equal(record.pending, false); assert.equal(record.status, 'failed');
@@ -770,7 +795,7 @@ for (const writeFailure of [false, true]) {
       const feedback = ui.get('#settings-email-test [data-email-test="result"]');
       ui.dom.window.sessionStorage.removeItem(key);
       send.dispatchEvent(new ui.dom.window.Event('click')); await settle();
-      assert.equal(send.disabled, true); assert.equal(ui.calls.filter(call => call.init.method === 'POST').length, 0);
+      assert.equal(send.disabled, true); assert.equal(ui.calls.filter(postedCommand).length, 0);
       assert.match(feedback.textContent, /stored test reference is unavailable/);
       const link = ui.get('#settings-email-test [data-email-test="operations"]');
       if (writeFailure) {
@@ -783,7 +808,7 @@ for (const writeFailure of [false, true]) {
           assert.match(feedback.textContent, /Keep this page open and restore session storage/);
           assert.equal(ui.dom.window.sessionStorage.getItem(key), null);
           send.dispatchEvent(new ui.dom.window.Event('click')); await settle();
-          assert.equal(ui.calls.filter(call => call.init.method === 'POST').length, 0);
+          assert.equal(ui.calls.filter(postedCommand).length, 0);
         } finally { ui.dom.window.Storage.prototype.setItem = originalSetItem; }
       }
       link.click();
@@ -796,7 +821,7 @@ for (const writeFailure of [false, true]) {
       assert.equal(ui.get('#send-test-email').disabled, true);
       assert.match(ui.get('#operations-email-test [data-email-test="result"]').textContent, /outcome is unconfirmed/);
       ui.get('#send-test-email').dispatchEvent(new ui.dom.window.Event('click')); await settle();
-      assert.equal(ui.calls.filter(call => call.init.method === 'POST').length, 0);
+      assert.equal(ui.calls.filter(postedCommand).length, 0);
     }, { staff, storage, api: ({ pathname }) => {
       if (pathname.endsWith(`/email-operations/${id}`)) return response(503, { message: 'Exact test lookup unavailable' });
       if (pathname.endsWith('/email-operations')) return response(200, { items: [{ id, organizationId: 1, status: 'pending',
@@ -824,7 +849,7 @@ for (const writeFailure of [false, true]) {
       assert.equal(send.disabled, true, 'the early missing-storage return guards the original terminal request');
       assert.equal(ui.dom.window.sessionStorage.getItem(key), null);
       send.dispatchEvent(new ui.dom.window.Event('click')); await settle();
-      assert.equal(ui.calls.filter(call => call.init.method === 'POST').length, 0);
+      assert.equal(ui.calls.filter(postedCommand).length, 0);
       const link = ui.get('#settings-email-test [data-email-test="operations"]');
       if (writeFailure) {
         const originalSetItem = ui.dom.window.Storage.prototype.setItem;
@@ -836,7 +861,7 @@ for (const writeFailure of [false, true]) {
           assert.match(feedback.textContent, /Keep this page open and restore session storage/);
           assert.equal(ui.dom.window.sessionStorage.getItem(key), null);
           send.dispatchEvent(new ui.dom.window.Event('click')); await settle();
-          assert.equal(ui.calls.filter(call => call.init.method === 'POST').length, 0);
+          assert.equal(ui.calls.filter(postedCommand).length, 0);
         } finally { ui.dom.window.Storage.prototype.setItem = originalSetItem; }
       }
       link.click();
@@ -848,7 +873,7 @@ for (const writeFailure of [false, true]) {
       assert.equal(record.status, 'failed'); assert.equal(record.version, 'AAAAAAAAAAE=');
       assert.equal(ui.get('#send-test-email').disabled, true);
       ui.get('#send-test-email').dispatchEvent(new ui.dom.window.Event('click')); await settle();
-      assert.equal(ui.calls.filter(call => call.init.method === 'POST').length, 0);
+      assert.equal(ui.calls.filter(postedCommand).length, 0);
     }, { staff, storage, api: ({ pathname }) => {
       if (pathname.endsWith(`/email-operations/${id}`)) { exactReads += 1; return heldRead; }
       if (pathname.endsWith('/email-operations')) return response(200, { items: [{ id, organizationId: 1, status: 'pending',
@@ -860,7 +885,7 @@ for (const writeFailure of [false, true]) {
       await until(() => restoredReads > 0, 'reload reconciles the retained original reference');
       const send = ui.get('#settings-email-test [data-email-test="send"]');
       assert.equal(send.disabled, true); send.dispatchEvent(new ui.dom.window.Event('click')); await settle();
-      assert.equal(ui.calls.filter(call => call.init.method === 'POST').length, 0);
+      assert.equal(ui.calls.filter(postedCommand).length, 0);
       assert.equal(JSON.parse(ui.dom.window.sessionStorage.getItem(key)).operationId, operationId);
       finishRestoredRead(response(200, { code: 'ok', data: { id, organizationId: 1, operationId, status: 'sent', deliveryClass: 'operational_test',
         sentUtc: '2026-11-01T06:01:00Z', deliveryMode: 'postmark', version: 'AAAAAAAAAAM=' } }));
@@ -869,7 +894,7 @@ for (const writeFailure of [false, true]) {
       assert.equal(record.operationId, operationId); assert.equal(record.id, id);
       assert.equal(record.status, 'sent'); assert.equal(record.version, 'AAAAAAAAAAM=');
       assert.equal(record.unconfirmed, false); assert.equal(record.pending, false);
-      assert.equal(ui.calls.filter(call => call.init.method === 'POST').length, 0);
+      assert.equal(ui.calls.filter(postedCommand).length, 0);
     }, { staff, storage, api: ({ pathname }) => {
       if (pathname.endsWith(`/email-operations/${id}`)) { restoredReads += 1; return restoredRead; }
     } });
@@ -891,7 +916,7 @@ for (const [role, scope, expected] of [['super_admin', 'system', 'all'], ['super
       await until(() => ui.get('#operations-view').hidden === false && ui.dom.window.document.activeElement === ui.get('#audit-search'), 'staff audit filtered and focused');
       assert.equal(ui.params().get('opSection'), 'audit'); assert.equal(ui.params().get('auditScope'), expected);
       assert.equal(ui.get('#audit-category').value, 'staff'); assert.equal(ui.get('#audit-scope').value, expected);
-      assert.equal(ui.calls.filter(call => call.init.method === 'POST').length, 0);
+      assert.equal(ui.calls.filter(postedCommand).length, 0);
       const entries = ui.dom.window.history.length;
       for (const query of ['R', 'Re', 'Recorded person']) ui.edit('#audit-search', query);
       assert.equal(ui.dom.window.history.length, entries, 'typed filters replace the accepted route without character-by-character history');
@@ -971,7 +996,7 @@ test('committed copy status synchronizes detail tab and accepted URL', () =>
     assert.equal(ui.get('[data-copy-status="closed"]').getAttribute('aria-selected'), 'true');
   }, { copyRequest: { id: '71' } }));
 for (const [stage, view, refresh, endpoint, scopeControl] of [
-  ['suggestion', 'queue', '#refresh-queue', '/title-requests', '#library-scope'],
+  ['suggestion', 'queue', '#refresh-queue', '/title-requests/queue', '#library-scope'],
   ['additional_copies', 'additional-copies', '#refresh-additional-copies', '/additional-copies', '#additional-copy-library-scope']
 ]) {
   test(`authoritative ${view} scope synchronizes accepted URL without losing request identity`, () =>
@@ -1001,7 +1026,7 @@ for (const exit of ['close', 'escape', 'top-level', 'back', 'sign-out']) {
     assert.equal(ui.get('.edit-form input').value, 'Unsaved title');
     assert.equal(ui.dom.window.location.href, activeUrl);
     assert.equal(ui.confirms.length, 1);
-    assert.equal(ui.calls.filter(call => call.init.method === 'POST').length, 0);
+    assert.equal(ui.calls.filter(postedCommand).length, 0);
     const unload = new ui.dom.window.Event('beforeunload', { cancelable: true });
     ui.dom.window.dispatchEvent(unload);
     assert.equal(unload.defaultPrevented, true);
@@ -1056,7 +1081,7 @@ test('dirty request blocks claim and unrelated workflow actions', () => fixture(
     [...document.querySelectorAll('.action-bar button')].find(button => button.textContent.trim() === label)?.click();
     await settle();
   }
-  assert.equal(ui.calls.filter(call => call.init.method === 'POST').length, 0);
+  assert.equal(ui.calls.filter(postedCommand).length, 0);
   assert.equal(ui.get('.edit-form input').value, 'Unsaved title');
   assert.match(ui.get('#app-status').textContent, /save|revert/i);
 }));
@@ -1067,7 +1092,7 @@ test('hold recovery guards editor drafts and refreshes authoritatively after its
     ui.allowDiscard();
     ui.edit('.edit-form input', 'Unsaved recovery draft');
     reconcile().click(); await settle();
-    assert.equal(ui.calls.filter(call => call.init.method === 'POST').length, 0);
+    assert.equal(ui.calls.filter(postedCommand).length, 0);
     assert.equal(ui.get('.edit-form input').value, 'Unsaved recovery draft');
     [...document.querySelectorAll('.request-save-footer button')].find(button => button.textContent === 'Revert changes').click(); await settle();
     let resolve;
@@ -1091,7 +1116,7 @@ for (const action of ['Already own', 'Ready for hold', 'Purchase']) {
     const review = ui.get('.action-choice');
     assert.ok(review, `${action} opens its inline review`);
     await until(() => review.querySelector('button[type="submit"]'), 'workflow review ready');
-    const reads = ui.calls.filter(call => call.init.method === 'POST');
+    const reads = ui.calls.filter(postedCommand);
     assert.deepEqual(reads.map(call => call.url), action === 'Already own' ? ['/api/asap/staff/bib-lookup'] : []);
     review.querySelector('button[type="submit"]').click();
     await until(() => ui.calls.some(call => call.url.endsWith('/action') && call.init.method === 'POST'), 'persisted verification preflight');
@@ -1102,12 +1127,12 @@ test('changed BIB or identifier cannot inherit authoritative verification', () =
   ui.edit('.edit-form input[inputmode="numeric"]', '9002');
   [...document.querySelectorAll('.action-bar button')].find(button => button.textContent.trim() === 'Already own').click();
   await settle();
-  assert.equal(ui.calls.filter(call => call.init.method === 'POST').length, 0);
+  assert.equal(ui.calls.filter(postedCommand).length, 0);
   ui.edit('.edit-form input[inputmode="numeric"]', '9001');
   ui.edit('.edit-form input[maxlength="100"]', '9780000000002');
   [...document.querySelectorAll('.action-bar button')].find(button => button.textContent.trim() === 'Already own').click();
   await until(() => ui.get('.action-choice button[type="submit"]'), 'saved BIB verified by a fresh lookup');
-  const reads = ui.calls.filter(call => call.init.method === 'POST');
+  const reads = ui.calls.filter(postedCommand);
   assert.deepEqual(reads.map(call => call.url), ['/api/asap/staff/bib-lookup']);
   assert.equal(JSON.parse(reads[0].init.body).bibId, 9001);
   assert.equal(ui.get('.edit-form input[maxlength="100"]').value, '9780000000002');
@@ -1151,7 +1176,7 @@ for (const [scenario, confirmed, firstDetailFails, queueFailure, retryQueue] of 
     if (pathname.endsWith(`/title-requests/${id}`) && ++detailReads === 1 && firstDetailFails) {
       return response(503, { message: 'Details temporarily unavailable' });
     }
-    if (pathname.endsWith('/title-requests')) {
+    if (pathname.endsWith('/title-requests/queue')) {
       queueReads += 1;
       if (expireQueue) return response(401, { code: 'staff_session_invalid' });
       if (queueFailure && queueReads === recoveryQueueRead) {
@@ -1234,7 +1259,7 @@ for (const lateQueueExpires of [false, true]) test(`Already own retry keeps a ne
         return new Promise(resolve => { finishFirstRead = () => resolve(response(200, saved)); });
       }
     }
-    if (saves === 2 && pathname.endsWith('/title-requests')) {
+    if (saves === 2 && pathname.endsWith('/title-requests/queue')) {
       subsequentQueueReads += 1;
       if (expireQueue) return response(401, { code: 'staff_session_invalid' });
     }
@@ -1284,7 +1309,7 @@ test('explicit revert keeps the detail and clears only the discarded draft', () 
   const unload = new ui.dom.window.Event('beforeunload', { cancelable: true });
   ui.dom.window.dispatchEvent(unload);
   assert.equal(unload.defaultPrevented, false);
-  assert.equal(ui.calls.filter(call => call.init.method === 'POST').length, 0);
+  assert.equal(ui.calls.filter(postedCommand).length, 0);
 }));
 
 for (const discardAction of ['Revert changes', 'Close']) {
@@ -1381,7 +1406,7 @@ test('save protects fields while pending and clears draft after authoritative su
   assert.equal(ui.get('#request-dialog').open, true);
   assert.equal(ui.confirms.length, 0);
   const saved = { ...ui.readRequest(), version: 'v2', title: 'Saved browser draft' };
-  ui.setApi(({ pathname }) => pathname.endsWith('/title-requests') ? response(200, { scope: 'all', items: [saved], organizations: [] }) : undefined);
+  ui.setApi(({ pathname }) => pathname.endsWith('/title-requests/queue') ? response(200, { scope: 'all', items: [saved], organizations: [] }) : undefined);
   resolve(response(200, { committed: true, request: saved }));
   await until(() => ui.get('.edit-form input').value === 'Saved browser draft' && !ui.get('.edit-form input').disabled, 'saved detail rendered');
   await until(() => ui.get('#requests-count').textContent === ' (0)', 'saved title no longer matches the queue search');
@@ -1461,7 +1486,7 @@ for (const scope of ['1', '99', 'bad']) {
 }
 test('ordinary staff cannot route to another library', () => fixture('?stage=suggestion&scope=3', async ui => {
   assert.equal(ui.params().get('scope'), '2');
-  assert.ok(ui.calls.filter(call => call.url.includes('/title-requests?')).every(call => call.url.includes('scope=2')));
+  assert.ok(ui.calls.filter(call => call.url.includes('/title-requests/queue')).every(call => JSON.parse(call.init.body).scope === '2'));
 }, { role: 'staff' }));
 test('inactive operational scope canonicalizes to the authorized default', () =>
   fixture('?stage=suggestion&scope=3', async ui => {
@@ -1519,10 +1544,10 @@ test('operations guard different mutations while pending and uncertain', () => f
   await until(() => reject, 'operation dispatched');
   ui.get('#run-weekly-now').click(); ui.get('#send-test-email').click();
   await settle();
-  assert.equal(ui.calls.filter(call => call.init.method === 'POST').length, 1);
+  assert.equal(ui.calls.filter(postedCommand).length, 1);
   reject(new Error('Network disconnected')); await settle();
   ui.get('#send-test-email').click(); await settle();
-  assert.equal(ui.calls.filter(call => call.init.method === 'POST').length, 1);
+  assert.equal(ui.calls.filter(postedCommand).length, 1);
   assert.match(ui.get('#app-status').textContent, /uncertain|unconfirmed/i);
 }));
 test('cross-library duplicate aligns the authorized detail and parent route', () => fixture('?stage=suggestion&scope=2', async ui => {
@@ -1579,15 +1604,15 @@ for (const status of [202, 400]) {
     await until(() => resolve, 'manual operation started');
     assert.equal(ui.get('#send-test-email').disabled, true);
     resolve(response(status, status === 202 ? queuedWorkflowAcknowledgement(new URL(
-      ui.calls.find(call => call.init.method === 'POST').url, 'https://localhost')) : { code: 'invalid_operation' }));
+      ui.calls.find(postedCommand).url, 'https://localhost')) : { code: 'invalid_operation' }));
     await until(() => !ui.get('#send-test-email').disabled, 'authoritative outcome releases guard');
-    assert.equal(ui.calls.filter(call => call.init.method === 'POST').length, 1);
+    assert.equal(ui.calls.filter(postedCommand).length, 1);
   }));
 }
 test('uncertain forced operation requires review and reuses its identity', () => fixture('?stage=operations', async ui => {
   ui.setOperation(() => { throw new Error('Connection lost'); });
   ui.get('#run-weekly-now').click(); await settle();
-  const first = ui.calls.find(call => call.init.method === 'POST');
+  const first = ui.calls.find(postedCommand);
   assert.equal(ui.get('#operations-outcome button'), null);
   ui.get('[data-view="profile"]').click(); await settle();
   ui.get('[data-view="operations"]').click(); await settle();
@@ -1596,7 +1621,7 @@ test('uncertain forced operation requires review and reuses its identity', () =>
   ui.setOperation(({ parsed }) => response(202, queuedWorkflowAcknowledgement(parsed)));
   ui.get('#operations-outcome button').click();
   await until(() => !ui.get('#send-test-email').disabled, 'safe retry confirmed');
-  const posts = ui.calls.filter(call => call.init.method === 'POST');
+  const posts = ui.calls.filter(postedCommand);
   assert.equal(posts.length, 2);
   assert.equal(new URL(posts[1].url, 'https://localhost').searchParams.get('operationId'),
     new URL(first.url, 'https://localhost').searchParams.get('operationId'));
@@ -1604,14 +1629,14 @@ test('uncertain forced operation requires review and reuses its identity', () =>
 
 test('reload preserves an unresolved operation and retries only its recorded identity', () =>
   fixture('?stage=operations', async ui => {
-    assert.equal(ui.calls.filter(call => call.init.method === 'POST').length, 0);
+    assert.equal(ui.calls.filter(postedCommand).length, 0);
     assert.equal(ui.get('#send-test-email').disabled, true);
     assert.equal(ui.get('#run-weekly-now').disabled, true);
     await until(() => ui.get('#operations-outcome button'), 'current Operations reviewed after reload');
     ui.setOperation(({ parsed }) => response(202, queuedWorkflowAcknowledgement(parsed)));
     ui.get('#operations-outcome button').click();
     await until(() => !ui.get('#send-test-email').disabled, 'recorded operation resolved');
-    const posts = ui.calls.filter(call => call.init.method === 'POST');
+    const posts = ui.calls.filter(postedCommand);
     assert.equal(posts.length, 1);
     const query = new URL(posts[0].url, 'https://localhost').searchParams;
     assert.equal(query.get('organizationId'), '3');
@@ -1641,7 +1666,7 @@ test('direct reload guards a lost Operations journal until the original command 
     ui.dom.window.dispatchEvent(unload);
     assert.equal(unload.defaultPrevented, false);
     assert.deepEqual(JSON.parse(storage.getItem(key)), original);
-    assert.equal(ui.calls.filter(call => call.init.method === 'POST').length, 0);
+    assert.equal(ui.calls.filter(postedCommand).length, 0);
   }, { retainedOperation: { path: '/api/asap/staff/workflow/manual-runs', workflowReplay: true,
     message: 'Workflow run', scope: '3', operationId: '33333333-3333-4333-8333-333333333333' } }));
 
@@ -1663,10 +1688,10 @@ for (const [component, change] of [['email', { authenticationEmail: 'replacement
         assert.equal(ui.get('#operations-outcome button'), null);
         ui.get('#refresh-operations').click(); await settle();
         assert.equal(ui.get('#operations-outcome button'), null, 'current review cannot claim foreign recovery');
-        assert.equal(ui.calls.filter(call => call.init.method === 'POST').length, 0);
+        assert.equal(ui.calls.filter(postedCommand).length, 0);
         ui.setOperation(({ parsed }) => response(202, queuedWorkflowAcknowledgement(parsed)));
         ui.get('#run-workflow-now').click();
-        await until(() => ui.calls.some(call => call.init.method === 'POST') && !ui.get('#send-test-email').disabled,
+        await until(() => ui.calls.some(postedCommand) && !ui.get('#send-test-email').disabled,
           'replacement can complete its own operation');
         assert.equal(ui.dom.window.sessionStorage.getItem(key), raw, 'own command cleanup preserves foreign/legacy evidence');
       }, { staff: replacement, storage: new Map([[key, raw]]) });
@@ -1888,7 +1913,7 @@ test('completed bulk deletion cannot overwrite an unrelated route during its ref
   fixture('?stage=closed&scope=2', async ui => {
     await previewBulk(ui);
     let resolveRefresh;
-    ui.setApi(({ pathname, init }) => pathname.endsWith('/title-requests') && init.method === 'GET'
+    ui.setApi(({ pathname, init }) => pathname.endsWith('/title-requests/queue') && init.method === 'POST'
       ? new Promise(done => { resolveRefresh = done; }) : undefined);
     ui.get('#bulk-delete-execute').click(); await until(() => resolveRefresh, 'completion refresh pending');
     ui.get('[data-view="profile"]').click(); await settle();
@@ -2061,7 +2086,7 @@ for (const [component, change] of [['email', { authenticationEmail: 'replacement
     await fixture(`?stage=pending_hold&scope=${replacement.organizationId}&request=${id}`, async ui => {
       assert.equal(ui.get('#additional-copy-create-review').hidden, true);
       ui.get('#additional-copy-create-review-done').click(); await settle();
-      assert.equal(ui.calls.filter(call => call.init.method === 'POST').length, 0, 'foreign acknowledgement cannot dispatch');
+      assert.equal(ui.calls.filter(postedCommand).length, 0, 'foreign acknowledgement cannot dispatch');
       await openCopyPreview(ui);
       ui.setApi(({ pathname, init }) => {
         if (pathname.endsWith('/additional-copy') && init.method === 'POST') throw new Error('Replacement response lost');
@@ -2070,7 +2095,7 @@ for (const [component, change] of [['email', { authenticationEmail: 'replacement
       assert.equal(ui.dom.window.sessionStorage.getItem(key), raw);
       const own = JSON.parse(ui.dom.window.sessionStorage.getItem(replacementKey));
       assert.equal(own.actorKey, actorKey(replacement)); assert.equal(own.version, 'replacement-v2');
-      assert.equal(ui.calls.filter(call => call.init.method === 'POST').length, 1);
+      assert.equal(ui.calls.filter(postedCommand).length, 1);
     }, { status: 'pending_hold', staff: replacement, requestLibrary: replacement.organizationId,
       request: { version: 'replacement-v2' }, storage });
     assert.equal(storage.get(key), raw);
@@ -2083,7 +2108,7 @@ test('Additional Copy tenant/staff-only legacy evidence cannot block or be claim
   return fixture(`?stage=pending_hold&scope=2&request=${id}`, async ui => {
     assert.equal(ui.get('#additional-copy-create-review').hidden, true);
     ui.get('#additional-copy-create-review-done').click(); await openCopyPreview(ui);
-    assert.equal(ui.calls.filter(call => call.init.method === 'POST').length, 0);
+    assert.equal(ui.calls.filter(postedCommand).length, 0);
     assert.equal(ui.dom.window.sessionStorage.getItem(legacyKey), raw);
     assert.equal(ui.dom.window.sessionStorage.getItem(copyStorageKey(actorA)), null);
   }, { status: 'pending_hold', staff: actorA, storage: new Map([[legacyKey, raw]]) });
@@ -2149,9 +2174,9 @@ for (const kind of ['action-choice', 'assignment', 'pickup', 'hold-resolution'])
       assert.equal(ui.params().get('stage'), 'profile');
       assert.equal(ui.get('#request-dialog-body').childElementCount, 0);
       assert.equal(form.isConnected, false);
-      const before = ui.calls.filter(call => call.init.method === 'POST').length;
+      const before = ui.calls.filter(postedCommand).length;
       form.dispatchEvent(new ui.dom.window.Event('submit', { cancelable: true })); await settle();
-      assert.equal(ui.calls.filter(call => call.init.method === 'POST').length, before);
+      assert.equal(ui.calls.filter(postedCommand).length, before);
     }, { status: kind === 'pickup' ? 'pending_hold' : 'suggestion', holdOperation: kind === 'hold-resolution'
       ? { id: '71', version: 'op-v1', state: 'outcome_unknown', phase: 'acquired', canResolveNotPerformed: true }
       : null }));
@@ -2162,7 +2187,7 @@ const actionButton = (label, root = document.querySelector('.action-bar')) => {
   assert.ok(button, `${label} is available`);
   return button;
 };
-const requestMutations = ui => ui.calls.filter(call => ['POST', 'DELETE'].includes(call.init.method) &&
+const requestMutations = ui => ui.calls.filter(call => (postedCommand(call) || call.init.method === 'DELETE') &&
   !call.url.endsWith('/pickup-options'));
 function approveTitleClaim(ui) {
   const panel = ui.get('.action-choice');
@@ -2664,13 +2689,13 @@ for (const detailResponse of ['embedded', 'delayed', 'failed']) {
       const updated = { ...ui.readRequest(), version: 'v2', claimedByStaffUserId: '20' };
       const filter = ui.get('#claim-filter');
       filter.value = 'unclaimed'; filter.dispatchEvent(new ui.dom.window.Event('change'));
-      assert.equal(ui.get('#requests-count').textContent, ' (1)');
+      await until(() => ui.get('#requests-count').textContent === ' (1)', 'initial unclaimed queue read accepted');
       let detail, queue;
       ui.setOperation(() => response(200, { committed: true, finalStatus: 'suggestion',
         request: detailResponse === 'embedded' ? updated : null, refreshUnavailable: detailResponse !== 'embedded' }));
       ui.setApi(({ pathname }) => {
         if (pathname.endsWith(`/title-requests/${id}`)) return new Promise(resolve => { detail = resolve; });
-        if (pathname.endsWith('/title-requests')) return new Promise(resolve => { queue = resolve; });
+        if (pathname.endsWith('/title-requests/queue')) return new Promise(resolve => { queue = resolve; });
       });
       actionButton('Claim').click(); approveTitleClaim(ui);
       if (detailResponse !== 'embedded') {
@@ -2713,7 +2738,7 @@ test('bulk access loss from a concurrent read retains the pending ledger until D
     let resolveDelete;
     ui.setApi(({ pathname, init }) => {
       if (init.method === 'DELETE') return new Promise(done => { resolveDelete = done; });
-      if (pathname.endsWith('/title-requests')) return response(401, { code: 'staff_session_invalid' });
+      if (pathname.endsWith('/title-requests/queue')) return response(401, { code: 'staff_session_invalid' });
     });
     ui.get('#bulk-delete-execute').click(); await until(() => resolveDelete, 'destructive request pending');
     const currentUrl = ui.dom.window.location.href;
@@ -3000,9 +3025,9 @@ for (const commit of ['library save', 'system save', 'library reset']) {
       await until(() => /could not be refreshed/.test(ui.get('#settings-message').textContent), 'confirmed commit and failed presentation refresh');
       assert.equal(committed, true); assert.equal(ui.get('#settings-save-title').textContent, 'Saved; reload needed');
       const staleControlsInert = ui.get('#settings-form').inert;
-      const posts = ui.calls.filter(call => call.init.method === 'POST').length;
+      const posts = ui.calls.filter(postedCommand).length;
       ui.get('#settings-form').dispatchEvent(new ui.dom.window.Event('submit', { cancelable: true }));
-      await settle(); assert.equal(ui.calls.filter(call => call.init.method === 'POST').length, posts);
+      await settle(); assert.equal(ui.calls.filter(postedCommand).length, posts);
       ui.get('[data-view="queue"]').click(); await settle(); await ui.open();
       assert.equal(configurationReads, 2, 'confirmed source change forces a configuration fetch despite failed refresh');
       assert.match(ui.get('[aria-label="Format"]').textContent, /Configuration B/);
@@ -3389,7 +3414,7 @@ for (const copy of [false, true]) {
                 ? { rulesDeactivated: 0, openTitleClaimsCleared: 1, openAdditionalCopyClaimsCleared: 1 }
                 : { rulesDeactivated: 0, openTitleClaimsCleared: 0, openAdditionalCopyClaimsCleared: 0 } });
           }
-          if (pathname.endsWith(copy ? '/additional-copies' : '/title-requests')) {
+          if (pathname.endsWith(copy ? '/additional-copies' : '/title-requests/queue')) {
             queueReads++;
             const item = copy ? ui.readCopyRequest() : ui.readRequest();
             return response(200, { scope: '2', status: 'open',
@@ -3447,7 +3472,7 @@ for (const copy of [false, true]) {
               ? response(503, { data: { version: 'v2' }, message: 'Lost configuration response' })
               : response(200, { code: 'saved', data: { orgId: 'system', version: 'v2' } });
           }
-          if (pathname.endsWith(copy ? '/additional-copies' : '/title-requests')) {
+          if (pathname.endsWith(copy ? '/additional-copies' : '/title-requests/queue')) {
             queueReads++;
             if (changed && !available) return response(503, { message: 'Queue review unavailable' });
             return response(200, { scope: 'all', status: 'open',
@@ -3496,7 +3521,7 @@ for (const copy of [false, true]) {
             return response(200, { ...item,
               workflowContext: { outstandingTimeoutEnabled: true, outstandingTimeoutDays: committed ? 9 : 5 } });
           }
-          if (pathname.endsWith(copy ? '/additional-copies' : '/title-requests')) {
+          if (pathname.endsWith(copy ? '/additional-copies' : '/title-requests/queue')) {
             queueReads++;
             return response(200, { scope: parsed.searchParams.get('scope'), status: 'open',
               organizations: [{ id: 2, name: 'Library A', organizationCodeId: 2 }],
@@ -3557,7 +3582,7 @@ for (const copy of [false, true]) {
             } });
           }
           if (pathname.endsWith('/settings') && committed && failed) return response(503, { message: 'Settings unavailable' });
-          if (pathname.endsWith('/title-requests') || pathname.endsWith('/additional-copies')) {
+          if (pathname.endsWith('/title-requests/queue') || pathname.endsWith('/additional-copies')) {
             queueReads++;
             if (failed) return response(503, { message: 'Queue unavailable after confirmed deactivation' });
             assert.equal(parsed.searchParams.get('scope'), 'all', 'invalid scope is retired before queue read');
@@ -3615,7 +3640,7 @@ for (const action of ['activation', 'sync']) {
             received: 3, changed: 2
           } });
         }
-        if (pathname.endsWith('/title-requests')) return response(200, {
+        if (pathname.endsWith('/title-requests/queue')) return response(200, {
           scope: parsed.searchParams.get('scope'), items: [ui.readRequest()], organizations: libraries().filter(item => item.isActive) });
       });
       await until(() => ui.get('#request-grid .grid-open'), 'initial operational queue');
@@ -3709,7 +3734,7 @@ test('authoritative projections: unavailable organization review keeps retired r
       if (pathname.endsWith('/organizations/sync')) {
         committed = true; ui.setOrganizations(catalog()); return response(200, { code: 'synced', data: { received: 3, changed: 1 } });
       }
-      if (pathname.endsWith('/title-requests')) {
+      if (pathname.endsWith('/title-requests/queue')) {
         queueReads++;
         assert.equal(parsed.searchParams.get('scope'), 'all');
         return response(200, { scope: 'all', items: [], organizations: [{ id: 3, name: 'Library B', organizationCodeId: 2 }] });
@@ -3747,7 +3772,7 @@ test('authoritative projections: canonical participation retires the selected li
         } });
       }
       if (pathname.endsWith('/settings') && committed) return response(503, { message: 'Settings reload unavailable' });
-      if (pathname.endsWith('/title-requests')) {
+      if (pathname.endsWith('/title-requests/queue')) {
         assert.equal(parsed.searchParams.get('scope'), 'all');
         return response(200, { scope: 'all', items: [], organizations: [{ id: 3, name: 'Library B', organizationCodeId: 2 }] });
       }
@@ -3805,7 +3830,7 @@ for (const type of ['title', 'copy']) {
         ui.get('[data-view="profile"]').click(); await settle(); ui.edit('#weekly-email', 'History source draft'); ui.allowDiscard();
         const url = ui.dom.window.location.href;
         const path = type === 'title' ? '/title-requests' : '/additional-copies';
-        ui.setApi(({ pathname }) => pathname.endsWith(failure === 'detail' ? `${path}/${type === 'title' ? id : '71'}` : path)
+        ui.setApi(({ pathname }) => pathname.endsWith(failure === 'detail' ? `${path}/${type === 'title' ? id : '71'}` : type === 'title' ? path + '/queue' : path)
           ? response(500, { message: 'History target unavailable' }) : undefined);
         await ui.back(); await until(() => ui.dom.window.location.href === url, 'accepted source history restored');
         assert.equal(ui.get('#profile-view').hidden, false); assert.equal(ui.get('#weekly-email').value, 'History source draft');
@@ -3827,7 +3852,7 @@ test('history detail revalidates same-status rows and refuses a different versio
     let queue;
     ui.setApi(({ pathname }) => {
       if (pathname.endsWith(`/title-requests/${id}`)) return response(200, updated);
-      if (pathname.endsWith('/title-requests')) return new Promise(resolve => { queue = resolve; });
+      if (pathname.endsWith('/title-requests/queue')) return new Promise(resolve => { queue = resolve; });
     });
     await ui.back(); await until(() => queue, 'fresh validation requested for unchanged status');
     queue(response(200, { scope: '2', items: [ui.readRequest()], organizations: defaultOrganizations }));
@@ -3976,7 +4001,7 @@ for (const view of ['queue', 'additional-copies']) {
             retired = true; return response(200, { code: 'synced', data: { received: 3, changed: 1 } });
           }
           if (pathname.endsWith('/organizations') && retired && !available) return response(503, { message: 'Catalog unavailable' });
-          if (pathname.endsWith('/title-requests') && retired && !background) {
+          if (pathname.endsWith('/title-requests/queue') && retired && !background) {
             return new Promise(resolve => { background = resolve; });
           }
         });
@@ -3997,7 +4022,7 @@ for (const view of ['queue', 'additional-copies']) {
           assert.equal(ui.get('#patron-login-note').value, 'Exact catalog draft');
           assert.equal(ui.get('#settings-view').hidden, false); assert.equal(ui.dom.window.location.href, url);
           assert.equal(protectedUnload(ui), true);
-          assert.equal(ui.calls.slice(before).filter(call => /\/(title-requests|additional-copies)\?/.test(call.url)).length, 0);
+          assert.equal(ui.calls.slice(before).filter(call => /\/(title-requests\/queue$|additional-copies\?)/.test(call.url)).length, 0);
           available = true; ui.get(`[data-view="${view}"]`).click();
           await until(() => !ui.get(view === 'queue' ? '#queue-view' : '#additional-copy-view').hidden, 'later catalog success commits');
           assert.equal(protectedUnload(ui), false);
@@ -4115,7 +4140,7 @@ for (const copy of [false, true]) {
           await settle();
         }
         if (change === 'session') {
-          ui.setApi(({ pathname }) => pathname.endsWith(copy ? '/additional-copies' : '/title-requests')
+          ui.setApi(({ pathname }) => pathname.endsWith(copy ? '/additional-copies' : '/title-requests/queue')
             ? response(401, { code: 'staff_session_invalid' }) : undefined);
           ui.get(copy ? '#refresh-additional-copies' : '#refresh-queue').click();
           await until(() => ui.get('#workspace').hidden, 'session invalidated');

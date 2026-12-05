@@ -107,13 +107,13 @@ export function createBulkDeleteController({ root, titleTrigger, copyTrigger, se
           typeof actor.version !== 'string' || !actor.version) throw new Error('Staff role or library scope changed. Reload the workspace before previewing deletion.');
       const query = encodeURIComponent(scope);
       const [titles, copies] = await Promise.all([
-        request(`/api/asap/staff/title-requests?scope=${query}`, { signal: load.signal }),
+        request(`/api/asap/staff/title-requests/closed-deletion-preview?scope=${query}`, { signal: load.signal }),
         request(`/api/asap/staff/additional-copies?scope=${query}&status=closed`, { signal: load.signal })
       ]);
       if (!current()) return;
       if (titles.scope !== scope || copies.scope !== scope || copies.status !== 'closed' ||
           !Array.isArray(titles.items) || !Array.isArray(copies.items)) throw new Error('The requested deletion scope could not be verified.');
-      const titleItems = titles.items.filter(item => item.status === 'closed');
+      const titleItems = titles.items;
       if (titleItems.some(item => !validItem(item, 'title_request', scope)) ||
           copies.items.some(item => !validItem(item, 'additional_copy', scope))) throw new Error('The closed-work preview contained an invalid identity or scope.');
       batch.snapshot = Object.freeze({ scope, actorVersion: actor.version,

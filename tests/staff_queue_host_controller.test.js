@@ -1,5 +1,5 @@
 const assert = require('node:assert/strict');
-const { fixture } = require('./helpers/staff-controller.cjs');
+const { fixture, titleQueuePage } = require('./helpers/staff-controller.cjs');
 const staff = { id: '20', tenantId: 'a', authenticationEmail: 'a@example.org', role: 'super_admin', organizationId: 1 };
 const deferred = () => { let resolve; const promise = new Promise(done => { resolve = done; }); return { resolve, promise }; };
 
@@ -69,7 +69,7 @@ const deferred = () => { let resolve; const promise = new Promise(done => { reso
         constructor(config) {
           let state = { sort: null };
           this.config = { ...config, pipeline: { process: () => Promise.resolve(null) },
-            store: { getState: () => state, dispatch: change => { state = change(state); } } };
+            store: { getState: () => state, dispatch: change => { state = change(state); }, subscribe: () => () => {} } };
           grids.push(this);
         }
         render() {} updateConfig(config) { Object.assign(this.config, config); return this; }
@@ -90,7 +90,8 @@ const deferred = () => { let resolve; const promise = new Promise(done => { reso
       context = Object.freeze({ ...context, scope: '3' }); owner.contextChanged(context, { ...context, scope: '2' });
       const current = owner.refresh();
       const id = '9223372036854775807';
-      calls[1].pending.resolve({ items: [{ id, title: 'Current', status: copy ? 'open' : 'suggestion' }], scope: '3', status: 'open' });
+      const reply = (call, result) => call.pending.resolve(copy ? result : titleQueuePage(call.init.body, result));
+      reply(calls[1], { items: [{ id, title: 'Current', status: copy ? 'open' : 'suggestion' }], scope: '3', status: 'open' });
       assert.equal(await current, true);
       assert.equal(get('#app-status').textContent, '', 'successful owning load clears its transient feedback');
       shell.announce('A newer save succeeded.', 'success');
@@ -112,14 +113,14 @@ const deferred = () => { let resolve; const promise = new Promise(done => { reso
       assert.equal(await failedEntry, false);
       assert.equal(owner.find(id), undefined, 'a failed same-scope re-entry keeps data unavailable');
       const retryEntry = owner.refreshOnEntry({ context, previous: 'settings' });
-      calls[4].pending.resolve({ items: [{ id, title: 'Reviewed', status: copy ? 'open' : 'suggestion' }], scope: '3', status: 'open' });
+      reply(calls[4], { items: [{ id, title: 'Reviewed', status: copy ? 'open' : 'suggestion' }], scope: '3', status: 'open' });
       assert.equal(await retryEntry, true);
       assert.equal(owner.find(id).title, 'Reviewed');
       const canceledLoading = owner.refresh();
       assert.match(get('#app-status').textContent, /Loading authorized/);
       owner.invalidate();
       const silentRefresh = owner.refresh({ silent: true });
-      calls.at(-1).pending.resolve({ items: [], scope: '3', status: 'open' });
+      reply(calls.at(-1), { items: [], scope: '3', status: 'open' });
       assert.equal(await silentRefresh, true);
       calls.at(-2).pending.resolve({ items: [], scope: '3', status: 'open' });
       assert.equal(await canceledLoading, false);
@@ -131,7 +132,7 @@ const deferred = () => { let resolve; const promise = new Promise(done => { reso
       const replacement = (copy ? createCopyQueue : createTitleQueue)({ root: get(copy ? '#additional-copy-view' : '#queue-view'),
         sessionIdentity: session, claimsFilter, getContext: () => context, announce() {}, onScopeAccepted() {}, onLibraries() {}, onRefreshed() {}, onRendered() {},
         onOpen() {}, onScopeIntent() {}, onStatusIntent() {}, recovery: { current: () => null, begin() {}, loaded() {}, acknowledge() {} },
-        request: async () => ({ items: [], scope: '3', status: 'open' }) });
+        request: async (url, init) => copy ? { items: [], scope: '3', status: 'open' } : titleQueuePage(init.body, { items: [] }) });
       replacement.setStaff(session.preferences()); await replacement.refresh();
       const liveGrid = get(copy ? '#additional-copy-grid' : '#request-grid');
       owner.dispose(); owner.signedOut(); owner.contextChanged({ ...context, scope: '2' }, context);

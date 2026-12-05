@@ -1,4 +1,5 @@
 'use strict';
+const { titleQueuePath, isReadRequest, readTitlePage } = require('../acceptance/helpers/staff-queue.cjs');
 const { decideConfirmation, answerNextConfirmation, waitForConfirmation, rejectNativeDialogs } = require('./confirmation.cjs');
 
 const assert = require('node:assert/strict');
@@ -1370,7 +1371,7 @@ async function runStaleMutationCompletions(browser, args, report) {
           openLabel: `Open request ${id}`,
           kicker: `Request ${id}`,
           picker: 'Assign to staff member',
-          listPath: '/api/asap/staff/title-requests',
+          listPath: titleQueuePath,
           claimFilter: '#claim-filter'
         };
 
@@ -1388,7 +1389,7 @@ async function runStaleMutationCompletions(browser, args, report) {
       // Once the POST is authoritative, its later queue refresh may complete after
       // navigating to B. Keep that real stale-completion boundary under test.
       const followup = accepted.status < 400
-        ? await delayNextServerResponse(page, 'GET', target.listPath) : null;
+        ? await delayNextServerResponse(page, type === 'additional_copy' ? 'GET' : 'POST', target.listPath) : null;
       mutation.release();
       await mutation.completed;
       if (followup) await followup.accepted;
@@ -2596,14 +2597,23 @@ async function fillOperatorResolution(page, attestProof) {
   if (attestProof) await page.getByLabel(/I attest that this evidence proves/).check();
 }
 
-async function routeClosedTitleList(page, baseOrigin, id) {
-  const path = baseOrigin + '/api/asap/staff/title-requests?scope=all';
-  const response = await page.request.get(path);
-  assert.equal(response.status(), 200);
+async function includeTitleFixture(route, row) {
+  const query = route.request().postDataJSON();
+  if (query.status !== row.status || query.scope !== 'all' && query.scope !== String(row.libraryOrgId)) return route.continue();
+  const response = await route.fetch();
   const list = await response.json();
-  assert.ok(list.items.some(item => item.id === id), 'The controlled Closed title belongs to the authorized list.');
-  const items = list.items.map(item => item.id === id ? { ...item, status: 'closed' } : item);
-  const handler = route => route.fulfill({ json: { ...list, items } });
+  const total = list.total + (list.items.some(item => item.id === row.id) ? 0 : 1);
+  const items = [row, ...list.items.filter(item => item.id !== row.id)].slice(0, list.pageSize);
+  return route.fulfill({ response, json: { ...list, items, total,
+    anchorMatches: query.anchor?.id === row.id ? query.anchor.version === row.version : list.anchorMatches } });
+}
+
+async function routeClosedTitleList(page, baseOrigin, id) {
+  const path = baseOrigin + titleQueuePath;
+  const response = await page.request.get(baseOrigin + '/api/asap/staff/title-requests/' + id);
+  assert.equal(response.status(), 200);
+  const row = { ...await response.json(), status: 'closed' };
+  const handler = route => includeTitleFixture(route, row);
   await page.route(path, handler);
   return () => page.unroute(path, handler);
 }
@@ -2691,8 +2701,10 @@ async function runClosedDeletionControls(browser, args, axeSource, report) {
     };
     let titleLoads = 0;
     let copyLoads = 0;
-    await page.route(/\/api\/asap\/staff\/title-requests\?scope=/, route => {
-      titleLoads += 1;
+    page.on('request', request => {
+      if (new URL(request.url()).pathname === titleQueuePath && request.postDataJSON().status === 'closed') titleLoads++;
+    });
+    await page.route('**/api/asap/staff/title-requests/closed-deletion-preview?*', route => {
       return route.fulfill({ status: 200, contentType: 'application/json',
         body: JSON.stringify({ scope: 'all', organizations: [], items: [title] }) });
     });
@@ -3338,7 +3350,7 @@ async function runNavigationSupport(browser, args, axeSource, report) {
   const recordBrandingSpacing = settingsSpacingRecorder(page, brandingSpacingRoot);
   let navigationWrites = 0;
   page.on('request', request => {
-    if (!['GET', 'HEAD', 'OPTIONS'].includes(request.method()) &&
+    if (!isReadRequest(request) &&
         new URL(request.url()).pathname.startsWith('/api/asap/staff/')) navigationWrites += 1;
   });
   const errors = [];
@@ -3382,14 +3394,10 @@ async function runNavigationSupport(browser, args, axeSource, report) {
     assert.equal(await page.locator('#recent-request-list button').count(), 1,
       'A type-colliding additional-copy recent item must be ignored');
 
-    const listResponse = await context.request.get(`${args.baseOrigin}/api/asap/staff/title-requests?scope=all`);
-    assert.equal(listResponse.status(), 200);
-    const list = await listResponse.json();
-    const suggestions = list.items.filter(item => item.status === 'suggestion');
-    for (const [filter, expected] of [
-      ['similar', suggestions.filter(item => item.relatedRequests?.count > 0).length],
-      ['unique', suggestions.filter(item => item.relatedRequests?.count === 0).length]
-    ]) {
+    for (const filter of ['similar', 'unique']) {
+      const listResponse = await readTitlePage(context.request, args.baseOrigin, { scope: 'all', similarity: filter });
+      assert.equal(listResponse.status(), 200);
+      const expected = (await listResponse.json()).total;
       await page.locator('#similar-filter').selectOption(filter);
       if (expected === 0) {
         await page.locator('#queue-empty').waitFor();
@@ -3402,14 +3410,14 @@ async function runNavigationSupport(browser, args, axeSource, report) {
     let scopedQueueRequested;
     const scopedQueueStarted = new Promise(resolve => { scopedQueueRequested = resolve; });
     const holdScopedQueue = async route => {
+      if (route.request().postDataJSON().scope !== '2') return route.continue();
       scopedQueueRequested();
       await scopedQueueGate;
       await route.continue();
     };
-    await page.route('**/api/asap/staff/title-requests?scope=2', holdScopedQueue);
+    await page.route(`**${titleQueuePath}`, holdScopedQueue);
     const scopedQueueResponse = page.waitForResponse(response =>
-      new URL(response.url()).pathname === '/api/asap/staff/title-requests' &&
-      new URL(response.url()).searchParams.get('scope') === '2');
+      new URL(response.url()).pathname === titleQueuePath && response.request().postDataJSON().scope === '2');
     try {
       await page.locator('#library-scope').selectOption('2');
       await scopedQueueStarted;
@@ -3421,25 +3429,21 @@ async function runNavigationSupport(browser, args, axeSource, report) {
     } finally {
       releaseScopedQueue();
       await scopedQueueResponse.catch(() => {});
-      await page.unroute('**/api/asap/staff/title-requests?scope=2', holdScopedQueue);
+      await page.unroute(`**${titleQueuePath}`, holdScopedQueue);
     }
     await scopedQueueResponse;
     await page.locator('#refresh-queue:not([disabled])').waitFor();
     await page.waitForFunction(() => document.querySelector('#status-count-state')?.textContent === '');
     const changedDetailPath = `**/api/asap/staff/title-requests/${args.primaryRequestId}*`;
-    const changedListPath = '**/api/asap/staff/title-requests?scope=2';
+    const changedListPath = `**${titleQueuePath}`;
+    const primary = await (await context.request.get(`${args.baseOrigin}/api/asap/staff/title-requests/${args.primaryRequestId}`)).json();
+    const changedRow = { ...primary, status: 'pending_hold' };
     const changedDetail = async route => {
       const response = await route.fetch();
       const request = await response.json();
       await route.fulfill({ response, json: { ...request, status: 'pending_hold' } });
     };
-    const changedList = async route => {
-      const response = await route.fetch();
-      const list = await response.json();
-      await route.fulfill({ response, json: { ...list,
-        items: list.items.map(item => item.id === args.primaryRequestId
-          ? { ...item, status: 'pending_hold' } : item) } });
-    };
+    const changedList = route => includeTitleFixture(route, changedRow);
     await page.route(changedDetailPath, changedDetail);
     await page.route(changedListPath, changedList);
     try {
@@ -3464,17 +3468,11 @@ async function runNavigationSupport(browser, args, axeSource, report) {
       await route.fulfill({ response, json: { ...request, status: 'pending_hold',
         libraryOrgId: 999999, libraryOrgName: 'Inactive library' } });
     };
-    const inactiveList = async route => {
-      const response = await route.fetch();
-      const list = await response.json();
-      await route.fulfill({ response, json: { ...list, items: list.items.map(item =>
-        item.id === args.primaryRequestId ? { ...item, status: 'pending_hold',
-          libraryOrgId: 999999, libraryOrgName: 'Inactive library' } : item) } });
-    };
+    const inactiveList = route => includeTitleFixture(route, { ...changedRow, libraryOrgId: 999999, libraryOrgName: 'Inactive library' });
     const inactiveConfig = route => route.fulfill({ status: 200,
       contentType: 'application/json', body: JSON.stringify(inactiveConfiguration) });
     await page.route(changedDetailPath, inactiveDetail);
-    await page.route('**/api/asap/staff/title-requests?scope=all', inactiveList);
+    await page.route(changedListPath, inactiveList);
     await page.route('**/api/asap/config?libraryOrgId=999999', inactiveConfig);
     try {
       await page.locator('#recent-work summary').click();
@@ -3486,7 +3484,7 @@ async function runNavigationSupport(browser, args, axeSource, report) {
       await page.getByRole('button', { name: 'Close request details' }).click();
     } finally {
       await page.unroute(changedDetailPath, inactiveDetail);
-      await page.unroute('**/api/asap/staff/title-requests?scope=all', inactiveList);
+      await page.unroute(changedListPath, inactiveList);
       await page.unroute('**/api/asap/config?libraryOrgId=999999', inactiveConfig);
     }
 
@@ -4591,7 +4589,7 @@ async function runOperationalCatalogCommits(browser, args, axeSource, report) {
   const page = await context.newPage(), errors = [];
   page.on('pageerror', error => errors.push(error.message)); rejectNativeDialogs(page, errors);
   try {
-    const titleResponse = await context.request.get(`${args.baseOrigin}/api/asap/staff/title-requests?scope=2`);
+    const titleResponse = await readTitlePage(context.request, args.baseOrigin, { scope: '2' });
     assert.equal(titleResponse.status(), 200);
     const title = (await titleResponse.json()).items[0];
     assert.ok(title, 'Operational retirement journey requires a real persisted Title projection');
@@ -4618,7 +4616,7 @@ async function runOperationalCatalogCommits(browser, args, axeSource, report) {
     // The participation change starts an authoritative title read while Settings is still active.
     const failQueue = route => route.fulfill({ status: 503, contentType: 'application/json',
       json: { message: 'Forced unavailable queue after confirmed participation change' } });
-    await page.route('**/api/asap/staff/title-requests?*', failQueue);
+    await page.route(`**${titleQueuePath}`, failQueue);
     await page.route('**/api/asap/staff/additional-copies?*', failQueue);
     await decideConfirmation(page, () => page.getByRole('button', { name: `Deactivate ${library.name}`, exact: true }).click(), dialog => dialog.accept());
     await page.locator('#settings-message').filter({ hasText: `${library.name} deactivated.` }).waitFor();
@@ -4643,7 +4641,7 @@ async function runOperationalCatalogCommits(browser, args, axeSource, report) {
     await page.locator('#app-status').filter({ hasText: 'Forced unavailable queue' }).waitFor();
     assert.equal(new URL(page.url()).searchParams.get('scope'), 'all');
     assert.equal(await page.locator('#additional-copy-grid .grid-open').count(), 0);
-    await page.unroute('**/api/asap/staff/title-requests?*', failQueue);
+    await page.unroute(`**${titleQueuePath}`, failQueue);
     await page.unroute('**/api/asap/staff/additional-copies?*', failQueue);
     await page.locator('[data-view="settings"]').click();
     await page.getByRole('tab', { name: 'Polaris', exact: true }).click();
@@ -4672,9 +4670,9 @@ async function runRejectionNotificationAndReopen(browser, args, axeSource, repor
   try {
     await page.goto(`${args.baseOrigin}/staff/`, { waitUntil: 'networkidle' });
     await page.locator('#claim-filter').selectOption('all');
-    const queue = await context.request.get(`${args.baseOrigin}/api/asap/staff/title-requests?scope=all`);
+    const queue = await readTitlePage(context.request, args.baseOrigin, { scope: 'all' });
     assert.equal(queue.status(), 200);
-    const suggestions = (await queue.json()).items.filter(item => item.status === 'suggestion').length;
+    const suggestions = (await queue.json()).total;
     const count = total => page.locator('#requests-count').filter({ hasText: `(${total})` }).waitFor({ state: 'attached' });
     await page.goto(`${args.baseOrigin}/staff/?request=${args.staleTitleBId}`, { waitUntil: 'networkidle' });
     await page.locator('#request-dialog[open]').waitFor();

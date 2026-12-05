@@ -1,4 +1,5 @@
 'use strict';
+const { isReadRequest } = require('../acceptance/helpers/staff-queue.cjs');
 const { decideConfirmation, rejectNativeDialogs } = require('./confirmation.cjs');
 const assert = require('node:assert/strict');
 const fs = require('node:fs/promises');
@@ -259,7 +260,7 @@ async function verifyPolarisSettings(page, width, scope, scan, report) {
         page.on('request', request => {
           const url = new URL(request.url());
           if (request.method() === 'POST' && url.pathname === '/api/asap/staff/settings') staffSettingsPosts.push(url.pathname);
-          if (!['GET', 'HEAD', 'OPTIONS'].includes(request.method()) && url.pathname.startsWith('/api/asap/staff/')) apiWrites.push(url.pathname);
+          if (!isReadRequest(request) && url.pathname.startsWith('/api/asap/staff/')) apiWrites.push(url.pathname);
         });
         const quietFeedback = async () => {
           await page.waitForFunction(() => document.querySelector('#app-status').textContent === '');

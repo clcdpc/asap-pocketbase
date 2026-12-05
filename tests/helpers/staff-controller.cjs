@@ -4,6 +4,45 @@ const path = require('node:path');
 const { pathToFileURL } = require('node:url');
 const { JSDOM } = require('jsdom');
 
+// Queue controller stubs describe a population. The transport only delivers its accepted page.
+exports.titleQueuePage = (input, { items, scope = input.scope, organizations = [] }, staffId = '20') => {
+  const query = typeof input === 'string' ? JSON.parse(input) : input;
+  const { status, claim, similarity, sort, search } = query;
+  const statusCounts = {};
+  for (const item of items) statusCounts[item.status] = (statusCounts[item.status] ?? 0) + 1;
+  const workflowTags = [...new Set(items.flatMap(item => item.workflowTags || []))];
+  const tag = workflowTags.includes(query.tag) ? query.tag : 'all';
+  const inClaim = item => claim === 'all' ||
+    ((claim === 'mine' || claim === 'mine_unclaimed') && item.claimedByStaffUserId === staffId) ||
+    ((claim === 'unclaimed' || claim === 'mine_unclaimed') && !item.claimedByStaffUserId);
+  const suggestionClaimTotal = items.filter(item => item.status === 'suggestion' && inClaim(item)).length;
+  const needle = search.trim().toLocaleLowerCase();
+  const matching = items.filter(item => item.status === status && inClaim(item) &&
+    (tag === 'all' || item.workflowTags?.includes(tag)) &&
+    (status !== 'suggestion' || similarity === 'all' || (similarity === 'similar' ? item.relatedRequests?.count > 0 : item.relatedRequests?.count === 0)) &&
+    (!needle || [item.title, item.author, item.nameFirst, item.nameLast, item.barcode, item.identifier, item.bibid, item.libraryOrgName]
+      .some(value => value && String(value).toLocaleLowerCase().includes(needle))));
+  const sortValue = {
+    barcode: item => item.barcode || 'Not recorded', title: item => item.title,
+    format: item => item.formatLabel || item.format || 'Not recorded', submitted: item => item.created || '',
+    library: item => item.libraryOrgName, claim: item => item.claimedByDisplayName || 'Unclaimed',
+    identifier: item => item.identifier || 'Not recorded'
+  };
+  matching.sort((left, right) => {
+    for (const { column, direction } of sort) {
+      const a = sortValue[column](left), b = sortValue[column](right);
+      if (a !== b) return (a < b ? -1 : 1) * (direction === 'asc' ? 1 : -1);
+    }
+    return 0;
+  });
+  const pageSize = 25, total = matching.length;
+  const page = Math.min(query.page, Math.max(1, Math.ceil(total / pageSize)));
+  const anchorMatches = query.anchor ? items.some(item => item.id === query.anchor.id && item.status === status &&
+    item.version === query.anchor.version) : null;
+  return { scope: scope ?? query.scope, status, page, pageSize, total, statusCounts, suggestionClaimTotal, organizations,
+    workflowTags, tag, anchorMatches, items: matching.slice((page - 1) * pageSize, page * pageSize) };
+};
+
 // Flat history responses are paged even in controller fixtures. Keep the query
 // identity and safe display labels explicit when testing other controller work.
 exports.queuePage = (path, result = { items: [] }) => {

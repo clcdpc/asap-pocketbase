@@ -4411,7 +4411,7 @@ public sealed partial class PatronJourneyTests : PolarisProtocolTestSupport
             "X-ASAP-Antiforgery",
             sessionBody.RootElement.GetProperty("antiforgeryToken").GetString());
 
-        using var list = await client.GetAsync("/api/asap/staff/title-requests?scope=all");
+        using var list = await client.PostAsJsonAsync("/api/asap/staff/title-requests/queue", new TitleQueueQuery(Scope: "all"));
         Assert.AreEqual(HttpStatusCode.OK, list.StatusCode, await list.Content.ReadAsStringAsync());
         using var listBody = JsonDocument.Parse(await list.Content.ReadAsStringAsync());
         var initial = listBody.RootElement.GetProperty("items").EnumerateArray()

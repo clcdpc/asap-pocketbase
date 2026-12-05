@@ -1,3 +1,4 @@
+const { titleQueuePage } = require('./helpers/staff-controller.cjs');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const os = require('node:os');
@@ -156,7 +157,8 @@ async function scenario(action, profileDefault, explicitChoice, options = {}) {
       if (url.endsWith('/session')) {
         return response(200, { authenticated: true, accessAllowed: true, antiforgeryToken: 'token', staff });
       }
-      if (url.includes('/title-requests?')) {
+      if (url.endsWith('/title-requests/queue')) {
+        const query = JSON.parse(options.body);
         if (recordedHoldForbidden || holdReviewFailed) {
           return response(401, { code: 'staff_session_invalid' });
         }
@@ -172,7 +174,9 @@ async function scenario(action, profileDefault, explicitChoice, options = {}) {
           }
           if (postCommitQueueLoads === 1 &&
               (scenarioOptions.closeDuringFollowup || scenarioOptions.supersededFollowup)) {
-            return new Promise(resolve => { releaseFollowupQueue = resolve; });
+            return new Promise(resolve => { releaseFollowupQueue = async reply => {
+              resolve(response(200, titleQueuePage(query, await reply.json(), staff.id)));
+            }; });
           }
           if (postCommitQueueLoads === 1 && scenarioOptions.followupDependencyAbort) {
             throw Object.assign(new Error('Queue dependency aborted'), { name: 'AbortError' });
@@ -184,12 +188,12 @@ async function scenario(action, profileDefault, explicitChoice, options = {}) {
         if (committed && scenarioOptions.queue403) {
           return response(403, { code: 'staff_scope_forbidden', accessAllowed: false });
         }
-        return response(200, { scope: scenarioOptions.supersededFollowup && !url.includes('scope=2') ? 'all' : '2',
+        return response(200, titleQueuePage(query, { scope: query.scope,
           organizations: scenarioOptions.supersededFollowup ? [{ id: 2, name: 'Library' }] : [],
           items: scenarioOptions.staleChoice || scenarioOptions.staleMutation ||
             scenarioOptions.duplicateRecovery
             || scenarioOptions.stalePickup
-            ? [currentRequest, otherRequest] : [currentRequest] });
+            ? [currentRequest, otherRequest] : [currentRequest] }, staff.id));
       }
       if (new URL(url, 'http://localhost').pathname.endsWith(`/title-requests/${id}`)) {
         if (scenarioOptions.automaticHoldReviewRetry && committed && currentRequest.version === 'v2') {

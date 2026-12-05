@@ -3,17 +3,18 @@ const fs = require('node:fs/promises');
 const os = require('node:os');
 const path = require('node:path');
 const { Blocked, safeError } = require('./reporting.cjs');
+const { isReadRequest, readTitlePage } = require('./staff-queue.cjs');
 
 async function verifyStaffSession(context, origin, expected) {
   const response = await context.request.get(origin + '/api/asap/staff/session', { maxRedirects: 0 });
   const session = response.ok() ? await response.json() : null;
   if (!session?.authenticated || !session.accessAllowed || session.staff?.role !== 'super_admin' ||
-      session.staff.organizationId !== 1 || !session.staff.id || !session.staff.tenantId ||
+      session.staff.organizationId !== 1 || !session.staff.id || !session.staff.tenantId || !session.antiforgeryToken ||
       (expected && (session.staff.id !== expected.staff.id || session.staff.tenantId !== expected.staff.tenantId ||
         session.staff.authenticationEmail !== expected.staff.authenticationEmail))) {
     throw new Blocked('Authenticated reviewer identity or authorization changed; mutations are blocked.');
   }
-  const queueResponse = await context.request.get(origin + '/api/asap/staff/title-requests?scope=2&status=suggestion', { maxRedirects: 0 });
+  const queueResponse = await readTitlePage(context.request, origin, { scope: '2', status: 'suggestion' }, session.antiforgeryToken);
   const queue = queueResponse.ok() ? await queueResponse.json() : null;
   if (queue?.scope !== '2') throw new Blocked('Authenticated reviewer cannot access Review Library (2).');
   return session;
@@ -62,7 +63,7 @@ async function openReviewerBrowser(origin, signal) {
     // takes over. The trusted API bootstrap follows no redirects and installs
     // no identity headers on ordinary requests.
     await context.route('**/*', route => new URL(route.request().url()).origin === origin &&
-      ['GET', 'HEAD', 'OPTIONS'].includes(route.request().method()) ? route.continue() : route.abort('blockedbyclient'));
+      isReadRequest(route.request()) ? route.continue() : route.abort('blockedbyclient'));
     await authenticateLocal(context, origin);
     await page.goto(origin + '/staff/');
     const session = await verifyStaffSession(context, origin);

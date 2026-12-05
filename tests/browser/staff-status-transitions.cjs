@@ -1,13 +1,14 @@
 'use strict';
 const assert = require('node:assert/strict');
+const { titleQueuePath, readTitlePage } = require('../acceptance/helpers/staff-queue.cjs');
 const stages = ['suggestion', 'outstanding_purchase', 'pending_hold', 'hold_placed', 'closed'];
-const listPath = '/api/asap/staff/title-requests';
+const delayed = `**${titleQueuePath}`;
 
 exports.instrument = async page => {
   await page.addInitScript(() => { window.titleTrace = { events: [], nextGrid: 0 }; });
   await page.route('**/staff/js/queues.js*', async route => {
     const response = await route.fetch(), source = await response.text();
-    const entry = 'function renderGrid({ preservePage = false } = {}) {';
+    const entry = 'closeLookup(); onRendered();';
     assert.ok(source.includes(entry), 'Instrument the actual title queue rendering entry point.');
     await route.fulfill({ response, body: source.replace(entry, `${entry}
       window.titleTrace.events.push({ type: 'renderGrid', status: getContext().status, time: performance.now() });`) });
@@ -119,16 +120,19 @@ function stable(trace, expected, label) {
 }
 
 exports.verify = async ({ page, context, baseURL, library, scan }) => {
-  const response = await context.request.get(`${baseURL}${listPath}?scope=${library}`);
-  assert.equal(response.status(), 200, await response.text());
-  const accepted = await response.json();
-  const expected = status => accepted.items.filter(item => item.status === status).slice(0, 25).map(item => item.id);
+  const accepted = {};
+  for (const status of stages) {
+    const response = await readTitlePage(context.request, baseURL, { scope: library, status });
+    assert.equal(response.status(), 200, await response.text());
+    accepted[status] = await response.json();
+  }
+  const expected = status => accepted[status].items.map(item => item.id);
   assert.equal(expected('pending_hold').length, 0, 'Exercise a genuinely empty status.');
   assert.equal(expected('outstanding_purchase').length, 1, 'Exercise a genuinely single-row status.');
   assert.equal(expected('suggestion').length, 25, 'Exercise a genuinely multi-page status.');
   await page.locator('#claim-filter').selectOption('all'); await settled(page, expected('suggestion'));
   const requests = [], onRequest = request => {
-    if (request.method() === 'GET' && new URL(request.url()).pathname === listPath) requests.push(request.url());
+    if (request.method() === 'POST' && new URL(request.url()).pathname === titleQueuePath) requests.push(request.postDataJSON());
   };
   page.on('request', onRequest);
   const cdp = await context.newCDPSession(page), report = { transitions: [] };
@@ -140,13 +144,14 @@ exports.verify = async ({ page, context, baseURL, library, scan }) => {
         await page.locator(`#status-tabs [data-status="${status}"]`).click();
         await settled(page, expected(status));
         const trace = await finish(page), label = `${status} at ${rate}x CPU`;
-        assert.equal(requests.length, before, `${label}: no redundant Title requests GET`);
+        assert.equal(requests.length, before + 1, `${label}: one read for the selected stage`);
+        assert.equal(requests.at(-1).status, status);
         for (const type of ['renderGrid', 'create', 'mount', 'destroy']) {
           assert.equal(trace.events.filter(event => event.type === type).length, 1, `${label}: one ${type}`);
         }
         stable(trace, expected(status), label);
         assert.equal(await page.locator(`#status-tabs [data-status="${status}"]`).getAttribute('aria-selected'), 'true');
-        report.transitions.push({ status, rate, gets: requests.length - before, ...trace });
+        report.transitions.push({ status, rate, reads: requests.length - before, ...trace });
         if (status === 'pending_hold') await scan(`status-empty-${rate}x`);
       }
       await scan(`status-populated-${rate}x`);
@@ -189,28 +194,27 @@ exports.verify = async ({ page, context, baseURL, library, scan }) => {
     await settled(page, expected('suggestion'));
     report.pendingStatusRefresh = true;
 
-    // Enter a genuine old sort pipeline and keep it pending through the next
-    // status commit. Its late completion must stay in its retired frame.
-    await page.evaluate(() => {
-      const instance = window.titleTrace.instances.findLast(grid => grid.config.container?.isConnected);
-      const limit = instance.config.pipeline.steps.find(step => step.type === 8), process = limit.process;
-      limit.process = function(...args) {
-        this.process = process;
-        const rows = process.apply(this, args); window.titleTrace.sortHeld = true;
-        return new Promise(resolve => { window.titleTrace.releaseSort = () => resolve(rows); });
-      };
-      window.titleTrace.heldGrid = instance.traceId;
-    });
-    await grid.locator('th:nth-child(2) button').click();
-    await page.waitForFunction(() => window.titleTrace.sortHeld);
-    await page.locator('#status-tabs [data-status="closed"]').click();
-    await settled(page, expected('closed'));
-    assert.equal(await page.evaluate(() => window.titleTrace.events.some(event => event.type === 'destroy' && event.id === window.titleTrace.heldGrid)), false,
-      'Destroy must wait for an entered sort to drain.');
-    await page.evaluate(() => window.titleTrace.releaseSort());
-    await page.waitForFunction(() => window.titleTrace.events.some(event => event.type === 'destroy' && event.id === window.titleTrace.heldGrid));
-    await page.waitForTimeout(250);
-    await settled(page, expected('closed'));
+    // Hold the actual sorted page through a stage selection.
+    let releaseSort, sortStarted, sortCompleted;
+    const sortGate = new Promise(done => { releaseSort = done; });
+    const sortPending = new Promise(done => { sortStarted = done; });
+    const sortDone = new Promise(done => { sortCompleted = done; });
+    const holdSort = async route => {
+      if (!route.request().postDataJSON().sort.length) return route.continue();
+      const response = await route.fetch(); sortStarted(); await sortGate;
+      try { await route.fulfill({ response }); }
+      catch (error) { if (!/closed|canceled|cancelled|invalid interception/i.test(error.message)) throw error; }
+      finally { sortCompleted(); }
+    };
+    await page.route(delayed, holdSort);
+    try {
+      await grid.locator('th:nth-child(2) button').click();
+      await sortPending;
+      await page.locator('#status-tabs [data-status="closed"]').click();
+      await settled(page, expected('closed'));
+      releaseSort(); await sortDone;
+      await settled(page, expected('closed'));
+    } finally { releaseSort(); await page.unroute(delayed, holdSort); }
     await page.locator('#status-tabs [data-status="suggestion"]').click();
     await settled(page, expected('suggestion'));
     report.delayedSortRetired = true;
@@ -221,12 +225,13 @@ exports.verify = async ({ page, context, baseURL, library, scan }) => {
     const held = new Promise(done => { release = done; }), pending = new Promise(done => { started = done; });
     const completion = new Promise(done => { completed = done; });
     let intercepted = false;
-    const delayed = '**/api/asap/staff/title-requests?*';
     await page.route(delayed, async route => {
       if (intercepted) return route.continue();
       intercepted = true;
       const result = await route.fetch(); started(); await held;
-      try { await route.fulfill({ response: result, json: { ...(await result.json()), items: [{ ...accepted.items[0], title: 'Canceled stale response must never appear' }] } }); }
+      const stale = await result.json();
+      stale.items[0].title = 'Canceled stale response must never appear';
+      try { await route.fulfill({ response: result, json: stale }); }
       catch (error) { if (!/closed|canceled|cancelled|invalid interception/i.test(error.message)) throw error; }
       finally { completed(); }
     });
@@ -246,7 +251,7 @@ exports.verify = async ({ page, context, baseURL, library, scan }) => {
       await page.locator('#library-scope').selectOption(scope);
       await page.locator('#refresh-queue:not([disabled])').waitFor();
       assert.equal(requests.length, beforeScope + 1, 'Library-scope selection always fetches authoritative data.');
-      assert.equal(new URL(requests.at(-1)).searchParams.get('scope'), scope);
+      assert.equal(requests.at(-1).scope, scope);
     }
     await settled(page, expected('outstanding_purchase'));
     const selected = page.locator('#status-tabs [data-status="outstanding_purchase"]');
@@ -257,7 +262,7 @@ exports.verify = async ({ page, context, baseURL, library, scan }) => {
     const beforeHistory = requests.length;
     await page.goBack(); await settled(page, expected('closed'));
     await page.goForward(); await settled(page, expected('suggestion'));
-    assert.equal(requests.length, beforeHistory, 'Same-scope status history uses the fresh accepted projection.');
+    assert.equal(requests.length, beforeHistory + 2, 'History reads the selected stages.');
     assert.equal(new URL(page.url()).searchParams.get('stage'), 'suggestion');
     await scan('status-keyboard-history');
 
@@ -269,9 +274,9 @@ exports.verify = async ({ page, context, baseURL, library, scan }) => {
     await page.goBack(); await settled(page, expected('suggestion'));
     assert.equal(await page.locator('#request-search').inputValue(), '');
     assert.equal(await page.locator('#library-scope').inputValue(), library);
-    const suggestions = accepted.items.filter(item => item.status === 'suggestion').length;
+    const suggestions = accepted.suggestion.total;
     await page.getByRole('button', { name: `Requests (${suggestions})`, exact: true }).waitFor();
-    assert.equal(requests.length, beforeReentry, 'Returning from Profile reuses the current scoped rows with reset filters.');
+    assert.equal(requests.length, beforeReentry + 1, 'Returning from Profile clears the search with one page read.');
     report.crossViewHistory = true;
     return report;
   } finally {

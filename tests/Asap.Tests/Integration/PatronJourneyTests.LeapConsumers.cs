@@ -1,7 +1,9 @@
 using System.Globalization;
 using System.Net;
+using System.Net.Http.Json;
 using System.Text.Json;
 using Asap.Web.Features.Patron;
+using Asap.Web.Features.Staff;
 using Asap.Web.Infrastructure.Data;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.DependencyInjection;
@@ -18,6 +20,7 @@ public sealed partial class PatronJourneyTests
         using var client = factory.CreateClient();
         var actor = await ReadConfiguredSuperAdminAsync();
         AddTestingStaffHeaders(client, actor.Id, actor.EntraTenantId, actor.AuthenticationEmail);
+        client.DefaultRequestHeaders.Add("X-ASAP-Antiforgery", await ReadAntiforgeryTokenAsync(client));
         var contexts = factory.Services.GetRequiredService<IDbContextFactory<AsapDbContext>>();
         await using var setup = await contexts.CreateDbContextAsync();
         var system = await setup.SystemSettings.SingleAsync();
@@ -54,12 +57,15 @@ public sealed partial class PatronJourneyTests
         await setup.SaveChangesAsync();
         try
         {
-            using var queueResponse = await client.GetAsync("/api/asap/staff/title-requests?scope=2");
+            using var queueResponse = await client.PostAsJsonAsync("/api/asap/staff/title-requests/queue", new TitleQueueQuery(Scope: "2", Status: request.Status));
             Assert.AreEqual(HttpStatusCode.OK, queueResponse.StatusCode);
             using var queue = JsonDocument.Parse(await queueResponse.Content.ReadAsStringAsync());
             var row = queue.RootElement.GetProperty("items").EnumerateArray().Single(item => item.GetProperty("id").GetString() == request.Id.ToString(CultureInfo.InvariantCulture));
             Assert.AreEqual(7001, row.GetProperty("research").GetProperty("patronId").GetInt32());
-            var oldRow = queue.RootElement.GetProperty("items").EnumerateArray().Single(item => item.GetProperty("id").GetString() == unpinned.Id.ToString(CultureInfo.InvariantCulture));
+            using var unpinnedResponse = await client.PostAsJsonAsync("/api/asap/staff/title-requests/queue", new TitleQueueQuery(Scope: "2", Status: unpinned.Status));
+            Assert.AreEqual(HttpStatusCode.OK, unpinnedResponse.StatusCode);
+            using var unpinnedQueue = JsonDocument.Parse(await unpinnedResponse.Content.ReadAsStringAsync());
+            var oldRow = unpinnedQueue.RootElement.GetProperty("items").EnumerateArray().Single(item => item.GetProperty("id").GetString() == unpinned.Id.ToString(CultureInfo.InvariantCulture));
             Assert.AreEqual(JsonValueKind.Null, oldRow.GetProperty("research").GetProperty("patronId").ValueKind);
             using var publicConfiguration = await client.GetAsync("/api/asap/config?libraryOrgId=2");
             Assert.IsFalse((await publicConfiguration.Content.ReadAsStringAsync()).Contains("leap", StringComparison.OrdinalIgnoreCase));

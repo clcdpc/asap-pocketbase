@@ -5,8 +5,14 @@ const path = require('node:path');
 const { requireFixture } = require('../helpers/environment.cjs');
 const { checkpoint, nativeZoom } = require('../helpers/accessibility.cjs');
 const { json, detail, unchanged, submit, inlineConfirmation } = require('../helpers/assertions.cjs');
+const { readTitlePage } = require('../helpers/staff-queue.cjs');
 const { settleActions, activateRowAction, actionGeometry, actionColumn } = require('../helpers/request-actions.cjs');
 const rowFor = (page, id) => page.locator(`#request-grid .request-title-link[data-request-id="${id}"]`).locator('xpath=ancestor::tr');
+async function titlePage(t, status, search = '', sort = []) {
+  const response = await readTitlePage(t.context.request, t.origin, { scope: '2', status, search, sort });
+  assert.equal(response.status(), 200, await response.text());
+  return response.json();
+}
 async function start(t, key = 'draft') {
   const f = requireFixture((await t.verify()).evidence, key), before = await detail(t.context, t.origin, f);
   await queue(t, before.status, before.title);
@@ -73,7 +79,7 @@ const scenarios = [
     await unchanged(t.context, t.origin, f, before); assert.equal(t.mutations.length, 0);
   } },
   { id: 'i403-two-and-many-resize', writes: false, requirements: ['#403: two/many actions; measured container/column changes; promotion/demotion; unique ordered commands; font changes'], run: async t => {
-    const result = await json(t.context, t.origin, '/api/asap/staff/title-requests?scope=2');
+    const result = await titlePage(t, 'pending_hold', 'ACCEPTANCE-I403-pending-ready');
     const matches = result.items.filter(item => item.barcode === 'ACCEPTANCE-I403-pending-ready');
     assert.equal(matches.length, 1, 'Exactly one native synthetic eligible claimed Pending hold exists');
     const [two] = matches;
@@ -114,11 +120,12 @@ const scenarios = [
     await unchanged(t.context, t.origin, source.f, source.before); assert.equal(t.mutations.length, 0);
   } },
   { id: 'i403-primary-workflows', writes: false, requirements: ['#403: Purchases AutoHold on/off, eligible/blocked Pending holds, Placed holds; primary priority and existing confirmation/Cancel; secondary Assign; no direct mutation'], run: async t => {
-    const items = (await json(t.context, t.origin, '/api/asap/staff/title-requests?scope=2')).items;
-    for (const [suffix, key, label] of [
-      ['catalog-hold', 'catalogFound', 'Ready for hold'], ['catalog-close', 'catalogFound', 'Close without hold'],
-      ['pending-ready', 'place-hold', 'Place hold'], ['placed', 'close', 'Close request']
+    for (const [suffix, key, label, status] of [
+      ['catalog-hold', 'catalogFound', 'Ready for hold', 'outstanding_purchase'],
+      ['catalog-close', 'catalogFound', 'Close without hold', 'outstanding_purchase'],
+      ['pending-ready', 'place-hold', 'Place hold', 'pending_hold'], ['placed', 'close', 'Close request', 'hold_placed']
     ]) {
+      const { items } = await titlePage(t, status, 'ACCEPTANCE-I403-' + suffix);
       const matches = items.filter(item => item.barcode === 'ACCEPTANCE-I403-' + suffix); assert.equal(matches.length, 1);
       const before = await json(t.context, t.origin, '/api/asap/staff/title-requests/' + matches[0].id);
       await queue(t, before.status, before.title); const row = rowFor(t.page, before.id);
@@ -195,10 +202,10 @@ const scenarios = [
   } },
   { id: 'i403-grid-replacement', writes: false, requirements: ['#403: sorting/paging/filtering/refresh/scope replacement retire stale controls and menus'], run: async t => {
     await queue(t, 'suggestion');
-    const items = (await json(t.context, t.origin, '/api/asap/staff/title-requests?scope=2')).items.filter(item => item.status === 'suggestion');
-    assert.ok(items.length > 25, 'Synthetic Suggestions cross the real page boundary');
+    const { total, items } = await titlePage(t, 'suggestion', '', [{ column: 'title', direction: 'asc' }]);
+    assert.ok(total > 25, 'Synthetic Suggestions cross the real page boundary');
     await t.page.locator('#request-grid .gridjs-pages button[aria-label="Next"]:not([disabled])').waitFor();
-    const sortedTitle = items.map(item => item.title).sort((a, b) => a.localeCompare(b))[0];
+    const sortedTitle = items[0].title;
     await t.page.locator('#request-grid th').nth(1).locator('button').click();
     await t.page.waitForFunction(title => document.querySelector('#request-grid .request-title-link')?.textContent === title, sortedTitle);
     const first = t.page.locator('#request-grid .request-title-link').first();
@@ -223,12 +230,12 @@ const scenarios = [
   } },
   { id: 'i403-mobile-native-and-forced-colors', writes: false, requirements: ['#403: desktop/mobile/native 200%; geometry, forced colors, direct labels, no clipping or unexpected page overflow'], run: async t => {
     const { f, before, row } = await start(t);
-    const items = (await json(t.context, t.origin, '/api/asap/staff/title-requests?scope=2')).items;
-    for (const [barcode, primary] of [
-      [before.barcode, 'purchase'], ['ACCEPTANCE-I403-catalog-hold', 'catalogFound'],
-      ['ACCEPTANCE-I403-pending-ready', 'place-hold'], ['ACCEPTANCE-I403-placed', 'close'],
-      ['ACCEPTANCE41013', 'reopen']
+    for (const [barcode, primary, status] of [
+      [before.barcode, 'purchase', before.status], ['ACCEPTANCE-I403-catalog-hold', 'catalogFound', 'outstanding_purchase'],
+      ['ACCEPTANCE-I403-pending-ready', 'place-hold', 'pending_hold'], ['ACCEPTANCE-I403-placed', 'close', 'hold_placed'],
+      ['ACCEPTANCE41013', 'reopen', 'closed']
     ]) {
+      const { items } = await titlePage(t, status, barcode);
       const request = items.find(item => item.barcode === barcode);
       assert.ok(request, 'Expected synthetic request ' + barcode);
       await queue(t, request.status, request.title);
