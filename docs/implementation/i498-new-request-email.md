@@ -15,6 +15,17 @@ staff member. Library staff receive only their library's requests. Active,
 valid system super-admins can receive requests across authorized libraries;
 each notification uses the request-owning library's template and email policy.
 
+New patron purchase request and Title request assigned emails can include
+`{{researchLinks}}`. In Settings, under External search providers, enter the
+public catalog's title-search URL in the **Search the catalog** row and enable
+it at System or for a specific library. Use `{{title}}` in the URL. The seeded
+row starts disabled with an empty destination. Other providers use their
+configured labels, order and title or identifier placeholders.
+
+The two built-in bodies include the links near the title. Staff using a
+customized system or library template can insert **Catalog and research links**
+on its own line in the body. That line disappears when no searches apply.
+
 New-request outbox rows and their initial delivery evidence are written in the
 same SQL transaction as the accepted title request. Immediate dispatch starts
 after commit; the recurring outbox sweep recovers pending rows if dispatch is

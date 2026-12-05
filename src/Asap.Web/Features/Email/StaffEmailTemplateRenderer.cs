@@ -2,6 +2,7 @@ using System.Globalization;
 using System.Text;
 using System.Text.Encodings.Web;
 using System.Text.RegularExpressions;
+using Asap.Web.Features.Staff;
 using Asap.Web.Infrastructure.Data;
 using Asap.Web.Infrastructure.Security;
 using Microsoft.EntityFrameworkCore;
@@ -31,7 +32,8 @@ public sealed record StaffEmailRequestValues(
     string? BibId,
     string? Title,
     string? Author,
-    string? Format);
+    string? Format,
+    IReadOnlyList<StaffResearchLink>? ResearchLinks = null);
 
 public sealed record StaffEmailSummaryItem(
     string Id,
@@ -81,8 +83,16 @@ public static partial class StaffEmailTemplateCatalog
     private static readonly StaffEmailPlaceholderDefinition TaskIdPlaceholder =
         new("taskId", "Additional-copy task ID", "Additional-copy task ID, preserved as text.", "9007199254740994");
 
+    internal static IReadOnlyList<StaffResearchLink> ExampleResearchLinks { get; } =
+        [new("Search the catalog", "https://catalog.example.org/search?q=Example%20title"),
+         new("Search WorldCat", "https://www.worldcat.org/search?q=Example%20title")];
+
+    private static readonly StaffEmailPlaceholderDefinition ResearchLinksPlaceholder =
+        new("researchLinks", "Catalog and research links", "Available searches for this title at the request's library. Insert on its own line to omit it when empty.",
+            string.Join("\n", ExampleResearchLinks.Select(link => $"{link.Label}: {link.Url}")));
+
     private static readonly StaffEmailPlaceholderDefinition[] TitleAssignmentPlaceholders =
-        RequestPlaceholders.Concat([RequestUrlPlaceholder("suggestion", "9007199254740993")]).ToArray();
+        RequestPlaceholders.Concat([ResearchLinksPlaceholder, RequestUrlPlaceholder("suggestion", "9007199254740993")]).ToArray();
 
     private static readonly StaffEmailPlaceholderDefinition[] PurchaseReminderPlaceholders =
         RequestPlaceholders.Where(item => item.Key != "assigneeName")
@@ -96,7 +106,7 @@ public static partial class StaffEmailTemplateCatalog
 
     private static readonly StaffEmailPlaceholderDefinition[] NewPatronRequestPlaceholders =
         RequestPlaceholders.Where(item => item.Key is "recipientName" or "libraryName" or "requestId" or "title" or "author" or "format")
-            .Concat([RequestUrlPlaceholder("suggestion", "9007199254740993")]).ToArray();
+            .Concat([ResearchLinksPlaceholder, RequestUrlPlaceholder("suggestion", "9007199254740993")]).ToArray();
 
     private static readonly StaffEmailPlaceholderDefinition[] WeeklyPlaceholders =
     [
@@ -210,6 +220,7 @@ public static partial class StaffEmailTemplateRenderer
             ["title"] = Value(request.Title),
             ["author"] = Value(request.Author),
             ["format"] = Value(request.Format),
+            ["researchLinks"] = ResearchLinks(request.ResearchLinks ?? []),
             ["requestUrl"] = Link(requestUrl, request.TaskId is null ? "View request in ASAP" : "View additional-copy task in ASAP")
         };
         return Render(template, values);
@@ -263,6 +274,7 @@ public static partial class StaffEmailTemplateRenderer
                 "Format: {{format}}" => "format",
                 "BIB: {{bibId}}" => "bibId",
                 "Request ID: {{requestId}}" => "requestId",
+                "{{researchLinks}}" => "researchLinks",
                 _ => null
             };
             if (optionalKey is not null && filtered.TryGetValue(optionalKey, out var detail) && string.IsNullOrWhiteSpace(detail.Text))
@@ -334,6 +346,10 @@ public static partial class StaffEmailTemplateRenderer
         builder.Append(HtmlEncoder.Default.Encode(template[offset..]));
         return builder.ToString();
     }
+
+    private static TemplateValue ResearchLinks(IReadOnlyList<StaffResearchLink> links) =>
+        new(string.Join("\n", links.Select(link => $"{link.Label}: {link.Url}")),
+            string.Join(" · ", links.Select(link => Link(link.Url, link.Label).Html)));
 
     private static TemplateValue Link(string? url, string label)
     {

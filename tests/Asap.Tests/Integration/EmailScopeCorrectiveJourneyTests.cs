@@ -242,7 +242,11 @@ public sealed partial class PatronJourneyTests
                     {
                         Assert.IsFalse(outbox.BodyText!.Contains("attacker.example.org", StringComparison.Ordinal));
                         Assert.IsFalse(outbox.BodyHtml.Contains("attacker.example.org", StringComparison.Ordinal));
-                        Assert.IsFalse(outbox.BodyHtml.Contains("<a ", StringComparison.OrdinalIgnoreCase));
+                        Assert.IsFalse(outbox.BodyHtml.Contains(" in ASAP</a>", StringComparison.Ordinal));
+                        if (kind != "assignment")
+                        {
+                            Assert.IsFalse(outbox.BodyHtml.Contains("<a ", StringComparison.OrdinalIgnoreCase));
+                        }
                         Assert.IsFalse(outbox.BodyText.Contains("{{requestUrl}}", StringComparison.Ordinal));
                         Assert.IsFalse(outbox.BodyHtml.Contains("{{requestUrl}}", StringComparison.Ordinal));
                     }
@@ -250,6 +254,9 @@ public sealed partial class PatronJourneyTests
                     {
                         case "assignment":
                             Assert.AreEqual($"Title request assigned: {title.Title}", outbox.Subject);
+                            var worldCatUrl = "https://www.worldcat.org/search?q=" + Uri.EscapeDataString(title.Title);
+                            StringAssert.Contains(outbox.BodyText!, "Search WorldCat: " + worldCatUrl);
+                            StringAssert.Contains(outbox.BodyHtml, $"<a href=\"{worldCatUrl}\">Search WorldCat</a>");
                             StringAssert.Contains(outbox.BodyText!, "Scoped mail <script> &");
                             StringAssert.Contains(outbox.BodyHtml, "Scoped mail &lt;script&gt; &amp;");
                             if (invalidStaffUrl)

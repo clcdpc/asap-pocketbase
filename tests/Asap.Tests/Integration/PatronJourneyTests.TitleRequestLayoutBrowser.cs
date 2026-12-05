@@ -1,6 +1,7 @@
 using System.Globalization;
 using System.Text.Json;
 using Asap.Web.Features.Patron;
+using Asap.Web.Features.Staff;
 using Asap.Web.Infrastructure.Data;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.DependencyInjection;
@@ -21,10 +22,13 @@ public sealed partial class PatronJourneyTests
             INSERT INTO [asap].[Organization] ([Id],[DisplayName],[OrganizationCodeId],[ParentOrganizationId],[IsActive])
             VALUES (@library,N'Title layout library',2,1,1);
             INSERT INTO asap.ExternalSearchProviderOverride (LibraryOrganizationId, ExternalSearchProviderId, IsEnabled, Label, UrlTemplate)
-            SELECT @library, Id, CASE WHEN ProviderKey IN ('external_search_1','external_search_2','external_search_4') THEN 1 ELSE 0 END,
+            SELECT @library, Id, CASE WHEN ProviderKey IN ('external_search_1','external_search_2','external_search_3','external_search_4') THEN 1 ELSE 0 END,
                 CASE ProviderKey WHEN 'external_search_1' THEN 'Local index' WHEN 'external_search_2' THEN 'Catalog'
+                    WHEN 'external_search_3' THEN 'Invalid destination'
                     WHEN 'external_search_4' THEN 'ConsortiumBibliographicResearchDirectoryWithALongLabel' END,
                 CASE WHEN ProviderKey = 'external_search_1' THEN 'https://research.example.test/?q={{title}}&id={{identifier}}'
+                    WHEN ProviderKey = 'external_search_2' THEN 'https://research.example.test/#search|{{title}}|{{identifier}}'
+                    WHEN ProviderKey = 'external_search_3' THEN 'http://192.168.1.300/search?q={{title}}'
                     ELSE 'https://research.example.test/catalog/{{identifier}}' END
             FROM asap.ExternalSearchProvider;
             """, ("@library", library));
@@ -32,6 +36,7 @@ public sealed partial class PatronJourneyTests
         var contexts = factory.Services.GetRequiredService<IDbContextFactory<AsapDbContext>>();
         long[] closedIds;
         long suggestionId;
+        IReadOnlyList<StaffResearchLink> emailLinks;
         await using (var setup = await contexts.CreateDbContextAsync())
         {
             var format = await setup.MaterialFormats.SingleAsync(item => item.OwnerOrganizationId == 1 && item.Code == "book");
@@ -106,8 +111,10 @@ public sealed partial class PatronJourneyTests
                 }
             }
             await setup.SaveChangesAsync();
-            suggestionId = await setup.TitleRequests.Where(item => item.LibraryOrganizationId == library && item.Status == "suggestion")
-                .Select(item => item.Id).SingleAsync();
+            var suggestion = setup.TitleRequests.Local.Single(item => item.Status == "suggestion");
+            suggestionId = suggestion.Id;
+            var providers = await PatronConfigurationService.LoadExternalSearchProvidersAsync(setup, [library], TestContext.CancellationToken);
+            emailLinks = StaffSearchProvider.Resolve(providers[library], suggestion.Title, suggestion.Identifier);
             closedIds = await setup.TitleRequests.Where(item => item.LibraryOrganizationId == library && item.Status == "closed")
                 .OrderBy(item => item.Id).Select(item => item.Id).ToArrayAsync();
         }
@@ -119,6 +126,7 @@ public sealed partial class PatronJourneyTests
         {
             library = library.ToString(CultureInfo.InvariantCulture),
             suggestionId = suggestionId.ToString(CultureInfo.InvariantCulture),
+            emailUrls = emailLinks.Select(link => link.Url),
             closedIds = closedIds.Select(id => id.ToString(CultureInfo.InvariantCulture)).ToArray(),
             super = new
             {

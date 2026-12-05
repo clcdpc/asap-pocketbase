@@ -206,7 +206,7 @@ The S1 Workflow Settings suite is entirely read-only and can also be run alone:
 Its six scenarios cover real SQL-backed selected IDs (including an unavailable
 saved ID), description/ID filtering, keyboard selection/removal, counts,
 inheritance and explicit empty browser drafts, a failed catalog GET with retry,
-provider draft edits/ordering/stable keys, zero/one/four rows, persistent template
+provider draft edits/ordering/stable keys, zero/one/all configured rows, persistent template
 help, and System/library geometry at 1440px, 1000px, 390px and native 200% zoom.
 Screenshots and geometry JSON accompany axe/image/overflow checks. Catalog failure
 is an injected pre-dispatch GET failure; successful choices come from the real

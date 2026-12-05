@@ -121,6 +121,11 @@ BEGIN
         (1, N'external_search_4', 0, N'', N'', 40);
 END;
 
+-- The public catalog is a library-overridable provider. Its destination is installation-specific.
+IF NOT EXISTS (SELECT 1 FROM [asap].[ExternalSearchProvider] WHERE [ProviderKey] = N'catalog_title_search')
+    INSERT INTO [asap].[ExternalSearchProvider] ([OrganizationId], [ProviderKey], [IsEnabled], [Label], [UrlTemplate], [SortOrder])
+    VALUES (1, N'catalog_title_search', 0, N'Search the catalog', N'', 0);
+
 IF NOT EXISTS (SELECT 1 FROM [asap].[MaterialFormat] WHERE [OwnerOrganizationId] = 1 AND [Code] = N'book')
     INSERT INTO [asap].[MaterialFormat]
         ([OwnerOrganizationId], [Code], [Label], [SortOrder], [IsEnabled], [MessageBehavior],
@@ -252,7 +257,7 @@ VALUES
      N'Hello {{recipientName}},' + @paragraph +
         N'A title request at {{libraryName}} has been assigned to you.' + @paragraph +
         N'Assigned by: {{actorName}}' + @lf + N'Assignee: {{assigneeName}}' + @paragraph +
-        N'Title: {{title}}' + @lf + N'Author / creator: {{author}}' + @lf + N'Format: {{format}}' + @lf + N'Request ID: {{requestId}}' + @paragraph +
+        N'Title: {{title}}' + @lf + N'Author / creator: {{author}}' + @lf + N'{{researchLinks}}' + @lf + N'Format: {{format}}' + @lf + N'Request ID: {{requestId}}' + @paragraph +
         N'View request in ASAP: {{requestUrl}}'),
     (N'staff_purchase_reminder', N'Purchase reminder', 70,
      N'ASAP purchase reminder',
@@ -300,7 +305,7 @@ VALUES
      N'New purchase request — {{title}}',
      N'Hello {{recipientName}},' + @paragraph +
         N'A patron submitted a new purchase request to {{libraryName}}.' + @paragraph +
-        N'Title: {{title}}' + @lf + N'Author / creator: {{author}}' + @lf + N'Format: {{format}}' + @lf + N'Request ID: {{requestId}}' + @paragraph +
+        N'Title: {{title}}' + @lf + N'Author / creator: {{author}}' + @lf + N'{{researchLinks}}' + @lf + N'Format: {{format}}' + @lf + N'Request ID: {{requestId}}' + @paragraph +
         N'View request in ASAP: {{requestUrl}}'),
     (N'staff_weekly_summary', N'Weekly action summary', 100,
      N'Weekly ASAP action summary: {{submissionCount}} new, {{purchaseCount}} awaiting bibs, {{additionalCopyCount}} additional copies',
@@ -320,23 +325,26 @@ UPDATE t SET SubjectTemplate = d.Subject, BodyTemplate = d.Body
 FROM [asap].[EmailTemplate] AS t
 JOIN @emailDefaults AS d ON t.TemplateKey = d.TemplateKey
 CROSS APPLY (
-    SELECT d.PriorBody
+    SELECT d.PriorSubject, d.PriorBody
     UNION ALL
-    SELECT N'Hello {{name}},' + @paragraph +
+    SELECT d.Subject, REPLACE(d.Body, N'{{researchLinks}}' + @lf, N'')
+    WHERE d.TemplateKey IN (N'staff_new_patron_request', N'staff_title_assignment')
+    UNION ALL
+    SELECT d.PriorSubject, N'Hello {{name}},' + @paragraph +
         N'Thank you for suggesting {{title}} by {{author}} in {{format}} format. Our collection development team has received your request and will review it.' + @paragraph +
         N'If we add this item, we will place a hold for you automatically and send another update.' + @paragraph +
         N'Thank you for helping us shape the library collection.'
     WHERE d.TemplateKey = N'suggestion_submitted'
-) AS historical(Body)
+) AS historical(Subject, Body)
 WHERE t.OrganizationId = 1 AND t.SourceTemplateId IS NULL AND t.IsCustom = 0 AND t.IsHidden = 0
   AND t.SortOrder = d.SortOrder
   AND CONVERT(varbinary(max), t.TemplateKey) = CONVERT(varbinary(max), d.TemplateKey)
   AND CONVERT(varbinary(max), t.DisplayName) = CONVERT(varbinary(max), d.DisplayName)
-  AND CONVERT(varbinary(max), t.SubjectTemplate) = CONVERT(varbinary(max), d.PriorSubject)
+  AND CONVERT(varbinary(max), t.SubjectTemplate) = CONVERT(varbinary(max), historical.Subject)
   AND CONVERT(varbinary(max), t.BodyTemplate) = CONVERT(varbinary(max), historical.Body)
   AND DATALENGTH(t.TemplateKey) = DATALENGTH(d.TemplateKey)
   AND DATALENGTH(t.DisplayName) = DATALENGTH(d.DisplayName)
-  AND DATALENGTH(t.SubjectTemplate) = DATALENGTH(d.PriorSubject)
+  AND DATALENGTH(t.SubjectTemplate) = DATALENGTH(historical.Subject)
   AND DATALENGTH(t.BodyTemplate) = DATALENGTH(historical.Body);
 
 INSERT INTO [asap].[EmailTemplate]
