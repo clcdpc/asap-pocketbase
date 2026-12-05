@@ -11,27 +11,34 @@ On the production web server, install:
 - [Microsoft ODBC Driver for SQL Server](https://learn.microsoft.com/en-us/sql/connect/odbc/download-odbc-driver-for-sql-server) — install before sqlcmd.
 - [Microsoft Command Line Utilities for SQL Server (ODBC sqlcmd)](https://learn.microsoft.com/en-us/sql/tools/sqlcmd/sqlcmd-download-install#download-and-install-sqlcmd-odbc) — use the Windows x64 ODBC version, not Go sqlcmd.
 
-Provision two dedicated domain accounts:
+## 2. Provision service accounts
+
+Provision two dedicated domain accounts with separate, non-administrator access.
 
 - **Runtime identity:** IIS application pool account.
 - **Deployment identity:** GitHub Actions runner service account.
 
-## 2. Initialize the application directories
+## 3. Initialize the application directories and permissions
 
 Copy the following files from `scripts/deployment` into a temporary directory on the server:
 
 - `Initialize-AsapHost.ps1`
 - `Get-AsapDeploymentDirectory.ps1`
+- `Set-AsapHostPermissions.ps1`
 - `Test-AsapHostAccess.ps1`
 - `New-AsapDataProtectionCertificate.ps1`
 
 Keep the scripts together. From an elevated PowerShell 7 session, run:
 
 ```powershell
-.\Initialize-AsapHost.ps1 -DeploymentTarget Production -Initialize
+.\Initialize-AsapHost.ps1 `
+    -DeploymentTarget Production `
+    -Initialize `
+    -RuntimeIdentity 'DOMAIN\asap-runtime' `
+    -DeploymentIdentity 'DOMAIN\asap-deploy'
 ```
 
-This creates the following directory structure and configuration templates under the OS common application data directory:
+The command creates the directories and JSON templates under the OS common application data directory and applies NTFS permissions before IIS setup.
 
 ```text
 C:\ProgramData\clc-asap\
@@ -46,9 +53,45 @@ C:\ProgramData\clc-asap\
         Backups\
 ```
 
-Existing configuration files are not overwritten. IIS, accounts, certificates and permissions are configured separately.
+On an already initialized host, rerun the same command with deployments and the
+app pool stopped. It applies permissions in place and preserves the existing
+layout, configuration, keys, logs, and deployment evidence. Resolve any reported
+path or custom ACL conflicts before retrying. Omitting both identities creates
+only the directories and templates.
 
-## 3. Configure IIS
+### Permissions reference
+
+Administrators and SYSTEM retain Full Control.
+
+| Resource | Runtime identity | Deployment identity |
+| --- | --- | --- |
+| ASAP host root | List and traverse | List and traverse |
+| `Application` | Read and execute | Modify contents |
+| `Config\application.json` | Read | Read |
+| `Keys`, `Logs` | Create, modify, and delete files | Read and traverse |
+| `Deployment` | None | List, traverse, and create files |
+| `Deployment\deployment.json` | None | Read |
+| Receipts, pending marker, and temporary/backup siblings | None | Read, write, rename, delete, and change file permissions for receipt replacement |
+| `Deployment\Staging`, `Deployment\Backups` | None | Modify contents |
+| `EmailCapture` when configured | Create, modify, and delete captures | Read directory attributes and traverse |
+
+Both configuration files have protected ACLs. The configuration and receipt
+parent directories withhold Delete Child from both service accounts. A new
+receipt sibling inherits its writer's replacement rights through Creator Owner.
+For optional file capture, set `EmailSafety.DeliveryMode` to `capture`
+and `EmailSafety.CapturePath` to a dedicated directory under the ASAP host
+root, then rerun initialization before enabling delivery.
+
+### Named application directories
+
+Run `dotnet Asap.Web.dll --clc-appdata-directory` from the qualified payload to
+identify the host root and pass that exact directory to initialization and
+validation with `-RootPath`. Set `ASAP_DEPLOYMENT_CONFIG_PATH` in the runner
+service environment to the absolute path of the commissioned `deployment.json`.
+The installer verifies the published application's discovery output against
+`ExternalApplicationConfigPath`.
+
+## 4. Configure IIS
 
 Create the IIS site and application pool using the following settings:
 
@@ -67,11 +110,7 @@ Configure production DNS and an HTTPS binding with a trusted certificate. Verify
 
 Leave the application pool stopped.
 
-Apply the [filesystem permissions](test-iis-activation.md#apply-filesystem-and-certificate-permissions) for both service accounts. Grant the deployment identity list/traverse and create-file access in `Deployment` and inherited read, write and delete access for the pending marker. Keep the runtime identity off deployment state and keep configuration files protected. Verify marker creation, reading and deletion under the actual runner account using a disposable sibling file.
-
-If using file capture, also create and protect `EmailCapture` outside IIS-served content.
-
-## 4. Configure Data Protection
+## 5. Configure Data Protection
 
 From the same elevated PowerShell session, run the certificate helper, substituting your runtime account and secure backup location:
 
@@ -88,7 +127,7 @@ The script provisions the certificate, grants private-key access, exports and ve
 
 Securely retain the PFX and its password separately. Back up the persistent `Keys` directory after first startup and on rotation. Both the keys and certificate are required for recovery.
 
-## 5. Prepare SQL Server
+## 6. Prepare SQL Server
 
 Create empty production ASAP and Hangfire databases on SQL Server 2022. Both may use the same database.
 
@@ -107,7 +146,7 @@ SELECT SERVERPROPERTY('ServerName'), DB_NAME();
 
 These values are required in `deployment.json` to prevent deployment against an unintended database.
 
-## 6. Configure Microsoft Entra ID
+## 7. Configure Microsoft Entra ID
 
 Create a production application registration with:
 
@@ -119,7 +158,7 @@ Record the application client ID, allowed tenant IDs and initial super-admin acc
 
 An Entra client secret is not required.
 
-## 7. Complete the configuration files
+## 8. Complete the configuration files
 
 ### Application configuration
 
@@ -155,7 +194,7 @@ Use Windows Integrated Security. The application and deployment connection strin
 
 Retain `DeploymentTarget` as `Production` and `AllowSqlDataLoss` as `false`.
 
-## 8. Configure GitHub Actions
+## 9. Configure GitHub Actions
 
 | Setting | Required configuration |
 | --- | --- |
@@ -178,15 +217,14 @@ Do not bring the production runner online until these restrictions are enforced.
 
 Leave `ASAP_PRODUCTION_DEPLOYMENT_ENABLED` disabled until host validation passes. Do not override the repository variable at environment scope.
 
-For a [nonstandard named application directory](../../README.md#deployed-configuration-and-logs), set `ASAP_DEPLOYMENT_CONFIG_PATH` in the runner service environment to the absolute path of the commissioned `deployment.json`.
+## 10. Validate the host
 
-## 9. Validate the host
-
-Run the initializer without `-Initialize`, specifying the actual deployment account:
+Run read-only validation with the commissioned accounts.
 
 ```powershell
 .\Initialize-AsapHost.ps1 `
     -DeploymentTarget Production `
+    -RuntimeIdentity 'DOMAIN\asap-runtime' `
     -DeploymentIdentity 'DOMAIN\asap-deploy'
 ```
 
@@ -194,7 +232,7 @@ Resolve all reported errors.
 
 Verify SQL connectivity, filesystem permissions, certificate access and logging (including Windows Application event-log fallback) under the intended service accounts. Confirm that persistent application data is not exposed through IIS and that the production hostname reaches only the intended site. Record the validation results.
 
-## 10. Deploy the first release
+## 11. Deploy the first release
 
 Before deploying, have the production Polaris credentials, connection settings, organization mappings and Postmark configuration ready.
 
@@ -208,7 +246,7 @@ The workflow builds and verifies the release package, installs the database sche
 
 **First deployment:** Sign in as the initial super-admin and save the System Polaris settings and credentials within the ten-minute readiness window. Keep general staff and patron access restricted until validation is complete.
 
-## 11. Verify the deployment
+## 12. Verify the deployment
 
 - [ ] Production deployment reports `deployed` or `already-deployed`.
 - [ ] `/health/ready` returns HTTP 200.

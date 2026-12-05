@@ -7,9 +7,48 @@ using System.ComponentModel;
 using System.Runtime.InteropServices;
 using System.Security.AccessControl;
 using System.Security.Principal;
+using System.Text;
+using Microsoft.Win32.SafeHandles;
 
 namespace Asap {
     public static class HostAccess {
+        [DllImport("advapi32.dll", SetLastError=true, CharSet=CharSet.Unicode)]
+        private static extern bool LookupAccountName(string system, string account, byte[] sid,
+            ref uint sidSize, StringBuilder domain, ref uint domainSize, out uint use);
+        [DllImport("kernel32.dll", SetLastError=true, CharSet=CharSet.Unicode)]
+        private static extern SafeFileHandle CreateFile(string path, uint access, uint share, IntPtr security,
+            uint disposition, uint flags, IntPtr template);
+        [DllImport("kernel32.dll", SetLastError=true, CharSet=CharSet.Unicode)]
+        private static extern uint GetFinalPathNameByHandle(SafeFileHandle file, StringBuilder path, uint capacity, uint flags);
+
+        public static string PhysicalPath(string path) {
+            // Open the entry itself, including directories, without following a final reparse point.
+            using var file = CreateFile(path, 0, 7, IntPtr.Zero, 3, 0x02200000, IntPtr.Zero);
+            Check(!file.IsInvalid);
+            var expanded = new StringBuilder(32768);
+            uint length = GetFinalPathNameByHandle(file, expanded, (uint)expanded.Capacity, 0);
+            Check(length != 0);
+            string result = expanded.ToString();
+            return result.StartsWith(@"\\?\") ? result.Substring(4) : result;
+        }
+
+        public static SecurityIdentifier ServiceSid(string account) {
+            uint sidSize = 0, domainSize = 0;
+            LookupAccountName(null, account, null, ref sidSize, null, ref domainSize, out _);
+            if (Marshal.GetLastWin32Error() != 122) { throw new Win32Exception(Marshal.GetLastWin32Error()); }
+            var sid = new byte[sidSize];
+            Check(LookupAccountName(null, account, sid, ref sidSize, new StringBuilder((int)domainSize),
+                ref domainSize, out uint use));
+            var result = new SecurityIdentifier(sid, 0);
+            // User, managed service account, or a Windows service/app-pool identity.
+            bool virtualAccount = result.Value.Split('-').Length == 9 &&
+                (result.Value.StartsWith("S-1-5-80-") || result.Value.StartsWith("S-1-5-82-"));
+            if (use != 1 && use != 9 && result.Value != "S-1-5-19" && result.Value != "S-1-5-20" && !virtualAccount) {
+                throw new ArgumentException("Specify a service account, not a group.");
+            }
+            return result;
+        }
+
         [StructLayout(LayoutKind.Sequential)]
         private struct Request {
             public uint Desired;
@@ -149,32 +188,47 @@ function Test-AsapLogAccess {
 function Test-AsapHostAccess {
     param([hashtable] $Paths, [string] $RuntimeSid, [string[]] $WorkerGroups, [string] $DeploySid)
     $mutate = 0xD0156 # write/append, extended attributes, delete child, attributes, delete, DACL, owner
+    $deleteOrControl = 0xD0040
     $read = 1
     $createFile = 2
     $createDirectory = 4
     $traverse = 32
+    $configDirectory = Split-Path -Parent $Paths.ApplicationConfig
+    $hostRoot = Split-Path -Parent $configDirectory
+    $receiptDirectory = Split-Path -Parent $Paths.Receipt
+    $receiptDirectoryForbidden = if ($receiptDirectory -eq $configDirectory) { $mutate } else { $read -bor $mutate }
     $checks = @(
-        # Path, required runtime rights, forbidden runtime rights, required runner rights.
-        @($Paths.Web, ($read -bor $traverse), $mutate, ($read -bor $createFile -bor $createDirectory)),
-        @($Paths.ApplicationConfig, $read, $mutate, $read),
-        @((Split-Path -Parent $Paths.ApplicationConfig), $traverse, $mutate, ($read -bor $traverse)),
-        @((Split-Path -Parent (Split-Path -Parent $Paths.ApplicationConfig)), $traverse, $mutate, $traverse),
-        @($Paths.DeploymentConfig, 0, ($read -bor $mutate), $read),
-        @($Paths.Keys, ($read -bor $createFile), 0, $traverse),
-        @($Paths.Staging, 0, ($read -bor $mutate), ($read -bor $createDirectory)),
-        @($Paths.Backups, 0, ($read -bor $mutate), ($read -bor $createDirectory)),
-        @((Split-Path -Parent $Paths.Receipt), 0, $mutate, ($read -bor $createFile -bor $traverse))
+        # Path, required/forbidden runtime rights, required/forbidden runner rights.
+        @($Paths.Web, ($read -bor $traverse), $mutate, ($read -bor $createFile -bor $createDirectory), 0),
+        @($Paths.ApplicationConfig, $read, $mutate, $read, $mutate),
+        @($configDirectory, $traverse, $mutate, ($read -bor $traverse), $deleteOrControl),
+        @($hostRoot, $traverse, $mutate, $traverse, $deleteOrControl),
+        @($Paths.DeploymentConfig, 0, ($read -bor $mutate), $read, $mutate),
+        @($Paths.Keys, ($read -bor $createFile), 0, $traverse, 0),
+        @($Paths.Staging, 0, ($read -bor $mutate), ($read -bor $createDirectory), 0),
+        @($Paths.Backups, 0, ($read -bor $mutate), ($read -bor $createDirectory), 0),
+        @($receiptDirectory, 0, $receiptDirectoryForbidden, ($read -bor $createFile -bor $traverse), $deleteOrControl)
     )
-    if ($Paths.ContainsKey('Capture')) { $checks += ,@($Paths.Capture, ($read -bor $createFile), 0, $traverse) }
-    if (Test-Path -LiteralPath $Paths.Receipt) { $checks += ,@($Paths.Receipt, 0, ($read -bor $mutate), ($read -bor 65536)) }
+    if ($Paths.ContainsKey('Capture')) { $checks += ,@($Paths.Capture, ($read -bor $createFile), 0, $traverse, 0) }
+    if (Test-Path -LiteralPath $Paths.Receipt) { $checks += ,@($Paths.Receipt, 0, ($read -bor $mutate), ($read -bor 65536), 0) }
     foreach ($check in $checks) {
         $sd = (Get-Acl -LiteralPath $check[0] -ErrorAction Stop).GetSecurityDescriptorBinaryForm()
-        $worker = [Asap.HostAccess]::Granted($sd, $RuntimeSid, $WorkerGroups)
-        $runner = [Asap.HostAccess]::Granted($sd, $DeploySid, @())
-        if (($worker -band $check[1]) -ne $check[1] -or ($worker -band $check[2]) -or
-            ($runner -band $check[3]) -ne $check[3]) {
-            throw "Runtime or deployment identity access is incorrect for '$($check[0])'. Verify its commissioning ACL."
-        }
+        Assert-AsapAccess $check[0] 'Runtime' $RuntimeSid ([Asap.HostAccess]::Granted($sd, $RuntimeSid, $WorkerGroups)) $check[1] $check[2]
+        Assert-AsapAccess $check[0] 'Deployment' $DeploySid ([Asap.HostAccess]::Granted($sd, $DeploySid, @())) $check[3] $check[4]
     }
+    $parent = (Get-Acl -LiteralPath $receiptDirectory).GetSecurityDescriptorBinaryForm()
+    $replacementRights = [int] [Security.AccessControl.FileSystemRights]'Read, Write, Delete, ChangePermissions, Synchronize'
+    $replacementAccess = [Asap.HostAccess]::GrantedOnNewFile($parent, $DeploySid, @())
+    Assert-AsapAccess "a new receipt sibling in '$receiptDirectory'" 'Deployment' $DeploySid $replacementAccess $replacementRights 0
     Test-AsapLogAccess $Paths.Logs $RuntimeSid $WorkerGroups
+}
+
+function Assert-AsapAccess {
+    param([string] $Path, [string] $Role, [string] $Sid, [int] $Granted, [int] $Required, [int] $Forbidden)
+
+    $missing = [Security.AccessControl.FileSystemRights] ($Required -band (-bnot $Granted))
+    $excess = [Security.AccessControl.FileSystemRights] ($Forbidden -band $Granted)
+    if ($missing -or $excess) {
+        throw "$Role identity $Sid has incorrect access to $Path. Missing rights: $missing. Forbidden rights granted: $excess."
+    }
 }
