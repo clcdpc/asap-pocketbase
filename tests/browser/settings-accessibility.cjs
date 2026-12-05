@@ -258,6 +258,84 @@ async function contrast(page, selector, boundary = false) {
   }, boundary);
 }
 
+async function verifyPromotionTomLayout(page, scan, captureView, setChoicesAvailable) {
+  const select = page.locator('#excluded-promotion-toms');
+  const status = page.locator('#promotion-toms-status');
+  const scopePicker = page.locator('#settings-scope');
+  const measure = () => select.evaluate(control => {
+    const field = control.closest('.settings-field');
+    const grid = field.closest('.settings-grid');
+    field.scrollIntoView({ block: 'center' });
+    const gridTop = grid.getBoundingClientRect().top;
+    const bounds = node => {
+      const rect = node.getBoundingClientRect();
+      return { top: rect.top - gridTop, bottom: rect.bottom - gridTop,
+        left: rect.left, right: rect.right, height: rect.height };
+    };
+    const paragraph = id => {
+      const node = document.getElementById(id);
+      const box = node.getBoundingClientRect();
+      const range = document.createRange();
+      range.selectNodeContents(node);
+      const lines = [...range.getClientRects()];
+      return { ...bounds(node), lines: lines.length, readable: lines.every(line =>
+        line.top >= box.top - 1 && line.bottom <= box.bottom + 1 &&
+        line.left >= box.left - 1 && line.right <= box.right + 1 &&
+        document.elementFromPoint((line.left + line.right) / 2, (line.top + line.bottom) / 2) === node) };
+    };
+    return { help: paragraph('promotion-toms-help'), status: paragraph('promotion-toms-status'),
+      field: bounds(field), nearby: ['allow-patron-autohold-opt-out', 'auto-promote']
+        .map(id => bounds(document.getElementById(id).closest('.settings-field'))),
+      nextGap: bounds(document.getElementById('patron-code-eligibility')).top - bounds(field).bottom };
+  });
+  const reload = async available => {
+    setChoicesAvailable(available);
+    await page.locator('#settings-refresh').click();
+    await page.waitForFunction(() => window.accessibilitySettings.isReady());
+  };
+  const results = [];
+  for (const { width, height, colorScheme, scope } of [
+    { width: 782, height: 1054, colorScheme: 'dark', scope: '2' },
+    { width: 390, height: 844, colorScheme: 'dark', scope: '2' },
+    { width: 1280, height: 900, colorScheme: 'light', scope: 'system' }
+  ]) {
+    const name = `promotion-toms-${scope}-${colorScheme}-${width}`;
+    await page.setViewportSize({ width, height });
+    await page.emulateMedia({ colorScheme });
+    if (await scopePicker.inputValue() !== scope) {
+      await scopePicker.selectOption(scope);
+      await page.waitForFunction(value => window.accessibilitySettings.currentScope() === value &&
+        window.accessibilitySettings.isReady(), scope);
+    }
+    assert.equal(await select.getAttribute('aria-describedby'), 'promotion-toms-help promotion-toms-status');
+    assert.equal(await status.getAttribute('role'), 'status');
+    await reload(false);
+    const unavailable = await measure();
+    const unavailableImage = await captureView(`${name}-unavailable`);
+    assert.ok(unavailable.status.top >= unavailable.help.bottom,
+      `${name}: status must start after the help text: ${JSON.stringify(unavailable)}`);
+    assert.ok(unavailable.help.lines > 0 && unavailable.status.lines > 0);
+    assert.ok(unavailable.help.readable && unavailable.status.readable, `${name}: every text line must be visible`);
+    if (width === 390) assert.ok(unavailable.help.lines > 1 && unavailable.status.lines > 1, `${name}: both paragraphs wrap`);
+    assert.equal(await select.isDisabled(), true);
+    await scan(`${name}-unavailable`);
+
+    await reload(true);
+    const available = await measure();
+    const availableImage = await captureView(`${name}-available`);
+    assert.equal(await status.textContent(), '');
+    assert.equal(available.status.height, 0);
+    assert.ok(Math.abs(available.field.bottom - available.help.bottom) <= 1, `${name}: empty status leaves no extra space`);
+    assert.ok(available.help.lines > 0 && available.help.readable);
+    assert.deepEqual(available.nearby, unavailable.nearby, `${name}: adjacent controls stay aligned`);
+    assert.ok(available.nextGap >= 0 && Math.abs(available.nextGap - unavailable.nextGap) <= 1);
+    assert.equal(await select.isDisabled(), scope !== 'system');
+    await scan(`${name}-available`);
+    results.push({ name, width, height, colorScheme, scope, available, availableImage, unavailable, unavailableImage });
+  }
+  return results;
+}
+
 async function runSourceComponents(artifacts) {
   await fs.mkdir(artifacts, { recursive: true });
   const axe = await fs.readFile(require.resolve('axe-core/axe.min.js'), 'utf8');
@@ -275,6 +353,7 @@ async function runSourceComponents(artifacts) {
       args: [`--disable-extensions-except=${extension}`, `--load-extension=${extension}`, `--window-size=${configuration.width},${configuration.height}`]
     });
     const errors = [], external = [], writes = [];
+    let tomChoicesAvailable = true;
     try {
       await context.route('**/*', async route => {
         const url = new URL(route.request().url());
@@ -288,9 +367,9 @@ async function runSourceComponents(artifacts) {
           { id: 1, name: 'System', organizationCodeId: 1, parentOrganizationId: null, isActive: true, version: 'org1' },
           { id: 2, name: 'Library Two', organizationCodeId: 2, parentOrganizationId: 1, isActive: true, version: 'org2' }
         ] } });
-        if (url.pathname === '/api/asap/staff/polaris/promotion-toms') return route.fulfill({ json: { data: [
+        if (url.pathname === '/api/asap/staff/polaris/promotion-toms') return route.fulfill({ json: { data: tomChoicesAvailable ? [
           { searchCode: 'ebk', description: 'eBook' }, { searchCode: 'aeb', description: 'eAudiobook' }
-        ] } });
+        ] : [] } });
         if (url.pathname === '/api/asap/staff/polaris/patron-codes') return route.fulfill({ json: { data: [] } });
         if (url.pathname === '/api/asap/staff/users') {
           if (route.request().method() !== 'GET') { writes.push({ staff: route.request().postDataJSON() }); return route.fulfill({ status: 400, json: { message: 'Unexpected staff mutation in the presentation fixture.' } }); }
@@ -386,6 +465,9 @@ async function runSourceComponents(artifacts) {
       await page.keyboard.press('Tab');
       assert.equal(await promotionToms.evaluate(node => node === document.activeElement), true);
       assert.deepEqual(await promotionToms.evaluate(node => Array.from(node.selectedOptions, opt => opt.textContent)), ['eBook', 'eAudiobook']);
+      if (configuration.name === 'desktop') {
+        receipt.promotionTomLayout = await verifyPromotionTomLayout(page, scan, captureView, value => { tomChoicesAvailable = value; });
+      }
       const addCreator = page.locator('#add-common-creator');
       await addCreator.press('Enter');
       const creatorRows = page.locator('#common-creators-editor .settings-creator-row');
