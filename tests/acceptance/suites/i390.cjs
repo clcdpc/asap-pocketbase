@@ -109,7 +109,7 @@ const scenarios = ['system', '2'].flatMap(scope => [
       }
       if (scope === '2') {
         const decision = confirm(t.page, 'Discard changes'); await t.page.locator('#settings-discard').click(); await decision;
-        await t.page.waitForFunction(() => document.querySelector('#settings-save-title').textContent === 'No changes' && !document.querySelector('#settings-form').inert);
+        await t.page.waitForFunction(() => document.querySelector('#settings-save-title').textContent === 'No unsaved changes' && !document.querySelector('#settings-form').inert);
         await toggle(first).click();
       }
       assert.equal(await t.page.locator('#settings-save').isDisabled(), true, 'Discard restores accepted labels and ownership');
@@ -124,7 +124,7 @@ const scenarios = ['system', '2'].flatMap(scope => [
       await author.selectOption(original);
       if (scope === '2') {
         const decision = confirm(t.page, 'Discard changes'); await t.page.locator('#settings-discard').click(); await decision;
-        await t.page.waitForFunction(() => document.querySelector('#settings-save-title').textContent === 'No changes' && !document.querySelector('#settings-form').inert);
+        await t.page.waitForFunction(() => document.querySelector('#settings-save-title').textContent === 'No unsaved changes' && !document.querySelector('#settings-form').inert);
         await toggle(first).click();
       }
       assert.equal(await t.page.locator('#settings-save').isDisabled(), true, 'Restoring requirement modes clears the draft');

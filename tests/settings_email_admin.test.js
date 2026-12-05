@@ -85,7 +85,7 @@ async function flush() {
         ['recipientName', 'actorName', 'libraryName', 'requestId', 'taskId', 'bibId', 'title', 'author', 'format', 'requestUrl']],
       ['staff_additional_copy_assignment', 'Additional-copy task assigned', 'Sent when an additional-copy task is assigned to a staff member.',
         ['recipientName', 'actorName', 'assigneeName', 'libraryName', 'requestId', 'taskId', 'bibId', 'title', 'author', 'format', 'requestUrl']],
-      ['staff_weekly_summary', 'Weekly action summary', 'Sent weekly for the authorized library or all-library data scope.',
+      ['staff_weekly_summary', 'Weekly action summary', 'Weekly summary description from the test catalog.',
         ['recipientName', 'libraryName', 'periodStart', 'periodEnd', 'submissionCount', 'submissionItems',
           'purchaseCount', 'purchaseItems', 'additionalCopyCount', 'additionalCopyItems', 'submissionQueueUrl',
           'purchaseQueueUrl', 'additionalCopiesQueueUrl']]
@@ -566,6 +566,8 @@ async function flush() {
 
     controller.activatePanel('templates');
     const staffCard = document.querySelector('[data-template-key="staff_title_assignment"]');
+    assert.equal(document.querySelector('[data-template-key="staff_weekly_summary"] .settings-template-event').textContent,
+      staffTemplateDefinitions.find(item => item.templateKey === 'staff_weekly_summary').whenSent);
     const staffBody = document.getElementById('email-staff-title-assignment-body');
     const staffToggle = staffCard.querySelector('[data-template-toggle]');
     staffToggle.click();

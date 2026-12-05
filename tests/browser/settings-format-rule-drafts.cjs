@@ -177,7 +177,7 @@ async function runLibraryFormatRuleDrafts(page, args, report, ready) {
 
     await decideConfirmation(page, () => page.locator('#settings-refresh').click(), dialog => dialog.accept());
     await page.waitForFunction(() => !document.getElementById('settings-form').inert &&
-      document.getElementById('settings-save-title').textContent === 'No changes');
+      document.getElementById('settings-save-title').textContent === 'No unsaved changes');
     assert.deepEqual(await editorIdentities(), generatedIdentities, 'Guarded Refresh reconciles to the same saved identifiers and references.');
     assert.equal(await page.locator('#settings-save').isDisabled(), true);
     assert.equal(recovery.attemptedPayloads.length, 3);

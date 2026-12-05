@@ -89,10 +89,8 @@ const { JSDOM } = require('jsdom');
       'The new patron request template is included in the staff template editor');
     assert.strictEqual(templateAudiences[0].querySelectorAll('[data-template-audience="staff"]').length, 0);
     assert.strictEqual(templateAudiences[1].querySelectorAll('[data-template-audience="patron"]').length, 0);
-    assert.match(templateAudiences[1].textContent, /diagnostic test email remains a fixed transport check/);
-    assert.match(templateAudiences[1].textContent,
-      /Patron name \(\{\{name\}\}\), first name \(\{\{firstName\}\}\), last name \(\{\{lastName\}\}\), and barcode \(\{\{barcode\}\}\) do not apply/);
-    assert.match(templateAudiences[1].textContent, /Use \{\{recipientName\}\} for the staff recipient/);
+    assert.deepStrictEqual([...templateAudiences[1].querySelectorAll(':scope > p')].map(p => p.textContent),
+      ['Edit the emails ASAP sends to staff.']);
     for (const editor of staffTemplates) {
       const subject = editor.querySelector('[data-template-field="subject"]');
       const body = editor.querySelector('[data-template-field="body"]');

@@ -46,6 +46,17 @@ async function main() {
     assert.equal(await page.locator('#settings-template-editor [data-template-toggle][aria-expanded="false"]').count(), expected.length,
       'All built-in cards start collapsed on every accepted scope population.');
     for (const item of expected) await field(item.key).locator('[data-template-toggle]').click();
+    assert.equal(await field('staff_weekly_summary').locator('.settings-template-event').innerText(),
+      'Sent weekly to staff who sign up. The summary covers one library or all libraries, depending on access.');
+    for (const item of staffExpected) {
+      const editor = field(item.key).locator('.settings-template-fields');
+      const help = editor.getByText('Use {{recipientName}} to insert the staff member’s name.', { exact: true });
+      assert.equal(await help.isVisible(), true, item.key);
+      assert.equal(await help.locator('code').textContent(), '{{recipientName}}');
+      const helpId = await help.getAttribute('id');
+      assert.deepEqual(await editor.locator('.template-placeholder-trigger').evaluateAll(
+        buttons => buttons.map(button => button.getAttribute('aria-describedby'))), [helpId, helpId]);
+    }
   }
   async function save() {
     const responsePromise = page.waitForResponse(response => response.request().method() === 'POST' &&
@@ -103,6 +114,9 @@ async function main() {
       assert.match(await assignment.locator('.settings-template-preview-body').textContent(), /Example title/);
       assert.match(await assignment.locator('.settings-template-preview-body').textContent(), /request=9007199254740993/);
       assert.match(await assignment.locator('.settings-template-preview-note').textContent(), /No email is sent/);
+      const body = assignment.locator('textarea');
+      await body.fill('Hello staff!');
+      await body.evaluate(node => node.setSelectionRange(6, 11));
       const insertion = assignment.locator('.template-placeholder-trigger').nth(1);
       await insertion.focus();
       await insertion.press('Enter');
@@ -113,11 +127,11 @@ async function main() {
       assert.ok(tokens.includes('recipientName'));
       assert.ok(!tokens.includes('name'));
       assert.ok(!tokens.includes('barcode'));
-      const requestUrlToken = picker.locator('[data-placeholder-key="requestUrl"]');
-      await requestUrlToken.focus();
-      await requestUrlToken.press('Enter');
-      const body = assignment.locator('textarea');
-      assert.match(await body.inputValue(), /{{requestUrl}}/);
+      const recipientToken = picker.locator('[data-placeholder-key="recipientName"]');
+      await recipientToken.focus();
+      await recipientToken.press('Enter');
+      assert.equal(await body.inputValue(), 'Hello {{recipientName}}!');
+      assert.equal(await assignment.locator('input[type=text]').inputValue(), assignmentTemplate.subject);
       await body.fill(assignmentTemplate.body);
       await assignment.locator('input[type=text]').fill(assignmentTemplate.subject + ' — System');
     }

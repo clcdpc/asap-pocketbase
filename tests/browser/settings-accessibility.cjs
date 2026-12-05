@@ -207,7 +207,7 @@ async function nativeHistory(page, { panel, id, trigger, option }, selection) {
     const value = await control.inputValue();
     assert.ok(value.endsWith(sourceText) && 'Before '.startsWith(value.slice(0, value.length - sourceText.length)), value);
   }
-  assert.equal(await page.locator('#settings-save-title').textContent(), 'No changes');
+  assert.equal(await page.locator('#settings-save-title').textContent(), 'No unsaved changes');
   assert.equal(await page.locator('#settings-save').isDisabled(), true);
   for (let step = 0; await control.inputValue() !== before; step++) {
     assert.ok(step < 7); await page.keyboard.press('Control+Shift+Z');
@@ -774,7 +774,7 @@ async function runSourceComponents(artifacts) {
         await page.mouse.up();
       };
       await pointerClick(page.locator('#settings-save'));
-      await page.waitForFunction(() => document.getElementById('settings-save-title').textContent === 'No changes')
+      await page.waitForFunction(() => document.getElementById('settings-save-title').textContent === 'No unsaved changes')
         .catch(async error => { throw new Error(`${error.message}: ${JSON.stringify({ writes, message: await page.locator('#settings-message').textContent(),
           invalid: await page.locator('#settings-form :invalid').evaluateAll(nodes => nodes.map(node => ({ id: node.id, validation: node.validationMessage }))) })}`); });
       assert.equal(writes.length, 1, 'One pointer click dispatches exactly one settings save');
@@ -785,7 +785,7 @@ async function runSourceComponents(artifacts) {
       assert.equal(await page.locator('#settings-discard').evaluate(node => node === document.activeElement), true);
       assert.equal(await page.locator('#suggestion-limit-message').inputValue(), 'Pointer discard draft');
       await decideConfirmation(page, () => pointerClick(page.locator('#settings-discard')), dialog => dialog.accept());
-      await page.waitForFunction(() => document.getElementById('settings-save-title').textContent === 'No changes');
+      await page.waitForFunction(() => document.getElementById('settings-save-title').textContent === 'No unsaved changes');
       await page.locator('#settings-scope').selectOption('2');
       await page.waitForFunction(() => window.accessibilitySettings.currentScope() === '2' && window.accessibilitySettings.isReady());
       await firstTab.click();

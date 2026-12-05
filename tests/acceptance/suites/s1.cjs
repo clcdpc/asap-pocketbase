@@ -42,7 +42,7 @@ async function unchanged(t, scope, before) {
 async function discard(t) {
   if (!await t.page.locator('#settings-save').isEnabled()) return;
   const decision = confirm(t.page, 'Discard changes'); await t.page.locator('#settings-discard').click(); await decision;
-  await t.page.waitForFunction(() => document.querySelector('#settings-save-title').textContent === 'No changes' && !document.querySelector('#settings-form').inert);
+  await t.page.waitForFunction(() => document.querySelector('#settings-save-title').textContent === 'No unsaved changes' && !document.querySelector('#settings-form').inert);
 }
 async function resetCodes(t) {
   const decision = confirm(t.page, 'Use system value'); await t.page.locator('#patron-codes-inherit-field .settings-use-system').click(); await decision;

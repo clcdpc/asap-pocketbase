@@ -299,6 +299,8 @@ export function createSettingsController({
     iframeMarkup: root.querySelector('#patron-iframe-markup'),
     loaderMarkup: root.querySelector('#patron-loader-markup'),
     copyStatus: root.querySelector('#patron-copy-status'),
+    crossLibraryLogin: root.querySelector('#allow-any-registered-card-login'),
+    crossLibraryHelp: root.querySelector('#cross-library-login-help'),
     crossLibraryUrl: root.querySelector('#cross-library-public-url'),
     saveTitle: root.querySelector('#settings-save-title'),
     saveDetail: root.querySelector('#settings-save-detail')
@@ -381,6 +383,12 @@ export function createSettingsController({
     if (logoDraftUrl) URL.revokeObjectURL(logoDraftUrl);
     logoDraftUrl = null;
     logoPreviewGeneration += 1;
+  }
+
+  function renderCrossLibraryHelp() {
+    dom.crossLibraryHelp.textContent = dom.crossLibraryLogin.checked
+      ? 'Requests follow this library’s rules.'
+      : 'Requests follow the rules of the patron’s home library.';
   }
 
   function renderPublicLinks(data) {
@@ -1120,7 +1128,7 @@ export function createSettingsController({
     dom.discard.hidden = !dirty;
     dom.saveTitle.textContent = state.outcomeUncertain ? 'Outcome uncertain; reload needed'
       : state.conflict ? 'Conflict; edits retained'
-      : state.awaitingReload ? 'Saved; reload needed' : dirty ? 'Unsaved changes' : 'No changes';
+      : state.awaitingReload ? 'Saved; reload needed' : dirty ? 'Unsaved changes' : 'No unsaved changes';
     dom.saveDetail.textContent = state.outcomeUncertain
       ? 'The request may have committed. Reload current settings before retrying.'
       : state.conflict
@@ -1131,7 +1139,7 @@ export function createSettingsController({
       ? 'The organization list is unavailable or incomplete. Reload settings before saving.'
       : dirty
       ? settingsDirty ? 'Changes are local until you save this settings context.' : 'Save changes in each staff editor, or cancel the edits.'
-      : 'Everything in this settings context is saved.';
+      : '';
     dom.reset.hidden = isSystem();
     dom.reset.disabled = state.conflict || state.awaitingReload || Boolean(state.pendingMutation);
     for (const row of staffRows.values()) row.sync();
@@ -1140,6 +1148,7 @@ export function createSettingsController({
 
   function draftChanged(event) {
     if (event?.target === dom.staffShowInactive) return;
+    if (event?.target === dom.crossLibraryLogin) renderCrossLibraryHelp();
     drafts.touch(event?.target); updateDirtyState();
     if (event?.resetLabel) {
       drafts.touch();
@@ -1878,6 +1887,7 @@ export function createSettingsController({
     setSystemFields(systemSettings);
     setPolarisFields(configuredSystem.polaris || stored.polaris);
     for (const [key, id, kind] of WORKFLOW_FIELDS) writeControl(document.getElementById(id), property(workflow, key));
+    renderCrossLibraryHelp();
     const tomSelect = document.getElementById('excluded-promotion-toms');
     const savedToms = systemWorkflow.excludedPromotionToms;
     const choices = new Map((data.promotionToms || []).map(tom => [tom.searchCode, tom.description]));
@@ -1909,9 +1919,6 @@ export function createSettingsController({
     suggestionLimitPlaceholders.refresh();
     dom.systemContext.hidden = isSystem();
     root.querySelector('#settings-library-context-title').textContent = `Editing ${data.organization?.name || 'this library'} settings`;
-    root.querySelector('#settings-library-context-guidance').textContent =
-      'Library-specific settings can be changed here. Settings marked System only apply to every library and can only be changed at System level.' +
-      (state.staff?.role === 'super_admin' ? '' : ' System-only settings are managed centrally.');
     dom.switchSystem.hidden = state.staff?.role !== 'super_admin';
     dom.clearLogo.textContent = isSystem() ? 'Clear system image' : 'Clear image (use inherited image)';
     renderBrandingPreview();

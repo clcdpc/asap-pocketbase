@@ -110,7 +110,7 @@ const [baseURL, artifacts, staffId, tenantId, email, library] = process.argv.sli
       assert.match(await status.innerText(), /Using system value.*Unsaved/);
       assert.equal(await input.evaluate(node => node === document.activeElement), true);
       await decideConfirmation(page, () => page.locator('#settings-discard').click(), dialog => dialog.accept());
-      await page.waitForFunction(() => document.querySelector('#settings-save-title').textContent === 'No changes' &&
+      await page.waitForFunction(() => document.querySelector('#settings-save-title').textContent === 'No unsaved changes' &&
         !document.querySelector('#settings-form').inert);
       await settled();
       assert.equal(await input.inputValue(), original);
