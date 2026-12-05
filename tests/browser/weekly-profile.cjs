@@ -206,7 +206,10 @@ async function main() {
     assert.equal(report.externalRequests, 0); assert.deepEqual(report.pageErrors, []);
   } finally {
     await fs.writeFile(path.join(artifacts, 'browser-results.json'), JSON.stringify(report, null, 2));
-    for (const context of contexts) await context.close();
+    for (const context of contexts) {
+      for (const page of context.pages()) await page.unrouteAll({ behavior: 'wait' });
+      await context.close();
+    }
     await browser.close();
   }
 }

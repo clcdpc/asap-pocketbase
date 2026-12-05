@@ -2,6 +2,7 @@ using System.Globalization;
 using System.Text.Json;
 using Asap.Web.Features.Patron;
 using Asap.Web.Features.Staff;
+using Asap.Web.Infrastructure.Data;
 using Asap.Web.Infrastructure.Testing;
 using Microsoft.EntityFrameworkCore;
 
@@ -14,6 +15,8 @@ public sealed partial class PatronJourneyTests
     [DataRow(9001, false, true)]
     [DataRow(9001, true, true)]
     [DataRow(null, false, false)]
+    [DataRow(9001, false, false)]
+    [DataRow(9001, true, false)]
     public async Task AlreadyOwnLinkCommitsVerifiedAssociationAndPolicyWithoutOtherEdits(int? bibId, bool verified, bool autoHold)
     {
         await using var fixture = await SeedPolarisQueueAsync(autoHold: autoHold);
@@ -48,10 +51,12 @@ public sealed partial class PatronJourneyTests
     [DataRow("provider_outage", "bib_validation_unavailable")]
     [DataRow("revoke", "staff_scope_forbidden")]
     [DataRow("stale", "stale_version")]
+    [DataRow("autohold", "stale_version")]
     public async Task AlreadyOwnLinkRechecksValidationActorAndVersionBeforeAtomicWrite(string change, string expected)
     {
         await using var fixture = await SeedPolarisQueueAsync(autoHold: true);
-        await PrepareAlreadyOwnFixtureAsync(fixture);
+        var existingBib = change == "autohold" ? 9001 : (int?)null;
+        await PrepareAlreadyOwnFixtureAsync(fixture, existingBib);
         var command = AlreadyOwnLinkCommand(fixture.Source);
         if (change == "invalid_bib")
         {
@@ -73,6 +78,10 @@ public sealed partial class PatronJourneyTests
             {
                 (await context.TitleRequests.SingleAsync(item => item.Id == fixture.Source.Id)).Notes = "Concurrent saved note";
             }
+            else if (change == "autohold")
+            {
+                (await context.TitleRequests.SingleAsync(item => item.Id == fixture.Source.Id)).AutoHold = false;
+            }
             await context.SaveChangesAsync();
         });
         var service = QueueServiceWithContexts(fixture.Contexts, provider);
@@ -80,7 +89,8 @@ public sealed partial class PatronJourneyTests
         Assert.AreEqual(expected, result.Code);
         await using var verify = await fixture.Contexts.CreateDbContextAsync();
         var saved = await verify.TitleRequests.SingleAsync(item => item.Id == fixture.Source.Id);
-        Assert.IsNull(saved.BibId);
+        Assert.AreEqual(existingBib, saved.BibId);
+        Assert.IsFalse(saved.BibIdStaffVerified);
         Assert.AreEqual("suggestion", saved.Status);
         Assert.AreEqual(0, await verify.TitleRequestEvents.CountAsync(item => item.TitleRequestId == saved.Id));
         var notificationKey = $"staff-patron-action:already_owned:{saved.Id}:";
@@ -127,7 +137,7 @@ public sealed partial class PatronJourneyTests
         var fixtures = new[] { missing, invalid, stale, unknown, optout, existing, duplicate };
         foreach (var item in fixtures)
         {
-            await PrepareAlreadyOwnFixtureAsync(item, item == invalid || item == existing || item == duplicate ? 9001 : null,
+            await PrepareAlreadyOwnFixtureAsync(item, item == invalid || item == existing || item == optout || item == duplicate ? 9001 : null,
                 item == existing || item == duplicate);
         }
         await using (var seedDuplicate = await missing.Contexts.CreateDbContextAsync())
@@ -137,14 +147,45 @@ public sealed partial class PatronJourneyTests
         }
         missing.Provider.SetBibSearch("title", "Queue fixture", "", "", 2,
             new([new(9001, "Verified catalog title", "Catalog author", "2026", "Book", "CATALOG-ID")], 1));
+        missing.Provider.SetBib(9001, 2, new(true, "Catalog title 9001", "Catalog author", Format: "Book",
+            Identifier: "9780000000001", Publisher: "Catalog publisher") { Edition = "Second edition" });
         var actor = await ReadConfiguredSuperAdminAsync();
         using var client = factory.CreateClient();
         var root = Path.GetDirectoryName(TestArtifactPaths.FindRepositoryFile("Asap.sln"))!;
         var artifacts = Path.Combine(root, ".artifacts", "i439", $"already-own-link-{Guid.NewGuid():N}");
-        var (exitCode, stdout, stderr) = await RunBrowserScriptAsync(root, "already-own-linking.cjs",
-            client.BaseAddress!.GetLeftPart(UriPartial.Authority), artifacts,
-            new[] { actor.Id.ToString(CultureInfo.InvariantCulture), actor.EntraTenantId.ToString(), actor.AuthenticationEmail }
-                .Concat(fixtures.Select(item => item.Source.Id.ToString(CultureInfo.InvariantCulture))).ToArray());
+        const string concurrentNote = "Concurrent saved note";
+        var field = new PatronCustomField
+        {
+            LibraryOrganizationId = existing.Source.LibraryOrganizationId, FieldKey = "already_own_accessibility",
+            FieldType = "text", Label = "InterlibraryLoanAccessibilityAccommodationRequestDetails", IsEnabled = true
+        };
+        await using var seed = await existing.Contexts.CreateDbContextAsync();
+        seed.PatronCustomFields.Add(field);
+        await seed.SaveChangesAsync();
+        var fieldRule = new MaterialFormatCustomFieldRule
+        {
+            LibraryOrganizationId = field.LibraryOrganizationId, MaterialFormatId = existing.Source.MaterialFormatId,
+            PatronCustomFieldId = field.Id, Mode = "optional"
+        };
+        seed.MaterialFormatCustomFieldRules.Add(fieldRule);
+        await seed.SaveChangesAsync();
+
+        (int exitCode, string stdout, string stderr) browser;
+        try
+        {
+            browser = await RunBrowserScriptAsync(root, "already-own-linking.cjs",
+                client.BaseAddress!.GetLeftPart(UriPartial.Authority), artifacts,
+                new[] { actor.Id.ToString(CultureInfo.InvariantCulture), actor.EntraTenantId.ToString(), actor.AuthenticationEmail }
+                    .Concat(fixtures.Select(item => item.Source.Id.ToString(CultureInfo.InvariantCulture)))
+                    .Concat([concurrentNote, field.FieldKey, field.Label]).ToArray());
+        }
+        finally
+        {
+            seed.MaterialFormatCustomFieldRules.Remove(fieldRule);
+            seed.PatronCustomFields.Remove(field);
+            await seed.SaveChangesAsync();
+        }
+        var (exitCode, stdout, stderr) = browser;
         Assert.AreEqual(0, exitCode, $"{artifacts}{Environment.NewLine}{stdout}{Environment.NewLine}{stderr}");
         using var report = JsonDocument.Parse(await File.ReadAllTextAsync(Path.Combine(artifacts, "browser-results.json")));
         Assert.IsTrue(report.RootElement.GetProperty("staleRetry").GetBoolean());
@@ -162,7 +203,8 @@ public sealed partial class PatronJourneyTests
             Assert.IsTrue(saved.BibIdStaffVerified);
             Assert.AreEqual(item.Source.AutoHold, saved.AutoHold);
             Assert.AreEqual(item.Source.Title, saved.Title, "Catalog linking must not silently save unrelated title drafts.");
-            Assert.AreEqual(item.Source.Notes, saved.Notes);
+            Assert.AreEqual(item == existing ? concurrentNote : item.Source.Notes, saved.Notes,
+                "Catalog linking must preserve the saved notes and keep the request draft separate.");
             Assert.AreEqual(1, await verify.TitleRequestEvents.CountAsync(row => row.TitleRequestId == saved.Id && row.EventType == "status_changed"));
             var notificationKey = $"staff-patron-action:already_owned:{saved.Id}:";
             Assert.AreEqual(1, await verify.EmailOutbox.CountAsync(row => row.BusinessKey!.StartsWith(notificationKey)));

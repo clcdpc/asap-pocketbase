@@ -6,7 +6,8 @@ const { pathToFileURL } = require('node:url');
 const { JSDOM } = require('jsdom');
 
 const frontend = path.join(__dirname, '..', 'src', 'Asap.Web', 'Frontend');
-const purchaseTaskDescription = 'A matching BIB exists, and the patron does not want a hold. ASAP will create a task in Additional copies to purchase another copy of this title, then close this request without placing a hold.';
+const purchaseTaskDescription = 'This request already has a verified BIB ID. Confirming closes this request without placing a hold.';
+const purchaseHoldDescription = 'This request already has a verified BIB ID. Confirming moves it straight to Pending hold, where ASAP will try to place the hold automatically.';
 const response = (status, body) => ({
   ok: status < 400,
   status,
@@ -274,7 +275,7 @@ async function scenario(action, profileDefault, explicitChoice, options = {}) {
           message: 'Hold placement is blocked or requires reconciliation.' });
       }
       if (url.endsWith('/bib-lookup') && options.method === 'POST') {
-        const detail = { bibId: 9001, title: 'Original title', author: null };
+        const detail = { requestId: id, libraryOrgId: 2, version: currentRequest.version, bibId: 9001, title: 'Original title', author: null };
         const body = JSON.parse(options.body);
         return response(200, body.mode === 'bib' ? detail : { ...body, totalMatches: 1,
           pageSize: 10, hasPreviousPage: false, hasNextPage: false, results: [detail] });
@@ -408,6 +409,15 @@ async function scenario(action, profileDefault, explicitChoice, options = {}) {
     app = workflow.createWorkflowApp();
     await app.start();
     await until(() => document.querySelector('#request-dialog').open, 'request detail opens');
+    if (scenarioOptions.unverifiedPurchase) {
+      [...document.querySelectorAll('.action-bar button')].find(button => button.textContent.trim() === 'Purchase').click();
+      const review = document.querySelector('.action-choice');
+      assert.equal(review.querySelector('p').textContent, 'Verify this BIB in Polaris and save it before confirming the purchase.');
+      review.querySelector('button[type="submit"]').click();
+      assert.match(document.querySelector('#app-status').textContent, /select the matching BIB/);
+      assert.equal(payload, null);
+      return;
+    }
     if (scenarioOptions.serverDeniesActions) {
       const buttons = [...document.querySelectorAll('.action-bar button')];
       const purchase = buttons.find(button => button.textContent.includes('Purchase'));
@@ -448,7 +458,7 @@ async function scenario(action, profileDefault, explicitChoice, options = {}) {
       const trigger = [...document.querySelectorAll('.action-bar button')]
         .find(item => item.textContent.trim() === triggerLabel);
       trigger.click();
-      await until(() => document.querySelector('.action-choice'), `${triggerLabel} review opens`);
+      await until(() => document.querySelector('.action-choice button[type="submit"]'), `${triggerLabel} review opens`);
       let review = document.querySelector('.action-choice');
       const confirm = review.querySelector('button[type="submit"]');
       const autoHold = document.querySelector('.edit-form input[type="checkbox"]');
@@ -494,10 +504,11 @@ async function scenario(action, profileDefault, explicitChoice, options = {}) {
           assert.equal(review.querySelector('p').textContent, purchaseTaskDescription);
           assert.equal(review.querySelector('button[type="submit"]').textContent, 'Create additional-copy task');
         } else {
-          assert.match(review.textContent, nextAutoHold ? /Pending hold for automatic hold placement/ : /Automatic hold is off/);
+          assert.equal(review.querySelector('p').textContent, nextAutoHold ? purchaseHoldDescription : purchaseTaskDescription);
         }
       } else if (reviewAction === 'alreadyOwn') {
-        assert.match(review.textContent, nextAutoHold ? /move the verified BIB to Pending hold/ : /close it without a hold/);
+        await until(() => review.querySelector('button[type="submit"]'), 'saved preference gets a fresh catalog match');
+        assert.match(review.textContent, nextAutoHold ? /moves this request to Pending hold/ : /closes this request without placing a hold/);
       } else {
         assert.match(review.textContent, nextAutoHold ? /Move this verified catalog title to Pending hold/ : /Close this verified catalog title without a hold/);
       }
@@ -651,9 +662,9 @@ async function scenario(action, profileDefault, explicitChoice, options = {}) {
         assert.equal(document.querySelector('.request-save-footer button[type="submit"]').disabled, true);
         [...document.querySelectorAll('.action-bar button')]
           .find(item => item.textContent.includes('Already own')).click();
-        await until(() => document.querySelector('.action-choice'), 'verified Already own review opens');
+        await until(() => document.querySelector('.action-choice button[type="submit"]'), 'verified Already own review opens');
         const review = document.querySelector('.action-choice');
-        assert.match(review.textContent, /close it without a hold/);
+        assert.match(review.textContent, /closes this request without placing a hold/);
         assert.equal(payload, null, 'Opening Already own review does not mutate');
         review.querySelector('button[type="submit"]').click();
         await until(() => payload !== null, 'unchanged verified BIB action submits');
@@ -845,8 +856,8 @@ async function scenario(action, profileDefault, explicitChoice, options = {}) {
       checkbox.checked = explicitChoice;
     } else if (scenarioOptions.purchaseVerifiedBib) {
       assert.equal(choice.querySelector('input[type="checkbox"]'), null);
-      assert.match(choice.textContent, /A purchase reminder does not apply/);
-      assert.match(choice.textContent, scenarioOptions.purchaseAutohold ? /Pending hold for automatic hold placement/ : /closes this request without placing a hold/);
+      assert.equal(choice.querySelector('p').textContent, purchaseHoldDescription);
+      assert.equal(choice.querySelector('p strong').textContent, 'Pending hold');
     } else {
       const checkbox = choice.querySelector('input[type="checkbox"]');
       assert.equal(checkbox.checked, profileDefault);
@@ -1186,6 +1197,7 @@ async function scenario(action, profileDefault, explicitChoice, options = {}) {
 
 (async () => {
   await scenario('purchase', true, false, { serverDeniesActions: true });
+  await scenario('purchase', true, false, { verifyBib: true, unverifiedPurchase: true });
   await scenario('purchase', true, false);
   await scenario('purchase', false, true);
   await scenario('purchase', false, true, { serverAdvancedStatus: true });

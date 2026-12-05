@@ -23,7 +23,7 @@ export function createTitleDetailController({ host, sessionIdentity, polarisLook
   let drafts = createDraftScope(), renderRevision = null, editor = null, workflows = null, copyParent = null, disposed = false, targetGeneration = 0;
   let selectedTab = 'details', tabRequestId = null;
   let inlineOpeningEnter = false;
-  let automaticHoldRefreshRequired = false, automaticHoldRefreshMessage = null, automaticHoldRefreshRetry = null;
+  let automaticHoldRefreshMessage = null;
   // Duplicate recovery can sit above retained BIB linking; dismiss the latest
   // panel first and restore the toolbar only when both owners have finished.
   const inlineActions = new Map();
@@ -54,7 +54,7 @@ export function createTitleDetailController({ host, sessionIdentity, polarisLook
   }
   function allowRequestMutation(snapshot, declaration) {
     if (!isCurrentSelection(snapshot) || current.version !== snapshot.version || hasPendingMutation()) return false;
-    if (automaticHoldRefreshRequired) {
+    if (automaticHoldRefreshMessage) {
       announce('Refresh the current request before performing another action.', 'warning');
       return false;
     }
@@ -122,7 +122,7 @@ export function createTitleDetailController({ host, sessionIdentity, polarisLook
     closeCopy({ navigation: true, force: true }); copyParent = null;
     editor?.dispose(); workflows?.dispose(); editor = null; workflows = null;
     drafts.dispose();
-    automaticHoldRefreshRequired = false; automaticHoldRefreshMessage = null; automaticHoldRefreshRetry = null;
+    automaticHoldRefreshMessage = null;
   }
   function disposeMounted() {
     invalidate(); disposeChildren(); lease = null; actor = null; current = null; returnFocus = null; activeAttempt = null;
@@ -271,7 +271,7 @@ export function createTitleDetailController({ host, sessionIdentity, polarisLook
       const latestDraft = ownerEditor.captureDraft() ?? retained;
       onUpdated(target.request);
       renderRequest(target.request, target.configuration, null, { ...latestDraft, needsReload: false });
-      if (!latestDraft.linking) host.focusClose();
+      if (!host.contains(document.activeElement)) host.focusClose();
       return true;
     } catch (error) {
       if (isCurrent() && !isAbortError(error) && error.status !== 401) {
@@ -315,18 +315,27 @@ export function createTitleDetailController({ host, sessionIdentity, polarisLook
     } finally { attempt.pending = false; releaseAttempt(attempt); restore(); }
   }
 
-  function requireAutomaticHoldReviewRefresh(snapshot, review, scrollTop, message, retainedDraft) {
-    automaticHoldRefreshRequired = true;
+  function requireAutomaticHoldReviewRefresh(snapshot, scrollTop, message, retainedDraft, focus = true, saveAttempt = null) {
     automaticHoldRefreshMessage = message;
-    automaticHoldRefreshRetry = () => refreshAutomaticHoldReview(snapshot, review, scrollTop, retainedDraft);
     editor?.requireAuthoritativeRefresh(message);
-    workflows?.requireAutomaticHoldReviewRefresh(message, automaticHoldRefreshRetry);
-    lease?.content.querySelector('.automatic-hold-review-refresh button')?.focus({ preventScroll: true });
+    workflows?.blockAutomaticHoldReview();
+    const panel = lease.content.querySelector('.request-workflow-panel');
+    panel.querySelector('.automatic-hold-review-refresh')?.remove();
+    const retry = commandButton('Retry current request', 'refresh', async () => {
+      if (retry.disabled || !retry.isConnected || !isCurrentSelection(snapshot) || hasPendingMutation()) return;
+      retry.disabled = true;
+      await refreshAutomaticHoldReview(snapshot, scrollTop, retainedDraft, saveAttempt);
+      if (retry.isConnected) retry.disabled = false;
+    });
+    panel.append(element('div', { className: 'automatic-hold-review-refresh' }, [
+      element('p', { role: 'alert', text: message }), retry
+    ]));
+    if (focus) retry.focus();
   }
 
   function focusAutomaticHoldReviewInPane(middle) {
     const panel = lease?.content.querySelector('.action-choice');
-    const control = panel?.querySelector('button[type="submit"]') || panel?.querySelector('a, button');
+    const control = panel?.querySelector('button[type="submit"]') || panel?.querySelector('h3[tabindex], a, button');
     if (!control) {
       return false;
     }
@@ -347,16 +356,16 @@ export function createTitleDetailController({ host, sessionIdentity, polarisLook
     return true;
   }
 
-  async function refreshAutomaticHoldReview(snapshot, review, scrollTop, retainedDraft = null) {
+  async function refreshAutomaticHoldReview(snapshot, scrollTop, retainedDraft, saveAttempt) {
     const mounted = lease, owner = actor, generation = getNavigationGeneration(), scope = getScope();
     const stillCurrent = () => isPresentationCurrent(mounted, owner) && isNavigationCurrent(generation) &&
-      getScope() === scope && current?.id === snapshot.id && automaticHoldRefreshRequired;
+      getScope() === scope && current?.id === snapshot.id && Boolean(automaticHoldRefreshMessage);
     try {
       const target = await prepare(snapshot.id, { scope });
       if (!stillCurrent() || !target?.isCurrent()) return false;
       const latestDraft = editor?.captureDraft() ?? retainedDraft;
+      const review = workflows?.captureAutomaticHoldReview();
       onUpdated(target.request);
-      automaticHoldRefreshRequired = false; automaticHoldRefreshMessage = null; automaticHoldRefreshRetry = null;
       renderRequest(target.request, target.configuration, null, latestDraft);
       const restored = Boolean(workflows?.restoreAutomaticHoldReview(review));
       const middle = lease?.content.querySelector('.request-middle');
@@ -367,31 +376,41 @@ export function createTitleDetailController({ host, sessionIdentity, polarisLook
       } else {
         host.focusClose();
       }
-      return true;
     } catch (error) {
       if (!stillCurrent() || isAbortError(error)) return false;
       const message = error.status === 401 || error.status === 403 || error.status === 404
         ? 'Current request details are unavailable in this staff session or scope. Retry before continuing.'
         : 'Current request details could not refresh. Retry before continuing.';
-      requireAutomaticHoldReviewRefresh(snapshot, review, scrollTop, message, editor?.captureDraft() ?? retainedDraft);
+      requireAutomaticHoldReviewRefresh(snapshot, scrollTop, message, editor?.captureDraft() ?? retainedDraft, true, saveAttempt);
       announce(message, 'error');
       return false;
     }
+    if (saveAttempt) recordReceipt(saveAttempt, undefined, true);
+    if (await refreshQueue({ skipDeepLink: true, silent: true }) === true && saveAttempt) clearReceipt(saveAttempt);
+    return true;
   }
 
   async function mutateRequest(snapshot, path, body, successMessage, draft = null, retainEditor = false, receiptRecovery = false) {
     const recoveryAdmitted = receiptRecovery && isCurrentSelection(snapshot) && sessionIdentity.isCurrent(actor) &&
-      !hasPendingMutation() && !drafts.isDirty() && !automaticHoldRefreshRequired && !editor?.needsBibLinkReload() &&
+      !hasPendingMutation() && !drafts.isDirty() && !automaticHoldRefreshMessage && !editor?.needsBibLinkReload() &&
       body?.action === 'purchase' && body?.requestType === 'title_request' && validRequestId(snapshot.id);
     if (receiptRecovery ? !recoveryAdmitted : !allowRequestMutation(snapshot, { consumes: draft })) {
       if (receiptRecovery) announce('The saved Purchase recovery no longer belongs to this request view. Reload before continuing.', 'warning');
       return { outcome: 'rejected', operationResolved: false };
     }
-    const automaticHoldReview = body.action === 'edit' && body.autohold !== snapshot.autohold
-      ? workflows?.captureAutomaticHoldReview() : null;
-    const reviewScrollTop = automaticHoldReview
+    const editReview = body.action === 'edit' ? workflows?.captureAutomaticHoldReview() : null;
+    const automaticHoldReview = body.autohold !== snapshot.autohold ? editReview : null;
+    const editorDraft = retainEditor || body.action === 'edit' ? editor.captureDraft() : null;
+    const retained = retainEditor ? editorDraft : null;
+    const recovered = body.action === 'edit' && editorDraft?.recovered.length ? { recovered: editorDraft.recovered } : null;
+    const reviewScrollTop = editReview || recovered
       ? lease?.content.querySelector('.request-middle')?.scrollTop ?? 0 : null;
-    const retained = retainEditor ? editor.captureDraft() : null;
+    const identifierDraft = (retained && [...retained.fields, ...retained.recovered]
+      .find(field => !field.custom && field.key === 'identifier'))?.value;
+    if (body.action === 'alreadyOwn' &&
+        identifierDraft !== undefined && identifierDraft.trim() !== (snapshot.identifier || '').trim()) {
+      return { outcome: 'rejected', message: 'Save or revert the identifier change before confirming Already own.' };
+    }
     const attempt = beginAttempt(snapshot, path, body), restore = disableControls(attempt);
     const purchaseTaskOperation = body.action === 'purchase' && body.requestType === 'title_request' &&
       typeof body.operationId === 'string';
@@ -430,20 +449,30 @@ export function createTitleDetailController({ host, sessionIdentity, polarisLook
         finally { reads.finish('detail', load.token); }
       }
       if (!attempt.isCurrent()) return;
+      if (current !== snapshot) {
+        // Recovery has replaced this editor. Keep the receipt in its original order.
+        releaseAttempt(attempt);
+        if (await refreshQueue({ skipDeepLink: true, silent: true }) === true) clearReceipt(attempt);
+        return { outcome: 'committed' };
+      }
       if (detail?.status && detail.status !== status) message = `${successMessage} Final state: ${statusLabel(detail.status)}.${notification.text}${patronNotification.text}`;
       recordReceipt(attempt, `${message} Sign in again to review the committed request.`, Boolean(detail));
+      const reviewToRestore = detail && automaticHoldReview ? workflows?.captureAutomaticHoldReview() : null;
       if (detail) {
         onUpdated(detail);
-        renderRequest(detail, configurations.get(String(detail.libraryOrgId))?.value || {}, editor?.acceptedVerification(detail, body), retained);
+        renderRequest(detail, configurations.get(String(detail.libraryOrgId))?.value || {}, editor?.acceptedVerification(detail, body),
+          retained || recovered);
         if (retained) showBibLinkOutcome(message);
       }
       else if (retained) {
         const recovery = `${message} Current details could not refresh. Reload before making another change.`;
         editor.showBibLinkError(recovery, true);
         showBibLinkOutcome(recovery, true);
-      } else if (automaticHoldReview) {
-        const recovery = 'Request changes were saved, but the automatic-hold review could not refresh. Retry before continuing.';
-        requireAutomaticHoldReviewRefresh(snapshot, automaticHoldReview, reviewScrollTop, recovery, editor?.captureDraft());
+      } else if (automaticHoldReview || recovered) {
+        const recovery = automaticHoldReview
+          ? 'Request changes were saved, but the automatic-hold review could not refresh. Retry before continuing.'
+          : 'Request changes were saved. Refresh the current request before continuing.';
+        requireAutomaticHoldReviewRefresh(snapshot, reviewScrollTop, recovery, editor?.captureDraft(), true, attempt);
         reviewRefreshPending = true;
         message = recovery;
       } else {
@@ -451,7 +480,7 @@ export function createTitleDetailController({ host, sessionIdentity, polarisLook
         attempt.mounted.heading(snapshot.title, `${snapshot.libraryOrgName} · Request ${snapshot.id}`);
         showDetailsUnavailable(attempt.mounted, 'The action committed. Reload this request to review current details.');
       }
-      const reviewRestored = Boolean(detail && automaticHoldReview && workflows?.restoreAutomaticHoldReview(automaticHoldReview));
+      const reviewRestored = Boolean(reviewToRestore && workflows?.restoreAutomaticHoldReview(reviewToRestore));
       if (reviewRestored) {
         const middle = lease?.content.querySelector('.request-middle');
         if (middle && reviewScrollTop !== null) middle.scrollTop = reviewScrollTop;
@@ -484,20 +513,31 @@ export function createTitleDetailController({ host, sessionIdentity, polarisLook
       if (uncertain && body.action === 'purchase' && body.operationId) onCopyChanged(attempt.owner);
       if ((path.endsWith('/action') || path.endsWith('/place-hold')) && error.status === 409 && error.response?.code === 'duplicate_open_request') {
         if (body.action === 'purchase' && body.operationId) workflows?.clearPurchaseTaskOperation(body.operationId, body);
-        if (attempt.isCurrent()) await showDuplicateRecovery(attempt, error.response.duplicate, retained); return;
+        if (attempt.isCurrent()) await showDuplicateRecovery(attempt, error.response.duplicate, editorDraft);
+        return;
       }
       if (purchaseTaskResolved) workflows?.clearPurchaseTaskOperation(body.operationId, body);
-      if (automaticHoldReview && (error.status === 409 || error.status === 403 || error.status === 404 || uncertain || recordedProviderOutcome)) {
+      const conflictedEdit = body.action === 'edit' && error.status === 409;
+      const uncertainEdit = body.action === 'edit' && uncertain;
+      if (attempt.isCurrent() && (conflictedEdit || uncertainEdit || automaticHoldReview &&
+          (error.status === 409 || error.status === 403 || error.status === 404 || uncertain || recordedProviderOutcome))) {
         const retainedDraft = editor?.captureDraft();
-        const refreshMessage = error.status === 403 || error.status === 404
+        const refreshMessage = conflictedEdit
+          ? 'The request changed before your edits were saved. Refresh before continuing.'
+          : uncertainEdit ? 'The save outcome could not be confirmed. Refresh before continuing.'
+          : error.status === 403 || error.status === 404
           ? 'Staff access or request availability changed. Refresh the current request before continuing.'
           : uncertain ? 'The automatic-hold save outcome could not be confirmed. Refresh before continuing.'
             : 'The request changed before the automatic-hold review was saved. Refresh before continuing.';
-        requireAutomaticHoldReviewRefresh(snapshot, automaticHoldReview, reviewScrollTop, refreshMessage, retainedDraft);
-        const refreshed = await refreshAutomaticHoldReview(snapshot, automaticHoldReview, reviewScrollTop, retainedDraft);
+        const saveAttempt = uncertainEdit ? attempt : null;
+        if (saveAttempt) recordReceipt(saveAttempt, `${refreshMessage} Sign in again to check the authoritative result before retrying.`);
+        requireAutomaticHoldReviewRefresh(snapshot, reviewScrollTop, refreshMessage, retainedDraft, true, saveAttempt);
+        const refreshed = await refreshAutomaticHoldReview(snapshot, reviewScrollTop, retainedDraft, saveAttempt);
         if (refreshed && attempt.isCurrent()) {
-          await refreshQueue({ skipDeepLink: true, silent: true });
-          announce('Current request state refreshed. Review the saved automatic-hold outcome before continuing.', 'warning');
+          announce(conflictedEdit
+            ? 'Current request state refreshed. Your unsaved edits are still in the editor.'
+            : uncertainEdit ? 'Current request state refreshed. Review your edits before trying again.'
+            : 'Current request state refreshed. Review the saved automatic-hold outcome before continuing.', 'warning');
         }
         return { outcome: uncertain ? 'uncertain' : 'rejected', message: refreshMessage, code: error.response?.code };
       }
@@ -540,9 +580,9 @@ export function createTitleDetailController({ host, sessionIdentity, polarisLook
         operationResolved: false };
     } finally {
       attempt.pending = false; releaseAttempt(attempt); restore();
-      if (automaticHoldRefreshRequired && automaticHoldRefreshMessage && automaticHoldRefreshRetry) {
+      if (automaticHoldRefreshMessage) {
         editor?.requireAuthoritativeRefresh(automaticHoldRefreshMessage);
-        workflows?.requireAutomaticHoldReviewRefresh(automaticHoldRefreshMessage, automaticHoldRefreshRetry);
+        workflows?.blockAutomaticHoldReview();
       }
     }
   }
@@ -606,13 +646,15 @@ export function createTitleDetailController({ host, sessionIdentity, polarisLook
     if (!review?.isCurrent()) return;
     if (!review.detailLoaded) {
       const message = 'The attempted change was not saved because another open request has this BIB. Current details could not refresh; reload this request before deciding whether to close it.';
-      if (retained) {
+      if (retained && attempt.body.action === 'edit') {
+        requireAutomaticHoldReviewRefresh(attempt.snapshot, lease.content.querySelector('.request-middle')?.scrollTop ?? 0, message, retained);
+      } else if (retained) {
         editor.showBibLinkError(message, true);
         showBibLinkOutcome(message, true);
       }
       announce(message, 'error'); return;
     }
-    if (retained) editor.showBibLinkError('The BIB association and Already own action were not saved because another open request has this BIB. Your selected BIB and other edits remain unsaved.');
+    if (retained && attempt.body.action === 'alreadyOwn') editor.showBibLinkError('The BIB association and Already own action were not saved because another open request has this BIB. Your selected BIB and other edits remain unsaved.');
     const snapshot = current, mounted = lease, child = workflows;
     const live = () => review.isCurrent() && mounted.isCurrent() && current === snapshot;
     const label = duplicate && typeof duplicate.id === 'string' && /^\d+$/.test(duplicate.id)
@@ -699,6 +741,10 @@ export function createTitleDetailController({ host, sessionIdentity, polarisLook
         `/api/asap/staff/title-requests/${snapshot.id}/action`,
         { version: snapshot.version, action: 'alreadyOwn', bibid: bibId, staffSelectedBibId: bibId },
         'BIB association and Already own action saved.', draft, true) : Promise.resolve(),
+      requireCatalogMatchRefresh: focus => {
+        if (live()) requireAutomaticHoldReviewRefresh(snapshot, mounted.content.querySelector('.request-middle')?.scrollTop ?? 0,
+          'The request or catalog match changed. Refresh the current request before continuing.', editor.captureDraft(), focus);
+      },
       reloadBibLink: retained => live() ? reloadBibLink(snapshot, retained, live) : Promise.resolve(false),
       mutateOperation: (operation, action, body, draft = null) => live() ? mutateOperation(snapshot, operation, action, body, draft) : Promise.resolve(),
       delete: () => live() ? deleteTitleRequest(snapshot) : Promise.resolve(),

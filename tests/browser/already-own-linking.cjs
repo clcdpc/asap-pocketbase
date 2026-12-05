@@ -4,7 +4,8 @@ const fs = require('node:fs/promises');
 const path = require('node:path');
 const { chromium } = require('playwright');
 const { decideConfirmation, rejectNativeDialogs } = require('./confirmation.cjs');
-const [baseURL, artifacts, staffId, tenantId, email, missing, invalid, stale, unknown, optout, existing, duplicate] = process.argv.slice(2);
+const [baseURL, artifacts, staffId, tenantId, email, missing, invalid, stale, unknown, optout, existing, duplicate,
+  concurrentNote, fieldKey, fieldLabel] = process.argv.slice(2);
 
 (async () => {
   await fs.mkdir(artifacts, { recursive: true });
@@ -30,9 +31,14 @@ const [baseURL, artifacts, staffId, tenantId, email, missing, invalid, stale, un
     await target.goto(`${baseURL}/staff/?scope=all&request=${id}`, { waitUntil: 'networkidle' });
     await requestModal(target).waitFor({ state: 'visible' });
   };
-  const link = async (target = page) => {
+  const link = async (target = page, differentRecord = false) => {
     await requestModal(target).getByRole('tab', { name: 'Related requests', exact: true }).click();
     await requestModal(target).getByRole('button', { name: 'Already own', exact: true }).click();
+    if (differentRecord) {
+      await requestModal(target).getByRole('button', { name: 'Search for a different record' }).click();
+      await target.locator('#polaris-dialog[open]').waitFor();
+      await target.keyboard.press('Escape');
+    }
     await panel(target).getByRole('heading', { name: 'Link a catalog record to continue', exact: true }).waitFor();
     assert.equal(await requestModal(target).getByRole('tab', { name: 'Details', exact: true }).getAttribute('aria-selected'), 'true');
     assert.equal(await requestModal(target).getByRole('button', { name: 'Search Polaris catalog', exact: true }).evaluate(n => n === document.activeElement), true);
@@ -65,11 +71,11 @@ const [baseURL, artifacts, staffId, tenantId, email, missing, invalid, stale, un
     assert.doesNotMatch((await requestModal(page).locator('.bib-link-outcome').allTextContents()).join(' '),
       /Other request edits remain unsaved/, 'A clean editor must not claim that other edits remain unsaved');
   };
-  async function scan(name, target = page, nativeZoom = false) {
-    await panel(target).scrollIntoViewIfNeeded();
+  async function scan(name, target = page, nativeZoom = false, selector = '.bib-link-panel') {
+    await requestModal(target).locator(selector).scrollIntoViewIfNeeded();
     await target.evaluate(axe);
-    const state = await target.evaluate(async () => {
-      const dialog = document.querySelector('#request-dialog'), panel = dialog.querySelector('.bib-link-panel');
+    const state = await target.evaluate(async selector => {
+      const dialog = document.querySelector('#request-dialog'), panel = dialog.querySelector(selector);
       const rect = dialog.getBoundingClientRect();
       return { violations: (await axe.run()).violations.filter(v => ['serious', 'critical'].includes(v.impact)),
         width: innerWidth, documentWidth: document.documentElement.scrollWidth,
@@ -79,7 +85,7 @@ const [baseURL, artifacts, staffId, tenantId, email, missing, invalid, stale, un
         error: panel.querySelector('[role=alert]')?.textContent,
         focus: { tag: document.activeElement?.tagName, id: document.activeElement?.id, text: document.activeElement?.textContent.slice(0, 120) },
         htmlZoom: getComputedStyle(document.documentElement).zoom };
-    });
+    }, selector);
     assert.deepEqual(state.violations, [], `${name}: serious/critical axe findings`);
     assert.ok(state.documentWidth <= state.width && !state.overflow, `${name}: horizontal overflow`);
     assert.equal(state.images, true, `${name}: missing image`);
@@ -163,7 +169,7 @@ const [baseURL, artifacts, staffId, tenantId, email, missing, invalid, stale, un
     assert.equal(report.actions.length, actionsAfterLink, 'Revert, Close and reopening never submit the discarded edits');
     assert.deepEqual(await getDetail(missing), committedMissing);
 
-    await open(invalid); await link();
+    await open(invalid); await link(page, true);
     await page.keyboard.press('Escape');
     assert.equal(await panel(page).isVisible(), false);
     assert.equal(await requestModal(page).locator('.action-bar').isVisible(), true);
@@ -186,7 +192,7 @@ const [baseURL, artifacts, staffId, tenantId, email, missing, invalid, stale, un
         await chrome.tabs.setZoomSettings(tab.id, { mode: 'automatic', scope: 'per-tab' });
         await chrome.tabs.setZoom(tab.id, 2); return chrome.tabs.getZoom(tab.id);
       }, new URL(baseURL).origin), 2);
-      await link(zoomPage); await final(zoomPage).click();
+      await link(zoomPage, true); await final(zoomPage).click();
       await scan('already-own-native-200-validation', zoomPage, true);
     } finally { await zoomContext.close(); }
 
@@ -196,7 +202,7 @@ const [baseURL, artifacts, staffId, tenantId, email, missing, invalid, stale, un
     const savedInvalid = await getDetail(invalid);
     await requestModal(page).getByLabel('Title', { exact: true }).fill('Duplicate recovery title draft');
     await requestModal(page).getByLabel('Notes', { exact: true }).fill('Duplicate recovery note draft');
-    await link(); await select();
+    await link(page, true); await select();
     await final().click();
     const duplicateRecovery = requestModal(page).locator('.duplicate-recovery');
     await duplicateRecovery.waitFor();
@@ -302,25 +308,93 @@ const [baseURL, artifacts, staffId, tenantId, email, missing, invalid, stale, un
     assert.equal(report.actions.length, attemptsBeforeCommittedUnknown + 1);
     report.unknownRecovered = true; await page.unroute(unknownPath);
 
-    await open(optout); await link(); await select();
-    await panel(page).getByRole('button', { name: 'Save Bib ID and close without hold', exact: true }).click();
+    await open(optout);
+    const lookupPath = '**/staff/bib-lookup';
+    const own = requestModal(page).getByRole('button', { name: 'Already own', exact: true });
+    const review = requestModal(page).locator('.request-workflow-panel .action-choice');
+    await page.route(lookupPath, route => route.fulfill({ status: 404, json: { code: 'bib_not_found' } }));
+    await own.press('Enter');
+    await review.getByText('BIB ID 9001 could not be found in Polaris.').waitFor();
+    assert.equal(await review.locator('button[type=submit]').count(), 0);
+    await review.getByRole('button', { name: 'Cancel' }).press('Enter');
+    await page.unroute(lookupPath);
+    await page.route(lookupPath, route => route.fulfill({ status: 503, json: { code: 'polaris_unavailable' } }));
+    await own.press('Enter');
+    await review.getByText('The BIB ID check could not be completed.').waitFor();
+    assert.equal(await review.locator('button[type=submit]').count(), 0);
+    await page.unroute(lookupPath);
+    await review.getByRole('button', { name: 'Retry' }).press('Enter');
+    const closeMatch = review.getByRole('button', { name: 'Confirm and close without a hold' });
+    await closeMatch.waitFor();
+    assert.equal(await review.locator('.polaris-metadata').textContent(), 'Author: Catalog author · Edition: Second edition · BIB: 9001');
+    await page.setViewportSize({ width: 390, height: 844 });
+    await scan('already-own-mobile-catalog-match', page, false, '.action-choice');
+    const identifier = requestModal(page).getByLabel('Identifier', { exact: true });
+    const savedIdentifier = await identifier.inputValue();
+    await identifier.fill('Unsaved identifier');
+    const writesBeforeIdentifierCheck = report.actions.length;
+    await closeMatch.press('Enter');
+    await requestModal(page).getByRole('alert').filter({ hasText: /Save or revert the identifier change/ }).waitFor();
+    assert.equal(await closeMatch.evaluate(button => button === document.activeElement), true,
+      'A blocked keyboard confirmation returns focus to Confirm');
+    assert.equal(report.actions.length, writesBeforeIdentifierCheck);
+    await identifier.fill(savedIdentifier);
+    await closeMatch.press('Enter');
     await status(page).filter({ hasText: 'Closed' }).waitFor();
     assert.equal((await getDetail(optout)).autohold, false);
 
     await open(existing);
     const actionCountBeforeConfirm = report.actions.length;
-    await requestModal(page).getByRole('button', { name: 'Already own', exact: true }).click();
+    const note = requestModal(page).getByLabel('Notes', { exact: true });
+    await note.fill('Review this note separately');
+    await requestModal(page).getByLabel(fieldLabel, { exact: true }).fill('Review this custom field separately');
+    const beforeNoteEdit = await getDetail(existing);
+    const concurrentNoteEdit = await context.request.post(`${baseURL}/api/asap/staff/title-requests/${existing}/action`, {
+      headers: { 'X-ASAP-Antiforgery': session.antiforgeryToken },
+      data: { version: beforeNoteEdit.version, action: 'edit', notes: concurrentNote,
+        customFields: { [fieldKey]: { value: 'Other staff custom field' } } }
+    });
+    assert.equal(concurrentNoteEdit.status(), 200, await concurrentNoteEdit.text());
+    let releaseExactRead;
+    const exactReadHeld = new Promise(resolve => { releaseExactRead = resolve; });
+    await page.route(lookupPath, async route => { await exactReadHeld; await route.continue(); }, { times: 1 });
+    const exactRead = page.waitForRequest(request => request.url().endsWith('/staff/bib-lookup'));
     const alreadyOwnReview = requestModal(page).locator('.request-workflow-panel .action-choice');
-    await alreadyOwnReview.waitFor();
-    assert.match(await alreadyOwnReview.textContent(), /move the verified BIB to Pending hold/);
+    try {
+      await own.press('Enter');
+      assert.deepEqual((await exactRead).postDataJSON(), { requestId: existing, libraryOrgId: 2, mode: 'bib', bibId: 9001, includePatronHolds: false });
+      await page.keyboard.press('Tab');
+      const search = alreadyOwnReview.getByRole('button', { name: 'Search for a different record', exact: true });
+      assert.equal(await search.evaluate(button => button === document.activeElement), true);
+    } finally { releaseExactRead(); }
+    const retry = requestModal(page).getByRole('button', { name: 'Retry current request', exact: true });
+    await retry.waitFor();
+    assert.equal(await retry.evaluate(button => {
+      const pane = button.closest('.request-middle').getBoundingClientRect();
+      const bounds = button.getBoundingClientRect();
+      return button.matches(':focus-visible') && bounds.top >= pane.top - 1 && bounds.bottom <= pane.bottom + 1;
+    }), true, 'A stale check moves visible keyboard focus from Search to Retry');
+    await retry.press('Enter');
+    await alreadyOwnReview.getByRole('heading', { name: 'Confirm the catalog match' }).waitFor();
+    assert.equal(await note.inputValue(), concurrentNote);
+    assert.equal(await requestModal(page).getByLabel('Unsaved notes', { exact: true }).inputValue(), 'Review this note separately');
+    assert.equal(await requestModal(page).getByLabel(`Unsaved ${fieldLabel}`, { exact: true }).inputValue(),
+      'Review this custom field separately');
+    await scan('already-own-mobile-note-conflict', page, false, '.request-recovered-drafts');
+    await requestModal(page).getByRole('button', { name: 'Use draft for notes', exact: true }).press('Enter');
+    assert.equal(await note.inputValue(), 'Review this note separately');
+    assert.equal(await note.evaluate(control => control === document.activeElement), true);
+    assert.match(await alreadyOwnReview.textContent(), /moves this request to Pending hold/);
     assert.equal(report.actions.length, actionCountBeforeConfirm, 'Opening Already own review does not dispatch an action.');
     const alreadyOwnResponse = page.waitForResponse(response => response.request().method() === 'POST' &&
       response.url().endsWith(`/title-requests/${existing}/action`));
-    await alreadyOwnReview.getByRole('button', { name: 'Already own', exact: true }).click();
+    await alreadyOwnReview.getByRole('button', { name: 'Confirm and move to Pending hold', exact: true }).press('Enter');
     assert.equal((await alreadyOwnResponse).status(), 200);
     await status(page).filter({ hasText: 'Pending hold' }).waitFor();
     assert.equal(report.actions.length, actionCountBeforeConfirm + 1, 'Explicit Already own approval dispatches exactly once.');
-    assert.equal(report.actions.every(a => !Object.hasOwn(a, 'notes') && !Object.hasOwn(a, 'title') && !Object.hasOwn(a, 'autohold')), true);
+    assert.equal(await requestModal(page).getByLabel('Notes', { exact: true }).inputValue(), 'Review this note separately');
+    assert.equal(report.actions.every(a => !Object.hasOwn(a, 'notes') && !Object.hasOwn(a, 'title') &&
+      !Object.hasOwn(a, 'autohold') && !Object.hasOwn(a, 'customFields')), true);
     assert.deepEqual(report.external, []); assert.deepEqual(report.errors, []);
     await fs.writeFile(path.join(artifacts, 'browser-results.json'), JSON.stringify(report, null, 2));
     console.log(`Already own browser linking passed: ${report.states.length} accessibility/layout states, ${report.actions.length} action attempts`);

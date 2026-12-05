@@ -177,7 +177,8 @@ async function fixture(route, journey, options = {}) {
       }
       if (pathname.endsWith('/research-configuration')) return response(200, {});
       if (pathname.endsWith('/bib-lookup')) {
-        const detail = { bibId: 9001, title: request.title, author: null };
+        const detail = { bibId: 9001, requestId: request.id, libraryOrgId: request.libraryOrgId,
+          version: request.version, title: request.title, author: null };
         const body = JSON.parse(init.body);
         return response(200, body.mode === 'bib' ? detail : { ...body, totalMatches: 1,
           pageSize: 10, hasPreviousPage: false, hasNextPage: false, results: [detail] });
@@ -919,6 +920,7 @@ test('committed title status synchronizes detail queue and accepted URL', () => 
   const review = ui.get('.action-choice');
   assert.ok(review, 'Already own opens its inline review without committing');
   assert.equal(ui.get('#request-dialog-status').textContent, 'Suggestion');
+  await until(() => review.querySelector('button[type="submit"]'), 'exact catalog match returned');
   review.querySelector('button[type="submit"]').click();
   await until(() => ui.get('#request-dialog-status').textContent === 'Pending hold', 'committed detail status');
   assert.equal(ui.params().get('stage'), 'pending_hold');
@@ -942,6 +944,7 @@ test('committed status during target validation retains the accepted detail entr
     const review = ui.get('.action-choice');
     assert.ok(review, 'Already own opens its inline review without committing');
     assert.equal(ui.get('#request-dialog-status').textContent, 'Suggestion');
+    await until(() => review.querySelector('button[type="submit"]'), 'exact catalog match returned');
     review.querySelector('button[type="submit"]').click();
     await until(() => ui.get('#request-dialog-status').textContent === 'Pending hold', 'committed source detail');
     validateScope(response(200, { code: 'ok', data: defaultOrganizations }));
@@ -1049,7 +1052,7 @@ test('pending and uncertain Settings mutations block sign-out until authoritativ
   }));
 test('dirty request blocks claim and unrelated workflow actions', () => fixture(`?stage=suggestion&scope=2&request=${id}`, async ui => {
   ui.edit('.edit-form input', 'Unsaved title');
-  for (const label of ['Claim', 'Already own', 'Ready for hold', 'Close silently']) {
+  for (const label of ['Claim', 'Purchase', 'Ready for hold', 'Close silently']) {
     [...document.querySelectorAll('.action-bar button')].find(button => button.textContent.trim() === label)?.click();
     await settle();
   }
@@ -1087,10 +1090,11 @@ for (const action of ['Already own', 'Ready for hold', 'Purchase']) {
     [...document.querySelectorAll('.action-bar button')].find(button => button.textContent.trim() === action).click();
     const review = ui.get('.action-choice');
     assert.ok(review, `${action} opens its inline review`);
-    assert.equal(ui.calls.some(call => call.init.method === 'POST'), false, `${action} does not mutate before approval`);
+    await until(() => review.querySelector('button[type="submit"]'), 'workflow review ready');
+    const reads = ui.calls.filter(call => call.init.method === 'POST');
+    assert.deepEqual(reads.map(call => call.url), action === 'Already own' ? ['/api/asap/staff/bib-lookup'] : []);
     review.querySelector('button[type="submit"]').click();
     await until(() => ui.calls.some(call => call.url.endsWith('/action') && call.init.method === 'POST'), 'persisted verification preflight');
-    assert.equal(ui.calls.some(call => call.url.includes('/polaris/bibs')), false);
   }, { status: action === 'Ready for hold' ? 'outstanding_purchase' : 'suggestion' }));
 }
 test('changed BIB or identifier cannot inherit authoritative verification', () => fixture(`?request=${id}`, async ui => {
@@ -1102,9 +1106,173 @@ test('changed BIB or identifier cannot inherit authoritative verification', () =
   ui.edit('.edit-form input[inputmode="numeric"]', '9001');
   ui.edit('.edit-form input[maxlength="100"]', '9780000000002');
   [...document.querySelectorAll('.action-bar button')].find(button => button.textContent.trim() === 'Already own').click();
-  await settle();
-  assert.equal(ui.calls.filter(call => call.init.method === 'POST').length, 0);
+  await until(() => ui.get('.action-choice button[type="submit"]'), 'saved BIB verified by a fresh lookup');
+  const reads = ui.calls.filter(call => call.init.method === 'POST');
+  assert.deepEqual(reads.map(call => call.url), ['/api/asap/staff/bib-lookup']);
+  assert.equal(JSON.parse(reads[0].init.body).bibId, 9001);
+  assert.equal(ui.get('.edit-form input[maxlength="100"]').value, '9780000000002');
 }));
+
+test('Already own retry refreshes the queue after a concurrent close', () => fixture(`?request=${id}`, async ui => {
+  const closedTab = ui.get('[data-status="closed"]');
+  const closedCount = () => closedTab.querySelector('.status-count').textContent.trim();
+  assert.equal(closedCount(), '(0)');
+  ui.setApi(({ pathname, request }) => {
+    if (!pathname.endsWith('/bib-lookup')) return;
+    Object.assign(request, { version: 'v2', status: 'closed' });
+    return response(200, { bibId: 9001, requestId: id, libraryOrgId: request.libraryOrgId,
+      version: request.version, title: 'Catalog title' });
+  });
+  [...document.querySelectorAll('.action-bar button')].find(button => button.textContent.trim() === 'Already own').click();
+  await until(() => ui.get('.automatic-hold-review-refresh button'), 'stale lookup offers a retry');
+  ui.get('.automatic-hold-review-refresh button').click();
+  await until(() => ui.get('#request-dialog-status').textContent === 'Closed', 'request reflects the concurrent close');
+  await ui.closeDetail();
+  assert.equal(closedTab.getAttribute('aria-selected'), 'true');
+  await until(() => closedCount() === '(1)' && ui.get('#request-grid .request-title-link')?.textContent === 'Saved title',
+    'the closed queue displays the moved request without a manual refresh');
+  assert.equal(ui.calls.filter(call => call.url.endsWith('/action')).length, 0);
+}));
+
+for (const [scenario, confirmed, firstDetailFails, queueFailure, retryQueue] of [
+  ['keeps an uncertain save when the queue session expires', false, false, 401],
+  ['keeps an uncertain save when details cannot refresh', false, true, null],
+  ['clears an uncertain save after both reads succeed', false, false, null],
+  ['clears a confirmed save after Retry current request', true, true, null],
+  ['keeps a confirmed save when Retry cannot refresh the queue', true, true, 503],
+  ['clears an uncertain save after a later queue refresh', false, false, 503, true],
+  ['clears a confirmed save after a later queue refresh', true, true, 503, true]
+]) test(`Save recovery ${scenario}`, () => fixture(`?request=${id}`, async ui => {
+  const savedNote = 'Note from refreshed details';
+  const recoveryQueueRead = confirmed ? 2 : 1;
+  let submitted = false, expireQueue = false, detailReads = 0, queueReads = 0, finishQueue;
+  ui.setApi(({ pathname }) => {
+    if (!submitted) return;
+    if (pathname.endsWith(`/title-requests/${id}`) && ++detailReads === 1 && firstDetailFails) {
+      return response(503, { message: 'Details temporarily unavailable' });
+    }
+    if (pathname.endsWith('/title-requests')) {
+      queueReads += 1;
+      if (expireQueue) return response(401, { code: 'staff_session_invalid' });
+      if (queueFailure && queueReads === recoveryQueueRead) {
+        return new Promise(resolve => { finishQueue = () => resolve(response(queueFailure, {
+          code: queueFailure === 401 ? 'staff_session_invalid' : 'queue_unavailable'
+        })); });
+      }
+    }
+  });
+  ui.setOperation(() => {
+    submitted = true;
+    Object.assign(ui.readRequest(), { version: 'v2', autohold: true, notes: savedNote });
+    if (!confirmed) throw new TypeError('Failed to fetch');
+    return response(200, { committed: true, request: null, refreshUnavailable: true, finalStatus: 'suggestion' });
+  });
+
+  [...document.querySelectorAll('.action-bar button')].find(button => button.textContent.trim() === 'Already own').click();
+  await until(() => ui.get('.action-choice button[type="submit"]'), 'catalog review ready');
+  ui.get('.edit-form .form-field-checkbox input').click();
+  ui.get('.request-save-footer button[type="submit"]').click();
+  if (firstDetailFails) {
+    await until(() => /could not refresh/.test(ui.get('.automatic-hold-review-refresh [role="alert"]')?.textContent),
+      'details failed with Retry current request available');
+    assert.equal(ui.get('.edit-form textarea').value, '');
+    assert.equal(ui.get('.request-save-footer button[type="submit"]').disabled, true);
+  }
+  if (confirmed) {
+    await until(() => queueReads === 1 && !ui.get('#refresh-queue').disabled, 'initial queue refresh succeeded');
+    ui.get('.automatic-hold-review-refresh button').click();
+  }
+  if (!firstDetailFails || confirmed) {
+    await until(() => ui.get('.edit-form textarea').value === savedNote, 'authoritative details rendered');
+    if (queueFailure) {
+      await until(() => finishQueue, 'recovery queue is in flight');
+      finishQueue();
+    }
+    if (queueFailure !== 401) {
+      await until(() => queueReads === recoveryQueueRead && !ui.get('#refresh-queue').disabled, 'recovery queue settled');
+    }
+  } else {
+    assert.equal(queueReads, 0);
+  }
+  if (retryQueue) {
+    assert.match(ui.get('#status-count-state').textContent, /Current requests unavailable/);
+    ui.get('#refresh-queue').click();
+    await until(() => queueReads === recoveryQueueRead + 1 && ui.get('#status-count-state').textContent === '',
+      'later queue refresh restored the counts');
+  }
+  if (queueFailure !== 401) {
+    expireQueue = true;
+    ui.get('#refresh-queue').click();
+  }
+  await until(() => ui.get('#workspace').hidden, 'the sign-in screen is shown');
+  const message = ui.get('#signed-out-message').textContent;
+  if (!retryQueue && confirmed && queueFailure) {
+    assert.match(message, /^Request changes saved\..*Sign in again to review the committed request\.$/);
+  } else if (!retryQueue && !confirmed && (firstDetailFails || queueFailure)) {
+    assert.equal(message, 'The save outcome could not be confirmed. Refresh before continuing. Sign in again to check the authoritative result before retrying.');
+  } else {
+    assert.equal(message, 'Your staff session ended or no longer has access. Sign in again.');
+  }
+  assert.equal(ui.calls.filter(call => call.url.endsWith('/action') && call.init.method === 'POST').length, 1,
+    'Recovery never resubmits the save');
+}, { request: { autohold: false } }));
+
+for (const lateQueueExpires of [false, true]) test(`Already own retry keeps a newer uncertain save after the older queue ${lateQueueExpires ? 'expires' : 'refreshes'}`, () => fixture(`?request=${id}`, async ui => {
+  let finishLookup, finishFirstRead, saves = 0, subsequentQueueReads = 0, expireQueue = lateQueueExpires;
+  ui.setApi(({ pathname, request }) => {
+    if (pathname.endsWith('/bib-lookup')) {
+      const match = { bibId: 9001, requestId: id, libraryOrgId: request.libraryOrgId,
+        version: request.version, title: 'Catalog title' };
+      if (saves) return response(200, match);
+      return new Promise(resolve => { finishLookup = () => resolve(response(200, { ...match,
+        queueActions: { useBib: { blockingReason: 'stale_version' } } })); });
+    }
+    if (pathname.endsWith(`/title-requests/${id}`)) {
+      if (saves === 2) return response(503, { message: 'Details temporarily unavailable' });
+      if (saves === 1 && !finishFirstRead) {
+        const saved = { ...request };
+        return new Promise(resolve => { finishFirstRead = () => resolve(response(200, saved)); });
+      }
+    }
+    if (saves === 2 && pathname.endsWith('/title-requests')) {
+      subsequentQueueReads += 1;
+      if (expireQueue) return response(401, { code: 'staff_session_invalid' });
+    }
+  });
+  ui.setOperation(({ init }) => {
+    saves += 1;
+    if (saves === 2) throw new TypeError('Failed to fetch');
+    Object.assign(ui.readRequest(), { version: 'v2', notes: JSON.parse(init.body).notes });
+    return response(200, { committed: true, request: null, refreshUnavailable: true, finalStatus: 'suggestion' });
+  });
+
+  [...document.querySelectorAll('.action-bar button')].find(button => button.textContent.trim() === 'Already own').click();
+  await until(() => finishLookup, 'catalog lookup is in flight');
+  ui.edit('.edit-form textarea', 'First note');
+  ui.get('.request-save-footer button[type="submit"]').click();
+  await until(() => finishFirstRead, 'committed first save is waiting on details');
+  finishLookup();
+  await until(() => ui.get('.automatic-hold-review-refresh button'), 'stale lookup offers a retry');
+  ui.get('.automatic-hold-review-refresh button').click();
+  await until(() => ui.get('.action-choice button[type="submit"]') && !ui.get('#refresh-queue').disabled,
+    'retry restores the review for the saved request');
+
+  ui.edit('.edit-form textarea', 'Second note');
+  ui.get('.request-save-footer button[type="submit"]').click();
+  await until(() => /could not refresh/.test(ui.get('.automatic-hold-review-refresh [role="alert"]')?.textContent),
+    'second save and its recovery read both lose their results');
+  finishFirstRead();
+  if (!lateQueueExpires) {
+    await until(() => subsequentQueueReads === 1 && !ui.get('#refresh-queue').disabled, 'older queue refresh succeeded');
+    expireQueue = true;
+    ui.get('#refresh-queue').click();
+  }
+  await until(() => ui.get('#workspace').hidden, 'a queue refresh expires the session');
+  assert.match(ui.get('#signed-out-message').textContent, /The save outcome could not be confirmed/);
+  assert.equal(ui.calls.filter(call => call.url.endsWith('/action') && call.init.method === 'POST').length, 2,
+    'Only the two deliberate saves submit a mutation');
+}));
+
 test('explicit revert keeps the detail and clears only the discarded draft', () => fixture(`?request=${id}`, async ui => {
   ui.edit('.edit-form input', 'Unsaved title');
   [...document.querySelectorAll('.request-save-footer button')].find(button => button.textContent === 'Revert changes').click(); await settle();
@@ -1236,14 +1404,13 @@ test('new authoritative version cannot inherit ephemeral verification', () => fi
   const posts = ui.calls.filter(call => call.url.endsWith('/action')).length;
   ui.allowDiscard();
   [...document.querySelectorAll('.action-bar button')].find(button => button.textContent === 'Already own').click(); await settle();
-  const linkPanel = ui.get('.bib-link-panel');
-  assert.equal(linkPanel.hidden, false, 'An unverified authoritative BIB opens the inline catalog-link panel.');
+  const review = ui.get('.action-choice');
+  assert.equal(ui.get('.automatic-hold-review-refresh [role=alert]').textContent,
+    'The request or catalog match changed. Refresh the current request before continuing.',
+    'The v2 review rejects the catalog response scoped to v1.');
   assert.equal(ui.get('.polaris-selection-context').textContent, '', 'A new request version has no inherited ephemeral verification details.');
   assert.equal(ui.calls.filter(call => call.url.endsWith('/action')).length, posts, 'Already own cannot mutate until this version has a verified BIB.');
-  linkPanel.querySelector('.form-actions .primary-button').click();
-  await settle();
-  assert.match(linkPanel.querySelector('[role="alert"]').textContent, /Search Polaris and use the matching result/);
-  assert.equal(ui.calls.filter(call => call.url.endsWith('/action')).length, posts, 'Unverified completion remains a local validation error.');
+  assert.equal(review.querySelector('button[type=submit]'), null);
 }, { verified: false }));
 test('open close back does not reopen the closed request', () => fixture('?stage=profile', async ui => {
   ui.get('[data-view="queue"]').click(); await settle();

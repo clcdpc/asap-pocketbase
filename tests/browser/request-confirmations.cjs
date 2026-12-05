@@ -6,7 +6,8 @@ const path = require('node:path');
 const { chromium } = require('playwright');
 const { decideConfirmation, rejectNativeDialogs } = require('./confirmation.cjs');
 const [baseURL, artifacts, staffId, tenantId, email, templateId, purchaseId, rejectionId, savedBibId, optoutId, untouchedId, missingBibId] = process.argv.slice(2);
-const purchaseTaskDescription = 'A matching BIB exists, and the patron does not want a hold. ASAP will create a task in Additional copies to purchase another copy of this title, then close this request without placing a hold.';
+const purchaseTaskDescription = 'This request already has a verified BIB ID. Confirming closes this request without placing a hold.';
+const purchaseHoldDescription = 'This request already has a verified BIB ID. Confirming moves it straight to Pending hold, where ASAP will try to place the hold automatically.';
 
 (async () => {
   await fs.mkdir(artifacts, { recursive: true });
@@ -866,7 +867,7 @@ const purchaseTaskDescription = 'A matching BIB exists, and the patron does not 
       form.requestSubmit(document.querySelector('.request-save-footer button[type="submit"]'));
     });
     await preferenceOn;
-    await page.waitForFunction(() => document.querySelector('.action-choice')?.textContent.includes('Pending hold for automatic hold placement'));
+    await review().getByText(purchaseHoldDescription, { exact: true }).waitFor();
     holdReview = review(); await panelState(holdReview);
     assert.match(await page.locator('#app-status').textContent(), /Automatic holds are now on/);
     const refreshedSavedBib = await getDetail(savedBibId);
@@ -953,8 +954,7 @@ const purchaseTaskDescription = 'A matching BIB exists, and the patron does not 
       if (id === savedBibId) {
         panel = await holdOpeningEnter('Purchase');
         assert.equal(await panel.getByRole('checkbox').count(), 0);
-        assert.match(await panel.textContent(), /purchase reminder does not apply/);
-        assert.match(await panel.textContent(), /Pending hold for automatic hold placement/);
+        assert.equal(await panel.locator('p').textContent(), purchaseHoldDescription);
         await panel.locator('button[type=submit]').press('Enter');
       } else {
         const sourceBeforePurchaseTask = await getDetail(id);

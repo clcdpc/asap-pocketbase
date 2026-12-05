@@ -498,6 +498,7 @@ public sealed partial class PolarisProtocolTests
               {"ElementID":2,"Label":"Publisher","Value":"Catalog publisher"},
               {"ElementID":6,"Label":"ISBN","Value":"9780000000001"},
               {"ElementID":17,"Label":"Format","Value":"Book"},
+              {"ElementID":5,"Label":"Edition:","Value":"Second edition"},
               {"ElementID":1,"Label":"Publication Date","Value":"2026"}],
              "Title":"Catalog title","Author":["Catalog author"],"Publisher":["Catalog publisher"],
              "Format":"Book","ISBN":"9780000000001"}
@@ -510,10 +511,30 @@ public sealed partial class PolarisProtocolTests
         Assert.AreEqual("Catalog title", result.Title);
         Assert.AreEqual("Catalog author", result.Author);
         Assert.AreEqual("2026", result.Publication);
+        Assert.AreEqual("Second edition", result.Edition);
         Assert.AreEqual("Book", result.Format);
         Assert.AreEqual("9780000000001", result.Identifier);
         Assert.AreEqual("Catalog publisher", result.Publisher);
         StringAssert.Contains(handler.RequestPaths[0], "/bib/9001");
+    }
+
+    [TestMethod]
+    public async Task PolarisExactBibUsesFirstNonblankEditionWithoutPublicationDate()
+    {
+        var handler = new StaticResponseHandler(HttpStatusCode.OK,
+            """
+            {"PAPIErrorCode":0,"BibGetRows":[{"ElementID":35,"Label":"Title:","Value":"Catalog title"},
+              {"ElementID":5,"Label":"Édition:","Value":" "},
+              {"ElementID":5,"Label":"Édition:","Value":" Second edition "},
+              {"ElementID":5,"Label":"Édition:","Value":"Later edition"}]}
+            """);
+        var provider = await CreatePolarisProviderAsync(handler);
+
+        var result = await provider.ValidateBibAsync(9001, 2, CancellationToken.None);
+
+        Assert.IsTrue(result.IsValid);
+        Assert.IsNull(result.Publication);
+        Assert.AreEqual("Second edition", result.Edition);
     }
 
     [TestMethod]
@@ -531,6 +552,7 @@ public sealed partial class PolarisProtocolTests
         Assert.IsNull(result.Title);
         Assert.IsNull(result.Author);
         Assert.IsNull(result.Publication);
+        Assert.IsNull(result.Edition);
         Assert.IsNull(result.Format);
         Assert.IsNull(result.Identifier);
         Assert.IsNull(result.Publisher);
