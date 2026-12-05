@@ -72,11 +72,11 @@ exports.verifySettingsDraftBlockers = async (page, args, report, ready, scan) =>
   const saveSettings = async () => {
     const response = page.waitForResponse(response => response.request().method() === 'POST' && new URL(response.url()).pathname === '/api/asap/staff/settings');
     await page.locator('#settings-save').click(); assert.equal((await response).status(), 200);
-    await page.waitForFunction(() => document.getElementById('settings-save-title').textContent === 'No changes' && !document.getElementById('settings-form').inert);
+    await page.waitForFunction(() => document.getElementById('settings-save-title').textContent === 'No unsaved changes' && !document.getElementById('settings-form').inert);
   };
   const discard = async () => {
     await decideConfirmation(page, () => page.locator('#settings-discard').click(), dialog => dialog.accept());
-    await page.waitForFunction(() => document.getElementById('settings-save-title').textContent === 'No changes' && !document.getElementById('settings-form').inert);
+    await page.waitForFunction(() => document.getElementById('settings-save-title').textContent === 'No unsaved changes' && !document.getElementById('settings-form').inert);
   };
   page.on('request', record);
   try {
@@ -158,7 +158,7 @@ exports.verifySettingsDraftBlockers = async (page, args, report, ready, scan) =>
     await page.locator('#settings-message').filter({ hasText: 'earlier Settings context' }).waitFor();
     assert.equal(await page.locator('#settings-scope').inputValue(), 'system');
     assert.equal(await page.locator('#settings-staff').isHidden(), true); assert.equal(writes.length, beforeStaleRecovery);
-    assert.equal(await page.locator('#settings-save-title').textContent(), 'No changes');
+    assert.equal(await page.locator('#settings-save-title').textContent(), 'No unsaved changes');
     await page.locator('#settings-scope').selectOption(args.scopeId); await ready(args.scopeId);
     witness.unavailableRecoveryStaleContext = true;
 
@@ -195,7 +195,7 @@ exports.verifySettingsDraftBlockers = async (page, args, report, ready, scan) =>
     assert.equal(writes.length, beforeUncertainNavigation); assert.equal(await row(first.id).getByLabel(/^Display name/).inputValue(), 'private saved blocker');
     await decideConfirmation(page, () => page.locator('#settings-refresh').click(), dialog => dialog.accept()); await settled();
     assert.equal(await row(first.id).getByLabel(/^Display name/).inputValue(), committed.user.displayName);
-    assert.equal(await page.locator('#settings-save-title').textContent(), 'No changes');
+    assert.equal(await page.locator('#settings-save-title').textContent(), 'No unsaved changes');
     const originalRetry = page.waitForResponse(response => response.request().method() === 'DELETE' && response.url().endsWith(`/users/${second.id}`));
     await decideConfirmation(page, () => row(second.id).getByRole('button', { name: 'Deactivate', exact: true }).click(), dialog => dialog.accept());
     assert.equal((await originalRetry).status(), 200); await settled();
@@ -250,7 +250,7 @@ exports.verifySettingsDraftBlockers = async (page, args, report, ready, scan) =>
     await oldContext.press('Enter');
     await page.locator('#settings-message').filter({ hasText: 'earlier Settings context' }).waitFor();
     assert.equal(await page.locator('#settings-scope').inputValue(), 'system'); assert.equal(writes.length, beforeContextNavigation);
-    assert.equal(await page.locator('#settings-save-title').textContent(), 'No changes');
+    assert.equal(await page.locator('#settings-save-title').textContent(), 'No unsaved changes');
     await page.locator('#settings-scope').selectOption(args.scopeId); await ready(args.scopeId);
     witness.staleContextActionRetired = true;
 

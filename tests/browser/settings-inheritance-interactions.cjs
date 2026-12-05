@@ -24,7 +24,7 @@ exports.verifyInheritanceInteractions = async (page, args, report, ready, scan) 
   const reload = async () => { await page.reload({ waitUntil: 'networkidle' }); await ready(args.scopeId); };
   const discard = async () => {
     await decideConfirmation(page, () => page.locator('#settings-discard').click(), dialog => dialog.accept());
-    await page.waitForFunction(() => document.getElementById('settings-save-title').textContent === 'No changes' &&
+    await page.waitForFunction(() => document.getElementById('settings-save-title').textContent === 'No unsaved changes' &&
       !document.getElementById('settings-form').inert);
   };
   const original = await read('system');

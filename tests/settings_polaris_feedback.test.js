@@ -190,7 +190,7 @@ async function polarisFixture(journey, initialAccepted = {}) {
           'API key saved. Leave blank to keep the current key; enter a new key to replace it.');
         assert.equal(get('#polaris-admin-pass-status').textContent,
           'System staff password saved. Leave blank to keep the current password; enter a new password to replace it.');
-        assert.equal(get('#settings-save-title').textContent, 'No changes');
+        assert.equal(get('#settings-save-title').textContent, 'No unsaved changes');
       } else {
         assert.equal(get('#polaris-api-key-status').textContent, 'No API key saved.', `${outcome}: no confirmed save may be implied`);
         assert.equal(get('#polaris-admin-pass-status').textContent, 'No system staff password saved.');

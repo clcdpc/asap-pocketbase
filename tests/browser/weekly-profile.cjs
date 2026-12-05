@@ -116,9 +116,8 @@ async function main() {
     const field = page.getByRole('textbox', { name: 'Additional weekly summary email (optional)', exact: true });
     assert.equal(await field.inputValue(), '', 'Absent preference remains blank.');
     assert.equal(await field.getAttribute('aria-describedby'), 'weekly-email-help');
-    const help = await page.locator('#weekly-email-help').textContent();
-    assert.match(help, /primary notification email/); assert.match(help, /distinct additional address receives a copy/);
-    assert.match(help, /leave blank for primary only/); assert.match(help, /Turning off weekly summaries prevents both/);
+    assert.equal(await page.locator('#weekly-email-help').innerText(), 'Add a second email address to receive a copy.');
+    assert.equal(await page.locator('#weekly-enabled-help').innerText(), 'Turning this off stops delivery to both addresses.');
     await field.fill('invalid');
     await page.getByRole('button', { name: 'Save profile', exact: true }).click();
     assert.equal(await field.evaluate(node => node.validity.typeMismatch), true);
@@ -178,7 +177,7 @@ async function main() {
     await scan(zoomPage, 'native-200-percent');
     const visualGeometry = await zoomPage.evaluate(() => {
       const selectors = ['#profile-form', '#notification-email-label', '#notification-email', '#notification-email-help',
-        '#weekly-email-label', '#weekly-email', '#weekly-email-help', '#new-patron-request-email-enabled', '#weekly-enabled', '#purchase-default',
+        '#weekly-email-label', '#weekly-email', '#weekly-email-help', '#new-patron-request-email-enabled', '#weekly-enabled', '#weekly-enabled-help', '#purchase-default',
         '#additional-copy-default', '#mine-default', '#profile-form .form-actions'];
       return { width: innerWidth, height: innerHeight, scrollWidth: document.documentElement.scrollWidth,
         bounds: Object.fromEntries(selectors.map(selector => {
@@ -207,7 +206,10 @@ async function main() {
     assert.equal(report.externalRequests, 0); assert.deepEqual(report.pageErrors, []);
   } finally {
     await fs.writeFile(path.join(artifacts, 'browser-results.json'), JSON.stringify(report, null, 2));
-    for (const context of contexts) await context.close();
+    for (const context of contexts) {
+      for (const page of context.pages()) await page.unrouteAll({ behavior: 'wait' });
+      await context.close();
+    }
     await browser.close();
   }
 }

@@ -132,7 +132,7 @@ public static partial class StaffEmailTemplateCatalog
         new(AdditionalCopyReminder, "Additional-copy reminder", "Sent when staff request a reminder after creating an additional-copy task.", AdditionalCopyReminderPlaceholders),
         new(AdditionalCopyAssignment, "Additional-copy task assigned", "Sent when an additional-copy task is assigned to a staff member.", AdditionalCopyAssignmentPlaceholders),
         new(NewPatronRequest, "New patron purchase request", "Sent to subscribed staff who can view a newly submitted patron purchase request.", NewPatronRequestPlaceholders),
-        new(WeeklySummary, "Weekly action summary", "Sent weekly to subscribed staff for the summary's authorized library or all-library data scope.", WeeklyPlaceholders)
+        new(WeeklySummary, "Weekly action summary", "Sent weekly to staff who sign up. The summary covers one library or all libraries, depending on access.", WeeklyPlaceholders)
     ];
 
     public static StaffEmailTemplateDefinition? Find(string templateKey) =>

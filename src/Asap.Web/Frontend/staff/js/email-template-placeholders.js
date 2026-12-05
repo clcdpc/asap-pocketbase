@@ -393,6 +393,13 @@ export function createEmailTemplatePlaceholders({ root, panel, listen, captureCo
     card.details.append(admin, layout, card.error);
     owner.append(card.toggle, card.details);
     for (const control of editor.querySelectorAll('[data-template-field]')) card.entries.push(createEntry(card, control));
+    if (owner.dataset.templateAudience === 'staff') {
+      const help = make('small', 'field-help');
+      help.id = `${card.details.id}-placeholder-help`;
+      help.append('Use ', make('code', '', '{{recipientName}}'), ' to insert the staff member’s name.');
+      editor.prepend(help);
+      for (const entry of card.entries) entry.trigger.setAttribute('aria-describedby', help.id);
+    }
     cards.set(owner, card);
     listen(card.toggle, 'click', () => setExpanded(card, card.details.hidden));
     return card;

@@ -1,7 +1,7 @@
 import { authorizedJson, isAbortError } from './http.js';
 import { createLatestLoad } from '../../shared/latest-load.js';
 import { byDisplayLabel } from './display-order.js';
-import { positivePolarisId } from './research.js';
+import { exactBibLookup, positivePolarisId } from './research.js';
 import { eligibleRowActions } from './request-row-actions.js';
 import { actorKey } from './session-identity.js';
 import { validRequestId } from './recent-requests.js';
@@ -112,14 +112,14 @@ export function createRequestWorkflows({ context, editor, announce, request: sen
     actionChoice = null;
   }
 
-  function dismissActionChoice() {
+  function dismissActionChoice(returnFocus = true) {
     const choice = actionChoice;
     if (!choice) return;
     cancelActionChoiceLoad();
     interactionScope.release(dialogForms.get(choice.panel));
     context.endInlineAction(choice.panel);
     choice.panel.remove();
-    if (choice.returnFocus?.isConnected) choice.returnFocus.focus();
+    if (returnFocus && choice.returnFocus?.isConnected) choice.returnFocus.focus();
   }
 
   function invalidateAutomaticHoldReview(choice, changed) {
@@ -148,7 +148,19 @@ export function createRequestWorkflows({ context, editor, announce, request: sen
     submit.focus({ preventScroll: true, focusVisible: true });
   }
 
+  const bibDraftWarning = element('p', { role: 'alert', text: 'Save or revert the changed BIB ID before checking the catalog match.' });
+  function showBibDraftWarning() {
+    root.querySelector('.request-workflow-panel').append(bibDraftWarning);
+  }
+
   function editorAutomaticHoldDraftChanged(changed) {
+    if (editor.hasSavedBibInForm()) {
+      bibDraftWarning.remove();
+    } else if (actionChoice?.action === 'alreadyOwn') {
+      dismissActionChoice(false);
+      showBibDraftWarning();
+      return;
+    }
     invalidateAutomaticHoldReview(actionChoice, changed);
   }
 
@@ -160,29 +172,19 @@ export function createRequestWorkflows({ context, editor, announce, request: sen
 
   function captureAutomaticHoldReview() {
     const choice = actionChoice;
-    if (!choice?.automaticHoldChanged || !dependsOnAutomaticHold(choice.action, choice.request)) return null;
+    if (!choice || !dependsOnAutomaticHold(choice.action, choice.request)) return null;
     return Object.freeze({ requestId: String(choice.request.id), status: choice.request.status,
       bibid: choice.request.bibid == null ? null : String(choice.request.bibid), action: choice.action,
       emailPurchaseReminder: choice.input?.type === 'checkbox' ? choice.input.checked : undefined });
   }
 
-  function requireAutomaticHoldReviewRefresh(message, retry) {
+  function blockAutomaticHoldReview() {
     const choice = actionChoice;
     if (!choice?.panel.isConnected) return;
     choice.refreshRequired = true;
     if (choice.submit) {
       choice.submit.disabled = true;
     }
-    choice.panel.querySelector('.automatic-hold-review-refresh')?.remove();
-    const retryButton = commandButton('Retry current request', 'refresh', async () => {
-      if (retryButton.disabled || actionChoice !== choice || !isCurrentDialogRequest()) return;
-      retryButton.disabled = true;
-      await retry();
-      if (actionChoice === choice && retryButton.isConnected) retryButton.disabled = false;
-    });
-    choice.panel.append(element('div', { className: 'automatic-hold-review-refresh' }, [
-      element('p', { role: 'alert', text: message }), retryButton
-    ]));
   }
 
   function showForm(form, cancel) {
@@ -335,16 +337,21 @@ export function createRequestWorkflows({ context, editor, announce, request: sen
     const cancel = commandButton('Cancel', 'times', dismissActionChoice);
     let input;
     if (action === 'purchase') {
-      const entersPendingHold = Boolean(request.bibid);
+      const hasBib = Boolean(request.bibid);
       input = createsPurchaseTask
         ? element('input', { type: 'checkbox', checked: actor.additionalCopyReminderDefault })
-        : entersPendingHold ? null : element('input', { type: 'checkbox', checked: actor.purchaseReminderDefault });
-      const explanation = createsPurchaseTask
-        ? 'A matching BIB exists, and the patron does not want a hold. ASAP will create a task in Additional copies to purchase another copy of this title, then close this request without placing a hold.'
-        : request.bibid
-          ? `${request.autohold ? 'Purchase moves this verified BIB to Pending hold for automatic hold placement' : 'Automatic hold is off. Purchase closes this request without placing a hold'} after server verification. A purchase reminder does not apply. The final state comes from the server.`
-          : 'Purchase moves this request to Outstanding purchase. A reminder is optional.';
-      panel.append(heading, element('p', { text: explanation }));
+        : hasBib ? null : element('input', { type: 'checkbox', checked: actor.purchaseReminderDefault });
+      let explanation = 'Purchase moves this request to Outstanding purchase. A reminder is optional.';
+      if (hasBib) {
+        explanation = 'Verify this BIB in Polaris and save it before confirming the purchase.';
+        if (request.bibidStaffVerified === true && positivePolarisId(request.bibid) !== null) {
+          explanation = request.autohold
+            ? ['This request already has a verified BIB ID. Confirming moves it straight to ',
+              element('strong', { text: 'Pending hold' }), ', where ASAP will try to place the hold automatically.']
+            : 'This request already has a verified BIB ID. Confirming closes this request without placing a hold.';
+        }
+      }
+      panel.append(heading, element('p', {}, explanation));
       if (input) panel.append(element('label', { className: 'check-field' },
         [input, element('span', { text: createsPurchaseTask ? 'Email me a purchase reminder' : 'Send purchase reminder' })]));
     } else {
@@ -426,12 +433,107 @@ export function createRequestWorkflows({ context, editor, announce, request: sen
     submit.focus({ preventScroll: true });
   }
 
+  async function showAlreadyOwnMatch(returnFocus) {
+    if (context.hasInlineAction() || !allowRequestMutation(request, { consumes: editor.draft() })) return;
+    if (!editor.hasSavedBibInForm()) {
+      showBibDraftWarning();
+      return;
+    }
+    const bibId = request.bibid;
+    const scope = { requestId: String(request.id), libraryOrgId: request.libraryOrgId };
+    const status = element('p', { id: 'already-own-match-status', role: 'status', text: 'Checking BIB ID in Polaris…' });
+    const heading = element('h3', { id: 'already-own-match-heading', 'aria-describedby': status.id, tabindex: '-1', text: 'Already own' });
+    const panel = element('form', { className: 'action-choice', 'aria-labelledby': heading.id });
+    const cancel = commandButton('Cancel', 'times', dismissActionChoice);
+    const search = commandButton('Search for a different record', 'search', () => {
+      if (!live() || isPending()) return;
+      dismissActionChoice();
+      editor.beginBibLink(returnFocus, '', true);
+    }, 'secondary-button', !request.capabilities?.canChangeBib);
+    const actions = element('div', { className: 'form-actions' }, [search, cancel]);
+    const feedback = element('div', { role: 'alert' });
+    const submit = element('button', { type: 'submit', className: 'primary-button', disabled: true,
+      'aria-describedby': 'already-own-match-record' },
+      request.autohold ? 'Confirm and move to Pending hold' : 'Confirm and close without a hold');
+    const choice = { request, action: 'alreadyOwn', panel, returnFocus, submit, ready: false };
+    const live = () => actionChoice === choice && isCurrent() && panel.isConnected && editor.hasSavedBibInForm();
+    actionChoice = choice;
+    panel.addEventListener('submit', async event => {
+      event.preventDefault();
+      if (!live() || submit.disabled || !choice.ready || isPending() || editor.isAutomaticHoldDraftChanged()) return;
+      submit.disabled = true;
+      feedback.textContent = '';
+      const result = await context.completeBibLink(bibId, editor.draft());
+      if (!live()) return;
+      if (editor.needsBibLinkReload() || ['bib_not_found', 'invalid_bib', 'bib_unverified', 'bib_required'].includes(result?.code)) {
+        dismissActionChoice();
+        editor.beginBibLink(returnFocus, result?.message);
+      } else {
+        invalidateAutomaticHoldReview(choice, editor.isAutomaticHoldDraftChanged());
+        if (result?.outcome === 'rejected' && result.message) {
+          feedback.textContent = result.message;
+          if (!submit.disabled && document.activeElement === document.body) submit.focus();
+        }
+      }
+    });
+    panel.append(heading, status, actions);
+    showForm(panel, dismissActionChoice);
+    heading.focus();
+    invalidateAutomaticHoldReview(choice, editor.isAutomaticHoldDraftChanged());
+    const load = reads.begin('action-choice');
+    try {
+      const record = await exactBibLookup(send, scope, bibId, load.signal);
+      if (!live() || !load.isCurrent()) return;
+      if (record?.bibId !== bibId || record.requestId !== scope.requestId ||
+          record.libraryOrgId !== scope.libraryOrgId || record.version !== request.version ||
+          record.queueActions?.useBib?.blockingReason === 'stale_version') {
+        const focus = panel.contains(document.activeElement);
+        status.textContent = '';
+        search.disabled = true;
+        context.requireCatalogMatchRefresh(focus);
+        return;
+      }
+      heading.textContent = 'Confirm the catalog match';
+      status.textContent = 'Is this the right catalog record for this request?';
+      const metadata = [record.author && `Author: ${record.author}`,
+        record.publication ? `Publication: ${record.publication}` : record.edition && `Edition: ${record.edition}`,
+        `BIB: ${bibId}`].filter(Boolean);
+      actions.before(element('div', { id: 'already-own-match-record' }, [
+        element('strong', { text: record.title || '(No title returned)' }),
+        element('p', { className: 'polaris-metadata', text: metadata.join(' · ') })
+      ]),
+        element('p', {}, request.autohold
+          ? ['Confirming records the Already own decision and moves this request to ', element('strong', { text: 'Pending hold' }),
+            '. ASAP will try to place the hold automatically.']
+          : 'Confirming records the Already own decision and closes this request without placing a hold.'));
+      actions.after(feedback);
+      choice.ready = true;
+      actions.prepend(submit);
+      invalidateAutomaticHoldReview(choice, editor.isAutomaticHoldDraftChanged());
+      if (document.activeElement === heading && !submit.disabled) submit.focus();
+    } catch (error) {
+      if (!live() || !load.isCurrent() || error.status === 401) return;
+      if (error.response?.code === 'bib_not_found') {
+        status.textContent = `BIB ID ${bibId} could not be found in Polaris.`;
+      } else {
+        status.textContent = 'The BIB ID check could not be completed.';
+        actions.prepend(commandButton('Retry', 'refresh', () => {
+          if (!live() || isPending()) return;
+          dismissActionChoice();
+          void showAlreadyOwnMatch(returnFocus);
+        }));
+      }
+    } finally {
+      reads.finish('action-choice', load.token);
+    }
+  }
+
   function restoreAutomaticHoldReview(saved) {
     if (!saved || saved.requestId !== String(request.id) || !isCurrentDialogRequest()) return false;
     const allowed = new Set(request.capabilities?.allowedActions || []);
     if (request.status !== saved.status || String(request.bibid ?? '') !== String(saved.bibid ?? '') ||
         !dependsOnAutomaticHold(saved.action, request) || !allowed.has(saved.action) ||
-        saved.action === 'alreadyOwn' && (request.bibidStaffVerified !== true || positivePolarisId(request.bibid) === null)) {
+        saved.action === 'alreadyOwn' && positivePolarisId(request.bibid) === null) {
       announce('The request or its permissions changed. Review the current request before continuing.', 'warning');
       return false;
     }
@@ -453,12 +555,13 @@ export function createRequestWorkflows({ context, editor, announce, request: sen
   }
 
   async function runAction(request, action, targetStatus, choices = {}, draft = null, returnFocus = null, confirmed = false) {
-    if (action === 'alreadyOwn' &&
-        (request.bibidStaffVerified !== true || positivePolarisId(request.bibid) === null)) {
-      editor.beginBibLink(returnFocus);
+    if (action === 'alreadyOwn') {
+      if (request.status !== 'suggestion' || !request.capabilities?.allowedActions?.includes(action)) return;
+      if (positivePolarisId(request.bibid) === null || editor.needsBibLinkReload()) editor.beginBibLink(returnFocus);
+      else await showAlreadyOwnMatch(returnFocus);
       return;
     }
-    const entersPendingHold = action === 'catalogFound' || action === 'alreadyOwn' ||
+    const entersPendingHold = action === 'catalogFound' ||
       targetStatus === 'pending_hold' || action === 'purchase' && Boolean(request.bibid);
     if (!allowRequestMutation(request, { consumes: draft })) {
       if (entersPendingHold && editor.isDirty() && editor.draft() !== draft && !isPending()) {
@@ -475,14 +578,13 @@ export function createRequestWorkflows({ context, editor, announce, request: sen
       }
     }
     const confirmations = {
-      alreadyOwn: `Record that the library already owns this title and ${request.autohold ? 'move the verified BIB to Pending hold' : 'close it without a hold'}?`,
       catalogFound: `${request.autohold ? 'Move this verified catalog title to Pending hold' : 'Close this verified catalog title without a hold'}?`,
       silentClose: 'Close this suggestion without a rejection email? It will leave the active queue.',
       closeDuplicate: 'Close this request as a duplicate of an existing patron hold? No new hold will be placed.',
       close: 'Close this hold-placed request? Its placed-hold history will remain.',
       reopen: 'Reopen this closed request as a suggestion? The action will assign a manual claim to you.'
     };
-    const labels = { alreadyOwn: 'Already own', catalogFound: request.autohold ? 'Ready for hold' : 'Close without hold',
+    const labels = { catalogFound: request.autohold ? 'Ready for hold' : 'Close without hold',
       silentClose: 'Close silently', closeDuplicate: 'Close duplicate', close: 'Close request', reopen: 'Reopen request' };
     if (confirmations[action] && !confirmed) {
       showActionConfirmation(request, action, labels[action], confirmations[action], labels[action],
@@ -507,12 +609,8 @@ export function createRequestWorkflows({ context, editor, announce, request: sen
         return;
       }
     }
-    const result = await mutateRequest(request, `/api/asap/staff/title-requests/${request.id}/action`, body,
+    await mutateRequest(request, `/api/asap/staff/title-requests/${request.id}/action`, body,
       createsPurchaseTask ? 'Additional-copy task created.' : 'Workflow action completed.', draft);
-    if (action === 'alreadyOwn' && ['bib_not_found', 'invalid_bib', 'bib_unverified', 'bib_required'].includes(result?.code)) {
-      dismissActionChoice();
-      editor.beginBibLink(returnFocus, result.message);
-    }
   }
 
   async function showAssignment(request, returnFocus) {
@@ -786,7 +884,12 @@ export function createRequestWorkflows({ context, editor, announce, request: sen
     return form;
   }
 
-  function invalidate() { cancelAssignmentCandidateLoad(); cancelPickupOptionsLoad(); reads.begin('action-choice').abort(); }
+  function invalidate() {
+    cancelAssignmentCandidateLoad();
+    cancelPickupOptionsLoad();
+    reads.begin('action-choice').abort();
+    if (actionChoice?.action === 'alreadyOwn' && actionChoice.panel.isConnected) dismissActionChoice();
+  }
   return {
     buildActions: () => buildActionBar(request),
     buildHold: () => request.holdOperation ? buildHoldOperation(request, request.holdOperation) : null,
@@ -797,7 +900,7 @@ export function createRequestWorkflows({ context, editor, announce, request: sen
     preservedDraftsForEditorSave,
     captureAutomaticHoldReview,
     restoreAutomaticHoldReview,
-    requireAutomaticHoldReviewRefresh,
+    blockAutomaticHoldReview,
     runAction: (action, options = {}) => runAction(request, action, undefined, {}, null,
       options.returnFocus || null, options.confirmed === true),
     startAction(action) {

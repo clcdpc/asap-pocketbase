@@ -63,6 +63,7 @@ public sealed record BibValidationResult(
     bool IsValid, string? Title = null, string? Author = null, string? Publication = null,
     string? Format = null, string? Identifier = null, string? Publisher = null)
 {
+    public string? Edition { get; init; }
     public int? MaterialTypeId { get; init; }
     // The primary TOM is separate from the composite display format.
     internal int? PrimaryMaterialTypeId { get; init; }

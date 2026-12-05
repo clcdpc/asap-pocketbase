@@ -3993,7 +3993,7 @@ async function runStaffRoster(browser, args, axeSource, report) {
     await rowFor(first.id).waitFor(); await settled();
     assert.equal(await page.locator('.settings-staff-summary[aria-expanded="true"]').count(), 0);
     assert.equal(await page.locator('#staff-add-form').isHidden(), true);
-    assert.equal(await page.locator('#settings-save-title').textContent(), 'No changes');
+    assert.equal(await page.locator('#settings-save-title').textContent(), 'No unsaved changes');
     assert.equal(writes.length, 0);
     const firstRow = rowFor(first.id), secondRow = rowFor(second.id), inactiveRow = rowFor(inactive.id);
     const filter = page.getByRole('checkbox', { name: 'Show inactive accounts', exact: true });
@@ -4028,7 +4028,7 @@ async function runStaffRoster(browser, args, axeSource, report) {
     await inactiveRow.getByRole('button', { name: 'Cancel', exact: true }).click();
     await page.keyboard.press('Escape');
     await filter.uncheck();
-    assert.equal(await page.locator('#settings-save-title').textContent(), 'No changes');
+    assert.equal(await page.locator('#settings-save-title').textContent(), 'No unsaved changes');
     await disclosure.focus(); await page.keyboard.press('Enter');
     assert.equal(await disclosure.getAttribute('aria-expanded'), 'true');
     assert.equal(await firstRow.getByLabel(/^Email address/).inputValue(), first.userPrincipalName);
@@ -4148,7 +4148,7 @@ async function runStaffRoster(browser, args, axeSource, report) {
     assert.ok(order.findIndex(row => row.id === first.id) < order.findIndex(row => row.id === inactive.id));
     assert.equal(order.some((row, index) => row.inactive && order.slice(index + 1).some(next => !next.inactive)), false);
     await capture('desktop', 'staff-roster-saved-reordered');
-    assert.equal(await page.locator('#settings-save-title').textContent(), 'No changes');
+    assert.equal(await page.locator('#settings-save-title').textContent(), 'No unsaved changes');
     assert.equal((await page.locator('#settings-message').textContent()).includes('blocking this action'), false);
     assert.equal((await page.locator('#app-status').textContent()).includes('blocking this action'), false);
 
@@ -4383,7 +4383,7 @@ async function runCurrentStaffPreferenceRevisions(browser, args, axeSource, repo
     await page.route('**/api/asap/staff/polaris/test', route => route.fulfill({ status: 502, json: { code: 'polaris_unavailable' } }));
     await page.locator('#btn-test-polaris').click();
     await page.locator('#polaris-test-result').filter({ hasText: 'Polaris is unavailable.' }).waitFor();
-    assert.equal(await page.locator('#settings-save-title').textContent(), 'No changes');
+    assert.equal(await page.locator('#settings-save-title').textContent(), 'No unsaved changes');
     await scan(page, axeSource, args.artifactRoot, report, 'desktop', 'polaris-diagnostic-unavailable');
     await page.getByRole('button', { name: 'Profile', exact: true }).click();
     await page.locator('#profile-view').waitFor({ state: 'visible' });

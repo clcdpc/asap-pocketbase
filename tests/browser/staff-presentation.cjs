@@ -526,7 +526,7 @@ async function verifyPolarisSettings(page, width, scope, scan, report) {
             await decideConfirmation(page, () => page.locator('#settings-discard').click(), dialog => dialog.accept());
           }
           await page.waitForFunction(() => !document.getElementById('settings-form').inert &&
-            !document.getElementById('settings-refresh').disabled && document.getElementById('settings-save-title').textContent === 'No changes');
+            !document.getElementById('settings-refresh').disabled && document.getElementById('settings-save-title').textContent === 'No unsaved changes');
         };
         const auditPickerVariants = async state => {
 
@@ -672,6 +672,12 @@ async function verifyPolarisSettings(page, width, scope, scan, report) {
           if (!persistent && width === 1280) {
             const writesBefore = apiWrites.length;
             const draftBefore = await draftStatus();
+            await page.setViewportSize({ width: 768, height: 900 });
+            assert.equal(await page.locator('#settings-save-title').evaluate(title => {
+              const text = document.createRange();
+              text.selectNodeContents(title);
+              return text.getClientRects().length;
+            }), 1, `${scope}: the clean footer status fits on one line at 768px`);
             for (const config of [
               { name: 'desktop', width: 1280, zoom: '', theme: 'light' },
               { name: '760', width: 760, zoom: '', theme: 'light' },
@@ -687,6 +693,30 @@ async function verifyPolarisSettings(page, width, scope, scan, report) {
                 await page.locator(`#settings-nav-${panel}`).click();
                 if (panel === 'staff') await page.locator('#staff-refresh:not([disabled])').waitFor();
                 const state = `audit-${scope}-${config.name}-${panel}`;
+                assert.equal(await page.locator('#settings-save-title').innerText(), 'No unsaved changes', state);
+                assert.equal(await page.locator('#settings-save-detail').isVisible(), false, state);
+                if (panel === 'workflow') {
+                  const login = page.getByRole('checkbox', { name: 'Let eligible patrons use cards from other libraries', exact: true });
+                  assert.equal(await login.isVisible(), true);
+                  const checkHelp = async () => assert.equal(await page.locator('#cross-library-login-help').innerText(),
+                    await login.isChecked() ? 'Requests follow this library’s rules.' : 'Requests follow the rules of the patron’s home library.');
+                  await checkHelp();
+                  if (config.name === 'desktop') {
+                    await login.setChecked(!await login.isChecked());
+                    await checkHelp();
+                    if (scope !== 'system') {
+                      await page.getByRole('button', { name: 'Use system value for Let eligible patrons use cards from other libraries', exact: true }).click();
+                      await checkHelp();
+                    }
+                    await discardSpacingDraft();
+                    await checkHelp();
+                  }
+                  assert.equal(await page.getByRole('checkbox', { name: 'Let patrons decline automatic holds', exact: true }).isVisible(), true);
+                }
+                if (panel === 'smtp') {
+                  const testEmail = page.getByRole('group', { name: 'Test email', exact: true });
+                  assert.equal(await testEmail.getByText('Send a test using the saved email settings.', { exact: true }).isVisible(), true);
+                }
                 await auditSpacing(state);
                 if (panel === 'workflow' && ['desktop', '390', 'css-200'].includes(config.name)) {
                   await auditPickerVariants(state);
@@ -865,7 +895,7 @@ async function verifyPolarisSettings(page, width, scope, scan, report) {
             const changed = originalStaffUrl !== expectedCandidate;
             assert.equal(await page.locator('#settings-save').isEnabled(), changed,
               `${width}px/${scope}: applying the candidate updates only a changed draft`);
-            assert.equal(await page.locator('#settings-save-title').textContent(), changed ? 'Unsaved changes' : 'No changes');
+            assert.equal(await page.locator('#settings-save-title').textContent(), changed ? 'Unsaved changes' : 'No unsaved changes');
             assert.match(await staffUrlPreview.textContent(), changed
               ? /Staff URL draft updated/ : /Staff URL already matches/);
             await scan(`settings-current-address-${scope}`);
