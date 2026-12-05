@@ -146,4 +146,4 @@ Historical receipts and superseded selection designs remain in Git history.
 Historical sequential-runner measurements and review findings are recorded in
 [test-selection.md](test-selection.md#sequential-runner-qualification-record).
 The preceding population/dependency audit remains in
-[ci-simplification.md](../../docs/implementation/ci-simplification.md).
+[ci-simplification.md](test-selection.md).

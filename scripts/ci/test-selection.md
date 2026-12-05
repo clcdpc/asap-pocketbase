@@ -169,7 +169,7 @@ Failure uploads preserve partial diagnostics. Reused suites produce no new
 original evidence or empty diagnostic report.
 Compare equivalent cold populations separately from evidence reuse, and report
 runner queueing/startup separately from test-command wall time. See
-[the implementation and validation record](../../docs/implementation/ci-simplification.md).
+[the implementation and validation record](test-selection.md).
 
 ## Sequential-runner qualification record
 

@@ -206,7 +206,7 @@ separate shared initialization. SQL operations retain their original behavior.
 Only explicit completion sets `succeeded=true`; failed/cancelled scopes retain
 false. Writes are serialized and I/O errors cannot replace fixture exceptions.
 Nested spans must not be added to wall time; the report retains parent/process
-identity and interval unions. See [the measurement method](../../docs/implementation/ci-simplification.md)
+identity and interval unions. See [the measurement method](test-selection.md)
 for operation boundaries and observed costs.
 
 ## SQL DMV snapshots
