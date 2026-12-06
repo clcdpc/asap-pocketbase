@@ -44,6 +44,11 @@ function settingsData(note, version, formats = []) {
   return {
     orgId: '2',
     version,
+    customizations: {
+      sectionsByLibrary: libraryOverride.patron ? { 2: ['patron'] } : {},
+      selectedGroups: libraryOverride.patron ? ['patronText'] : [],
+      selectedTemplateIds: []
+    },
     organization: { id: 2, name: 'Library Two', abbreviation: 'TWO', active: true, version },
     stored: {
       systemSettings: { enabledLibraryOrgIds: [2], libraryOrgIds: [2] },
@@ -107,6 +112,8 @@ async function flush() {
     global.FormData = dom.window.FormData;
     global.Node = dom.window.Node;
     global.Event = dom.window.Event;
+    dom.window.HTMLDialogElement.prototype.showModal = function () { this.open = true; };
+    dom.window.HTMLDialogElement.prototype.close = function () { this.open = false; };
 
     let saved = false;
     let savedNote = 'Saved library note';
@@ -207,11 +214,17 @@ async function flush() {
     const save = document.getElementById('settings-save');
     const discard = document.getElementById('settings-discard');
     const reset = document.getElementById('settings-reset');
+    const individual = document.getElementById('settings-reset-individual');
+    const chooser = document.getElementById('settings-reset-chooser');
+    const patronBadge = () => document.querySelector('[data-settings-group="patronText"] .settings-customized');
     assert.strictEqual(saveBar.classList.contains('attention'), false);
     assert.strictEqual(save.disabled, true, document.getElementById('settings-message').textContent);
     assert.strictEqual(discard.hidden, true);
     assert.strictEqual(reset.hidden, false);
     assert.strictEqual(reset.disabled, false);
+    individual.click();
+    assert.match(chooser.textContent, /no saved individual overrides/);
+    chooser.querySelector('[data-dialog-close]').click();
     const note = document.getElementById('patron-login-note');
     note.value = 'Saved library note';
     note.dispatchEvent(new dom.window.Event('input', { bubbles: true }));
@@ -219,6 +232,7 @@ async function flush() {
     assert.strictEqual(save.disabled, false);
     assert.strictEqual(saveDetail.textContent, 'Changes are local until you save this settings context.');
     assert.strictEqual(discard.hidden, false);
+    assert.strictEqual(patronBadge(), null, 'A new draft does not mark the group as customized.');
     assert.strictEqual(reset.hidden, false);
     assert.strictEqual(reset.disabled, false);
     document.getElementById('settings-form').dispatchEvent(new dom.window.Event('submit', {
@@ -243,6 +257,10 @@ async function flush() {
     assert.strictEqual(discard.hidden, true);
     assert.strictEqual(reset.hidden, false);
     assert.strictEqual(reset.disabled, false);
+    assert.ok(patronBadge(), 'The accepted reload shows customization.');
+    individual.click();
+    assert.strictEqual(chooser.querySelector('[data-reset-choice]').textContent, 'Patron text → Login note');
+    chooser.querySelector('[data-dialog-close]').click();
 
     note.value = 'Saved again';
     note.dispatchEvent(new dom.window.Event('input', { bubbles: true }));
@@ -264,6 +282,7 @@ async function flush() {
     assert.strictEqual(discard.hidden, true);
     assert.strictEqual(reset.hidden, false);
     assert.strictEqual(reset.disabled, true);
+    assert.ok(patronBadge(), 'An unavailable refresh preserves the last accepted summary.');
 
     refreshFailureStatus = 0;
     document.getElementById('settings-refresh').click();
@@ -460,6 +479,8 @@ async function flush() {
     global.FormData = retiredDom.window.FormData;
     global.Node = retiredDom.window.Node;
     global.Event = retiredDom.window.Event;
+    retiredDom.window.HTMLDialogElement.prototype.showModal = function () { this.open = true; };
+    retiredDom.window.HTMLDialogElement.prototype.close = function () { this.open = false; };
     const retiredActor = {
       id: '2', tenantId: 'tenant-1', objectId: 'object-2', role: 'admin', organizationId: 2
     };
@@ -468,6 +489,7 @@ async function flush() {
     let settingsReads = 0;
     let mutationPosts = 0;
     let rejectMutationJson;
+    let finishEarlierRead;
     global.fetch = async (url, options = {}) => {
       const requestUrl = String(url);
       if (requestUrl.endsWith('/api/asap/staff/session')) {
@@ -475,6 +497,11 @@ async function flush() {
       }
       if (requestUrl.includes('/api/asap/staff/settings?orgId=2')) {
         settingsReads += 1;
+        if (settingsReads === 3) {
+          return new Promise(resolve => {
+            finishEarlierRead = () => resolve(response(200, settingsData('Earlier actor customization', 'obsolete')));
+          });
+        }
         return response(200, settingsData('System login note', settingsReads === 1 ? 'actor-a-v1' : 'actor-b-v1'));
       }
       if (requestUrl.endsWith('/api/asap/staff/organizations')) {
@@ -537,6 +564,21 @@ async function flush() {
       'actor A response cannot replace actor B authoritative settings');
     assert.strictEqual(settingsReads, 2, 'uncertain actor A result is not treated as success and reloaded into actor B');
     assert.strictEqual(mutationPosts, 1, 'the uncertain actor A save is never replayed automatically');
+    const earlierRefresh = retiredController.load();
+    retiredController.setStaff({ ...replacementActor, id: '4' });
+    await retiredController.activate('patron');
+    finishEarlierRead();
+    assert.strictEqual(await earlierRefresh, false);
+    assert.strictEqual(document.querySelector('[data-settings-group="patronText"] .settings-customized'), null);
+    assert.strictEqual(document.querySelector('#settings-scope option[value="2"]').textContent, 'Library Two');
+    const laterTrigger = document.getElementById('settings-reset-individual');
+    laterTrigger.click();
+    const laterChooser = document.getElementById('settings-reset-chooser');
+    assert.match(laterChooser.textContent, /no saved individual overrides/);
+    retiredController.signedOut();
+    assert.strictEqual(laterChooser.open, false);
+    assert.strictEqual(laterChooser.querySelector('[data-reset-choice]'), null);
+    assert.strictEqual(document.querySelector('#settings-scope option[value="2"]'), null);
     retiredController.dispose();
     retiredDom.window.close();
     console.log('Settings save completion refreshes the baseline and leaves the form clean');

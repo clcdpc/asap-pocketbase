@@ -24,7 +24,7 @@ public sealed partial class PatronJourneyTests
             await ExecuteNonQueryAsync("""
                 INSERT INTO [asap].[Organization]
                     ([Id], [DisplayName], [Abbreviation], [OrganizationCodeId], [ParentOrganizationId], [IsActive])
-                VALUES (@org, N'Override metadata witness', N'OMW', 2, 1, 1);
+                VALUES (@org, N'Override metadata witness with a long library name for accessible Settings scope options', N'OMW', 2, 1, 1);
                 INSERT INTO [asap].[ExternalSearchProvider]
                     ([OrganizationId], [ProviderKey], [Label], [UrlTemplate], [IsEnabled], [SortOrder])
                 VALUES (1, N'audit_provider_a_' + @suffix, N'System provider A', N'https://catalog.example.org/a?q={query}', 1, 9811),
@@ -41,7 +41,16 @@ public sealed partial class PatronJourneyTests
                 INSERT INTO [asap].[EmailTemplate]
                     ([OrganizationId], [TemplateKey], [DisplayName], [SubjectTemplate], [BodyTemplate], [IsHidden], [IsCustom], [SortOrder])
                 VALUES (1, N'rejection:audit_reset_' + @suffix, N'Reset lineage witness', N'System reset subject', N'System reset body', 0, 0, 9900),
-                       (@org, N'rejection:audit_reset_custom_' + @suffix, N'Owned reset witness', N'Owned subject', N'Owned raw' + NCHAR(13) + NCHAR(10) + N'body  ', 0, 1, 9901);
+                       (@org, N'rejection:audit_reset_custom_' + @suffix, N'Owned reset witness', N'Owned subject', N'Owned raw' + NCHAR(13) + NCHAR(10) + N'body  ', 0, 1, 9901),
+                       (1, N'rejection:audit_duplicate_a_' + @suffix, N'Duplicate rejection', N'System duplicate A', N'System body', 0, 0, 9902),
+                       (1, N'rejection:audit_duplicate_b_' + @suffix, N'Duplicate rejection', N'System duplicate B', N'System body', 0, 0, 9903);
+                INSERT INTO [asap].[EmailTemplate]
+                    ([OrganizationId], [TemplateKey], [SourceTemplateId], [SubjectTemplate], [BodyTemplate], [IsHidden], [IsCustom], [SortOrder])
+                SELECT @org, [TemplateKey], [Id],
+                    CASE WHEN [TemplateKey] = N'rejection:audit_duplicate_a_' + @suffix THEN N'Library duplicate A' ELSE N'Library duplicate B' END,
+                    N'Library body', 0, 0, 0
+                FROM [asap].[EmailTemplate] WHERE [OrganizationId] = 1 AND [TemplateKey] IN
+                    (N'rejection:audit_duplicate_a_' + @suffix, N'rejection:audit_duplicate_b_' + @suffix);
                 """, ("@org", libraryId), ("@suffix", suffix));
             using (var initial = await ReadSettingsDocumentAsync(client, libraryId.ToString()))
             {
@@ -119,6 +128,18 @@ public sealed partial class PatronJourneyTests
             Assert.AreEqual(0, resetLineageCount, "Reset-only drafts and explicit cleanup must leave no Library lineage for either witness.");
             using var report = JsonDocument.Parse(await File.ReadAllTextAsync(Path.Combine(artifactDirectory, "settings-browser-results.json")));
             Assert.IsTrue(report.RootElement.GetProperty("libraryOverrideMetadataRoundTrip").GetBoolean());
+            Assert.IsTrue(report.RootElement.GetProperty("customizationDiscovery").GetBoolean());
+             Assert.IsTrue(report.RootElement.GetProperty("duplicateTemplateResets").GetBoolean());
+             Assert.IsTrue(report.RootElement.GetProperty("logoReset").GetBoolean());
+             Assert.AreEqual(1, await ReadCountWithParameterAsync("""
+                 SELECT COUNT(*) FROM [asap].[Branding] WHERE [OrganizationId] = @org AND [LogoData] IS NULL
+                     AND [LogoContentType] IS NULL AND [LogoFileName] IS NULL AND [LogoAltText] = N'Library reset alt text';
+                 """, ("@org", libraryId)));
+             Assert.AreEqual(2, await ReadCountWithParameterAsync("""
+                 SELECT COUNT(*) FROM [asap].[EmailTemplate] WHERE [OrganizationId] = @org AND [BodyTemplate] = N'Library body'
+                     AND (([TemplateKey] = N'rejection:audit_duplicate_a_' + @suffix AND [SubjectTemplate] IS NULL)
+                     OR ([TemplateKey] = N'rejection:audit_duplicate_b_' + @suffix AND [SubjectTemplate] = N'Library duplicate B'));
+                 """, ("@org", libraryId), ("@suffix", suffix)));
             Assert.IsTrue(report.RootElement.GetProperty("templateResetOnlyNoLineage").GetBoolean());
             Assert.IsTrue(report.RootElement.GetProperty("templateResetKeepsSiblingPinsAndRawRows").GetBoolean());
             Assert.IsTrue(report.RootElement.GetProperty("inheritanceInteractionWitness").GetProperty("cancelPreservedAndAcceptDiscardedBoth").GetBoolean());
@@ -161,9 +182,15 @@ public sealed partial class PatronJourneyTests
                     (N'audit_format_a_' + @suffix, N'audit_format_b_' + @suffix, N'audit_inherited_' + @suffix,
                      N'audit_custom_' + @suffix, N'audit_sparse_' + @suffix, N'audit_retired_' + @suffix);
                 DELETE FROM [asap].[PatronSettings] WHERE [OrganizationId] = @org;
+                DELETE FROM [asap].[Branding] WHERE [OrganizationId] = @org;
+                UPDATE [asap].[Branding] SET [LogoData] = NULL, [LogoContentType] = NULL, [LogoFileName] = NULL
+                WHERE [OrganizationId] = 1 AND [LogoFileName] = N'system-reset-' + @suffix + N'.gif';
+                DELETE FROM [asap].[EmailSettings] WHERE [OrganizationId] = @org;
+                DELETE FROM [asap].[CommonCreatorSet] WHERE [OrganizationId] = @org;
                 DELETE FROM [asap].[WorkflowSettings] WHERE [OrganizationId] = @org;
                 DELETE FROM [asap].[EmailTemplate] WHERE [OrganizationId] = @org;
-                DELETE FROM [asap].[EmailTemplate] WHERE [OrganizationId] = 1 AND [TemplateKey] = N'rejection:audit_reset_' + @suffix;
+                DELETE FROM [asap].[EmailTemplate] WHERE [OrganizationId] = 1 AND [TemplateKey] IN
+                    (N'rejection:audit_reset_' + @suffix, N'rejection:audit_duplicate_a_' + @suffix, N'rejection:audit_duplicate_b_' + @suffix);
                 DELETE FROM [asap].[Organization] WHERE [Id] = @org;
                 """, ("@org", libraryId), ("@suffix", suffix));
         }

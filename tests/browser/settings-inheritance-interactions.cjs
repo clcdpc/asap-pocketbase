@@ -4,21 +4,21 @@ const { decideConfirmation } = require('./confirmation.cjs');
 
 // Runs inside the production GET/editor/POST journey. Only the temporary long
 // System references are saved; the tested Library edits must all be discarded.
-exports.verifyInheritanceInteractions = async (page, args, report, ready, scan) => {
+exports.verifyInheritanceInteractions = async (page, args, report, ready, scan, saveSettings) => {
   const read = scope => page.evaluate(async scope => {
     const response = await fetch(`/api/asap/staff/settings?orgId=${encodeURIComponent(scope)}`);
     if (!response.ok) throw new Error(`Inheritance witness GET ${response.status}`);
     return response.json();
   }, scope);
-  const post = async values => {
-    const current = await read('system');
-    const result = await page.evaluate(async ({ values, version }) => {
+  const post = async (values, orgId = 'system') => {
+    const current = await read(orgId);
+    const result = await page.evaluate(async ({ values, version, orgId }) => {
       const session = await (await fetch('/api/asap/staff/session')).json();
       const response = await fetch('/api/asap/staff/settings', { method: 'POST',
         headers: { 'Content-Type': 'application/json', 'X-ASAP-Antiforgery': session.antiforgeryToken },
-        body: JSON.stringify({ orgId: 'system', version, ...values }) });
+        body: JSON.stringify({ orgId, version, ...values }) });
       return { status: response.status, body: await response.text() };
-    }, { values, version: current.version });
+    }, { values, version: current.version, orgId });
     assert.equal(result.status, 200, result.body);
   };
   const reload = async () => { await page.reload({ waitUntil: 'networkidle' }); await ready(args.scopeId); };
@@ -139,4 +139,336 @@ exports.verifyInheritanceInteractions = async (page, args, report, ready, scan) 
     assert.equal(item.contentVisible, true); assert.equal(item.content, item.expected); assert.equal(item.focused, true);
     assert.match(item.status, /Library setting.*Unsaved/);
   }
+  if (saveSettings) {
+    const editor = { read, post, reload, discard };
+    await verifyCustomizationDiscovery(page, args, report, ready, scan, saveSettings, editor);
+    await verifyDuplicateTemplateResets(page, args, report, saveSettings, editor);
+    await verifyLogoReset(page, args, report, ready, saveSettings, editor);
+  }
 };
+
+function resetChooser(page) {
+  const trigger = page.locator('#settings-reset-individual'), dialog = page.locator('#settings-reset-chooser');
+  const choice = label => dialog.getByRole('button', { name: label, exact: true });
+  const open = async () => {
+    await trigger.press('Enter');
+    await dialog.waitFor();
+  };
+  const choose = async label => {
+    await open();
+    await choice(label).press('Enter');
+    assert.equal(await dialog.isHidden(), true);
+  };
+  return { trigger, dialog, choice, open, choose };
+}
+
+const active = locator => locator.evaluate(node => node === document.activeElement);
+
+async function verifyCustomizationDiscovery(page, args, report, ready, scan, saveSettings, { read, post, reload, discard }) {
+  const key = 'staff_purchase_reminder', scope = args.scopeId;
+  const system = await read('system');
+  const original = system.stored.configuredSystem.templates.find(row => row.templateKey === key);
+  const template = values => ({ templateKey: key, ...values });
+  const librarySubject = 'Library reminder for {{recipientName}}', libraryBody = 'Library reminder body for {{recipientName}}';
+  const laterSubject = 'Updated system reminder for {{recipientName}}';
+  const rawTemplate = data => data.stored.libraryOverride.templates.find(row => row.templateKey === key);
+  const scoped = page.locator('#settings-scope'), option = scoped.locator(`option[value="${scope}"]`);
+  const nav = name => page.locator(`#settings-nav-${name}`).click();
+  const { trigger, dialog, choice, open, choose } = resetChooser(page);
+  const card = page.locator(`[data-template-key="${key}"]`);
+  const subject = card.locator('[data-template-field="subject"]'), body = card.locator('[data-template-field="body"]');
+  const resetSubject = card.locator('[data-template-status="subject"] .settings-use-system');
+  const patronGroup = page.locator('[data-settings-group="patronText"]');
+  const senderGroup = page.locator('#settings-smtp [data-settings-group="sender"]');
+  const currentTitle = page.locator('#patron-page-title');
+  const badge = '.settings-customized';
+  const writes = [];
+  const record = request => {
+    if (!['GET', 'HEAD'].includes(request.method()) && new URL(request.url()).pathname.startsWith('/api/asap/staff/settings')) {
+      writes.push(request.postDataJSON());
+    }
+  };
+  await post({
+    patron: { pageTitle: system.systemValues.patron.pageTitle },
+    workflow: { commonAuthorsEnabled: false, commonAuthorsList: [], autoPromote: false },
+    email: { fromName: 'Library sender' },
+    templates: [template({ subject: librarySubject, body: libraryBody })]
+  }, scope);
+  page.on('request', record);
+  try {
+    await reload();
+    const accepted = await read(scope);
+    await scoped.selectOption('system'); await ready('system');
+    await nav('start');
+    const orderedNames = await scoped.locator('option').allTextContents();
+    await nav('patron');
+    assert.equal(await option.textContent(), `${accepted.organization.name} (Customized)`);
+    assert.deepEqual((await scoped.locator('option').allTextContents()).map(name => name.replace(/ \(Customized\)$/, '')), orderedNames);
+    assert.equal(await patronGroup.locator(badge).count(), 0);
+    assert.equal(await trigger.isHidden(), true);
+    await nav('staff');
+    assert.doesNotMatch(await option.textContent(), /\(Customized\)/);
+    assert.equal(await scoped.inputValue(), 'system');
+    await scoped.selectOption(scope); await ready(scope);
+    await nav('patron');
+    assert.equal(await patronGroup.locator(badge).count(), 1);
+    assert.match(await currentTitle.locator('..').locator('.settings-inheritance-status').textContent(), /Matches system/);
+    await currentTitle.fill('Unrelated patron draft');
+    await open();
+    assert.match(await dialog.locator('h3').allTextContents().then(values => values.join(', ')), /Email \/ Postmark, Workflow, Patron experience, Email templates/);
+    assert.equal(await choice('Purchase reminder → Subject').count(), 1);
+    assert.equal(await choice('Purchase reminder → Message body').count(), 1);
+    assert.equal(await choice('Common creators → Common creator list').count(), 1);
+    assert.equal(await choice('Suggestion and eligibility → Automatically promote approved purchases when an eligible catalog match is found').count(), 1);
+    assert.equal(await dialog.getByRole('button', { name: /Owned format|Owned reset witness/ }).count(), 0);
+    assert.equal(await active(dialog.getByRole('button', { name: 'Close' })), true);
+    await page.setViewportSize({ width: 320, height: 800 });
+    await scan('customization-chooser-mobile');
+    await page.emulateMedia({ colorScheme: 'dark' });
+    await scan('customization-chooser-mobile-dark');
+    await page.emulateMedia({ colorScheme: 'light' });
+    await page.keyboard.press('Escape');
+    assert.equal(await dialog.isHidden(), true);
+    assert.equal(await active(trigger), true);
+
+    await choose('Purchase reminder → Subject');
+    assert.equal(await card.locator('[data-template-toggle]').getAttribute('aria-expanded'), 'true');
+    assert.equal(await active(resetSubject), true);
+    assert.equal(await resetSubject.evaluate(node => node.matches(':focus-visible')), true);
+    assert.equal((await read(scope)).version, accepted.version);
+    assert.deepEqual(writes, [], 'Opening and choosing a target are read-only.');
+    await resetSubject.press('Enter');
+    assert.equal(await subject.inputValue(), original.subject);
+    assert.equal(await body.inputValue(), libraryBody);
+    assert.match(await card.locator('.settings-template-title').textContent(), /Customized/);
+    await choose('Purchase reminder → Subject (reset pending)');
+    assert.equal(await active(card.locator('[data-template-status="subject"]')), true);
+    assert.equal(await subject.inputValue(), original.subject);
+    await nav('patron');
+    assert.equal(await currentTitle.inputValue(), 'Unrelated patron draft');
+    await discard();
+    await page.setViewportSize({ width: 1280, height: 900 });
+    await choose('Purchase reminder → Subject');
+    assert.equal(await subject.inputValue(), librarySubject);
+
+    await choose('Common creators → Common creator list');
+    const creatorReset = page.locator('#common-creators-inherit-field .settings-use-system');
+    assert.equal(await active(creatorReset), true);
+    assert.equal(await page.locator('#common-authors-enabled').isChecked(), false);
+    assert.equal(await page.locator('#common-authors-label').evaluate(node => node.inert), true);
+    assert.deepEqual(writes, []);
+    await decideConfirmation(page, () => creatorReset.press('Enter'), confirmation => confirmation.accept());
+    const pendingCreators = page.locator('#common-creators-inherit-field .settings-inheritance');
+    assert.equal(await active(pendingCreators), true);
+    assert.match(await pendingCreators.textContent(), /Using system value · Unsaved/);
+    assert.equal(await page.locator('[data-settings-group="commonCreators"]').locator(badge).count(), 1);
+    await discard();
+
+    await choose('Purchase reminder → Subject');
+    await resetSubject.press('Enter');
+    const rejectSave = route => route.request().method() === 'POST'
+      ? route.fulfill({ status: 400, json: { code: 'validation_error', message: 'Settings test rejection.' } })
+      : route.fallback();
+    const settingsRoute = '**/api/asap/staff/settings';
+    await page.route(settingsRoute, rejectSave);
+    try {
+      await page.locator('#settings-save').click();
+      await page.locator('#settings-message').filter({ hasText: 'Settings test rejection.' }).waitFor();
+      assert.equal(await card.locator('.settings-template-title').locator(badge).count(), 1);
+      assert.equal(rawTemplate(await read(scope)).subject, librarySubject);
+    } finally {
+      await page.unroute(settingsRoute, rejectSave);
+    }
+    const payload = await saveSettings();
+    assert.deepEqual(payload.templates.map(item => ({ key: item.templateKey, subject: item.subject, hasBody: Object.hasOwn(item, 'body') })),
+      [{ key, subject: null, hasBody: false }]);
+    await reload();
+    const saved = await read(scope);
+    assert.equal(rawTemplate(saved).subject, null);
+    assert.equal(rawTemplate(saved).body, libraryBody);
+    assert.deepEqual(saved.stored.libraryOverride.workflow, accepted.stored.libraryOverride.workflow);
+    assert.deepEqual(saved.stored.libraryOverride.formats, accepted.stored.libraryOverride.formats);
+    assert.deepEqual(saved.stored.libraryOverride.templates.filter(item => item.isCustom),
+      accepted.stored.libraryOverride.templates.filter(item => item.isCustom));
+    await nav('templates');
+    assert.match(await option.textContent(), / \(Customized\)$/);
+    assert.equal(await card.locator('.settings-template-title').locator(badge).count(), 1);
+    await open();
+    assert.equal(await choice('Purchase reminder → Subject').count(), 0);
+    assert.equal(await choice('Purchase reminder → Message body').count(), 1);
+    await page.keyboard.press('Escape');
+    await post({ templates: [template({ subject: laterSubject })] });
+    await reload();
+    await choose('Purchase reminder → Message body');
+    assert.equal(await subject.inputValue(), laterSubject);
+    assert.equal(await body.inputValue(), libraryBody);
+
+    await choose('Patron text → Page title');
+    await page.locator('[data-setting-key="pageTitle"] .settings-use-system').press('Enter');
+    assert.equal(await patronGroup.locator(badge).count(), 1);
+    await choose('Sender identity → From name');
+    await page.locator('#settings-smtp [data-setting-key="fromName"] .settings-use-system').press('Enter');
+    assert.equal(await senderGroup.locator(badge).count(), 1);
+    assert.match(await option.textContent(), / \(Customized\)$/);
+    await saveSettings();
+    assert.equal(await senderGroup.locator(badge).count(), 0);
+    assert.doesNotMatch(await option.textContent(), /\(Customized\)/);
+    await nav('patron');
+    assert.equal(await patronGroup.locator(badge).count(), 0);
+    assert.equal(await page.locator('[data-settings-group="publicationAndFormats"]').locator(badge).count(), 1);
+    assert.match(await option.textContent(), / \(Customized\)$/, 'Library-owned records retain the section indicator.');
+    report.customizationDiscovery = true;
+  } finally {
+    page.off('request', record);
+    await post({ templates: [template({ subject: original.subject })] });
+    await post({ workflow: { commonAuthorsEnabled: null, commonAuthorsList: null, autoPromote: null },
+      templates: [template({ reset: true })] }, scope);
+    if (report.customizationDiscovery) await reload();
+  }
+}
+
+async function verifyDuplicateTemplateResets(page, args, report, saveSettings, { read }) {
+  const keys = ['a', 'b'].map(suffix => `rejection:audit_duplicate_${suffix}_${args.formatCode}`);
+  const subjects = ['Library duplicate A', 'Library duplicate B'];
+  const { choice, open, choose } = resetChooser(page);
+  const before = await read(args.scopeId);
+  await open();
+  for (const subject of subjects) {
+    assert.equal(await choice(`Duplicate rejection (${subject}) → Subject`).count(), 1);
+    assert.equal(await choice(`Duplicate rejection (${subject}) → Entire template`).count(), 1);
+  }
+  await page.keyboard.press('Escape');
+  for (const [index, key] of keys.entries()) {
+    await choose(`Duplicate rejection (${subjects[index]}) → Subject`);
+    const card = page.locator(`[data-template-key="${key}"]`);
+    const toggle = card.locator('[data-template-toggle]');
+    assert.equal(await toggle.getAttribute('aria-expanded'), 'true');
+    assert.ok((await toggle.textContent()).includes(`Duplicate rejection (${subjects[index]})`));
+    const reset = card.locator('[data-template-status="subject"] .settings-use-system');
+    assert.equal(await active(reset), true);
+    assert.equal(await reset.evaluate(node => node.matches(':focus-visible')), true);
+  }
+  assert.equal((await read(args.scopeId)).version, before.version);
+  await choose(`Duplicate rejection (${subjects[0]}) → Subject`);
+  await page.locator(`[data-template-key="${keys[0]}"] [data-template-status="subject"] .settings-use-system`).press('Enter');
+  const payload = await saveSettings();
+  assert.deepEqual(payload.templates.map(item => [item.templateKey, item.subject]), [[keys[0], null]]);
+  const after = (await read(args.scopeId)).stored.libraryOverride.templates;
+  assert.equal(after.find(item => item.templateKey === keys[0]).subject, null);
+  assert.equal(after.find(item => item.templateKey === keys[1]).subject, subjects[1]);
+  report.duplicateTemplateResets = true;
+}
+
+async function verifyLogoReset(page, args, report, ready, saveSettings, { read, post, reload, discard }) {
+  const scope = args.scopeId, label = 'Branding → Logo image';
+  const image = { logoData: 'R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7', contentType: 'image/gif' };
+  const { choice, open, choose } = resetChooser(page);
+  const preview = page.locator('#branding-preview'), previewSource = page.locator('#branding-preview-source');
+  const status = page.locator('#branding-status'), clear = page.locator('#clear-branding-logo');
+  const badge = page.locator('[data-settings-group="branding"] .settings-customized');
+  const logo = page.locator('#branding-logo'), title = page.locator('#patron-page-title');
+  const libraryBranding = () => read(scope).then(data => data.stored.libraryOverride.branding);
+  const waitForImage = async (organizationId, label) => {
+    await preview.waitFor({ state: 'visible' });
+    assert.equal(await preview.evaluate(node => node.complete && node.naturalWidth > 0 &&
+      new URL(node.src).searchParams.get('libraryOrgId')), organizationId);
+    assert.match(await previewSource.textContent(), label);
+  };
+  const stage = async () => {
+    await choose(label);
+    assert.equal(await active(clear), true);
+    await clear.press('Enter');
+    assert.match(await status.textContent(), /Logo reset pending/);
+    assert.equal(await page.locator('#settings-save').isEnabled(), true);
+    assert.equal(await page.locator('#settings-discard').isVisible(), true);
+    assert.equal(await badge.count(), 1);
+  };
+  const writes = [];
+  const record = request => {
+    const path = new URL(request.url()).pathname;
+    if (request.method() === 'POST' && path.startsWith('/api/asap/staff/settings')) writes.push(path);
+  };
+  assert.equal((await read('system')).stored.configuredSystem.branding.hasLogo, false,
+    'This fixture starts without a system image.');
+  try {
+    await post({ branding: { ...image, fileName: `system-reset-${args.formatCode}.gif` } });
+    await post({ branding: { ...image, fileName: 'library-reset.gif', altText: 'Library reset alt text' } }, scope);
+    await reload();
+    const acceptedVersion = (await read(scope)).version;
+    page.on('request', record);
+    await choose(label);
+    assert.equal(await active(clear), true);
+    await waitForImage(scope, /Saved library logo/);
+    assert.equal(await page.locator('#settings-save').isDisabled(), true);
+    await logo.setInputFiles({ name: 'other-draft.gif', mimeType: image.contentType, buffer: Buffer.from(image.logoData, 'base64') });
+    await stage();
+    assert.equal(await logo.evaluate(node => node.files.length), 0, 'A reset and an upload cannot own the same draft.');
+    await waitForImage('1', /Inherited system logo/);
+    assert.equal(await preview.getAttribute('alt'), 'Library reset alt text');
+    await choose(`${label} (reset pending)`);
+    assert.equal(await active(status), true);
+    assert.deepEqual(writes, []);
+    await discard();
+    await waitForImage(scope, /Saved library logo/);
+    assert.equal(await status.textContent(), '');
+    assert.equal((await read(scope)).version, acceptedVersion);
+    assert.deepEqual(writes, []);
+
+    await title.fill('Unrelated title saved with logo reset');
+    await stage();
+    const settingsRoute = '**/api/asap/staff/settings';
+    const rejectSave = route => route.request().method() === 'POST'
+      ? route.fulfill({ status: 400, json: { code: 'validation_error', message: 'Logo reset test rejection.' } })
+      : route.fallback();
+    await page.route(settingsRoute, rejectSave);
+    try {
+      await page.locator('#settings-save').click();
+      await page.locator('#settings-message').filter({ hasText: 'Logo reset test rejection.' }).waitFor();
+      await choose(`${label} (reset pending)`);
+      assert.equal(await active(status), true);
+      await waitForImage('1', /Inherited system logo/);
+      assert.equal(await badge.count(), 1);
+      assert.equal((await read(scope)).version, acceptedVersion);
+      assert.equal((await libraryBranding()).hasLogo, true);
+      assert.equal(await title.inputValue(), 'Unrelated title saved with logo reset');
+    } finally {
+      await page.unroute(settingsRoute, rejectSave);
+    }
+    const saved = await saveSettings();
+    assert.deepEqual(saved.branding, { clearLogo: true });
+    assert.equal(saved.patron.pageTitle, 'Unrelated title saved with logo reset');
+    assert.deepEqual(writes, ['/api/asap/staff/settings', '/api/asap/staff/settings']);
+    await waitForImage(scope, /Inherited system logo/);
+    assert.equal((await libraryBranding()).altText, 'Library reset alt text');
+    assert.equal((await libraryBranding()).hasLogo, false);
+    await open();
+    assert.equal(await choice(label).count(), 0);
+    await page.keyboard.press('Escape');
+
+    await post({ branding: { clearLogo: true } });
+    await post({ branding: { ...image, fileName: 'library-reset.gif' } }, scope);
+    await reload();
+    await stage();
+    assert.equal(await preview.isHidden(), true);
+    assert.equal(await preview.getAttribute('src'), null);
+    assert.match(await previewSource.textContent(), /No logo configured/);
+    const scopeControl = page.locator('#settings-scope');
+    const postedBeforeSwitch = writes.length;
+    await decideConfirmation(page, () => scopeControl.selectOption('system'), dialog => dialog.accept());
+    await ready('system');
+    assert.equal(await status.textContent(), '');
+    assert.equal(await page.locator('#settings-save').isDisabled(), true);
+    await scopeControl.selectOption(scope); await ready(scope);
+    await waitForImage(scope, /Saved library logo/);
+    assert.equal(writes.length, postedBeforeSwitch);
+    await stage();
+    assert.deepEqual((await saveSettings()).branding, { clearLogo: true });
+    assert.equal((await libraryBranding()).hasLogo, false);
+    assert.equal((await libraryBranding()).altText, 'Library reset alt text');
+    assert.equal(await preview.isHidden(), true);
+    report.logoReset = true;
+  } finally {
+    page.off('request', record);
+    if ((await read('system')).stored.configuredSystem.branding.hasLogo) await post({ branding: { clearLogo: true } });
+  }
+}

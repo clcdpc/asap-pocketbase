@@ -113,6 +113,7 @@ public sealed partial class AdministrationService(
             .ToArrayAsync(cancellationToken);
         var enabledLibraryOrgIds = libraryOrganizations.Where(item => item.IsActive).Select(item => item.Id).ToArray();
         var libraryOrgIds = libraryOrganizations.Select(item => item.Id).ToArray();
+        var customizations = await LoadSettingsCustomizationsAsync(context, actor, organizationId, cancellationToken);
         var (providers, overriddenProviderIds) = await LoadProvidersAsync(context, organizationId, cancellationToken);
         var (formats, formatMetadata) = await LoadFormatsAsync(context, organizationId, cancellationToken);
         var customFields = organizationId == LibraryScope.SystemOrganizationId
@@ -220,6 +221,7 @@ public sealed partial class AdministrationService(
                 },
                 isOverride = hasOverrides,
                 hasOverrides,
+                customizations,
                 version,
                 stored,
                 effective = effectiveDto,
