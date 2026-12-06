@@ -10,7 +10,7 @@ import { insertPlaceholderText } from './placeholder-editing.js';
 import { createEmailTestController } from './email-test.js';
 import { confirmAction, controlSnapshot } from './confirmation.js';
 import { byDisplayLabel } from './display-order.js';
-import { inheritanceStatus } from './settings-inheritance.js';
+import { focusInheritancePreview, inheritanceStatus, openSettingEditor } from './settings-inheritance.js';
 import { clean, object, property, meaningful } from './settings-values.js';
 import { isLibraryOrganization, validateOrganizationCatalog } from './settings-organization-catalog.js';
 
@@ -261,6 +261,10 @@ export function createSettingsController({
     save: root.querySelector('#settings-save'),
     discard: root.querySelector('#settings-discard'),
     reset: root.querySelector('#settings-reset'),
+    resetIndividual: root.querySelector('#settings-reset-individual'),
+    resetChooser: root.querySelector('#settings-reset-chooser'),
+    resetChoices: root.querySelector('[data-reset-choices]'),
+    closeResetChooser: root.querySelector('#settings-reset-chooser [data-dialog-close]'),
     testPolaris: root.querySelector('#btn-test-polaris'),
     syncOrganizations: root.querySelector('#btn-sync-organizations'),
     polarisResult: root.querySelector('#polaris-test-result'),
@@ -340,6 +344,10 @@ export function createSettingsController({
   let currentStaffUrlSuggestion = null;
   let acceptedPostmarkToken = false;
   let pendingCommonAuthorsFocus = false;
+  let commonAuthorsResetReveal = false;
+  const commonAuthorsReadOnlyControls = new Set();
+  const savedResetEntries = new Map();
+  let resetChooserOwner = null;
   const reads = createLatestLoad(), events = new window.AbortController();
   let disposed = false, contextGeneration = 0, drafts = createDraftScope(), scopePreparation = null;
   const emailTest = createEmailTestController({ root: root.querySelector('#settings-email-test'),
@@ -706,8 +714,7 @@ export function createSettingsController({
     });
     return changed.map(field => ({ key: field.key, panel: field.panel, label: field.label, reveal() {
       if (!field.control.isConnected || !dom.form.contains(field.control)) return null;
-      const toggle = field.control.closest('.settings-template')?.querySelector('[data-template-toggle]');
-      if (toggle?.getAttribute('aria-expanded') === 'false') toggle.click();
+      openSettingEditor(field.control);
       return field.control;
     } })).concat(domainEditors.draftDestinations());
   }
@@ -795,8 +802,7 @@ export function createSettingsController({
       target?.setAttribute('tabindex', '-1');
     }
     if (target && !target.matches('input, select, textarea, button, [tabindex]')) target.setAttribute('tabindex', '-1');
-    target?.focus({ preventScroll: true });
-    target?.scrollIntoView?.({ block: 'center', inline: 'nearest', behavior: 'instant' });
+    focusSettingControl(target);
     queueStaffReveal(target);
     if (typeof notice.clearNavigation === 'function') notice.clearNavigation();
     notice.clearNavigation = announce(`Showing ${destination.label} in ${settingsPanelLabels.get(destination.panel)}. ${destination.recovery ? `${destination.recovery} ` : ''}Unsaved changes are preserved.`);
@@ -884,6 +890,7 @@ export function createSettingsController({
   }
 
   function cancelSettingsOperations() {
+    closeResetChooser();
     clearBlockedDraftNotice();
     emailTest.invalidate();
     state.loading = false;
@@ -1142,6 +1149,8 @@ export function createSettingsController({
       : '';
     dom.reset.hidden = isSystem();
     dom.reset.disabled = state.conflict || state.awaitingReload || Boolean(state.pendingMutation);
+    dom.resetIndividual.hidden = isSystem();
+    dom.resetIndividual.disabled = !canChooseReset();
     for (const row of staffRows.values()) row.sync();
     emailTest.sync();
   }
@@ -1149,6 +1158,7 @@ export function createSettingsController({
   function draftChanged(event) {
     if (event?.target === dom.staffShowInactive) return;
     if (event?.target === dom.crossLibraryLogin) renderCrossLibraryHelp();
+    if (commonAuthorsResetReveal) syncCommonAuthorsOptions();
     drafts.touch(event?.target); updateDirtyState();
     if (event?.resetLabel) {
       drafts.touch();
@@ -1201,15 +1211,26 @@ export function createSettingsController({
   function syncCommonAuthorsOptions(focusedBeforePopulate = false) {
     if (!dom.commonAuthorsEnabled || !dom.commonAuthorsOptions) return;
     const enabled = dom.commonAuthorsEnabled.checked;
-    if (!enabled && (focusedBeforePopulate || dom.commonAuthorsOptions.contains(document.activeElement))) {
+    const reveal = !enabled && commonAuthorsResetReveal;
+    if (!enabled && !reveal && (focusedBeforePopulate || dom.commonAuthorsOptions.contains(document.activeElement))) {
       if (dom.form.inert || dom.form.hidden) {
         pendingCommonAuthorsFocus = true;
       } else {
         commonAuthorsFocusTarget()?.focus({ preventScroll: true });
       }
     }
-    dom.commonAuthorsOptions.disabled = !enabled;
-    dom.commonAuthorsOptions.hidden = !enabled;
+    dom.commonAuthorsOptions.disabled = !enabled && !reveal;
+    dom.commonAuthorsOptions.hidden = !enabled && !reveal;
+    for (const control of commonAuthorsReadOnlyControls) control.inert = false;
+    commonAuthorsReadOnlyControls.clear();
+    // A chooser can reveal a saved reset even while the feature is off.
+    if (reveal) {
+      for (const control of dom.commonAuthorsOptions.querySelectorAll('input, select, textarea, button:not(.settings-use-system)')) {
+        if (control.inert) continue;
+        control.inert = true;
+        commonAuthorsReadOnlyControls.add(control);
+      }
+    }
     if (enabled) pendingCommonAuthorsFocus = false;
   }
 
@@ -1243,6 +1264,7 @@ export function createSettingsController({
         inheritedTemplate?.displayName || (inherited ? 'Unavailable rejection template' : 'Use no rejection template') : normalize(inherited);
       field.append(inheritanceStatus({ owned: intent ? intent === 'pin' : hasRawOverride(section, key),
         value: readControl(input, kind), systemValue: comparison, pending: Boolean(intent), comparisonOpen,
+        resetKey: name,
         matchesSystem: kind === 'id' ? readControl(input, kind) === normalize(inherited) : undefined,
         label: field.querySelector('label, span')?.textContent || key,
         onReset: () => {
@@ -1258,7 +1280,8 @@ export function createSettingsController({
           applyTimeoutDependencies();
           syncCommonAuthorsOptions();
           patronPlaceholders.refresh(); suggestionLimitPlaceholders.refresh(); placeholders.refresh();
-          draftChanged({ target: input, resetLabel: field.querySelector('label, span')?.textContent || key }); input.focus();
+          draftChanged({ target: input, resetLabel: field.querySelector('label, span')?.textContent || key });
+          focusInheritancePreview(input, field.querySelector('.settings-inheritance'));
         } }));
     }
   }
@@ -1435,6 +1458,7 @@ export function createSettingsController({
     inheritedControl.value = source?.[role] ?? '';
     const status = inheritanceStatus({ owned: intent ? intent === 'pin' : accepted?.[role] !== null && accepted?.[role] !== undefined,
       value: control.value, systemValue: inheritedControl.value, comparisonOpen,
+      resetKey: `template:${key}:${role}`, resetLabel: role === 'body' ? 'Message body' : 'Subject',
       pending: Boolean(intent), label: `${key} ${role}`, onReset: () => {
         if (dom.form.inert || state.awaitingReload || !control.isConnected) return;
         state.templateIntents.set(`${key}.${role}`, 'reset');
@@ -1851,10 +1875,151 @@ export function createSettingsController({
     dom.staffUsers.append(node('p', { className: 'settings-empty', text: message }));
   }
 
+  function markCustomized(heading, customized) {
+    if (!heading) return;
+    heading.querySelector(':scope > .settings-customized')?.remove();
+    if (customized) heading.append(node('span', { className: 'settings-customized', text: ' · Customized' }));
+  }
+
+  function resetControl(target) {
+    return target?.matches('button') ? target : target?.querySelector('.settings-use-system');
+  }
+
+  function renderSavedCustomizations() {
+    const summary = isSystem() ? null : state.data?.customizations;
+    const groups = new Set(summary?.selectedGroups);
+    const customizedTemplateIds = new Set(summary?.selectedTemplateIds);
+    const rows = templateRows(state.data);
+    const customizedTemplates = rows.filter(row => customizedTemplateIds.has(String(row.id)));
+    const byId = new Map(customizedTemplates.map(row => [String(row.id), row]));
+    const bySource = new Map(customizedTemplates.filter(row => !row.isCustom)
+      .map(row => [String(row.sourceTemplateId), row]));
+    const sourceIds = new Map(rows.filter(row => Number(row.organizationId) === 1)
+      .map(row => [row.templateKey, String(row.id)]));
+    let additionalCustomized = false;
+    for (const editor of root.querySelectorAll('fieldset.settings-template, .settings-template-row')) {
+      const builtin = editor.matches('fieldset');
+      const accepted = builtin ? bySource.get(sourceIds.get(editor.dataset.templateKey)) : byId.get(editor.dataset.templateId);
+      markCustomized(editor.querySelector('.settings-template-title'), Boolean(accepted));
+      if (!builtin && accepted) additionalCustomized = true;
+      const admin = editor.querySelector('.settings-template-admin');
+      admin?.querySelector('.settings-template-ownership')?.remove();
+      const ownership = accepted?.isCustom ? 'Library template'
+        : builtin && accepted ? [
+          accepted.displayName ? `Library display name: ${accepted.displayName}` : '',
+          accepted.enabled === false ? 'Library visibility: Hidden' : ''
+        ].filter(Boolean).join(' · ') : '';
+      if (ownership) admin?.append(node('span', { className: 'settings-customized settings-template-ownership', text: ownership }));
+    }
+    if (additionalCustomized) groups.add('additionalTemplates');
+    for (const heading of root.querySelectorAll('[data-settings-group]')) {
+      markCustomized(heading, groups.has(heading.dataset.settingsGroup));
+    }
+
+    const hasLibraryLogo = groups.has('branding') && state.data?.stored?.libraryOverride?.branding?.hasLogo;
+    delete dom.clearLogo.dataset.settingsResetKey;
+    if (hasLibraryLogo) {
+      dom.clearLogo.dataset.settingsResetKey = 'branding.logo';
+      dom.clearLogo.dataset.settingsResetLabel = 'Logo image';
+    }
+    // Snapshot the existing controls while the form still represents saved values.
+    savedResetEntries.clear();
+    for (const target of dom.form.querySelectorAll('[data-settings-reset-key]')) {
+      const { settingsResetKey: key, settingsResetLabel: label } = target.dataset;
+      if (!resetControl(target) || savedResetEntries.has(key)) continue;
+      const heading = target.closest('.settings-template, .settings-template-row')?.querySelector('.settings-template-title') ||
+        target.closest('.settings-fieldset')?.querySelector(':scope > legend');
+      if (!heading?.querySelector(':scope > .settings-customized')) continue;
+      const panel = target.closest('[data-settings-panel-content]').dataset.settingsPanelContent;
+      savedResetEntries.set(key, { panel, label: `${heading.firstChild.textContent.trim()} → ${label}` });
+    }
+  }
+
+  function canChooseReset() {
+    return !isSystem() && String(state.data?.orgId) === state.scope && state.staff?.active !== false &&
+      ['admin', 'super_admin'].includes(state.staff?.role) &&
+      !state.conflict && !state.loading && !state.awaitingReload && !state.outcomeUncertain && !state.pendingMutation;
+  }
+
+  function closeResetChooser(restoreFocus = false) {
+    resetChooserOwner = null;
+    if (dom.resetChooser.open) dom.resetChooser.close();
+    dom.resetChoices.replaceChildren();
+    if (restoreFocus && state.visible && canChooseReset()) dom.resetIndividual.focus();
+  }
+
+  function currentResetTargets() {
+    const targets = new Map();
+    for (const target of dom.form.querySelectorAll('[data-settings-reset-key]')) {
+      const key = target.dataset.settingsResetKey;
+      if (!targets.has(key)) targets.set(key, target);
+    }
+    return targets;
+  }
+
+  function openResetChooser() {
+    if (!state.visible || !canChooseReset() || dom.form.inert || dom.resetChooser.open) return;
+    dom.resetChoices.replaceChildren();
+    const targets = currentResetTargets();
+    for (const [panel, label] of settingsPanelLabels) {
+      const entries = [...savedResetEntries].filter(([, entry]) => entry.panel === panel);
+      if (!entries.length) continue;
+      const list = node('ul', { role: 'list' });
+      for (const [key, entry] of entries) {
+        const target = targets.get(key);
+        const pending = target && !resetControl(target);
+        list.append(node('li', {}, [node('button', {
+          type: 'button', className: 'secondary-button', 'data-reset-choice': key,
+          text: entry.label + (pending ? ' (reset pending)' : '')
+        })]));
+      }
+      dom.resetChoices.append(node('h3', { text: label }), list);
+    }
+    if (!savedResetEntries.size) dom.resetChoices.append(node('p', { text: 'This library has no saved individual overrides to reset.' }));
+    resetChooserOwner = { context: captureSettingsContext(), data: state.data, panel: state.activePanel };
+    dom.resetChooser.showModal();
+    dom.closeResetChooser.focus();
+  }
+
+  function focusSettingControl(target) {
+    target?.focus({ preventScroll: true });
+    target?.scrollIntoView?.({ block: 'center', inline: 'nearest', behavior: 'instant' });
+  }
+
+  function revealSavedReset(key) {
+    const owner = resetChooserOwner, entry = savedResetEntries.get(key);
+    if (!owner || !entry || !dom.resetChooser.open || !canChooseReset() || !state.visible ||
+        !isSettingsContextCurrent(owner.context) || owner.data !== state.data || owner.panel !== state.activePanel) return;
+    const status = currentResetTargets().get(key);
+    if (!status) {
+      closeResetChooser(true);
+      announce('This editor is unavailable in the current draft.', 'warning');
+      return;
+    }
+    closeResetChooser();
+    if (entry.panel !== state.activePanel && !activatePanel(entry.panel, true)) {
+      dom.resetIndividual.focus();
+      return;
+    }
+    openSettingEditor(status);
+    if (dom.commonAuthorsOptions.hidden && dom.commonAuthorsOptions.contains(status)) {
+      commonAuthorsResetReveal = true;
+      syncCommonAuthorsOptions();
+    }
+    const hiddenRule = status.closest('.settings-inheritance-field[hidden]');
+    if (hiddenRule?.querySelector('[data-rule-property="message"]')) hiddenRule.hidden = false;
+    const button = resetControl(status);
+    if (!button) status.tabIndex = -1;
+    focusSettingControl(button || status);
+    announce(button ? `Showing ${entry.label} in ${settingsPanelLabels.get(entry.panel)}.`
+      : `${entry.label}: the reset is already pending. Save settings to apply it.`);
+  }
+
   function populate(data) {
     pendingInheritanceNotice?.(); pendingInheritanceNotice = null;
     const commonAuthorsOptionsHadFocus = dom.commonAuthorsOptions?.contains(document.activeElement) === true;
     pendingCommonAuthorsFocus = false;
+    commonAuthorsResetReveal = false;
     clearPolarisFeedback();
     releaseLogoDraft();
     dom.logo.value = '';
@@ -1921,6 +2086,8 @@ export function createSettingsController({
     root.querySelector('#settings-library-context-title').textContent = `Editing ${data.organization?.name || 'this library'} settings`;
     dom.switchSystem.hidden = state.staff?.role !== 'super_admin';
     dom.clearLogo.textContent = isSystem() ? 'Clear system image' : 'Clear image (use inherited image)';
+    renderSavedCustomizations();
+    updateScopeOptionLabels();
     renderBrandingPreview();
     renderOrganizations();
     resetStaffCreateDraft();
@@ -1984,6 +2151,7 @@ export function createSettingsController({
     if (disposed || !state.staff || state.staff.role === 'staff') return;
     if (state.pendingMutation && state.pendingMutation !== options.owner) return false;
     if (!options.owner && !emailTest.retainForDeparture()) return false;
+    closeResetChooser();
     if (options.owner !== polarisTest && options.owner?.slot !== 'administration-settings-organization-sync') cancelPolarisTest();
     const report = options.report || notify;
     reads.begin('administration-patron-codes').abort();
@@ -2046,7 +2214,7 @@ export function createSettingsController({
     } finally {
       clearLoading?.();
       if (loadState.isCurrent() && isSettingsContextCurrent(context)) {
-        state.loading = false; dom.refresh.disabled = false; emailTest.sync(); placeholders.refresh(); suggestionLimitPlaceholders.refresh();
+        state.loading = false; dom.refresh.disabled = false; updateDirtyState(); placeholders.refresh(); suggestionLimitPlaceholders.refresh();
       }
       reads.finish('administration-settings', loadState.token);
     }
@@ -2903,9 +3071,15 @@ export function createSettingsController({
         !state.staff || state.staff.role === 'staff') return false;
     if (name !== state.activePanel) {
       if (!emailTest.retainForDeparture()) return false;
+      closeResetChooser();
+      if (commonAuthorsResetReveal) {
+        commonAuthorsResetReveal = false;
+        syncCommonAuthorsOptions();
+      }
       placeholders.clear(); patronPlaceholders.clear(); suggestionLimitPlaceholders.clear();
     }
     state.activePanel = name;
+    updateScopeOptionLabels();
     for (const button of dom.nav) {
       const active = button.dataset.settingsPanel === name;
       button.setAttribute('aria-selected', String(active));
@@ -2948,6 +3122,17 @@ export function createSettingsController({
       : 'system';
     state.scope = dom.scope.value;
     dom.scopeField.hidden = state.staff?.role !== 'super_admin';
+    updateScopeOptionLabels();
+  }
+
+  function updateScopeOptionLabels() {
+    const sections = state.data?.customizations?.sectionsByLibrary;
+    const names = new Map(state.organizations.map(item => [String(item.id), item.name]));
+    for (const option of dom.scope.options) {
+      if (option.value === 'system') continue;
+      const name = names.get(option.value) || `Library ${option.value}`;
+      option.textContent = name + (sections?.[option.value]?.includes(state.activePanel) ? ' (Customized)' : '');
+    }
   }
 
   function setStaff(staff) {
@@ -2961,6 +3146,7 @@ export function createSettingsController({
       releaseLogoDraft();
       copyGeneration += 1;
       state.data = null;
+      renderSavedCustomizations();
       state.organizations = [];
       state.organizationsReady = false;
       dom.form.hidden = true;
@@ -2995,12 +3181,14 @@ export function createSettingsController({
     dom.form.hidden = true;
     state.staff = null;
     state.data = null;
+    renderSavedCustomizations();
     state.organizations = [];
     state.organizationsReady = false;
     state.staffUsers = [];
     state.staffAccessLoaded = false;
     state.lastStaffCleanup = null;
     state.baselineSnapshot = [];
+    populateScopeOptions();
     renderStaffUsers();
     updateDirtyState();
     return message;
@@ -3151,6 +3339,16 @@ export function createSettingsController({
       await load({ silent: true });
     });
     listen(dom.reset, 'click', resetSettings);
+    listen(dom.resetIndividual, 'click', openResetChooser);
+    listen(dom.closeResetChooser, 'click', () => closeResetChooser(true));
+    listen(dom.resetChooser, 'cancel', event => {
+      event.preventDefault();
+      closeResetChooser(true);
+    });
+    listen(dom.resetChoices, 'click', event => {
+      const key = event.target.closest('button[data-reset-choice]')?.dataset.resetChoice;
+      if (key) revealSavedReset(key);
+    });
     listen(dom.testPolaris, 'click', testPolaris);
     listen(dom.syncOrganizations, 'click', syncOrganizations);
     listen(dom.staffRole, 'change', populateStaffCreateControls);
@@ -3229,6 +3427,7 @@ export function createSettingsController({
   function suspend() {
     if (disposed) return false;
     if (state.pendingMutation || state.outcomeUncertain) return false;
+    closeResetChooser();
     state.visible = false;
     clearGlobalNotification?.();
     emailTest.invalidate();

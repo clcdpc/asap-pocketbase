@@ -1,8 +1,13 @@
 // Presentation only. Each editor owns presence, normalization and save intent.
-export function inheritanceStatus({ owned, value, systemValue, pending = false, onReset, label, showComparison = true, matchesSystem, comparisonOpen = false }) {
+export function inheritanceStatus({ owned, value, systemValue, pending = false, onReset, label,
+  resetKey, resetLabel = label, showComparison = true, matchesSystem, comparisonOpen = false }) {
   const document = globalThis.document;
   const container = document.createElement('div');
   container.className = 'settings-inheritance';
+  if (resetKey) {
+    container.dataset.settingsResetKey = resetKey;
+    container.dataset.settingsResetLabel = resetLabel;
+  }
   const status = document.createElement('span');
   status.className = 'settings-inheritance-status';
   const matches = matchesSystem ?? JSON.stringify(value) === JSON.stringify(systemValue);
@@ -37,4 +42,21 @@ export function inheritanceStatus({ owned, value, systemValue, pending = false, 
     container.append(reset);
   }
   return container;
+}
+
+export function openSettingEditor(target) {
+  const editor = target.closest('.settings-template, [data-domain-row]');
+  const toggle = editor?.querySelector('[data-rule-toggle], [data-template-toggle]');
+  if (toggle?.getAttribute('aria-expanded') === 'false') toggle.click();
+}
+
+export function focusInheritancePreview(control, fallback) {
+  if (control && !control.matches(':disabled') && !control.closest('[hidden], [inert]')) {
+    control.focus();
+    return;
+  }
+  if (fallback && !fallback.closest('[hidden], [inert]')) {
+    if (!fallback.matches('button, [tabindex]')) fallback.tabIndex = -1;
+    fallback.focus();
+  }
 }

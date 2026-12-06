@@ -1,5 +1,5 @@
 import { byDisplayLabel } from './display-order.js';
-import { inheritanceStatus } from './settings-inheritance.js';
+import { focusInheritancePreview, inheritanceStatus, openSettingEditor } from './settings-inheritance.js';
 import { clean, clone } from './settings-values.js';
 
 let nextRulePanelId = 0;
@@ -682,9 +682,8 @@ export function createSettingsDomainEditors({ root, onChange = () => {}, onRetry
 
   function itemOwned(accepted, intent, keys) {
     if (intent?.reset) return false;
-    if (!intent) return Boolean(accepted);
     return keys.some(key => {
-      const action = intent.fields[key];
+      const action = intent?.fields[key];
       if (action) return action === 'pin';
       const [group, part] = key.split('.');
       const rawKey = part ? `${group}${part[0].toUpperCase()}${part.slice(1)}` : key;
@@ -764,12 +763,14 @@ export function createSettingsDomainEditors({ root, onChange = () => {}, onRetry
     const accepted = rawFormat(code);
     const status = inheritanceStatus({ owned: itemOwned(accepted, intent, formatColumns),
       value: formatComparison(code), systemValue: formatComparison(code, true), pending: Boolean(intent), label: ruleFormatLabel(code), showComparison: false,
+      resetKey: `format:${code}`, resetLabel: `${ruleFormatLabel(code)} → Format and built-in rules`,
       onReset: () => resetFormat(code) });
     row.append(status);
     for (const [selector, key] of [['[data-material-field="label"]', 'label'], ['[data-material-field="enabled"]', 'isEnabled']]) {
       const control = row.querySelector(selector), local = intent?.fields?.[key];
       const columnStatus = inheritanceStatus({ owned: intent?.reset ? false : local ? local === 'pin' : property(accepted, key) !== null && property(accepted, key) !== undefined,
         value: key === 'isEnabled' ? control.checked : control.value, systemValue: source[key], pending: Boolean(intent?.reset || local),
+        resetKey: `format:${code}:${key}`, resetLabel: `${ruleFormatLabel(code)} → ${key === 'label' ? 'Label' : 'Shown'}`,
         label: `${ruleFormatLabel(code)} ${key === 'label' ? 'label' : 'visibility'}`, onReset: () => {
           const old = formatIntents.get(code);
           formatIntents.set(code, { reset: false, fields: { ...old?.fields, [key]: 'reset' } });
@@ -794,6 +795,7 @@ export function createSettingsDomainEditors({ root, onChange = () => {}, onRetry
       const local = intent?.fields?.[name];
       const owned = intent?.reset ? false : local ? local === 'pin' : property(accepted, rawKey) !== null && property(accepted, rawKey) !== undefined;
       const status = inheritanceStatus({ owned, value: control.value, systemValue: inherited ?? '',
+        resetKey: `format:${value.code}:${name}`,
         pending: Boolean(intent?.reset || local), label: control.getAttribute('aria-label'), onReset: () => {
           const old = formatIntents.get(value.code);
           formatIntents.set(value.code, { reset: false, fields: { ...old?.fields, [name]: 'reset' } });
@@ -801,7 +803,8 @@ export function createSettingsDomainEditors({ root, onChange = () => {}, onRetry
           attachRuleInheritance(row, value);
           for (const formatRow of dom.formats.querySelectorAll('[data-format-code]')) refreshFormatStatus(formatRow, formatRow.dataset.formatCode);
           row.querySelector('[data-rule-property="messageBehavior"]')?.dispatchEvent(new window.Event('change', { bubbles: true }));
-          onChange({ target: control, resetLabel: control.getAttribute('aria-label') }); control.focus();
+          onChange({ target: control, resetLabel: control.getAttribute('aria-label') });
+          focusInheritancePreview(control, row.querySelector('[data-rule-toggle]'));
         } });
       status.dataset.ruleInheritance = name;
       controlStatus(control, status);
@@ -814,6 +817,7 @@ export function createSettingsDomainEditors({ root, onChange = () => {}, onRetry
     row.querySelector(':scope > .settings-inheritance')?.remove();
     const status = inheritanceStatus({ owned: itemOwned(accepted, intent, formatColumns),
       value: formatComparison(value.code), systemValue: formatComparison(value.code, true), pending: Boolean(intent), label: `${ruleFormatLabel(value.code)} format and built-in rules`, showComparison: false,
+      resetKey: `format:${value.code}`, resetLabel: `${ruleFormatLabel(value.code)} → Format and built-in rules`,
       onReset: () => resetFormat(value.code, true) });
     row.append(status);
   }
@@ -840,6 +844,7 @@ export function createSettingsDomainEditors({ root, onChange = () => {}, onRetry
       : name === 'codes' ? [...values].sort((left, right) => Number(left) - Number(right)) : values;
     const status = inheritanceStatus({ owned: !inheritedGroup(name), value: comparison(current),
       systemValue: comparison(setValues(name, true)), pending: groupIntents.has(name), label,
+      resetKey: `set:${name}`, resetLabel: name === 'creators' ? 'Common creator list' : label,
       comparisonOpen: wrapper.querySelector('details.settings-system-comparison')?.open,
       matchesSystem: JSON.stringify(comparable(current)) === JSON.stringify(comparable(setValues(name, true))),
       onReset: async () => {
@@ -850,7 +855,7 @@ export function createSettingsDomainEditors({ root, onChange = () => {}, onRetry
         renderDomain(name, setValues(name, true));
         refreshGroupStatus(name);
         onChange({ resetLabel: label });
-        (name === 'codes' ? dom.codeSearch : addButtons[name])?.focus();
+        focusInheritancePreview(name === 'codes' ? dom.codeSearch : addButtons[name], wrapper.querySelector('.settings-inheritance'));
       } });
     wrapper.replaceChildren(status);
   }
@@ -1265,16 +1270,18 @@ export function createSettingsDomainEditors({ root, onChange = () => {}, onRetry
           const compare = item => [property(item, 'label'), property(item, 'urlTemplate'), property(item, 'isEnabled')];
           row.append(inheritanceStatus({ owned: itemOwned(accepted, intent, ['label', 'urlTemplate', 'isEnabled']),
             value: compare(current), systemValue: compare(inherited), pending: Boolean(intent), label: value.label || value.key, showComparison: false,
+            resetKey: `provider:${id}`, resetLabel: `${value.label || inherited?.label} → Entire provider`,
             onReset: () => {
               providerIntents.set(id, { reset: true, fields: {} });
               const currentValues = readProviders().map(item => item.id === id ? { ...item, ...inherited } : item);
               renderProviders(currentValues); onChange({ resetLabel: value.label || 'Provider' });
               [...dom.providers.querySelectorAll('[data-provider-id]')].find(item => item.dataset.providerId === id)?.querySelector('input')?.focus();
             } }));
-          for (const [position, key] of ['label', 'urlTemplate', 'isEnabled'].entries()) {
+          for (const [position, [key, fieldLabel]] of [['label', 'Label'], ['urlTemplate', 'URL template'], ['isEnabled', 'Enabled']].entries()) {
             const control = row.querySelectorAll('input')[position], local = intent?.fields?.[key];
             const status = inheritanceStatus({ owned: intent?.reset ? false : local ? local === 'pin' : property(accepted, key) !== null && property(accepted, key) !== undefined,
               value: key === 'isEnabled' ? control.checked : control.value, systemValue: property(inherited, key), pending: Boolean(intent?.reset || local),
+              resetKey: `provider:${id}:${key}`, resetLabel: `${value.label || inherited?.label} → ${fieldLabel}`,
               label: `${value.label || value.key} ${key}`, onReset: () => {
                 const old = providerIntents.get(id);
                 providerIntents.set(id, { reset: false, fields: { ...old?.fields, [key]: 'reset' } });
@@ -1368,6 +1375,9 @@ export function createSettingsDomainEditors({ root, onChange = () => {}, onRetry
       listen(label, 'input', refreshNames);
       listen(label, 'change', refreshNames);
       dom.formats.append(row);
+      if (custom && validPositiveIdentity(value.id)) {
+        row.append(element('span', { className: 'settings-customized settings-owned-item', text: 'Library format' }));
+      }
       if (!state.system && !custom) {
         for (const [control, key] of [[label, 'label'], [enabled, 'isEnabled']]) watchControl(control, () => {
           pinItem(formatIntents, value.code, key); refreshFormatStatus(row, value.code);
@@ -1458,6 +1468,9 @@ export function createSettingsDomainEditors({ root, onChange = () => {}, onRetry
         actions(index, values.length, (from, offset) => reorder('fields', from, offset), from => remove('fields', from))
       ]);
       const optionsEditor = row.querySelector('[data-options-editor]');
+      if (validPositiveIdentity(value.id)) {
+        row.append(element('span', { className: 'settings-customized settings-owned-item', text: 'Library field' }));
+      }
       renderFieldOptions(optionsEditor, value.options, value.type === 'select');
       listen(row.querySelector('select'), 'change', event => {
         optionsEditor.hidden = event.target.value !== 'select';
@@ -1553,8 +1566,10 @@ export function createSettingsDomainEditors({ root, onChange = () => {}, onRetry
         const definition = fields.get(group.dataset.customRuleKey);
         const label = definition?.label || `Retired field (${group.dataset.customRuleKey})`;
         group.querySelector('.settings-custom-rule-name').textContent = label;
-        group.querySelector('.settings-custom-rule-status').textContent = !definition
-          ? 'Retired field — saved rule retained' : !definition.enabled ? 'Disabled field — not shown to patrons' : '';
+        const savedRule = Object.hasOwn(state.models.savedCustomFieldRules.get(row.dataset.ruleCode) || {}, group.dataset.customRuleKey);
+        const ownership = savedRule ? 'Library rule' : '';
+        const availability = !definition ? 'Retired field — saved rule retained' : !definition.enabled ? 'Disabled field — not shown to patrons' : '';
+        group.querySelector('.settings-custom-rule-status').textContent = [ownership, availability].filter(Boolean).join(' · ');
       }
       refreshRuleFormatName(row);
       updateRuleSummary(row);
@@ -1755,20 +1770,25 @@ export function createSettingsDomainEditors({ root, onChange = () => {}, onRetry
       const staffId = stringId(property(value, 'staffUserId') ?? property(value, 'staffId'));
       const staffOptions = byDisplayLabel(staff.map(item => ({ value: stringId(property(item, 'id')), label: property(item, 'label') || property(item, 'displayName') || `Staff ${property(item, 'id')}` })).filter(item => item.value), item => item.label, item => item.value);
       if (staffId && !staffOptions.some(item => item.value === staffId)) staffOptions.unshift({ value: staffId, label: `Staff ${staffId}` });
-      const row = element('div', { className: 'settings-editor-row', 'data-domain-row': 'true' }, [
+      const savedId = property(value, 'id');
+      const row = element('div', { className: 'settings-editor-row', 'data-domain-row': 'true', 'data-claim-id': savedId }, [
         field('Format', select(formatOptions, formatId, { 'data-domain-editable': 'true' })),
         field('Auto-claim staff', select(staffOptions, staffId, { 'data-domain-editable': 'true' })),
         actions(index, values.length, (from, offset) => reorder('claims', from, offset), from => remove('claims', from))
       ]);
+      if (validPositiveIdentity(savedId)) {
+        row.append(element('span', { className: 'settings-customized settings-owned-item', text: 'Library rule' }));
+      }
       dom.claims.append(row);
     }
     if (values.length === 0) dom.claims.append(element('p', { className: 'settings-empty', text: 'No active auto-claim rules configured.' }));
   }
 
-  function readClaims() {
+  function readClaims(includeId = false) {
     return [...(dom.claims?.querySelectorAll('[data-domain-row]') || [])].map(row => {
       const selects = [...row.querySelectorAll('select')];
       return {
+        ...(includeId ? { id: row.dataset.claimId } : {}),
         materialFormatId: stringId(selects[0]?.value) || '',
         staffUserId: stringId(selects[1]?.value) || '',
         active: true
@@ -1809,6 +1829,7 @@ export function createSettingsDomainEditors({ root, onChange = () => {}, onRetry
         rawSubject: override?.subject ?? null,
         rawBody: override?.body ?? null,
         rawDisplayName: override?.displayName ?? null,
+        rawEnabled: override?.enabled === false ? false : null,
         inheritedSubject: system.subject,
         inheritedBody: system.body,
         inheritedDisplayName: system.displayName,
@@ -1955,8 +1976,11 @@ export function createSettingsDomainEditors({ root, onChange = () => {}, onRetry
   function attachTemplateInheritance(row, value) {
     const id = row.dataset.templateUiId;
     const fields = ['displayName', 'subject', 'body', 'enabled'];
+    const fieldLabels = ['Display name', 'Subject', 'Message body', 'Enabled'];
     const selectors = ['.template-display-name', '.template-subject', '.template-body', '.template-enabled'];
     const intent = templateIntents.get(id);
+    const resetKey = `template:${value.sourceTemplateId}`;
+    const rawValue = name => value[`raw${name[0].toUpperCase()}${name.slice(1)}`];
     const inheritedValue = name => value[`inherited${name[0].toUpperCase()}${name.slice(1)}`] ?? '';
     const inheritedDisplay = name => {
       if (name === 'enabled') return Boolean(inheritedValue(name));
@@ -1975,11 +1999,11 @@ export function createSettingsDomainEditors({ root, onChange = () => {}, onRetry
       const local = intent?.fields?.[name];
       const comparisonOpen = row.querySelector(`[data-template-status="${name}"] .settings-system-comparison`)?.open;
       row.querySelector(`[data-template-status="${name}"]`)?.remove();
-      const raw = value[`raw${name[0].toUpperCase()}${name.slice(1)}`];
-      const owned = intent?.reset ? false : local ? local === 'pin' : name === 'enabled' ? value.hadOverride : raw !== null && raw !== undefined;
+      const owned = intent?.reset ? false : local ? local === 'pin' : rawValue(name) != null;
       const status = inheritanceStatus({ owned,
         value: name === 'enabled' ? control.checked : control.value,
         systemValue: inheritedDisplay(name), comparisonOpen,
+        resetKey: `${resetKey}:${name}`, resetLabel: fieldLabels[index],
         pending: Boolean(intent?.reset || local), label: `${value.displayName} ${name}`, onReset: () => {
           const old = templateIntents.get(id);
           templateIntents.set(id, { reset: false, fields: { ...old?.fields, [name]: 'reset' } });
@@ -2001,8 +2025,10 @@ export function createSettingsDomainEditors({ root, onChange = () => {}, onRetry
     const current = fields.map((name, index) => {
       const control = row.querySelector(selectors[index]); return name === 'enabled' ? control.checked : control.value;
     });
-    const status = inheritanceStatus({ owned: intent?.reset ? false : value.hadOverride || Object.values(intent?.fields || {}).includes('pin'),
+    const status = inheritanceStatus({ owned: !intent?.reset && fields.some(name =>
+      intent?.fields?.[name] ? intent.fields[name] === 'pin' : rawValue(name) != null),
       value: current, systemValue: fields.map(inheritedDisplay), pending: Boolean(intent), label: `${value.displayName} template`, showComparison: false,
+      resetKey, resetLabel: 'Entire template',
       onReset: () => {
         templateIntents.set(id, { reset: true, fields: {} });
         fields.forEach(preview); attachTemplateInheritance(row, value); onTemplatesRendered(); onChange({ resetLabel: `${value.displayName} template` });
@@ -2118,8 +2144,8 @@ export function createSettingsDomainEditors({ root, onChange = () => {}, onRetry
       return [{ key: name, panel, label, reveal() {
         if (!dom[name]?.isConnected || !root.contains(dom[name])) return null;
         // Use the existing disclosures; opening them changes presentation only.
+        if (row) openSettingEditor(row);
         const toggle = row?.querySelector('[data-rule-toggle], [data-template-toggle]');
-        if (toggle?.getAttribute('aria-expanded') === 'false') toggle.click();
         return toggle || (name === 'codes' ? dom.codeSearch : row?.querySelector('input, select, textarea')) ||
           addButtons[name] || dom[name].closest('.settings-fieldset');
       } }];
@@ -2200,7 +2226,7 @@ export function createSettingsDomainEditors({ root, onChange = () => {}, onRetry
       formats: readFormats,
       fields: readFields,
       rules: readRules,
-      claims: readClaims,
+      claims: () => readClaims(true),
       templates: readTemplates
     }[name]();
   }
@@ -2552,7 +2578,8 @@ export function createSettingsDomainEditors({ root, onChange = () => {}, onRetry
     const templates = templateEditorValues(data);
     state.originalTemplates = clone(templates.filter(item => item.isCustom));
     state.deletedFormats = [];
-    state.models = { publication, creators, codes, providers: providerValues, formats, fields, rules, claims, templates };
+    state.models = { publication, creators, codes, providers: providerValues, formats, fields, rules, claims, templates,
+      savedCustomFieldRules: storedRulesByCode };
     state.ruleRosterCodes = rules.map(item => item.code);
 
     if (addButtons.providers) addButtons.providers.hidden = !state.system;
