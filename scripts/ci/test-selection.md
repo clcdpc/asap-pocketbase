@@ -168,8 +168,9 @@ retain seven-day retention; verification/original evidence retains 14 days.
 Failure uploads preserve partial diagnostics. Reused suites produce no new
 original evidence or empty diagnostic report.
 Compare equivalent cold populations separately from evidence reuse, and report
-runner queueing/startup separately from test-command wall time. See
-[the implementation and validation record](test-selection.md).
+runner queueing/startup separately from test-command wall time. See the
+[historical CI measurements](https://github.com/clcdpc/asap-pocketbase/blob/84549a8db29d4143db721fd97360c52d2480b216/docs/implementation/ci-simplification.md#reproducible-measurements)
+for the original benchmark results.
 
 ## Sequential-runner qualification record
 

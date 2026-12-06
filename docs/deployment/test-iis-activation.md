@@ -29,9 +29,10 @@ ordinary merges never create tags or change release versions. Stable production 
 
 The responsibility boundary is deliberate:
 
-- ASAP bootstrap owns ASAP directories and initial host configuration.
-- The operator owns Windows, IIS, identities, certificates, permissions, SQL,
-  Entra ID, and the GitHub Actions runner.
+- ASAP bootstrap owns ASAP directories, standard-layout filesystem ACLs and
+  initial host configuration.
+- The operator owns Windows, IIS, identities, group membership, certificates,
+  SQL, Entra ID, and the GitHub Actions runner.
 - Deployment operates against the already-provisioned host and verifies the
   running application.
 

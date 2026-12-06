@@ -82,10 +82,12 @@ the host root. Rerun initialization before enabling delivery.
 ### Named application directories
 
 Run `dotnet Asap.Web.dll --clc-appdata-directory` from the qualified payload to
-identify the named host root under common application data and pass that
-directory to initialization and validation with `-RootPath`. Set the runner
-service's `ASAP_DEPLOYMENT_CONFIG_PATH` to the commissioned `deployment.json`
-absolute path.
+identify the named host root under common application data. Use that root
+in place of `C:\ProgramData\clc-asap` throughout this guide. Pass it to
+initialization and validation with `-RootPath`, and pass its
+`Config\application.json` path to the certificate helper with
+`-ApplicationConfigPath`. Set the runner service's `ASAP_DEPLOYMENT_CONFIG_PATH`
+to the absolute path of the commissioned `deployment.json`.
 The installer verifies the published application's discovery output against
 `ExternalApplicationConfigPath`.
 
@@ -182,7 +184,9 @@ Edit:
 
 Complete:
 
-- IIS site, application pool and physical path, if different from the defaults.
+- IIS site and application pool names, if different from the defaults. Use the
+  initialized `Application` directory for both the IIS physical path and
+  `DeploymentPath`.
 - HTTPS readiness URL: `https://<production-hostname>/health/ready`
 - ASAP and Hangfire deployment connection strings.
 - `ProductionSqlTargets` using the exact SQL server and database identities recorded earlier.

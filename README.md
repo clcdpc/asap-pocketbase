@@ -56,7 +56,7 @@ PocketBase was an internal proof of concept, never a production deployment. It h
 
 DEVWEB deploys the exact qualified package after Full CI. Main snapshots and explicit `vX.Y.Z-test.N` tags retain their existing DEV deployment behavior. See [DEVWEB setup and upgrade](docs/deployment/test-iis-activation.md). The recorded initial activation of `v1.0.0-test.32` proves that deployment's activation, HTTPS readiness, and state recording; it does not establish today's installed commit or host health.
 
-Production uses the same qualification and installer but requires a new stable `vX.Y.Z` tag on a commit reachable from `main`, the production enablement variable, protected release authorization, and approval in the `asap-production` environment. See [production IIS commissioning](docs/deployment/production-iis.md).
+Production deployment is authorized when a designated release actor pushes a new protected, immutable `vX.Y.Z` tag on a commit reachable from `main`. Deployment requires successful Full CI and the repository variable `ASAP_PRODUCTION_DEPLOYMENT_ENABLED=true`. The `asap-production` environment admits version tags without manual approval. See [production IIS commissioning](docs/deployment/production-iis.md).
 
 ## Production status
 
