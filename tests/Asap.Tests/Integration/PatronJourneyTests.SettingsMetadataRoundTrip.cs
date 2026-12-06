@@ -24,7 +24,7 @@ public sealed partial class PatronJourneyTests
             await ExecuteNonQueryAsync("""
                 INSERT INTO [asap].[Organization]
                     ([Id], [DisplayName], [Abbreviation], [OrganizationCodeId], [ParentOrganizationId], [IsActive])
-                VALUES (@org, N'Override metadata witness', N'OMW', 2, 1, 1);
+                VALUES (@org, N'Override metadata witness with a long library name for accessible Settings scope options', N'OMW', 2, 1, 1);
                 INSERT INTO [asap].[ExternalSearchProvider]
                     ([OrganizationId], [ProviderKey], [Label], [UrlTemplate], [IsEnabled], [SortOrder])
                 VALUES (1, N'audit_provider_a_' + @suffix, N'System provider A', N'https://catalog.example.org/a?q={query}', 1, 9811),
@@ -119,6 +119,7 @@ public sealed partial class PatronJourneyTests
             Assert.AreEqual(0, resetLineageCount, "Reset-only drafts and explicit cleanup must leave no Library lineage for either witness.");
             using var report = JsonDocument.Parse(await File.ReadAllTextAsync(Path.Combine(artifactDirectory, "settings-browser-results.json")));
             Assert.IsTrue(report.RootElement.GetProperty("libraryOverrideMetadataRoundTrip").GetBoolean());
+            Assert.IsTrue(report.RootElement.GetProperty("customizationDiscovery").GetBoolean());
             Assert.IsTrue(report.RootElement.GetProperty("templateResetOnlyNoLineage").GetBoolean());
             Assert.IsTrue(report.RootElement.GetProperty("templateResetKeepsSiblingPinsAndRawRows").GetBoolean());
             Assert.IsTrue(report.RootElement.GetProperty("inheritanceInteractionWitness").GetProperty("cancelPreservedAndAcceptDiscardedBoth").GetBoolean());
@@ -161,6 +162,8 @@ public sealed partial class PatronJourneyTests
                     (N'audit_format_a_' + @suffix, N'audit_format_b_' + @suffix, N'audit_inherited_' + @suffix,
                      N'audit_custom_' + @suffix, N'audit_sparse_' + @suffix, N'audit_retired_' + @suffix);
                 DELETE FROM [asap].[PatronSettings] WHERE [OrganizationId] = @org;
+                DELETE FROM [asap].[EmailSettings] WHERE [OrganizationId] = @org;
+                DELETE FROM [asap].[CommonCreatorSet] WHERE [OrganizationId] = @org;
                 DELETE FROM [asap].[WorkflowSettings] WHERE [OrganizationId] = @org;
                 DELETE FROM [asap].[EmailTemplate] WHERE [OrganizationId] = @org;
                 DELETE FROM [asap].[EmailTemplate] WHERE [OrganizationId] = 1 AND [TemplateKey] = N'rejection:audit_reset_' + @suffix;

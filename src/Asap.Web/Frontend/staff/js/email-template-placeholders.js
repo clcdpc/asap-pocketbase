@@ -161,7 +161,7 @@ export function createEmailTemplatePlaceholders({ root, panel, listen, captureCo
 
   function refreshCard(card) {
     const target = identity(card.owner);
-    card.title.textContent = target.name;
+    card.titleText.textContent = target.name;
     card.event.textContent = target.usage === 'builtin'
       ? definitionFor(card)?.whenSent || EVENTS[target.key] || '' : 'Named template';
     const subject = effectiveText(card, 'subject');
@@ -356,6 +356,8 @@ export function createEmailTemplatePlaceholders({ root, panel, listen, captureCo
     const chevron = make('span', 'settings-template-chevron', '›');
     chevron.setAttribute('aria-hidden', 'true');
     card.title = make('strong', 'settings-template-title');
+    card.titleText = make('span');
+    card.title.append(card.titleText);
     card.event = make('span', 'settings-template-event');
     const excerpt = make('span', 'settings-template-excerpts');
     card.subjectExcerpt = make('span', 'settings-template-subject-excerpt');

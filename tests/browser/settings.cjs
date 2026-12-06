@@ -2424,6 +2424,16 @@ async function main() {
     await page.goto(`${args.baseOrigin}/staff/?stage=settings&settingsScope=${encodeURIComponent(initialScope)}#settings-start`, { waitUntil: 'networkidle' });
     await waitForSettingsReady(initialScope);
     if (args.mode.startsWith('campaign2')) {
+      if (args.mode === 'campaign2-library-admin') {
+        assert.equal(await page.locator('#settings-scope-field').isHidden(), true);
+        const trigger = page.locator('#settings-reset-individual');
+        await trigger.click();
+        const chooser = page.locator('#settings-reset-chooser');
+        assert.match(await chooser.textContent(), /This library has no saved individual overrides to reset/);
+        await chooser.getByRole('button', { name: 'Close' }).click();
+        assert.equal(await trigger.evaluate(node => document.activeElement === node), true);
+        assert.equal(postedPayloads.length, 0);
+      }
       await runCampaign2Editor(page, axeSource, args, report, saveSettings, waitForSettingsReady);
       assert.deepEqual(pageErrors, [], 'The Campaign 2 Settings journey raised browser errors.');
       assert.equal(traffic.externalRequests, 0);
@@ -2434,7 +2444,7 @@ async function main() {
       await verifySettingsDraftBlockers(page, args, report, waitForSettingsReady,
         name => scan(page, axeSource, args.artifactRoot, report, name, false, false));
       await verifyInheritanceInteractions(page, args, report, waitForSettingsReady,
-        name => scan(page, axeSource, args.artifactRoot, report, name, false, false));
+        name => scan(page, axeSource, args.artifactRoot, report, name, false, false), saveSettings);
       await runLibraryOverrideMetadataEditor(page, args, report, saveSettings, waitForSettingsReady);
       await scan(page, axeSource, args.artifactRoot, report, 'desktop');
       await page.setViewportSize({ width: 390, height: 844 });

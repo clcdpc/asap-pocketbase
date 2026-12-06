@@ -475,7 +475,7 @@
                 <p>Libraries may override sender identity. The protected Postmark server token belongs to system settings.</p>
               </div>
               <fieldset class="settings-fieldset">
-                <legend>Sender identity</legend>
+                <legend data-settings-group="sender">Sender identity</legend>
                 <div class="settings-grid">
                   <label class="settings-field" data-setting-section="email" data-setting-key="fromAddress"><span>From email address</span><input id="email-from-address" type="email" autocomplete="email"></label>
                   <label class="settings-field" data-setting-section="email" data-setting-key="fromName"><span>From name</span><input id="email-from-name" type="text"></label>
@@ -545,7 +545,7 @@
                 <p>Suggestion limits, timeout configuration, eligibility, and external search links.</p>
               </div>
               <fieldset class="settings-fieldset">
-                <legend>Suggestion and eligibility</legend>
+                <legend data-settings-group="suggestions">Suggestion and eligibility</legend>
                 <div class="settings-grid">
                   <label class="settings-field" data-setting-section="workflow" data-setting-key="suggestionLimit"><span>Weekly suggestion limit</span><input id="suggestion-limit" type="number" min="1" max="1000"></label>
                   <div class="settings-field wide" data-setting-section="workflow" data-setting-key="suggestionLimitMessage">
@@ -582,7 +582,7 @@
                 </div>
               </fieldset>
               <fieldset id="patron-code-eligibility" class="settings-fieldset">
-                <legend>Patron code eligibility</legend>
+                <legend data-settings-group="patronCodes">Patron code eligibility</legend>
                 <div class="settings-grid">
                   <p class="wide field-help">Control which patron codes can submit suggestions, and what message appears when a patron is not eligible.</p>
                   <label class="settings-field wide check-field" data-setting-section="workflow" data-setting-key="patronCodeEligibilityEnabled"><input id="patron-code-eligibility-enabled" type="checkbox" aria-describedby="patron-code-policy-help"><span>Require eligible patron code</span></label>
@@ -610,7 +610,7 @@
                 </div>
               </fieldset>
               <fieldset class="settings-fieldset settings-timeouts">
-                <legend>Timeouts</legend>
+                <legend data-settings-group="timeouts">Timeouts</legend>
                 <div class="settings-grid">
                   <div class="settings-timeout-rule" data-timeout-rule="outstanding" role="group" aria-labelledby="outstanding-timeout-rule-label">
                     <label class="settings-field check-field" data-setting-section="workflow" data-setting-key="outstandingTimeoutEnabled"><input id="outstanding-timeout-enabled" type="checkbox"><span id="outstanding-timeout-rule-label">Auto-reject unreviewed suggestions</span></label>
@@ -635,7 +635,7 @@
                 </div>
               </fieldset>
               <fieldset class="settings-fieldset">
-                <legend>Common creators</legend>
+                <legend data-settings-group="commonCreators">Common creators</legend>
                 <div class="settings-grid">
                   <label class="settings-field check-field" data-setting-section="workflow" data-setting-key="commonAuthorsEnabled"><input id="common-authors-enabled" type="checkbox" aria-controls="common-authors-options"><span id="common-authors-enabled-label">Show common creators</span></label>
                   <fieldset id="common-authors-options" class="settings-grid wide settings-common-authors-options" aria-labelledby="common-authors-options-label" hidden disabled>
@@ -652,7 +652,7 @@
                 </div>
               </fieldset>
               <fieldset class="settings-fieldset">
-                <legend>External search providers</legend>
+                <legend data-settings-group="providers">External search providers</legend>
                 <div class="settings-domain-heading"><strong>Provider definitions</strong><button id="add-provider" class="secondary-button" type="button"><i class="fa fa-plus" aria-hidden="true"></i> Add provider</button></div>
                 <p id="external-search-provider-help" class="field-help">URL templates: use <code>{{title}}</code> for the request title.<br>Example: <code>https://example.com/search?q={{title}}</code></p>
                 <div id="external-search-provider-editor" class="settings-row-editor" aria-live="polite"></div>
@@ -665,7 +665,7 @@
                 <p>Patron-facing text, publication choices, formats, custom fields, and branding.</p>
               </div>
               <fieldset class="settings-fieldset">
-                <legend>Branding</legend>
+                <legend data-settings-group="branding">Branding</legend>
                 <p id="branding-preview-source" class="settings-callout"></p>
                 <img id="branding-preview" class="settings-branding-preview" alt="" hidden>
                 <div class="settings-grid">
@@ -696,7 +696,7 @@
                 </div>
               </fieldset>
               <fieldset class="settings-fieldset">
-                <legend>Patron text</legend>
+                <legend data-settings-group="patronText">Patron text</legend>
                 <div class="settings-grid">
                   <div class="settings-field wide" data-setting-section="patron" data-setting-key="pageTitle"><div class="patron-text-label"><label for="patron-page-title"><span>Page title</span></label></div><input id="patron-page-title" type="text"></div>
                   <label class="settings-field" data-setting-section="patron" data-setting-key="barcodeLabel"><span>Barcode label</span><input id="patron-barcode-label" type="text"></label>
@@ -725,7 +725,7 @@
                 </div>
               </fieldset>
               <fieldset class="settings-fieldset">
-                <legend>Publication options and formats</legend>
+                <legend data-settings-group="publicationAndFormats">Publication options and formats</legend>
                 <div class="settings-domain-block">
                   <div class="settings-domain-heading"><strong>Publication options</strong><button id="add-publication-option" class="secondary-button" type="button"><i class="fa fa-plus" aria-hidden="true"></i> Add option</button></div>
                   <div id="publication-options-inherit-field"></div>
@@ -757,7 +757,7 @@
                 <p>Customize the email messages sent to patrons and staff. Staff templates use system defaults with optional library overrides.</p>
               </div>
               <fieldset class="settings-fieldset">
-                <legend>Sender details</legend>
+                <legend data-settings-group="sender">Sender details</legend>
                 <div class="settings-grid">
                   <label class="settings-field" data-setting-section="email" data-setting-key="fromAddress"><span>From email address</span><input id="email-template-from-address" type="email"></label>
                   <label class="settings-field" data-setting-section="email" data-setting-key="fromName"><span>From name</span><input id="email-template-from-name" type="text"></label>
@@ -795,7 +795,7 @@
                 </fieldset>
                   </div>
                   <div class="settings-domain-block">
-                    <div class="settings-domain-heading"><strong>Additional patron templates</strong><button id="add-email-template" class="secondary-button" type="button"><i class="fa fa-plus" aria-hidden="true"></i> Add template</button></div>
+                    <div class="settings-domain-heading"><strong data-settings-group="additionalTemplates">Additional patron templates</strong><button id="add-email-template" class="secondary-button" type="button"><i class="fa fa-plus" aria-hidden="true"></i> Add template</button></div>
                     <div id="email-templates-editor" class="settings-row-editor" aria-live="polite"></div>
                   </div>
                 </section>
@@ -846,10 +846,18 @@
               <div class="form-actions settings-inline-actions">
                 <button id="settings-discard" class="secondary-button" type="button" hidden>Discard changes</button>
                 <button id="settings-reset" class="danger-button" type="button" hidden><i class="fa fa-refresh" aria-hidden="true"></i> Reset inherited overrides</button>
+                <button id="settings-reset-individual" class="secondary-button" type="button" hidden>Reset an individual setting</button>
                 <button id="settings-save" class="primary-button" type="submit"><i class="fa fa-save" aria-hidden="true"></i> Save settings</button>
               </div>
             </div>
           </form>
+          <dialog id="settings-reset-chooser" aria-labelledby="settings-reset-chooser-title">
+            <header class="dialog-header">
+              <h2 id="settings-reset-chooser-title">Reset an individual setting</h2>
+              <button class="secondary-button" type="button" data-dialog-close autofocus>Close</button>
+            </header>
+            <div class="dialog-body" data-reset-choices></div>
+          </dialog>
         </div>
       </section>
     </div>

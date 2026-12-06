@@ -333,6 +333,19 @@ async function verifyNative200(args, staffId, witness) {
         return chrome.tabs.getZoom(tab.id);
       }, args.baseOrigin);
       assert.equal(zoom, 2); await page.waitForFunction(prior => Math.abs(devicePixelRatio / prior - 2) < 0.01, ratio);
+      const chooser = page.locator('#settings-reset-chooser');
+      await page.locator('#settings-reset-individual').press('Enter');
+      await page.evaluate(axe);
+      const chooserLayout = await chooser.evaluate(async dialog => {
+        const bounds = dialog.getBoundingClientRect();
+        return { contained: bounds.left >= 0 && bounds.right <= innerWidth && bounds.top >= 0 && bounds.bottom <= innerHeight,
+          overflow: dialog.scrollWidth > dialog.clientWidth,
+          violations: (await axe.run()).violations.filter(item => ['serious', 'critical'].includes(item.impact)) };
+      });
+      assert.deepEqual(chooserLayout, { contained: true, overflow: false, violations: [] });
+      await chooser.getByRole('button', { name: 'External search providers → Library System provider A → Label' }).press('Enter');
+      const providerReset = page.locator('#external-search-provider-editor [data-provider-status="label"] .settings-use-system').first();
+      assert.equal(await providerReset.evaluate(node => node === document.activeElement && node.matches(':focus-visible')), true);
       await page.locator('#settings-nav-staff').click();
       const row = page.locator(`.settings-staff-row[data-staff-id="${staffId}"]`);
       await row.locator('.settings-staff-summary').click(); await row.getByLabel(/^Display name/).fill('private native draft');
