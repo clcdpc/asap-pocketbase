@@ -21,8 +21,12 @@ public sealed partial class PatronJourneyTests
     [TestMethod]
     public async Task PurchasePromotionTomSettingsPersistOnlyInSystemScope()
     {
+        using var handler = new SequenceResponseHandler(
+            (HttpStatusCode.OK, ReadClcTomDefinitions()), (HttpStatusCode.ServiceUnavailable, "{}"));
+        var provider = await CreatePolarisProviderAsync(handler);
+        await using var tomFactory = CreateApplicationFactory(configurationPath, provider);
         var actor = await ReadConfiguredSuperAdminAsync();
-        using var client = factory!.CreateClient();
+        using var client = tomFactory.CreateClient();
         AddTestingStaffHeaders(client, actor.Id, actor.EntraTenantId, actor.AuthenticationEmail);
         client.DefaultRequestHeaders.Add("X-ASAP-Antiforgery", await ReadAntiforgeryTokenAsync(client));
         var auditBefore = await ReadAuditHighWatermarkAsync();
@@ -44,10 +48,16 @@ public sealed partial class PatronJourneyTests
         try
         {
             CollectionAssert.AreEquivalent(new[] { "ebk", "aeb" }, await ReadAsync("system"));
-            using var choices = await client.GetAsync("/api/asap/staff/polaris/promotion-toms?orgId=system");
+            const string choicesPath = "/api/asap/staff/polaris/promotion-toms?orgId=system";
+            using var choices = await client.GetAsync(choicesPath);
             Assert.AreEqual(HttpStatusCode.OK, choices.StatusCode);
-            StringAssert.Contains(await choices.Content.ReadAsStringAsync(), "eAudiobook");
-            foreach (var invalid in new[] { "unknown", "36", "bks OR CN=1" })
+            using var choiceDocument = await choices.Content.ReadFromJsonAsync<JsonDocument>(TestContext.CancellationToken);
+            var materials = choiceDocument!.RootElement.GetProperty("data");
+            Assert.AreEqual(52, materials.GetArrayLength());
+            var bluRay = materials.EnumerateArray().Single(row => row.GetProperty("searchCode").GetString() == "4kb");
+            Assert.AreEqual(54, bluRay.GetProperty("id").GetInt32());
+            Assert.AreEqual("4K Blu-ray", bluRay.GetProperty("description").GetString());
+            foreach (var invalid in new[] { "unknown", "36", "4-kb", "bks OR CN=1", "bks) OR (CN=1" })
             {
                 using var denied = await SaveAsync("system", [invalid]);
                 Assert.AreEqual(HttpStatusCode.BadRequest, denied.StatusCode);
@@ -60,21 +70,24 @@ public sealed partial class PatronJourneyTests
             {
                 orgId = "system", workflow = new { excludedPromotionToms = new[] { "bks" } }
             }));
-            var forbidden = await factory.Services.GetRequiredService<AdministrationService>()
+            var forbidden = await tomFactory.Services.GetRequiredService<AdministrationService>()
                 .SaveSettingsAsync(libraryAdmin, systemCommand, CancellationToken.None);
             Assert.AreEqual("staff_scope_forbidden", forbidden.Code);
-            foreach (string[] selection in new string[][] { ["bks"], [], [] })
+            foreach (string[] selection in new string[][] { ["4kb", "aeb", "ebk"], [], [] })
             {
                 using var response = await SaveAsync("system", selection);
                 Assert.AreEqual(HttpStatusCode.OK, response.StatusCode, await response.Content.ReadAsStringAsync());
                 CollectionAssert.AreEqual(selection, await ReadAsync("system"));
                 CollectionAssert.AreEqual(selection, await ReadAsync("2"));
             }
-            var provider = factory.Services.GetRequiredService<DeterministicTestingPatronProvider>();
-            provider.SetFailure(new(TestingPolarisOperation.PromotionToms, 1), new PolarisOperationalException("unavailable", "TOMs unavailable."));
+            var clock = timeProvider!;
+            clock.SetUtcNow(clock.GetUtcNow().AddHours(24));
+            using var unavailableChoices = await client.GetAsync(choicesPath);
+            Assert.AreEqual(HttpStatusCode.BadGateway, unavailableChoices.StatusCode);
             using var unavailable = await SaveAsync("system", ["ebk"]);
             Assert.AreEqual(HttpStatusCode.BadGateway, unavailable.StatusCode);
             CollectionAssert.AreEqual(Array.Empty<string>(), await ReadAsync("system"));
+            Assert.AreEqual(2, handler.RequestCount);
         }
         finally
         {

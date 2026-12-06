@@ -12,6 +12,9 @@ using Microsoft.Extensions.Logging;
 namespace Asap.Tests.Integration;
 public abstract class PolarisProtocolTestSupport
 {
+    protected static string ReadClcTomDefinitions() => File.ReadAllText(TestArtifactPaths.FindRepositoryFile(
+        "tests", "Asap.Tests", "Integration", "Fixtures", "clc-polaris-material-types.json"));
+
     protected static void AssertResponseCleanupDiagnostic(
         CapturingProviderCleanupLogger logger,
         Exception expectedCause)

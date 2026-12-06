@@ -31,7 +31,7 @@ public sealed record PolarisOrganizationSnapshot(
 public sealed record PolarisTom(int Id, string SearchCode, string Description)
 {
     public static bool IsValidCode(string? code) => code is { Length: > 0 and <= 32 } &&
-        char.IsAsciiLetter(code[0]) && code.All(char.IsAsciiLetterOrDigit);
+        code.Any(char.IsAsciiLetter) && code.All(char.IsAsciiLetterOrDigit);
 }
 
 public sealed record PolarisPatronCodeSnapshot(
