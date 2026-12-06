@@ -967,6 +967,25 @@ async function verifyPolarisSettings(page, width, scope, scan, report) {
           `${scope}: the message editor keeps its label`);
           await providerGeometry(page);
           if (await page.locator('#add-provider').isVisible()) await measureHeading('#add-provider');
+          if (!persistent && scope !== 'system' && (width === 1440 || width === 390)) {
+            const save = page.locator('#settings-save');
+            const footer = page.locator('.settings-save-bar');
+            assert.equal(await save.isDisabled(), true, 'Clean Settings disables Save.');
+            await save.scrollIntoViewIfNeeded();
+            const bounds = await save.boundingBox();
+            await page.mouse.click(bounds.x + bounds.width / 2, bounds.y + bounds.height / 2);
+            assert.equal(await footer.evaluate(node => node.classList.contains('retain-static')), false);
+            await page.locator('#suggestion-limit-message').fill('Footer retention draft');
+            await page.locator('#settings-nav-workflow').focus();
+            assert.equal(await footer.evaluate(node => getComputedStyle(node).position), 'sticky');
+            await page.evaluate(() => window.scrollBy({ top: 180, behavior: 'instant' }));
+            const reachable = await footer.locator('#settings-discard, #settings-save').evaluateAll(buttons =>
+              buttons.map(button => {
+                const { x, y, width, height } = button.getBoundingClientRect();
+                return button.contains(document.elementFromPoint(x + width / 2, y + height / 2));
+              }));
+            assert.deepEqual(reachable, [true, true], 'Save and Discard remain reachable while scrolling.');
+          }
           await ensureCommonCreatorsVisible();
           await measureHeading('#add-common-creator');
 

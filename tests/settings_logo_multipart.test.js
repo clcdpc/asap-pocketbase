@@ -140,7 +140,7 @@ async function flush() {
         }
         if (logoRequests.length === 2) {
           return response(200, { code: 'branding_saved', data: {
-            organizationId: 2, hasLogo: true, version: 'clear-version'
+            organizationId: 1, hasLogo: true, version: 'clear-version'
           } });
         }
         if (logoRequests.length === 4) {
@@ -178,10 +178,13 @@ async function flush() {
     await controller.activate();
 
     const scope = document.getElementById('settings-scope');
-    scope.value = '2';
-    scope.dispatchEvent(new dom.window.Event('change', { bubbles: true }));
-    for (let attempt = 0; attempt < 30 && scope.value !== '2'; attempt++) await flush();
-    assert.strictEqual(scope.value, '2');
+    const switchScope = async value => {
+      scope.value = value;
+      scope.dispatchEvent(new dom.window.Event('change', { bubbles: true }));
+      for (let attempt = 0; attempt < 30 && scope.value !== value; attempt++) await flush();
+      assert.strictEqual(scope.value, value);
+    };
+    await switchScope('2');
     assert.strictEqual(document.getElementById('settings-version').value, 'library-2-version',
       'the initial library scope is accepted only after its settings response settles');
 
@@ -203,13 +206,14 @@ async function flush() {
     assert.strictEqual(logoRequests[0].body.get('logoAlt'), null);
     assert.strictEqual(logoRequests[0].body.get('logo').name, 'logo.png');
 
+    await switchScope('system');
     document.getElementById('clear-branding-logo').click();
     await flush();
     await flush();
 
     assert.strictEqual(logoRequests.length, 2);
-    assert.strictEqual(logoRequests[1].url, '/api/asap/staff/settings/logo?orgId=2');
-    assert.strictEqual(logoRequests[1].body.get('version'), 'library-2-version');
+    assert.strictEqual(logoRequests[1].url, '/api/asap/staff/settings/logo?orgId=system');
+    assert.strictEqual(logoRequests[1].body.get('version'), 'library-1-version');
     assert.strictEqual(logoRequests[1].body.get('clearLogo'), 'true');
     assert.strictEqual(logoRequests[1].body.get('logo'), null);
     assert.strictEqual(logoRequests[1].body.get('logoAlt'), null);
@@ -226,6 +230,7 @@ async function flush() {
     for (let attempt = 0; attempt < 20 && controller.hasUnconfirmedOutcome(); attempt++) await flush();
     assert.strictEqual(controller.hasUnconfirmedOutcome(), false,
       'only authoritative reload releases an unconfirmed logo operation');
+    await switchScope('2');
     const retryImage = new dom.window.File([new Uint8Array([137, 80, 78, 71])], 'retry.png', { type: 'image/png' });
     Object.defineProperty(document.getElementById('branding-logo'), 'files', { value: [retryImage], configurable: true });
     document.getElementById('save-branding-logo').click();

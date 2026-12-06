@@ -86,6 +86,7 @@ const POLARIS_FIELDS = [
 ];
 
 const SETTINGS_OPERATION_SLOTS = ['administration-settings', 'administration-staff-access', 'administration-polaris-test', 'administration-scope', 'administration-patron-codes'];
+const LOGO_RESET_KEY = 'branding.logo';
 
 const TEMPLATE_FIELDS = [
   ['suggestion_submitted', 'submit', 'email-submit-subject', 'email-submit-body'],
@@ -415,29 +416,32 @@ export function createSettingsController({
     copyGeneration += 1;
   }
 
-  function renderBrandingPreview(draft = false) {
+  function hasSavedLibraryLogo() {
+    return state.data?.stored?.libraryOverride?.branding?.hasLogo === true;
+  }
+
+  function renderBrandingPreview() {
     if (!state.data) return;
     const stored = object(property(state.data, 'stored'));
     const configured = object(property(stored, 'configuredSystem'));
-    const library = object(property(stored, 'libraryOverride'));
     const systemBranding = object(property(configured, 'branding'));
-    const libraryBranding = object(property(library, 'branding'));
     const effective = object(property(state.data, 'effective'));
-    const hasLogo = Boolean(property(effective, 'hasLogo'));
-    const imageSource = draft ? 'Unsaved image preview' : isSystem()
-      ? (hasLogo ? 'Saved system logo' : 'No logo configured')
-      : property(libraryBranding, 'hasLogo') ? 'Saved library logo'
-        : property(systemBranding, 'hasLogo') ? 'Inherited system logo' : 'No logo configured';
+    const reset = state.scalarIntents.has(LOGO_RESET_KEY);
+    const hasLogo = Boolean(property(reset ? systemBranding : effective, 'hasLogo'));
+    const imageSource = logoDraftUrl ? 'Unsaved image preview'
+      : !hasLogo ? 'No logo configured'
+      : isSystem() ? 'Saved system logo'
+      : !reset && hasSavedLibraryLogo() ? 'Saved library logo' : 'Inherited system logo';
     const altText = document.getElementById('branding-alt').value;
     const effectiveAlt = stringValue(property(effective, 'logoAltText'));
     const altDescription = altText === effectiveAlt
       ? `Effective alternate text: ${effectiveAlt || 'none'}.`
       : `Unsaved alternate text draft: ${altText || 'none'}. Effective alternate text: ${effectiveAlt || 'none'}.`;
-    dom.brandingPreviewSource.textContent = `${imageSource}. ${draft ? 'Save the image to publish it. ' : ''}${altDescription}`;
+    dom.brandingPreviewSource.textContent = `${imageSource}. ${logoDraftUrl ? 'Save the image to publish it. ' : ''}${altDescription}`;
     const generation = ++logoPreviewGeneration;
     dom.brandingPreview.hidden = true;
     dom.brandingPreview.alt = altText;
-    if (!draft && !hasLogo) {
+    if (!logoDraftUrl && !hasLogo) {
       dom.brandingPreview.removeAttribute('src');
       return;
     }
@@ -447,17 +451,31 @@ export function createSettingsController({
     dom.brandingPreview.onerror = () => {
       if (generation === logoPreviewGeneration) dom.brandingPreviewSource.textContent += ' Preview image could not be loaded.';
     };
-    dom.brandingPreview.src = draft && logoDraftUrl ? logoDraftUrl
-      : `/api/asap/config/logo?libraryOrgId=${encodeURIComponent(organizationId())}&v=${encodeURIComponent(state.data.version || '')}`;
+    dom.brandingPreview.src = logoDraftUrl ||
+      `/api/asap/config/logo?libraryOrgId=${encodeURIComponent(reset ? 1 : organizationId())}&v=${encodeURIComponent(state.data.version || '')}`;
+  }
+
+  function stageLogoReset() {
+    if (!state.visible || !canChooseReset() || dom.form.inert || !hasSavedLibraryLogo() ||
+        state.scalarIntents.has(LOGO_RESET_KEY)) return;
+    releaseLogoDraft();
+    dom.logo.value = '';
+    dom.discardLogoDraft.hidden = true;
+    state.scalarIntents.set(LOGO_RESET_KEY, 'reset');
+    dom.brandingStatus.textContent = 'Logo reset pending. Save settings to apply.';
+    renderBrandingPreview();
+    draftChanged();
+    focusInheritancePreview(null, dom.brandingStatus);
   }
 
   function previewLogoFile() {
     releaseLogoDraft();
     const file = dom.logo.files?.[0];
+    if (file) state.scalarIntents.delete(LOGO_RESET_KEY);
     if (file && ['image/png', 'image/jpeg', 'image/gif'].includes(file.type)) {
       logoDraftUrl = URL.createObjectURL(file);
     }
-    renderBrandingPreview(Boolean(logoDraftUrl));
+    renderBrandingPreview();
     dom.brandingStatus.textContent = file
       ? logoDraftUrl ? 'Unsaved image preview. Server validation happens when you save.' : 'This image type cannot be previewed or saved.'
       : '';
@@ -712,11 +730,16 @@ export function createSettingsController({
         field.scalar && scalars.get(field.scalar) !== state.scalarIntents.get(field.scalar) ||
         field.template && templates.get(field.template) !== state.templateIntents.get(field.template);
     });
-    return changed.map(field => ({ key: field.key, panel: field.panel, label: field.label, reveal() {
+    const destinations = changed.map(field => ({ key: field.key, panel: field.panel, label: field.label, reveal() {
       if (!field.control.isConnected || !dom.form.contains(field.control)) return null;
       openSettingEditor(field.control);
       return field.control;
-    } })).concat(domainEditors.draftDestinations());
+    } }));
+    if (state.scalarIntents.has(LOGO_RESET_KEY)) {
+      destinations.push({ key: LOGO_RESET_KEY, panel: 'patron', label: 'Logo image',
+        reveal: () => dom.brandingStatus });
+    }
+    return destinations.concat(domainEditors.draftDestinations());
   }
 
   function blockerEntries(admission) {
@@ -891,6 +914,7 @@ export function createSettingsController({
 
   function cancelSettingsOperations() {
     closeResetChooser();
+    state.scalarIntents.delete(LOGO_RESET_KEY);
     clearBlockedDraftNotice();
     emailTest.invalidate();
     state.loading = false;
@@ -1130,8 +1154,10 @@ export function createSettingsController({
     const needsAttention = dirty || state.conflict || state.awaitingReload || state.outcomeUncertain || state.saving;
     dom.saveBar.classList.toggle('attention', needsAttention);
     dom.save.disabled = !settingsDirty || state.conflict || state.awaitingReload || state.saving || (isSystem() && !state.organizationsReady);
-    dom.saveLogo.disabled = state.conflict || state.awaitingReload || Boolean(state.pendingMutation);
-    dom.clearLogo.disabled = state.conflict || state.awaitingReload || Boolean(state.pendingMutation);
+    const brandingLocked = state.conflict || state.awaitingReload || Boolean(state.pendingMutation);
+    const logoReset = state.scalarIntents.has(LOGO_RESET_KEY);
+    dom.saveLogo.disabled = brandingLocked || logoReset;
+    dom.clearLogo.disabled = brandingLocked || !isSystem() && (logoReset || !hasSavedLibraryLogo());
     dom.discard.hidden = !dirty;
     dom.saveTitle.textContent = state.outcomeUncertain ? 'Outcome uncertain; reload needed'
       : state.conflict ? 'Conflict; edits retained'
@@ -1882,7 +1908,34 @@ export function createSettingsController({
   }
 
   function resetControl(target) {
-    return target?.matches('button') ? target : target?.querySelector('.settings-use-system');
+    if (target === dom.clearLogo) return state.scalarIntents.has(LOGO_RESET_KEY) ? null : target;
+    return target?.querySelector('.settings-use-system');
+  }
+
+  function qualifyDuplicateTemplateNames(editors) {
+    const byName = new Map();
+    for (const editor of editors) {
+      const heading = editor.querySelector('.settings-template-title');
+      heading?.querySelector('[data-template-name-qualifier]')?.remove();
+      if (!heading || isSystem() || !state.data) continue;
+      const name = heading.firstChild.textContent.trim().toLowerCase();
+      const matches = byName.get(name) || [];
+      const subject = editor.querySelector('[data-template-field="subject"]').value.trim().replace(/\s+/g, ' ');
+      const excerpt = subject.length > 48 ? `${subject.slice(0, 47)}…` : subject;
+      matches.push({ editor, heading, excerpt });
+      byName.set(name, matches);
+    }
+    for (const matches of byName.values()) {
+      if (matches.length < 2) continue;
+      const excerpts = new Set(matches.map(item => item.excerpt));
+      const distinctSubjects = excerpts.size === matches.length && !excerpts.has('');
+      for (const { editor, heading, excerpt } of matches) {
+        if (!editor.matches('.settings-template-row')) continue;
+        const id = editor.dataset.templateSourceId || editor.dataset.templateId;
+        const qualifier = distinctSubjects ? excerpt : `Template ${id}`;
+        heading.append(node('span', { 'data-template-name-qualifier': '', text: ` (${qualifier})` }));
+      }
+    }
   }
 
   function renderSavedCustomizations() {
@@ -1897,7 +1950,9 @@ export function createSettingsController({
     const sourceIds = new Map(rows.filter(row => Number(row.organizationId) === 1)
       .map(row => [row.templateKey, String(row.id)]));
     let additionalCustomized = false;
-    for (const editor of root.querySelectorAll('fieldset.settings-template, .settings-template-row')) {
+    const templateEditors = root.querySelectorAll('fieldset.settings-template, .settings-template-row');
+    qualifyDuplicateTemplateNames(templateEditors);
+    for (const editor of templateEditors) {
       const builtin = editor.matches('fieldset');
       const accepted = builtin ? bySource.get(sourceIds.get(editor.dataset.templateKey)) : byId.get(editor.dataset.templateId);
       markCustomized(editor.querySelector('.settings-template-title'), Boolean(accepted));
@@ -1916,10 +1971,9 @@ export function createSettingsController({
       markCustomized(heading, groups.has(heading.dataset.settingsGroup));
     }
 
-    const hasLibraryLogo = groups.has('branding') && state.data?.stored?.libraryOverride?.branding?.hasLogo;
     delete dom.clearLogo.dataset.settingsResetKey;
-    if (hasLibraryLogo) {
-      dom.clearLogo.dataset.settingsResetKey = 'branding.logo';
+    if (groups.has('branding') && hasSavedLibraryLogo()) {
+      dom.clearLogo.dataset.settingsResetKey = LOGO_RESET_KEY;
       dom.clearLogo.dataset.settingsResetLabel = 'Logo image';
     }
     // Snapshot the existing controls while the form still represents saved values.
@@ -1931,7 +1985,8 @@ export function createSettingsController({
         target.closest('.settings-fieldset')?.querySelector(':scope > legend');
       if (!heading?.querySelector(':scope > .settings-customized')) continue;
       const panel = target.closest('[data-settings-panel-content]').dataset.settingsPanelContent;
-      savedResetEntries.set(key, { panel, label: `${heading.firstChild.textContent.trim()} → ${label}` });
+      const qualifier = heading.querySelector('[data-template-name-qualifier]')?.textContent || '';
+      savedResetEntries.set(key, { panel, label: `${heading.firstChild.textContent.trim()}${qualifier} → ${label}` });
     }
   }
 
@@ -2009,8 +2064,9 @@ export function createSettingsController({
     const hiddenRule = status.closest('.settings-inheritance-field[hidden]');
     if (hiddenRule?.querySelector('[data-rule-property="message"]')) hiddenRule.hidden = false;
     const button = resetControl(status);
-    if (!button) status.tabIndex = -1;
-    focusSettingControl(button || status);
+    const target = button || (status === dom.clearLogo ? dom.brandingStatus : status);
+    if (!button) target.tabIndex = -1;
+    focusSettingControl(target);
     announce(button ? `Showing ${entry.label} in ${settingsPanelLabels.get(entry.panel)}.`
       : `${entry.label}: the reset is already pending. Save settings to apply it.`);
   }
@@ -2024,6 +2080,7 @@ export function createSettingsController({
     releaseLogoDraft();
     dom.logo.value = '';
     dom.discardLogoDraft.hidden = true;
+    dom.brandingStatus.textContent = '';
     state.data = data;
     state.scalarIntents.clear(); state.templateIntents.clear(); state.scalarDisplays.clear();
     state.scope = String(data.orgId || state.scope);
@@ -2561,6 +2618,7 @@ export function createSettingsController({
     } else {
       const intent = state.scalarIntents.get('branding.altText');
       if (intent) branding.altText = intent === 'reset' ? null : clean(brandingInput.value);
+      if (state.scalarIntents.has(LOGO_RESET_KEY) && hasSavedLibraryLogo()) branding.clearLogo = true;
     }
 
     const tomSelect = document.getElementById('excluded-promotion-toms');
@@ -3202,7 +3260,7 @@ export function createSettingsController({
     // Otherwise leaving a focused editor switches static -> sticky between
     // pointerdown and pointerup, moving the action away from the pointer.
     listen(dom.saveBar, 'pointerdown', event => {
-      if (event.button !== 0 || !event.target.closest('button')) return;
+      if (event.button !== 0 || !event.target.closest('button:enabled')) return;
       dom.saveBar.classList.toggle('retain-static', window.getComputedStyle(dom.saveBar).position === 'static');
     }, true);
     listen(dom.saveBar, 'pointercancel', () => dom.saveBar.classList.remove('retain-static'));
@@ -3302,7 +3360,7 @@ export function createSettingsController({
       renderBrandingPreview();
       draftChanged();
     });
-    listen(document.getElementById('branding-alt'), 'input', () => renderBrandingPreview(Boolean(logoDraftUrl)));
+    listen(document.getElementById('branding-alt'), 'input', renderBrandingPreview);
     for (const button of dom.nav) {
       button.tabIndex = button.dataset.settingsPanel === state.activePanel ? 0 : -1;
       listen(button, 'click', () => activatePanel(button.dataset.settingsPanel, true));
@@ -3378,7 +3436,7 @@ export function createSettingsController({
       onStaffAuditHistory(scopedStaffOrganizationId(), { ownerKey: actorKey(state.staff) });
     });
     listen(dom.saveLogo, 'click', () => saveLogo(false));
-    listen(dom.clearLogo, 'click', () => saveLogo(true));
+    listen(dom.clearLogo, 'click', () => isSystem() ? saveLogo(true) : stageLogoReset());
     listen(dom.postmarkToken, 'input', event => {
       if (event.target.value) {
         dom.clearPostmarkToken.checked = false;

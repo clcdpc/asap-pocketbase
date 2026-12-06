@@ -286,7 +286,7 @@ async function flush() {
       dom.window.close();
     }
 
-    for (const mutation of ['save', 'reset', 'logo', 'clear', 'logo-abort']) {
+    for (const mutation of ['save', 'reset', 'logo', 'clear', 'system-clear', 'logo-abort']) {
       const html = fs.readFileSync(path.join(frontendRoot, 'staff', 'index.html'), 'utf8');
       const dom = new JSDOM(html, { url: 'http://localhost/staff/' });
       global.window = dom.window;
@@ -307,6 +307,10 @@ async function flush() {
           const data = settingsData(organizationId === 'system' ? 1 : 2,
             `${organizationId}-version`, organizationId === 'system' ? 'System' : 'Two');
           if (organizationId === 'system') data.orgId = 'system';
+          else if (mutation === 'clear') {
+            data.stored.libraryOverride.branding.hasLogo = true;
+            data.effective.hasLogo = true;
+          }
           return failReload ? response(503, { message: 'Unavailable' })
             : response(200, data);
         }
@@ -342,9 +346,11 @@ async function flush() {
         role: 'super_admin', organizationId: 1 });
       await controller.activate();
       const scope = document.getElementById('settings-scope');
-      scope.value = '2';
-      scope.dispatchEvent(new dom.window.Event('change', { bubbles: true }));
-      await flush();
+      if (mutation !== 'system-clear') {
+        scope.value = '2';
+        scope.dispatchEvent(new dom.window.Event('change', { bubbles: true }));
+        await flush();
+      }
       if (mutation === 'save') {
         const draft = document.getElementById('patron-login-note');
         draft.value = 'Unsaved library draft';
@@ -360,6 +366,11 @@ async function flush() {
             { configurable: true, value: [file] });
         }
         document.getElementById(mutation.startsWith('logo') ? 'save-branding-logo' : 'clear-branding-logo').click();
+        if (mutation === 'clear') {
+          assert.strictEqual(mutationRequests, 0, 'Staging a library logo reset sends no mutation.');
+          document.getElementById('settings-form').dispatchEvent(
+            new dom.window.Event('submit', { bubbles: true, cancelable: true }));
+        }
       }
       for (let attempt = 0; attempt < 30 &&
           (mutationRequests === 0 || document.getElementById('settings-form').inert); attempt++) {
@@ -373,10 +384,14 @@ async function flush() {
       const saveBar = document.querySelector('.settings-save-bar');
       assert.strictEqual(saveBar.classList.contains('attention'), true,
         `${mutation} uncertainty must keep the save bar in attention state`);
-      if (mutation === 'reset' || mutation === 'clear') {
+      if (mutation === 'reset' || mutation === 'system-clear') {
         assert.strictEqual(controller.isDirty(), false,
           `${mutation} must require attention even without a settings draft`);
         assert.strictEqual(document.getElementById('settings-discard').hidden, true);
+      }
+      if (mutation === 'clear') {
+        assert.strictEqual(controller.isDirty(), true);
+        assert.match(document.getElementById('branding-status').textContent, /Logo reset pending/);
       }
       assert.strictEqual(document.getElementById('settings-save').disabled, true);
       assert.strictEqual(document.getElementById('settings-reset').disabled, true);
