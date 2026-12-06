@@ -108,53 +108,68 @@ function Get-FixtureGranted([string] $Path, [string] $Sid, [string[]] $Groups = 
 }
 
 function Test-LegacyHostAcls {
-    param([string] $Root, [string] $Web, [string] $Initializer, $RuntimeSid, $DeploySid)
+    param([string] $Root, [string] $Web, [string] $Initializer, $RuntimeSid, $DeploySid, [switch] $Elevated)
 
     $paths = Get-HostFixturePaths $Root "$Root\Config"
     $paths.Web = $Web
     $paths.Keys = "$Root\DataProtection-Keys"
     $paths.Staging = "$Root\Staging"
     $paths.Backups = "$Root\Backups"
+    $paths.Capture = "$Root\EmailCapture"
     $legacyRights = [ordered]@{}
     $legacyRights[$Root] = 'Traverse'
     $legacyRights["$Root\Config"] = 'Traverse'
-    $legacyRights[$Web] = 'ReadAndExecute'
+    $legacyRights[$Web] = 'ReadData, Traverse'
     $legacyRights[$paths.Keys] = 'Modify'
     $legacyRights[$paths.Logs] = 'Modify'
     $legacyRights[$paths.Staging] = $null
     $legacyRights[$paths.Backups] = $null
+    $legacyRights[$paths.Capture] = 'ReadAndExecute, CreateFiles'
+    $operatorSid = [Security.Principal.WindowsIdentity]::GetCurrent().User
     foreach ($entry in $legacyRights.GetEnumerator()) {
         $directory = [IO.Directory]::CreateDirectory($entry.Key)
         $acl = [Security.AccessControl.DirectorySecurity]::new()
         $acl.SetSecurityDescriptorSddlForm('D:P(A;OICI;FA;;;BA)(A;OICI;FA;;;SY)', 'Access')
+        if (-not $Elevated) {
+            $acl.AddAccessRule([Security.AccessControl.FileSystemAccessRule]::new($operatorSid, 'FullControl', 'ContainerInherit, ObjectInherit', 'None', 'Allow'))
+        }
         if ($entry.Value) {
-            $inheritance = if ($entry.Value -eq 'Traverse') { 'None' } else { 'ContainerInherit, ObjectInherit' }
+            $inheritance = if ($entry.Key -in @($Root, "$Root\Config", $paths.Capture)) { 'None' } else { 'ContainerInherit, ObjectInherit' }
             $acl.AddAccessRule([Security.AccessControl.FileSystemAccessRule]::new($RuntimeSid, $entry.Value, $inheritance, 'None', 'Allow'))
+        }
+        if ($entry.Key -eq $paths.Capture) {
+            $acl.AddAccessRule([Security.AccessControl.FileSystemAccessRule]::new($RuntimeSid, 'Write, Delete', 'ObjectInherit', 'InheritOnly', 'Allow'))
         }
         [IO.FileSystemAclExtensions]::SetAccessControl($directory, $acl)
     }
     [IO.File]::WriteAllText("$Web\Asap.Web.dll", 'fixture legacy payload')
+    [IO.File]::WriteAllText("$($paths.Capture)\sample.eml", 'fixture email')
     @{
         Environment = @{ Name = 'Test'; IsNonProduction = $true }
         Application = @{ DataProtectionKeysPath = $paths.Keys; LogPath = $paths.Logs }
-        EmailSafety = @{ DeliveryMode = 'postmark' }
+        EmailSafety = @{ DeliveryMode = 'capture'; CapturePath = $paths.Capture }
     } | ConvertTo-Json | Set-Content -LiteralPath $paths.ApplicationConfig
     @{
         DeploymentPath = $paths.Web; StagingRoot = $paths.Staging; BackupRoot = $paths.Backups
         ExternalApplicationConfigPath = $paths.ApplicationConfig
     } | ConvertTo-Json | Set-Content -LiteralPath $paths.DeploymentConfig
     $appAcl = Get-Acl -LiteralPath $paths.ApplicationConfig
-    $appAcl.AddAccessRule([Security.AccessControl.FileSystemAccessRule]::new($RuntimeSid, 'Read', 'Allow'))
+    $appAcl.AddAccessRule([Security.AccessControl.FileSystemAccessRule]::new($RuntimeSid, 'ReadData', 'Allow'))
     Set-FixtureAcl $paths.ApplicationConfig $appAcl
 
     $before = Get-FixtureAclSnapshot $Root
     $webBefore = Get-FixtureAclSnapshot $Web
     Test-AsapHostAccess $paths $RuntimeSid.Value @('S-1-5-32-568') $DeploySid.Value
-    $message = Get-Failure {
-        & $Initializer -DeploymentTarget Dev -Initialize -RootPath $Root -RuntimeIdentity $RuntimeSid.Translate([Security.Principal.NTAccount]).Value
+    $message = Get-Failure { Test-AsapHostAccess $paths $RuntimeSid.Value @('S-1-5-32-568') 'S-1-5-20' }
+    Assert-True ($message -match 'must be a local administrator') "Legacy validation must require an administrative deployment identity. $message"
+    if ($Elevated) {
+        $message = Get-Failure {
+            & $Initializer -DeploymentTarget Dev -Initialize -RootPath $Root -RuntimeIdentity $RuntimeSid.Translate([Security.Principal.NTAccount]).Value
+        }
+        Assert-True ($message -match 'standard ASAP layout') "Legacy layout must be rejected for ACL provisioning. $message"
     }
-    Assert-True ($message -match 'standard ASAP layout') "Legacy layout must be rejected for ACL provisioning. $message"
-    Assert-True ((Get-FixtureAclSnapshot $Root) -ceq $before -and (Get-FixtureAclSnapshot $Web) -ceq $webBefore) 'Legacy validation and provisioning refusal must preserve both trees.'
+    Assert-True ((Get-FixtureAclSnapshot $Root) -ceq $before -and (Get-FixtureAclSnapshot $Web) -ceq $webBefore) 'Legacy checks must preserve both trees.'
+    Write-Host 'Legacy read-only validation accepted inherited write and delete rights on captured email files.'
 }
 
 function Test-HostInitializationAcls {
@@ -193,6 +208,7 @@ function Test-HostInitializationAcls {
     }
     if (-not $elevated) {
         if ($RequireHostAclCoverage) { throw 'Run the native host ACL fixtures in elevated PowerShell.' }
+        Test-LegacyHostAcls "$Fixture\legacy" "$Fixture\legacy-web" $Initializer $runtimeSid ([Security.Principal.SecurityIdentifier] 'S-1-5-18')
         Write-Host 'Native host provisioning fixtures require elevated PowerShell. Template-only and identity rejection checks passed.'
         return
     }
@@ -323,7 +339,7 @@ function Test-HostInitializationAcls {
         }
         [IO.File]::WriteAllText($paths.DeploymentConfig, $original)
         Assert-True ((Get-FixtureAclSnapshot $unrelated) -ceq $outsideBefore) 'Unsafe layouts must leave the unrelated tree intact.'
-        Test-LegacyHostAcls $legacy (Join-Path $Fixture 'legacy-web') $Initializer $runtimeSid $deploySid
+        Test-LegacyHostAcls $legacy (Join-Path $Fixture 'legacy-web') $Initializer $runtimeSid $deploySid -Elevated
         Write-Host 'Native Windows canonical and legacy ACL fixtures and administrative receipt and marker operations passed.'
     }
     finally {

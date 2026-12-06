@@ -196,20 +196,27 @@ Retain `DeploymentTarget` as `Production` and `AllowSqlDataLoss` as `false`.
 
 | Setting | Required configuration |
 | --- | --- |
+| Runner | Dedicated to this repository, with the deployment service account in local Administrators |
+| Runner labels | `self-hosted`, `Windows`, `X64`, `asap-production` |
 | Environment | `asap-production` |
-| Runner labels | `self-hosted`, `windows`, `x64`, `asap-production` |
+| Environment tag policy | Allow `v*.*.*` tags |
+| Environment branch policy | None |
+| Administrator bypass of environment protections | Disabled |
+| Required environment reviewers, wait timer and required secrets | None |
 | Deployment trigger | New stable `vX.Y.Z` tag |
 | Repository variable | `ASAP_PRODUCTION_DEPLOYMENT_ENABLED` |
 | Required CI check | Build, test and package |
 
-Configure the following protections:
+Apply an **Active** Actions execution policy targeting all workflows. Use its
+actor restriction to allow only explicitly authorized, trusted CLC users.
+The repository-specific runner relies on this independently enforced policy.
+Authorized actors must be trusted with administrative access to the production
+host because the runner service runs as a local administrator.
+[GitHub workflow execution policies](https://docs.github.com/en/actions/how-tos/administer/control-workflow-execution)
 
-- Require reviewed changes and successful CI on `main`.
-- Restrict release tag creation to authorized actors. Use separate update/deletion restrictions without routine release-actor bypass. Account for DEV tags if the ruleset uses `v*.*.*`.
-- Restrict the production environment to selected release tags, not branches; require reviewers, prevent self-review and restrict bypass.
-- Restrict the production runner group to this repository and the reviewed `.github/workflows/dotnet.yml` at authorized release refs. Branch and PR workflows must not have access, even if they omit the environment.
-
-See [GitHub runner group access](https://docs.github.com/en/enterprise-cloud@latest/actions/how-tos/manage-runners/self-hosted-runners/manage-access).
+- Require pull requests and the **Build, test and package** status check on the default branch (`main`).
+- Restrict version tag creation to authorized release actors. Use a separate tag
+  immutability ruleset that blocks updates and deletions with an empty bypass list.
 
 Do not bring the production runner online until these restrictions are enforced.
 
@@ -235,13 +242,15 @@ Verify SQL connectivity, filesystem permissions, certificate access and logging 
 
 Before deploying, have the production Polaris credentials, connection settings, organization mappings and Postmark configuration ready.
 
-1. Set the repository variable `ASAP_PRODUCTION_DEPLOYMENT_ENABLED` to `true` after host validation and approval.
+1. Set the repository variable `ASAP_PRODUCTION_DEPLOYMENT_ENABLED` to `true` after host validation.
 2. Select the reviewed commit on `main`.
-3. Authorize the intended `@refs/tags/vX.Y.Z` release ref in the production runner group; retire old entries under change control.
-4. Have an authorized actor create and push a new stable release tag, such as `v1.0.0` if unused.
-5. Verify the exact commit, all three Full CI suites and package validation, then approve the production deployment.
+3. Have an authorized release actor create and push a new stable release tag, such as `v1.0.0` if unused. This tag constitutes deliberate production deployment authorization.
 
-The workflow builds and verifies the release package, installs the database schemas, deploys the application files and starts IIS.
+The workflow validates the stable tag against the exact commit reachable from
+`main` and requires all three Full CI suites and package validation. The
+production job verifies the package commit, release label and SHA-256 digest
+before extraction. It then installs the database schemas, deploys the
+application files and starts IIS.
 
 **First deployment:** Sign in as the initial super-admin and save the System Polaris settings and credentials within the ten-minute readiness window. Keep general staff and patron access restricted until validation is complete.
 
@@ -284,7 +293,9 @@ For a preflight failure with no pending marker and no changes to the existing in
 
 If a pending marker exists (even if empty or malformed):
 
-1. Suspend production approvals and confirm the deployment process has exited.
+1. Set `ASAP_PRODUCTION_DEPLOYMENT_ENABLED` to `false` and pause the production
+   runner. An already-running deployment continues after you disable future
+   deployments. Confirm the deployment process has exited before continuing.
 2. Isolate traffic and stop the application pool.
 3. Preserve the marker, receipts (including `.tmp` and `.bak` candidates), SQL plans, backup filenames and backups.
 4. With the DBA and application owner, establish a consistent database and application baseline through forward repair or compatible recovery. Treat a downgrade as a separate recovery decision.

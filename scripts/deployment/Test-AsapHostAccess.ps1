@@ -245,11 +245,13 @@ function Test-AsapHostAccess {
     $legacy = $receiptDirectory -eq $configDirectory
     $rootRights = if ($legacy) { [FileSystemRights]::Traverse } else { $rights['.'] }
     $configRights = if ($legacy) { [FileSystemRights]::Traverse } else { $rights.Config }
+    $webRights = if ($legacy) { [FileSystemRights]'ReadData, Traverse' } else { $rights.Application }
+    $appConfigRights = if ($legacy) { [FileSystemRights]::ReadData } else { [FileSystemRights]::Read }
     $checks = @(
         @($hostRoot, $rootRights, $mutate),
-        @($Paths.Web, $rights.Application, $mutate),
+        @($Paths.Web, $webRights, $mutate),
         @($configDirectory, $configRights, $mutate),
-        @($Paths.ApplicationConfig, [FileSystemRights]::Read, $mutate),
+        @($Paths.ApplicationConfig, $appConfigRights, $mutate),
         @($Paths.DeploymentConfig, 0, $private)
     )
 
@@ -259,8 +261,9 @@ function Test-AsapHostAccess {
         $required = if ($legacy) { [FileSystemRights]'ReadData, CreateFiles' } else { $rights[$entry.Key] -band (-bnot $delete) }
         $checks += ,@($entry.Value, $required, $control)
     }
+    $webContentRights = if ($legacy) { 0 } else { $rights.Application }
     $checks += @(foreach ($item in Get-ChildItem -LiteralPath $Paths.Web -Force -Recurse) {
-        ,@($item.FullName, $rights.Application, $mutate)
+        ,@($item.FullName, $webContentRights, $mutate)
     })
 
     $privateDirectories = @($Paths.Staging, $Paths.Backups)
@@ -289,14 +292,16 @@ function Test-AsapHostAccess {
         }
         Assert-AsapAccess $check[0] 'Runtime' $RuntimeSid $grants[$key] $check[1] $check[2]
     }
-    foreach ($entry in $writable.GetEnumerator()) {
-        $sd = (Get-Acl -LiteralPath $entry.Value -ErrorAction Stop).GetSecurityDescriptorBinaryForm()
-        $required = $rights[$entry.Key]
-        if ([Asap.HostAccess]::Granted($sd, $RuntimeSid, $WorkerGroups) -band [int] [FileSystemRights]::DeleteSubdirectoriesAndFiles) {
-            $required = $required -band (-bnot $delete)
+    if (-not $legacy) {
+        foreach ($entry in $writable.GetEnumerator()) {
+            $sd = (Get-Acl -LiteralPath $entry.Value -ErrorAction Stop).GetSecurityDescriptorBinaryForm()
+            $required = $rights[$entry.Key]
+            if ([Asap.HostAccess]::Granted($sd, $RuntimeSid, $WorkerGroups) -band [int] [FileSystemRights]::DeleteSubdirectoriesAndFiles) {
+                $required = $required -band (-bnot $delete)
+            }
+            $newFileAccess = [Asap.HostAccess]::GrantedOnNewFile($sd, $RuntimeSid, $WorkerGroups)
+            Assert-AsapAccess "a new file in '$($entry.Value)'" 'Runtime' $RuntimeSid $newFileAccess $required 0
         }
-        $newFileAccess = [Asap.HostAccess]::GrantedOnNewFile($sd, $RuntimeSid, $WorkerGroups)
-        Assert-AsapAccess "a new file in '$($entry.Value)'" 'Runtime' $RuntimeSid $newFileAccess $required 0
     }
 
     $deployChecks = @(
