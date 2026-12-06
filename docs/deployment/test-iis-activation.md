@@ -63,26 +63,41 @@ orphaned deployment evidence, or an unreadable evidence directory blocks preflig
 
 If these checks pass, existing operational JSON and keys can remain unchanged.
 Point any external JSON log parser at the new plaintext format before enabling it.
-Restart after edits. Moving DEVWEB to the fresh-host layout is an optional,
-separate maintenance operation with backups and receipt reconciliation.
+Restart after edits. Legacy DEVWEB deployments can continue deploying and
+running read-only validation with their current layout. Moving DEVWEB to
+the fresh-host layout is a separate maintenance operation with backups and
+receipt reconciliation.
 
-## Step 1 - Copy The Provisioning Scripts
+## Step 1 - Install prerequisites and provision service accounts
 
-Copy `Initialize-AsapHost.ps1`, `Get-AsapDeploymentDirectory.ps1`, `Test-AsapHostAccess.ps1` and
-`New-AsapDataProtectionCertificate.ps1` from the reviewed repository to the
-host. A repository clone and the repository directory structure are not
-required on the IIS server.
+Install IIS with management tools and WebAdministration, the .NET 10 ASP.NET Core
+Hosting Bundle, PowerShell 7, SqlPackage, and ODBC sqlcmd. Prepare DNS, a trusted
+TLS certificate, and network access to GitHub, SQL Server, Entra ID, and required
+providers. See the [prerequisite downloads](production-iis.md#1-install-prerequisites).
 
-## Step 2 - Initialize
+Provision two dedicated Windows service accounts. The operator creates the
+accounts and manages local group membership. Use a non-administrator runtime
+account for the app pool and SQL runtime access. Run the GitHub Actions service
+as the deployment account in local Administrators for staging and activation.
+It receives filesystem access through Administrators. Grant deployment SQL
+permissions separately.
 
-From an elevated PowerShell 7 session in the directory containing the copied
-script, run:
+## Step 2 - Initialize directories and permissions
+
+Copy `Initialize-AsapHost.ps1`, `Get-AsapDeploymentDirectory.ps1`,
+`Set-AsapHostPermissions.ps1`, `Test-AsapHostAccess.ps1`, and
+`New-AsapDataProtectionCertificate.ps1` from the reviewed repository to
+one directory on the host. Run from that directory in elevated PowerShell 7.
 
 ```powershell
-pwsh -File .\Initialize-AsapHost.ps1 -DeploymentTarget Dev -Initialize
+.\Initialize-AsapHost.ps1 `
+    -DeploymentTarget Dev `
+    -Initialize `
+    -RuntimeIdentity 'DOMAIN\asap-test'
 ```
 
-The script creates the ASAP-owned structure and safe configuration templates:
+The script creates the ASAP-owned structure and configuration templates under
+the operating system's common application data directory.
 
 ```text
 C:\ProgramData\clc-asap\
@@ -98,47 +113,32 @@ C:\ProgramData\clc-asap\
         Backups\
 ```
 
-The generated `application.json` comes from the readable operational template
-embedded in the bootstrap. The script substitutes the paths derived from
-`RootPath` before writing the file.
-
-Operators provision IIS resources, identities,
-certificates, ACLs, SQL objects, Entra applications, and the runner separately. It never overwrites an
-existing `application.json` or `deployment.json`.
+The script applies the [filesystem permissions](production-iis.md#permissions-reference)
+for the standard layout only. On a standard-layout host, stop the app pool and
+pause deployments before rerunning the command to restore inheritance while
+preserving existing configuration and data. Omit `-RuntimeIdentity` to create
+directories and templates only.
 `deployment-state.json` is absent initially; deployment writes it only after a
 successful readiness check.
 
-## Step 3 - Manually Configure Host Infrastructure
+## Step 3 - Configure host infrastructure
 
-Complete all work in this section before validation.
+### Configure IIS
 
-### Install prerequisites and identities
+1. Create app pool `asap` with **No Managed Code**, Integrated pipeline mode,
+   `AlwaysRunning`, and the ASAP runtime identity.
+2. Create site `asap` at `C:\ProgramData\clc-asap\Application` and assign app pool `asap`.
+3. Enable site/application preload.
+4. Add the HTTPS binding for the test hostname and trusted TLS certificate.
+5. Confirm the deployment identity can inspect the site/app pool and stop/start
+   the app pool through `WebAdministration`.
+6. Leave the app pool stopped until validation succeeds and deployment is
+   enabled.
 
-Use two dedicated, environment-specific domain identities:
+### Configure Data Protection
 
-- **ASAP runtime identity:** the `ASAP` IIS app-pool identity. It runs the web
-  application and connects to SQL with Windows Integrated Security.
-- **ASAP deployment identity:** the GitHub Actions runner service identity. It
-  controls the app pool, stages and replaces files, and performs deployment SQL
-  operations.
-
-Do not grant deployment, schema, or backup rights to the runtime identity.
-Production must use separate identities.
-
-Install and configure:
-
-- IIS, its management tools, and the `WebAdministration` PowerShell module;
-- the .NET 10 ASP.NET Core Hosting Bundle;
-- PowerShell 7 (`pwsh`);
-- `SqlPackage.exe` from the SQL Server DAC tooling;
-- `sqlcmd.exe`, either on `PATH` or at the path in `deployment.json`;
-- DNS and a trusted TLS certificate for the test hostname;
-- a dedicated GitHub Actions self-hosted runner;
-- network access to GitHub, SQL Server, Entra ID, and required providers.
-
-Create and configure the `asap` app pool with its dedicated runtime identity
-before provisioning the Data Protection certificate, so Windows can resolve
-the account to its SID. From an elevated PowerShell 7 session, run:
+From the same elevated PowerShell 7 session, provision and back up the
+certificate for the app pool identity.
 
 ```powershell
 pwsh -File .\New-AsapDataProtectionCertificate.ps1 `
@@ -160,53 +160,6 @@ requested runtime SID has read access, and exports a recovery PFX to the new
 operator-selected path. It never silently rebinds the configuration or
 overwrites an existing PFX. Securely retain the PFX and its separately managed
 password before continuing.
-
-### Apply filesystem and certificate permissions
-
-Select the initialized deployment directory `C:\ProgramData\clc-asap\Application` while creating
-the IIS site. Use narrow ACLs rather than broad inherited access.
-
-| Resource | Runtime identity | Deployment identity |
-| --- | --- | --- |
-| `C:\ProgramData\clc-asap\Application` | Read and execute | Modify |
-| `Config\application.json` | Read | Read |
-| `Deployment\deployment.json` | None | Read |
-| `Deployment\deployment-state.json` and its unique `.tmp`/`.bak` siblings | None | Read, write, delete/rename; replacement sibling also needs WRITE_DAC |
-| `Keys` | Read, create, and modify | Read/traverse for preflight |
-| `Logs` | List and create files. Grant inherited Modify on log files for rotation and retention. | As required for diagnostics |
-| `EmailCapture` | Read and execute plus create files on this directory only. Grant write and delete on child files for temporary writes, rename and cleanup. | Read directory attributes and traverse for preflight |
-| `Deployment\Staging` | None | Create, modify, and delete |
-| `Deployment\Backups` | None | Create and modify |
-
-Receipt publication needs create-file/list/traverse rights in its parent and
-delete rights on the receipt and its temporary/backup siblings. Keep unrelated
-configuration files explicitly read-only, with protected ACLs when parent
-inheritance grants sibling file rights. Do not grant parent DeleteChild or broad
-Modify over the directory containing deployment.json: that could permit deleting the read-only configuration.
-The replacement file needs WRITE_DAC to preserve the existing receipt DACL;
-metadata/ACL merge errors remain fatal. The deployment script does not change
-host ACLs. `tests/test_deployment_receipts.ps1` verifies this layout with a native
-Windows disposable ACL fixture under the current deployment-like token.
-
-Give the runner list and traverse access to Config and to any existing legacy or
-canonical deployment evidence directories it must inspect. Keep file ACLs narrow.
-The read-only check verifies that the runtime can delete new and existing ASAP
-log files through inherited file permissions or the Logs directory's delete-child
-right. Confirm log rotation under the actual IIS identity.
-Confirm the intended IIS identity can write to the Windows Application event log
-and that operators can retrieve ASAP fallback events during commissioning.
-
-Protect the `EmailCapture` DACL before enabling capture. Remove inherited
-general-user access, retain administrator and SYSTEM control, and make the
-runtime file rights inheritable by files. Keep the directory separate from the
-ASAP deployment path. Captured HTML includes addresses and message bodies.
-
-Restrict configuration-file modification to administrators. Grant the
-deployment identity permission to query the `ASAP` site and app pool and to
-stop/start the pool during deployment.
-
-Install the trusted TLS certificate and configure its IIS HTTPS binding. These
-are operator tasks; the bootstrap only validates their presence.
 
 ### Prepare SQL and Entra ID
 
@@ -260,10 +213,9 @@ commit it or place it under `C:\ProgramData\clc-asap\Application`.
 The published application resolves this file through Clc.Configuration.
 
 For an existing DEVWEB host using file capture, preserve its protected capture
-directory. When moving capture out of the legacy web directory, create
-`C:\ProgramData\clc-asap\EmailCapture` explicitly, apply the ACL above and set
-`EmailSafety.CapturePath` in `application.json`. The initializer preserves a
-commissioned layout. Stop the old pool while reviewing `.artifacts\dev-email`
+directory. When moving capture out of a legacy web directory, create and secure
+the new capture directory outside IIS and set `EmailSafety.CapturePath` to that
+directory. Stop the old pool while reviewing `.artifacts\dev-email`
 under the commissioned IIS physical path. If it contains messages, preserve
 them in operator-approved protected storage, verify the copy and clear the
 old directory before restarting or deploying. DEVWEB excludes the legacy
@@ -319,18 +271,6 @@ path with ExternalApplicationConfigPath. It then runs the staged application's r
 `--asap-validate-configuration` command against that file. Runtime identity checks,
 including certificate private-key access, remain part of commissioning.
 
-### Configure IIS
-
-1. Create app pool `asap` with **No Managed Code**, Integrated pipeline mode,
-   `AlwaysRunning`, and the ASAP runtime identity.
-2. Create site `asap` at `C:\ProgramData\clc-asap\Application` and assign app pool `asap`.
-3. Enable site/application preload.
-4. Add the HTTPS binding for the test hostname and trusted TLS certificate.
-5. Confirm the deployment identity can inspect the site/app pool and stop/start
-   the app pool through `WebAdministration`.
-6. Leave the app pool stopped until validation succeeds and deployment is
-   enabled.
-
 ### Configure the GitHub runner
 
 1. Register a dedicated repository self-hosted runner on the IIS host.
@@ -342,10 +282,8 @@ including certificate private-key access, remain part of commissioning.
 
 The deployment job downloads the exact hosted-build artifact. It does not
 check out or build the repository on the IIS host.
-For a [named application layout](../../README.md#deployed-configuration-and-logs),
-set `ASAP_DEPLOYMENT_CONFIG_PATH` in the runner service environment to the absolute
-path of the commissioned `deployment.json`. Use the same runner setting for
-test eligibility and activation.
+Use the [named application directory settings](production-iis.md#named-application-directories)
+for both test eligibility and activation.
 
 ### Required GitHub environment policy
 
@@ -381,7 +319,10 @@ protection before enabling unattended CD.
 Validate the selected DEV host:
 
 ```powershell
-pwsh -File .\Initialize-AsapHost.ps1 -DeploymentTarget Dev -DeploymentIdentity DOMAIN\asap-deploy
+.\Initialize-AsapHost.ps1 `
+    -DeploymentTarget Dev `
+    -RuntimeIdentity 'DOMAIN\asap-test' `
+    -DeploymentIdentity 'DOMAIN\asap-deploy'
 ```
 
 Validation checks the ProgramData layout and JSON, unchanged placeholders,
