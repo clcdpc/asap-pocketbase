@@ -173,7 +173,7 @@ function Test-LegacyHostAcls {
 }
 
 function Test-HostInitializationAcls {
-    param([string] $Fixture, [string] $Initializer, $Manifest)
+    param([string] $Fixture, [string] $Initializer)
 
     $DeploymentTarget = 'Production'
     $runtimeSid = [Security.Principal.SecurityIdentifier] 'S-1-5-19'
@@ -248,15 +248,16 @@ function Test-HostInitializationAcls {
         $message = Get-Failure { Test-AsapHostAccess $paths $runtimeSid.Value $workerGroups $deploySid.Value }
         Assert-True ($message -match 'Asap.Web.dll.*Forbidden rights') "Validation must detect a writable published file. $message"
 
-        $receiptArguments = @{ Path = $paths.Receipt; Manifest = $Manifest; ZipHash = 'b' * 64 }
+        $manifest = [pscustomobject]@{ versionOrLabel = 'v1.0.0'; commitSha = 'a' * 40; dacpacSha256 = 'd' * 64 }
+        $receiptArguments = @{ Path = $paths.Receipt; Manifest = $manifest; ZipHash = 'b' * 64 }
         Write-DeploymentState @receiptArguments
         $updatedManifest = [pscustomobject]@{
-            versionOrLabel = 'test-admin-replacement'; commitSha = $Manifest.commitSha; dacpacSha256 = $Manifest.dacpacSha256
+            versionOrLabel = 'v1.0.1'; commitSha = $manifest.commitSha; dacpacSha256 = $manifest.dacpacSha256
         }
         Write-DeploymentState @receiptArguments -Manifest $updatedManifest
         Assert-True ((Read-DeploymentState -StatePath $paths.Receipt).versionOrLabel -ceq $updatedManifest.versionOrLabel) 'Administrators must be able to replace inherited receipts.'
         $marker = "$($paths.Receipt).in-progress"
-        $archive = @{ Manifest = $Manifest; ZipHash = 'b' * 64 }
+        $archive = @{ Manifest = $manifest; ZipHash = 'b' * 64 }
         New-ProductionDeploymentMarker -Path $marker -Archive $archive
         $markerText = [IO.File]::ReadAllText($marker)
         $null = Get-Failure { New-ProductionDeploymentMarker -Path $marker -Archive $archive }
@@ -454,7 +455,7 @@ try {
     if ($IsWindows) {
         $provisioner = Split-Path -Parent $scriptPath
         . (Join-Path $provisioner 'Set-AsapHostPermissions.ps1')
-        Test-HostInitializationAcls $fixture (Join-Path $provisioner 'Initialize-AsapHost.ps1') $manifest
+        Test-HostInitializationAcls $fixture (Join-Path $provisioner 'Initialize-AsapHost.ps1')
 
         # Real native sharing failure: replacement cannot rename a receipt whose
         # open handle does not permit FILE_SHARE_DELETE.
