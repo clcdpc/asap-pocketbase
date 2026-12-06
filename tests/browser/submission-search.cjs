@@ -24,7 +24,9 @@ const deferred = () => { let resolve; const promise = new Promise(done => { reso
     context.on('request', request => {
       const url = new URL(request.url());
       if (url.searchParams.get('searchResult') === 'true') report.searchDetailReads.push({ path: url.pathname, scope: url.searchParams.get('scope') });
-      if (new URL(request.url()).pathname === '/api/asap/staff/polaris/patron-codes') report.referenceReads.push(request.url());
+      if (request.method() === 'GET' && ['/api/asap/staff/polaris/patron-codes', '/api/asap/staff/polaris/promotion-toms'].includes(url.pathname)) {
+        report.referenceReads.push(request.url());
+      }
       if (!isReadRequest(request)) {
         report.mutations.push({ path: new URL(request.url()).pathname, method: request.method() });
       }

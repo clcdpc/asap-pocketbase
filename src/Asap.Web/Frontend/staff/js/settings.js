@@ -1935,6 +1935,32 @@ export function createSettingsController({
     return encodeURIComponent(state.scope || 'system');
   }
 
+  async function fetchSettingsData(scope, signal) {
+    const query = encodeURIComponent(scope);
+    const reference = endpoint => authorizedJson(`/api/asap/staff/polaris/${endpoint}?orgId=${query}`, { signal })
+      .catch(error => {
+        if (isAbortError(error) || error.status === 401) throw error;
+        return null;
+      });
+    const [settingsResponse, organizationsResponse, patronCodesResponse, tomResponse] = await Promise.all([
+      authorizedJson(`/api/asap/staff/settings?orgId=${query}`, { signal }),
+      authorizedJson('/api/asap/staff/organizations', { signal }),
+      reference('patron-codes'),
+      reference('promotion-toms')
+    ]);
+    const settings = settingsResponse?.data && settingsResponse.version === undefined
+      ? settingsResponse.data
+      : settingsResponse;
+    const patronCodeChoices = patronCodesResponse?.data ?? patronCodesResponse;
+    const toms = tomResponse?.data ?? tomResponse;
+    return { organizationsResponse, data: {
+      ...settings,
+      patronCodeChoices: Array.isArray(patronCodeChoices) ? patronCodeChoices : [],
+      patronCodeChoicesUnavailable: !Array.isArray(patronCodeChoices),
+      promotionToms: Array.isArray(toms) ? toms : null
+    } };
+  }
+
   async function retryPatronCodes() {
     if (disposed || state.loading || state.pendingMutation || state.awaitingReload) return;
     const context = captureSettingsContext();
@@ -1972,37 +1998,16 @@ export function createSettingsController({
     dom.refresh.disabled = true;
     const clearLoading = !options.silent ? notify('Loading settings...') : null;
     try {
-      const [settingsResponse, organizationsResponse, patronCodesResponse, tomResponse] = await Promise.all([
-        authorizedJson(`/api/asap/staff/settings?orgId=${currentScopeForRequest()}`, { signal: loadState.signal }),
-        authorizedJson('/api/asap/staff/organizations', { signal: loadState.signal }),
-        authorizedJson(`/api/asap/staff/polaris/patron-codes?orgId=${currentScopeForRequest()}`, { signal: loadState.signal })
-          .catch(error => {
-            if (isAbortError(error) || error.status === 401) throw error;
-            return null;
-          }),
-        authorizedJson(`/api/asap/staff/polaris/promotion-toms?orgId=${currentScopeForRequest()}`, { signal: loadState.signal })
-          .catch(error => {
-            if (isAbortError(error) || error.status === 401) throw error;
-            return null;
-          })
-      ]);
+      const { data, organizationsResponse } = await fetchSettingsData(context.scope || 'system', loadState.signal);
       if (!loadState.isCurrent() || !isSettingsContextCurrent(context) || !state.visible ||
           state.pendingMutation && state.pendingMutation !== options.owner) return false;
       if (snapshot !== snapshotDrafts()) {
         report('Settings edits changed during reload. Save or discard the edits before reloading again.', 'warning');
         return false;
       }
-      const data = settingsResponse?.data && settingsResponse?.version === undefined
-        ? settingsResponse.data
-        : settingsResponse;
       const organizations = validateOrganizationCatalog(organizationsResponse, context.scope, data, state.staff?.role === 'super_admin');
       acceptOrganizationCatalog(organizations);
       populateScopeOptions();
-      const patronCodeChoices = patronCodesResponse?.data ?? patronCodesResponse;
-      data.patronCodeChoices = Array.isArray(patronCodeChoices) ? patronCodeChoices : [];
-      const toms = tomResponse?.data ?? tomResponse;
-      data.promotionToms = Array.isArray(toms) ? toms : null;
-      data.patronCodeChoicesUnavailable = !Array.isArray(patronCodeChoices);
       const wasHidden = dom.form.hidden;
       const review = state.unconfirmedMutation || state.awaitingReloadMutation;
       const staffReview = review?.slot === 'administration-staff-mutation';
@@ -2010,7 +2015,7 @@ export function createSettingsController({
         state.awaitingReload = false; state.awaitingReloadMutation = null; state.outcomeUncertain = false; state.unconfirmedMutation = null;
       }
       state.conflict = false;
-      populate(data || {});
+      populate(data);
       onRefreshed(context.owner, { kind: 'settings', scope: context.scope,
         changed: !staffReview && review?.outcome === 'uncertain',
         catalogChanged: review?.outcome === 'uncertain' &&
@@ -2870,17 +2875,8 @@ export function createSettingsController({
       scopePreparation === operation;
     scopePreparation = operation;
     try {
-      const query = encodeURIComponent(scope);
-      const [response, organizationsResponse, codesResponse] = await Promise.all([
-        authorizedJson(`/api/asap/staff/settings?orgId=${query}`, { signal: operation.signal }),
-        authorizedJson('/api/asap/staff/organizations', { signal: operation.signal }),
-        authorizedJson(`/api/asap/staff/polaris/patron-codes?orgId=${query}`, { signal: operation.signal }).catch(error => {
-          if (isAbortError(error) || error.status === 401) throw error;
-          return null;
-        })
-      ]);
+      const { data, organizationsResponse } = await fetchSettingsData(scope, operation.signal);
       if (!current()) return null;
-      const data = response?.data && response.version === undefined ? response.data : response;
       const organizations = validateOrganizationCatalog(organizationsResponse, scope, data, state.staff?.role === 'super_admin');
       return { isCurrent: current, accept() {
         const staffReview = scope === state.scope && state.awaitingReloadMutation?.slot === 'administration-staff-mutation';
@@ -2890,10 +2886,8 @@ export function createSettingsController({
         acceptOrganizationCatalog(organizations);
         state.staffUsers = []; state.staffAccessLoaded = false; state.lastStaffCleanup = null;
         populateScopeOptions();
-        const choices = codesResponse?.data ?? codesResponse;
         state.conflict = false;
-        populate({ ...data, patronCodeChoices: Array.isArray(choices) ? choices : [],
-          patronCodeChoicesUnavailable: !Array.isArray(choices) });
+        populate(data);
         renderStaffUsers(); dom.form.hidden = false; dom.form.inert = state.awaitingReload; dom.refresh.disabled = false;
         restoreCommonAuthorsFocus();
         onRefreshed(operation.context.owner, { kind: 'settings', scope });

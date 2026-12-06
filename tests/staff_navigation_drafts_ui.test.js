@@ -4075,6 +4075,140 @@ for (const view of ['queue', 'additional-copies']) {
   }
 }
 
+const promotionTomChoices = [
+  { searchCode: 'aeb', description: 'eAudiobook' },
+  { searchCode: 'bks', description: 'Book' },
+  { searchCode: 'ebk', description: 'eBook' }
+];
+
+function tomSettingsSnapshot(scope, suggestionLimitMessage) {
+  return { ...settingsSnapshot(scope), systemValues: { workflow: {
+    excludedPromotionToms: ['aeb', 'ebk'], suggestionLimitMessage
+  } } };
+}
+
+function assertPromotionTomChoices(ui, scope, available = true) {
+  const select = ui.get('#excluded-promotion-toms');
+  assert.deepEqual([...select.options].map(option => option.textContent), available
+    ? ['eAudiobook', 'Book', 'eBook']
+    : ['aeb (saved code, description unavailable)', 'ebk (saved code, description unavailable)']);
+  assert.deepEqual([...select.selectedOptions].map(option => option.value), ['aeb', 'ebk']);
+  assert.equal(select.disabled, scope !== 'system' || !available);
+  assert.equal(ui.get('#promotion-toms-status').textContent,
+    available ? '' : 'Polaris TOM choices are unavailable. Reload settings to retry.');
+  assert.equal(ui.get('#settings-save').disabled, true);
+  assert.equal(protectedUnload(ui), false);
+}
+
+for (const scope of ['system', '2']) {
+  test(`TOM settings load once for the direct Workflow route in scope ${scope}`, () =>
+    fixture(`?stage=settings&settingsScope=${scope}#settings-workflow`, async ui => {
+      assert.equal(ui.get('#settings-view').hidden, false);
+      assert.equal(ui.get('#settings-workflow').hidden, false);
+      assert.equal(ui.get('#settings-scope').value, scope);
+      for (const endpoint of ['settings', 'polaris/promotion-toms']) {
+        assert.deepEqual(ui.calls.filter(call => call.url.startsWith(`/api/asap/staff/${endpoint}?`))
+          .map(call => call.url), [`/api/asap/staff/${endpoint}?orgId=${scope}`]);
+      }
+      assertPromotionTomChoices(ui, scope);
+    }, { api: ({ pathname, parsed }) => {
+      if (pathname.endsWith('/settings')) return response(200, { data: tomSettingsSnapshot(parsed.searchParams.get('orgId')) });
+      if (pathname.endsWith('/promotion-toms')) return response(200, { data: promotionTomChoices });
+    } }));
+}
+
+test('TOM settings handle optional lookup failure on scope changes, reload and unrelated save', async () => {
+  let available = true;
+  let suggestionLimitMessage = 'Saved limit message';
+  const tomScopes = [], settingsScopes = [], posts = [];
+  await fixture('?stage=suggestion', async ui => {
+    ui.get('[data-view="settings"]').click();
+    await until(() => !ui.get('#settings-view').hidden, 'entered Settings from Requests');
+    ui.get('#settings-nav-workflow').click();
+    assertPromotionTomChoices(ui, 'system');
+
+    available = false;
+    for (const scope of ['2', 'system']) {
+      ui.get('#settings-scope').value = scope;
+      ui.get('#settings-scope').dispatchEvent(new ui.dom.window.Event('change'));
+      await until(() => ui.params().get('settingsScope') === scope, `accepted scope ${scope}`);
+      assertPromotionTomChoices(ui, scope, false);
+    }
+    const reload = async () => {
+      const count = tomScopes.length;
+      ui.get('#settings-refresh').click();
+      await until(() => tomScopes.length > count && !ui.get('#settings-refresh').disabled, 'explicit reload settled');
+    };
+    await reload();
+    assertPromotionTomChoices(ui, 'system', false);
+
+    ui.edit('#suggestion-limit-message', 'Updated limit message');
+    ui.get('#settings-save').click();
+    await until(() => ui.get('#settings-message').textContent === 'Settings saved.', 'unrelated workflow save and reload succeeded');
+    assert.equal(posts.length, 1);
+    assert.deepEqual(posts[0].workflow, { suggestionLimitMessage: 'Updated limit message' });
+    assert.equal(ui.get('#suggestion-limit-message').value, 'Updated limit message');
+    assertPromotionTomChoices(ui, 'system', false);
+
+    available = true;
+    await reload();
+    assertPromotionTomChoices(ui, 'system');
+    assert.deepEqual(tomScopes, ['system', '2', 'system', 'system', 'system', 'system']);
+    assert.deepEqual(settingsScopes, tomScopes, 'each Settings read retrieves TOM choices exactly once');
+  }, { api: ({ pathname, init, parsed }) => {
+    const scope = parsed.searchParams.get('orgId');
+    if (pathname.endsWith('/promotion-toms')) {
+      tomScopes.push(scope);
+      return available ? response(200, promotionTomChoices) : response(503, { message: 'Polaris unavailable' });
+    }
+    if (pathname.endsWith('/settings')) {
+      if (init.method === 'POST') {
+        const body = JSON.parse(init.body);
+        posts.push(body);
+        suggestionLimitMessage = body.workflow.suggestionLimitMessage;
+        return response(200, { code: 'saved', data: { orgId: 'system', version: 'settings-v2' } });
+      }
+      settingsScopes.push(scope);
+      return response(200, tomSettingsSnapshot(scope, suggestionLimitMessage));
+    }
+  } });
+});
+
+test('TOM settings cancel superseded choices and respect a lost staff session', () =>
+  fixture('?stage=settings&settingsScope=system#settings-workflow', async ui => {
+    let complete, signal;
+    ui.setApi(({ pathname, parsed, init }) => {
+      if (pathname.endsWith('/settings')) return response(200, tomSettingsSnapshot(parsed.searchParams.get('orgId')));
+      if (pathname.endsWith('/promotion-toms')) {
+        if (parsed.searchParams.get('orgId') === '2') {
+          signal = init.signal;
+          return new Promise(resolve => { complete = resolve; });
+        }
+        return response(200, { data: promotionTomChoices });
+      }
+    });
+    const switchScope = scope => {
+      ui.get('#settings-scope').value = scope;
+      ui.get('#settings-scope').dispatchEvent(new ui.dom.window.Event('change'));
+    };
+    switchScope('2');
+    await until(() => complete, 'library TOM lookup pending');
+    assert.equal(ui.params().get('settingsScope'), 'system');
+    switchScope('3');
+    await until(() => ui.params().get('settingsScope') === '3', 'newer library scope accepted');
+    assert.equal(signal.aborted, true);
+    complete(response(200, { data: [{ searchCode: 'bks', description: 'Superseded book label' }] }));
+    await settle();
+    assert.equal(ui.params().get('settingsScope'), '3');
+    assertPromotionTomChoices(ui, '3');
+
+    ui.setApi(({ pathname }) => pathname.endsWith('/promotion-toms')
+      ? response(401, { code: 'staff_session_invalid' }) : undefined);
+    switchScope('system');
+    await until(() => ui.get('#workspace').hidden, 'unauthorized TOM response revoked the staff workspace');
+    assert.equal(ui.get('#settings-form').hidden, true);
+  }));
+
 test('ownership transfer: committed Settings scope refreshes the active Staff roster', () =>
   fixture('?stage=settings&settingsScope=system', async ui => {
     let complete;
