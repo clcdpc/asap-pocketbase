@@ -5,6 +5,7 @@ const path = require('path');
 const { pathToFileURL } = require('url');
 const { spawnSync } = require('child_process');
 const { JSDOM } = require('jsdom');
+const { titleQueuePage } = require('./helpers/staff-controller.cjs');
 
 const response = body => ({ ok: true, status: 200, json: async () => body });
 const deferred = () => {
@@ -60,7 +61,7 @@ async function runJourney(scenario, pipelineOverlap = false, registrationOverlap
     const originalRender = dom.window.gridjs.Grid.prototype.render;
     dom.window.gridjs.Grid.prototype.render = function (container) {
       renderedGrid = this;
-      if (registrationOverlap && !registrationPipeline) {
+      if (registrationOverlap && !titleRequest && !registrationPipeline) {
         const pipeline = this.config.pipeline;
         registrationPipeline = pipeline;
         const register = pipeline.register;
@@ -104,9 +105,21 @@ async function runJourney(scenario, pipelineOverlap = false, registrationOverlap
     const filteredTask = { ...task, id: '93', title: 'Another staff member\'s task',
       claimedByStaffUserId: '21', claimedByDisplayName: 'Other staff' };
     const organizations = [{ id: '2', name: 'Library two' }, { id: '3', name: 'Library three' }];
+    let holdSortedPage;
     global.fetch = async (url, options = {}) => {
       if (url.endsWith('/session')) return response({ authenticated: true, staff, antiforgeryToken: 'focus-af' });
       if (url.startsWith('/api/asap/config?')) return response({});
+      if (url.endsWith('/title-requests/queue')) {
+        const query = JSON.parse(options.body);
+        const page = response(titleQueuePage(query, {
+          items: query.scope === '3' ? [] : [task, otherTask, filteredTask], organizations
+        }, staff.id));
+        if (holdSortedPage && query.sort.length) {
+          const hold = holdSortedPage; holdSortedPage = null;
+          return hold(page);
+        }
+        return page;
+      }
       if (url.includes(`${apiPath}?`)) {
         const scope = new URL(url, dom.window.location.href).searchParams.get('scope');
         return response({ items: scope === '3' ? [] : [task, otherTask, filteredTask], scope, organizations, availableLibraries: organizations });
@@ -142,6 +155,11 @@ async function runJourney(scenario, pipelineOverlap = false, registrationOverlap
       assert.equal(header.hasAttribute('tabindex'), false, 'The action header must not become a sorting tab stop');
     };
     assertOpenNotSortable();
+    if (registrationOverlap && titleRequest) {
+      assert.ok(!renderedGrid.config.pipeline.steps.some(step => [7, 8].includes(step.type)),
+        'An accepted Title page has no local sort or pagination processors.');
+      return;
+    }
     if (registrationOverlap) {
       assert.ok(registrationHeld && registrationReleased, 'The initial registration overlap must occur');
       await registrationRead;
@@ -162,7 +180,17 @@ async function runJourney(scenario, pipelineOverlap = false, registrationOverlap
         'The Recent seed dialog must finish its history close');
     }
     let releasePriorSort, priorSort;
-    if (pipelineOverlap) {
+    if (pipelineOverlap && titleRequest) {
+      const started = deferred(), released = deferred();
+      holdSortedPage = result => {
+        priorSort = released.promise.then(() => result);
+        started.resolve();
+        return priorSort;
+      };
+      releasePriorSort = released.resolve;
+      document.querySelector(`#${gridId} th[data-column-id="${titleColumn}"]`).click();
+      await started.promise;
+    } else if (pipelineOverlap) {
       // Pause a real normal-array sort at its final processor, then accept a newer
       // filter. The old completion must not restore excluded rows or mutate the new grid.
       const started = deferred(), released = deferred();
@@ -233,7 +261,7 @@ async function runJourney(scenario, pipelineOverlap = false, registrationOverlap
     await afterFocusFrame(dom.window);
 
     if (pipelineOverlap) {
-      console.log(`Staff older normal-array sort, newer filter and claim passed: ${scenario}`);
+      console.log(`Staff older sort, newer filter and claim passed: ${scenario}`);
       return;
     }
 
@@ -260,7 +288,8 @@ async function runJourney(scenario, pipelineOverlap = false, registrationOverlap
         } });
       }
       render(container) {
-        assert.strictEqual(container.parentElement.id, gridId, 'Only the owning grid unclaim render may be held');
+        if (titleRequest) assert.equal(container.isConnected, false, 'The replacement Title page mounts offscreen until ready');
+        else assert.strictEqual(container.parentElement.id, gridId, 'Only the owning grid unclaim render may be held');
         return super.render(container);
       }
     };

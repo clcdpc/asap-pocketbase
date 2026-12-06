@@ -4,7 +4,7 @@ const os = require('node:os');
 const path = require('node:path');
 const { pathToFileURL } = require('node:url');
 const { JSDOM } = require('jsdom');
-const { emailHistoryPage, organizationCatalog, queuePage } = require('./helpers/staff-controller.cjs');
+const { emailHistoryPage, organizationCatalog, queuePage, titleQueuePage } = require('./helpers/staff-controller.cjs');
 
 const frontend = path.join(__dirname, '..', 'src', 'Asap.Web', 'Frontend');
 const response = (status, body) => ({
@@ -63,6 +63,9 @@ async function verify(mode) {
         }] }, url));
       }
       if (url.includes('/email-readiness')) return response(200, {});
+      if (url.endsWith('/title-requests/queue')) {
+        return response(200, titleQueuePage(options.body, { items: [] }, '7'));
+      }
       if (options.method === 'POST') {
         posts += 1;
         revokeOnRefresh = true;

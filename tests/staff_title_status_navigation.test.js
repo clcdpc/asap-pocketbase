@@ -1,6 +1,6 @@
 const assert = require('node:assert/strict');
 const path = require('node:path');
-const { fixture } = require('./helpers/staff-controller.cjs');
+const { fixture, titleQueuePage } = require('./helpers/staff-controller.cjs');
 const stages = ['suggestion', 'outstanding_purchase', 'pending_hold', 'hold_placed', 'closed'];
 const pause = () => new Promise(resolve => setTimeout(resolve, 15));
 async function until(predicate, message) {
@@ -37,7 +37,7 @@ async function until(predicate, message) {
       onInvalidate: () => { title.invalidate(); copy.invalidate(); },
       onContextChanged: (next, previous) => { title.contextChanged(next, previous); copy.contextChanged(next, previous); },
       views: { queue: { isReady: value => title.isReady(value), refresh: options => title.refresh(options),
-        prepare: value => title.prepare(value), find: id => title.find(id), libraryScope: () => '2', resetFilters: () => title.resetFilters() },
+        prepare: (...args) => title.prepare(...args), find: id => title.find(id), libraryScope: () => '2' },
         'additional-copies': { refresh: options => copy.refresh(options) } } });
     const common = { sessionIdentity: session, claimsFilter: createClaimsFilter({ sessionIdentity: session }), getContext: navigation.context, announce() {}, onOpen: id => opened.push(id),
       onScopeAccepted: navigation.queueScopeAccepted, onLibraries() {}, onRefreshed() {}, onScopeIntent() {} };
@@ -45,10 +45,11 @@ async function until(predicate, message) {
       onStatusIntent: status => navigation.changeQueueContext('queue', { status }),
       request: (url, options) => {
         let resolve;
-        const result = { scope: new URL(url, 'https://localhost').searchParams.get('scope'), items: data,
+        const population = { scope: options.body.scope, items: data,
           organizations: [{ id: 2, name: 'Library two' }, { id: 3, name: 'Library three' }] };
+        const result = titleQueuePage(options.body, population);
         const promise = hold ? new Promise(done => { resolve = done; }) : Promise.resolve(result);
-        calls.push({ url, signal: options.signal, resolve: value => resolve(value || result) });
+        calls.push({ url, query: options.body, signal: options.signal, resolve: value => resolve(value ? titleQueuePage(options.body, value) : result) });
         return promise;
       } });
     const copy = createCopyQueue({ ...common, root: get('#additional-copy-view'), onRendered() {},
@@ -63,15 +64,14 @@ async function until(predicate, message) {
       const counts = () => [...get('#status-tabs').querySelectorAll('[data-status]')].map(tab => tab.getAttribute('aria-label'));
       const names = ['Suggestions (55)', 'Purchases (1)', 'Pending holds (0)', 'Placed holds (2)', 'Closed (3)'];
       assert.deepEqual(counts(), names, 'All five names include authoritative totals, including the empty stage.');
-      assert.equal(title.isReady({ scope: '2', status: 'closed' }), true,
-        'Readiness describes the scope-wide accepted collection, not its previous selected status.');
+      assert.equal(title.isReady({ scope: '2', status: 'closed' }), false, 'Readiness includes the accepted stage.');
       for (const status of [...stages.slice(1), stages[0]]) {
         const before = { reads: calls.length, rendered };
         get(`#status-tabs [data-status="${status}"]`).click();
-        await until(() => !get('#request-grid').firstElementChild.inert &&
+        await until(() => !get('#request-grid').firstElementChild?.inert &&
           (status === 'pending_hold' ? !get('#queue-empty').hidden && get('#request-grid').hidden :
             get('#request-grid .request-title-link')?.textContent.startsWith(status)), `${status} commits its own rows.`);
-        assert.equal(calls.length, before.reads, 'Fresh status-only selection must not fetch.');
+        assert.equal(calls.length, before.reads + 1, 'A stage change reads its own page.');
         assert.equal(rendered, before.rendered + 1, 'One selection must request exactly one table revision.');
         assert.equal(title.isReady(navigation.context()), true);
         assert.equal(title.refreshOnEntry(), undefined, 'Same-scope re-entry uses accepted data.');
@@ -79,14 +79,14 @@ async function until(predicate, message) {
       }
       const suggestionTab = get('#status-tabs [data-status="suggestion"]');
       suggestionTab.focus(); suggestionTab.dispatchEvent(new dom.window.KeyboardEvent('keydown', { key: 'ArrowLeft', bubbles: true }));
-      await until(() => navigation.context().status === 'closed', 'Arrow Left wraps to Closed.');
+      await until(() => navigation.context().status === 'closed' && title.isReady(navigation.context()), 'Arrow Left wraps to Closed.');
       assert.equal(document.activeElement, get('#status-tabs [data-status="closed"]'));
       assert.deepEqual([...get('#status-tabs').querySelectorAll('[data-status]')].map(tab => tab.tabIndex), [-1, -1, -1, -1, 0]);
       document.activeElement.dispatchEvent(new dom.window.KeyboardEvent('keydown', { key: 'Home', bubbles: true }));
-      await until(() => navigation.context().status === 'suggestion', 'Home returns to Suggestions.');
+      await until(() => navigation.context().status === 'suggestion' && title.isReady(navigation.context()), 'Home returns to Suggestions.');
       assert.equal(document.activeElement, suggestionTab); assert.deepEqual(counts(), names);
       const beforeRecent = calls.length;
-      data[0] = { ...data[0], status: 'pending_hold' };
+      data[0] = { ...data[0], status: 'pending_hold', version: 'new' };
       const alignment = await navigation.alignTitle(data[0], { fromRecent: true }, session.preferences(), await navigation.prepareDeparture());
       assert.equal(calls.length, beforeRecent + 1, 'A fresh detail with a changed status must reload the accepted queue projection.');
       assert.ok(await alignment.commit() !== false);
@@ -117,7 +117,7 @@ async function until(predicate, message) {
       const scoped = calls.length;
       await navigation.changeQueueContext('queue', { scope: '3' });
       await until(() => title.isReady(navigation.context()), 'A new scope gets its own accepted response.');
-      assert.equal(calls.length, scoped + 1); assert.match(calls.at(-1).url, /scope=3$/);
+      assert.equal(calls.length, scoped + 1); assert.equal(calls.at(-1).query.scope, '3');
       await copy.refresh();
       const copyReads = copies.length;
       navigation.changeQueueContext('additional-copies', { additionalCopyStatus: 'closed' });

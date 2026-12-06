@@ -7,7 +7,7 @@ import { staffSignInHref } from './router.js';
 // Shell owns the application frames and receipt presentation; feature bodies
 // remain owned by their controllers. Receipts are bound to one accepted epoch.
 export function createStaffShell({ root, sessionIdentity, getContext, settingsScope, operationsScope,
-  findTitle, openRecentTitle, onViewIntent, onSignOutIntent, request = authorizedJson }) {
+  openRecentTitle, onViewIntent, onSignOutIntent, request = authorizedJson }) {
   const get = selector => root.querySelector(selector);
   const dom = { status: get('#app-status'), readiness: get('#email-readiness-warning'), signedOut: get('#signed-out'),
     title: get('#signed-out-title'), message: get('#signed-out-message'), signInLabel: get('#sign-in-label'), signIn: get('.sign-in'),
@@ -65,7 +65,6 @@ export function createStaffShell({ root, sessionIdentity, getContext, settingsSc
   }
   function queueRefreshed({ sequence }) {
     if (disposed) return;
-    renderRecent();
     for (const [attempt, receipt] of receipts) {
       if (sessionIdentity.isCurrent(receipt.owner) && receipt.detailAvailable && sequence > receipt.queueSequence) receipts.delete(attempt);
     }
@@ -109,12 +108,12 @@ export function createStaffShell({ root, sessionIdentity, getContext, settingsSc
 
   function renderRecent() {
     if (disposed) return;
+    reads.begin('recent').abort();
     const store = storage(), items = store ? readRecentRequests(store, recentKey) : [], owner = sessionIdentity.preferences();
     dom.recentList.replaceChildren();
     if (!items.length) { dom.recentList.append(element('p', { text: 'No recently opened requests.' })); return; }
     for (const item of items) {
-      const title = findTitle(item.id);
-      const button = element('button', { type: 'button', text: title ? `${title.title} · Request ${item.id}` : `Request ${item.id}`,
+      const button = element('button', { type: 'button', 'data-recent-id': item.id, text: `Request ${item.id}`,
         onclick: async () => {
           if (disposed || !button.isConnected || !sessionIdentity.isCurrent(owner)) return;
           dom.recent.open = false;
@@ -122,11 +121,34 @@ export function createStaffShell({ root, sessionIdentity, getContext, settingsSc
         } });
       dom.recentList.append(button);
     }
+    if (dom.recent.open) void loadRecentTitles();
   }
+
+  async function loadRecentTitles() {
+    const owner = sessionIdentity.preferences(), scope = getContext().scope;
+    const buttons = [...dom.recentList.querySelectorAll('button[data-recent-id]')];
+    if (disposed || !owner || !buttons.length) return;
+    const load = reads.begin('recent'), query = new URLSearchParams({ scope });
+    for (const { dataset } of buttons) query.append('ids', dataset.recentId);
+    try {
+      const data = await request(`/api/asap/staff/title-requests/recent?${query}`, { signal: load.signal });
+      if (!load.isCurrent() || !sessionIdentity.isCurrent(owner) || scope !== getContext().scope || !dom.recent.open || !Array.isArray(data)) return;
+      const titles = new Map(data.filter(item => validRequestId(item?.id) && typeof item.title === 'string')
+        .map(item => [item.id, item.title]));
+      for (const button of buttons) {
+        const id = button.dataset.recentId, title = titles.get(id);
+        if (button.isConnected && title) button.textContent = `${title} · Request ${id}`;
+      }
+    } catch {
+      // The saved IDs still open through the authoritative detail route.
+    } finally { reads.finish('recent', load.token); }
+  }
+
   function rememberOpened(id) {
     const store = storage();
     if (disposed || !sessionIdentity.actor() || !store || !recentKey || !validRequestId(id)) return;
-    rememberRecentRequest(store, recentKey, id); renderRecent();
+    rememberRecentRequest(store, recentKey, id);
+    renderRecent();
   }
   function forgetUnavailable(id) {
     const store = storage(); if (!disposed && store && recentKey) forgetRecentRequest(store, recentKey, id);
@@ -157,7 +179,7 @@ export function createStaffShell({ root, sessionIdentity, getContext, settingsSc
     refreshSignInHref();
     reads.begin('readiness').abort(); dom.readiness.hidden = true;
     const store = storage(); if (store && recentKey) { try { store.removeItem(recentKey); } catch { /* Storage may be unavailable. */ } }
-    recentKey = null; dom.recent.open = false; dom.recentList.replaceChildren();
+    reads.begin('recent').abort(); recentKey = null; dom.recent.open = false; dom.recentList.replaceChildren();
     dom.message.textContent = latestReceipt()?.message || featureMessage || message || 'Sign in with your authorized library account.';
     if (dom.signInLabel) dom.signInLabel.textContent = 'Sign in with Microsoft';
     dom.signedOut.hidden = false; dom.workspace.hidden = true; dom.actions.hidden = !accessUnavailable;
@@ -196,8 +218,11 @@ export function createStaffShell({ root, sessionIdentity, getContext, settingsSc
   }, { signal: events.signal });
   for (const tab of tabs) tab.addEventListener('click', () => onViewIntent(tab.dataset.view), { signal: events.signal });
   get('#sign-out').addEventListener('click', () => onSignOutIntent(), { signal: events.signal });
+  dom.recent.addEventListener('toggle', () => {
+    if (recentKey) renderRecent();
+  }, { signal: events.signal });
   return { announce, presentView, showWorkspace, showSignedOut, showAuthenticationFailure, showAuthenticationNotice, preferencesChanged, recordReceipt, clearReceipt, settingsRefreshed, queueRefreshed,
-    rememberOpened, forgetUnavailable, renderRecent, refreshReadiness,
+    rememberOpened, forgetUnavailable, refreshReadiness,
     configurationCommitted(scope) {
       if (disposed || !sessionIdentity.actor()) return;
       const currentScope = readinessScope();
@@ -215,7 +240,10 @@ export function createStaffShell({ root, sessionIdentity, getContext, settingsSc
       dom.message.textContent = [message, retained].filter(Boolean).join(' ');
       announce(message, 'error');
     },
-    contextChanged(next, previous) { if (readinessScope(next) !== readinessScope(previous)) void refreshReadiness(); },
-    dispose() { if (disposed) return; disposed = true; events.abort(); reads.begin('readiness').abort(); }
+    contextChanged(next, previous) {
+      if (next.scope !== previous.scope && recentKey) renderRecent();
+      if (readinessScope(next) !== readinessScope(previous)) void refreshReadiness();
+    },
+    dispose() { if (disposed) return; disposed = true; events.abort(); reads.begin('readiness').abort(); reads.begin('recent').abort(); }
   };
 }

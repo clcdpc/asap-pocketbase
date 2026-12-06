@@ -1,4 +1,5 @@
 'use strict';
+const { isReadRequest, titleQueuePath } = require('../acceptance/helpers/staff-queue.cjs');
 const { decideConfirmation, rejectNativeDialogs } = require('./confirmation.cjs');
 const assert = require('node:assert/strict');
 const fs = require('node:fs/promises');
@@ -259,7 +260,7 @@ async function verifyPolarisSettings(page, width, scope, scan, report) {
         page.on('request', request => {
           const url = new URL(request.url());
           if (request.method() === 'POST' && url.pathname === '/api/asap/staff/settings') staffSettingsPosts.push(url.pathname);
-          if (!['GET', 'HEAD', 'OPTIONS'].includes(request.method()) && url.pathname.startsWith('/api/asap/staff/')) apiWrites.push(url.pathname);
+          if (!isReadRequest(request) && url.pathname.startsWith('/api/asap/staff/')) apiWrites.push(url.pathname);
         });
         const quietFeedback = async () => {
           await page.waitForFunction(() => document.querySelector('#app-status').textContent === '');
@@ -399,7 +400,8 @@ async function verifyPolarisSettings(page, width, scope, scan, report) {
         // Other journeys retain committed requests; this fixture owns an empty library.
         await page.goto(`${baseURL}/staff/?stage=suggestion&scope=383091`);
         await page.locator('#workspace:not([hidden])').waitFor();
-        await page.locator('#refresh-queue:not([disabled])').waitFor();
+        const empty = page.locator('#queue-empty');
+        await empty.waitFor();
         await quietFeedback();
         if (width === 390) {
           await page.setViewportSize({ width: 320, height: 900 });
@@ -407,7 +409,11 @@ async function verifyPolarisSettings(page, width, scope, scan, report) {
           await page.setViewportSize({ width, height: 900 });
         }
         await verifyGlobalStatus();
+        const refreshed = page.waitForResponse(response => new URL(response.url()).pathname === titleQueuePath &&
+          response.request().postDataJSON().scope === '383091');
         await page.locator('#refresh-queue').click();
+        assert.equal((await refreshed).status(), 200);
+        await empty.waitFor();
         await page.locator('#refresh-queue:not([disabled])').waitFor();
         await quietFeedback();
         assert.equal(await page.locator('#library-scope').inputValue(), '383091');

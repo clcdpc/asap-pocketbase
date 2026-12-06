@@ -1,4 +1,5 @@
 'use strict';
+const { isReadRequest } = require('../acceptance/helpers/staff-queue.cjs');
 const { rejectNativeDialogs } = require('./confirmation.cjs');
 
 const assert = require('node:assert/strict');
@@ -49,7 +50,7 @@ async function main() {
     page.on('pageerror', error => report.pageErrors.push(error.message));
     rejectNativeDialogs(page, report.pageErrors);
     page.on('request', request => {
-      if (!['GET', 'HEAD', 'OPTIONS'].includes(request.method())) report.writes++;
+      if (!isReadRequest(request)) report.writes++;
     });
     page.on('response', response => {
       if (!listResponse(response)) return;
@@ -547,7 +548,7 @@ async function main() {
     zoomContext.setDefaultNavigationTimeout(20000);
     zoomPage.on('pageerror', error => report.pageErrors.push(error.message));
     rejectNativeDialogs(zoomPage, report.pageErrors);
-    zoomPage.on('request', request => { if (!['GET', 'HEAD', 'OPTIONS'].includes(request.method())) report.writes++; });
+    zoomPage.on('request', request => { if (!isReadRequest(request)) report.writes++; });
     zoomPage.on('response', response => {
       if (!listResponse(response)) return;
       const url = new URL(response.url());

@@ -98,32 +98,39 @@ public sealed partial class PatronJourneyTests
             var libraryStaff = await ReadCorrectiveStaffAsync(libraryStaffRecord);
             var titles = factory.Services.GetRequiredService<TitleRequestViewService>();
             var copies = factory.Services.GetRequiredService<AdditionalCopyService>();
-            var scoped = await titles.ListAsync(libraryStaff, LibraryScope.All, CancellationToken.None);
+            var suggestions = new TitleQueueQuery(Search: title);
+            var closed = suggestions with { Status = RequestStatus.Closed };
+            var pending = suggestions with { Status = RequestStatus.PendingHold };
+            var scoped = await titles.ListAsync(libraryStaff, LibraryScope.All, CancellationToken.None, suggestions);
             Assert.IsNotNull(scoped);
             var firstScoped = scoped.Items.Single(item => item.Id == firstId.ToString());
             Assert.AreEqual(1, firstScoped.RelatedRequests?.Count);
             Assert.AreEqual(2, firstScoped.RelatedRequests!.StatusAndLibraryCounts.Single().LibraryOrgId);
             Assert.IsFalse(firstScoped.WorkflowContext!.AutoPromote);
             Assert.IsFalse(firstScoped.WorkflowContext.OutstandingTimeoutEnabled);
-            Assert.IsFalse(scoped.Items.Any(item => item.Id == foreignId.ToString()));
+            var scopedClosed = await titles.ListAsync(libraryStaff, LibraryScope.All, CancellationToken.None, closed);
+            Assert.IsNotNull(scopedClosed);
+            Assert.AreEqual(0, scopedClosed.Total);
             Assert.IsNull(await titles.GetAsync(libraryStaff, foreignId.ToString(), CancellationToken.None));
 
             var detail = await titles.GetAsync(libraryStaff, firstId.ToString(), CancellationToken.None);
             Assert.AreEqual(1, detail?.RelatedRequests?.Count);
-            var all = await titles.ListAsync(superAdmin, LibraryScope.All, CancellationToken.None);
+            var all = await titles.ListAsync(superAdmin, LibraryScope.All, CancellationToken.None, suggestions);
             Assert.IsNotNull(all);
             Assert.AreEqual(2, all.Items.Single(item => item.Id == firstId.ToString()).RelatedRequests?.Count);
-            var selected = await titles.ListAsync(superAdmin, LibraryScope.ForLibrary(2), CancellationToken.None);
+            var selected = await titles.ListAsync(superAdmin, LibraryScope.ForLibrary(2), CancellationToken.None, suggestions);
             Assert.IsNotNull(selected);
             Assert.AreEqual(1, selected.Items.Single(item => item.Id == firstId.ToString()).RelatedRequests?.Count);
             Assert.AreEqual(1, (await titles.GetAsync(superAdmin, firstId.ToString(), CancellationToken.None, LibraryScope.ForLibrary(2)))?.RelatedRequests?.Count);
             Assert.AreEqual(2, (await titles.GetAsync(superAdmin, firstId.ToString(), CancellationToken.None, LibraryScope.All))?.RelatedRequests?.Count);
             Assert.IsNull(await titles.GetAsync(superAdmin, foreignId.ToString(), CancellationToken.None, LibraryScope.ForLibrary(2)));
-            var foreignDto = all.Items.Single(item => item.Id == foreignId.ToString());
+            var allClosed = await titles.ListAsync(superAdmin, LibraryScope.All, CancellationToken.None, closed);
+            var foreignDto = allClosed!.Items.Single(item => item.Id == foreignId.ToString());
             Assert.IsTrue(foreignDto.WorkflowContext!.AutoPromote);
             Assert.IsTrue(foreignDto.WorkflowContext.OutstandingTimeoutEnabled);
             Assert.AreEqual(8, foreignDto.WorkflowContext.OutstandingTimeoutDays);
-            Assert.AreEqual(2, all.Items.Single(item => item.Id == secondId.ToString()).RelatedRequests?.Count);
+            var allPending = await titles.ListAsync(superAdmin, LibraryScope.All, CancellationToken.None, pending);
+            Assert.AreEqual(2, allPending!.Items.Single(item => item.Id == secondId.ToString()).RelatedRequests?.Count);
 
             var scopedCopies = await copies.ListAsync(libraryStaff, LibraryScope.All, "open", CancellationToken.None);
             Assert.IsNotNull(scopedCopies);
@@ -135,8 +142,8 @@ public sealed partial class PatronJourneyTests
                 organization.IsActive = false;
                 await context.SaveChangesAsync();
             }
-            Assert.IsNull(await titles.ListAsync(superAdmin, LibraryScope.ForLibrary(otherLibraryId), CancellationToken.None));
-            Assert.IsTrue((await titles.ListAsync(superAdmin, LibraryScope.All, CancellationToken.None))!
+            Assert.IsNull(await titles.ListAsync(superAdmin, LibraryScope.ForLibrary(otherLibraryId), CancellationToken.None, closed));
+            Assert.IsTrue((await titles.ListAsync(superAdmin, LibraryScope.All, CancellationToken.None, closed))!
                 .Items.Any(item => item.Id == foreignId.ToString()));
             Assert.IsNotNull(await titles.GetAsync(superAdmin, foreignId.ToString(), CancellationToken.None, LibraryScope.All));
             Assert.IsNull(await titles.GetAsync(superAdmin, foreignId.ToString(), CancellationToken.None, LibraryScope.ForLibrary(otherLibraryId)));

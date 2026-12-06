@@ -1,3 +1,4 @@
+const { titleQueuePage } = require('./helpers/staff-controller.cjs');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const os = require('node:os');
@@ -133,10 +134,9 @@ async function until(predicate, message) {
       if (url.endsWith('/session')) {
         return response(200, { authenticated: true, accessAllowed: true, antiforgeryToken: 'suggestion-af', staff });
       }
-      if (url.includes('/title-requests?')) {
-        return response(200, {
-          scope: 'all', organizations, items: created ? [createdRequest] : []
-        });
+      if (url.endsWith('/title-requests/queue')) {
+        const query = JSON.parse(options.body);
+        return response(200, titleQueuePage(query, { scope: query.scope, organizations, items: created ? [createdRequest] : [] }));
       }
       if (url.endsWith('/suggestion-configuration?libraryOrgId=2')) {
         const configured = response(200, { libraryOrgId: 2, libraryOrgName: 'Test Library', configuration });

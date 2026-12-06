@@ -5,6 +5,7 @@ const assert = require('node:assert/strict');
 const fs = require('node:fs/promises');
 const path = require('node:path');
 const { URL } = require('node:url');
+const { isReadRequest } = require('../acceptance/helpers/staff-queue.cjs');
 const { runLibraryFormatRuleDrafts } = require('./settings-format-rule-drafts.cjs');
 const { verifyEmailTemplateCards } = require('./email-template-cards.cjs');
 const { verifyInheritanceInteractions } = require('./settings-inheritance-interactions.cjs');
@@ -2057,7 +2058,7 @@ async function runSuggestionLimitPlaceholder(page, axeSource, args, report, save
 async function runLibraryParticipation(page, axeSource, args, report, ready, postedPayloads) {
   const writes = [];
   const track = request => {
-    if (request.method() === 'POST' && new URL(request.url()).pathname.startsWith('/api/asap/staff/')) writes.push(request);
+    if (!isReadRequest(request) && new URL(request.url()).pathname.startsWith('/api/asap/staff/')) writes.push(request);
   };
   page.on('request', track);
   const readCatalog = () => page.evaluate(async () => {

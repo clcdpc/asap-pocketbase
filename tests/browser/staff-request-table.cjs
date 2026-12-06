@@ -1,5 +1,7 @@
 'use strict';
 const assert = require('node:assert/strict');
+const { titleQueuePath, readTitlePage } = require('../acceptance/helpers/staff-queue.cjs');
+const { titleQueuePage } = require('../helpers/staff-controller.cjs');
 const { activateRowAction, actionGeometry, actionColumn } = require('../acceptance/helpers/request-actions.cjs');
 
 module.exports = async function verifyRequestTable({ page, context, baseURL, library, scan }) {
@@ -24,13 +26,19 @@ module.exports = async function verifyRequestTable({ page, context, baseURL, lib
   await page.locator('#claim-filter').selectOption('all');
   await page.waitForFunction(() => document.querySelectorAll('#request-grid tbody tr').length === 25);
   // Use the fixture's authorized suggestions to exercise exact page-size boundaries.
-  const listPath = '**/api/asap/staff/title-requests?*';
+  const listPath = `**${titleQueuePath}`;
+  const fixtures = [];
+  for (const page of [1, 2, 3]) {
+    const response = await readTitlePage(context.request, baseURL, { scope: library, page });
+    assert.equal(response.status(), 200, await response.text());
+    fixtures.push(...(await response.json()).items);
+  }
   let population = 51;
   const limitedList = async route => {
-    const response = await route.fetch(), list = await response.json();
-    const items = list.items.filter(item => item.status === 'suggestion').slice(0, population)
+    const query = route.request().postDataJSON();
+    const items = fixtures.slice(0, population)
       .map((item, index) => ({ ...item, workflowTags: [1, 5, 24, 25, 26].filter(limit => index < limit).map(String) }));
-    await route.fulfill({ response, json: { ...list, items } });
+    await route.fulfill({ json: titleQueuePage(query, { items }) });
   };
   const summary = text => grid.locator('.gridjs-summary').filter({ hasText: text }).waitFor();
   const pages = grid.locator('.gridjs-pages');
@@ -91,10 +99,38 @@ module.exports = async function verifyRequestTable({ page, context, baseURL, lib
   assert.equal(await grid.locator('th').last().getAttribute('aria-sort'), null);
   assert.equal(await grid.locator('th').last().locator('button').count(), 0, 'Actions remains unsortable.');
   await grid.locator('th:nth-child(2) button').click();
+  await grid.locator('th:nth-child(2)[aria-sort="ascending"]').waitFor();
   await page.waitForFunction(() => document.querySelector('#request-grid .request-title-link')?.textContent === 'Quick-create source');
   await grid.getByRole('button', { name: 'Next', exact: true }).click();
   await page.waitForFunction(() => document.querySelector('#request-grid .request-title-link')?.textContent === 'Table browser record 24');
   await checkProviderLinks();
+  const offPage = grid.locator('.request-title-link').last();
+  const offPageTitle = await offPage.textContent(), offPageId = await offPage.getAttribute('data-request-id');
+  await offPage.click();
+  await page.locator('#request-dialog-kicker').filter({ hasText: `Request ${offPageId}` }).waitFor();
+  await closeDetail();
+  await summary('Showing 26 to 50 of 56 results');
+  await grid.getByRole('button', { name: 'Previous', exact: true }).click();
+  await summary('Showing 1 to 25 of 56 results');
+  assert.equal(await grid.locator(`[data-request-id="${offPageId}"]`).count(), 0);
+  await page.locator('#recent-work summary').click();
+  await page.locator('#recent-request-list button').filter({ hasText: offPageId }).click();
+  await page.locator('#request-dialog-kicker').filter({ hasText: `Request ${offPageId}` }).waitFor();
+  await closeDetail();
+  await summary('Showing 1 to 25 of 56 results');
+  await page.locator('#search-asap').click();
+  await page.locator('#search-quick-input').fill(offPageTitle);
+  await page.locator('#search-suggestions [role="option"]').filter({ hasText: offPageTitle }).click();
+  await page.locator('#request-dialog-kicker').filter({ hasText: `Request ${offPageId}` }).waitFor();
+  await closeDetail();
+  await summary('Showing 1 to 25 of 56 results');
+  const direct = await context.newPage();
+  try {
+    await direct.goto(`${baseURL}/staff/?scope=${library}&request=${offPageId}`);
+    await direct.locator('#request-dialog-kicker').filter({ hasText: `Request ${offPageId}` }).waitFor();
+  } finally { await direct.close(); }
+  await grid.getByRole('button', { name: 'Next', exact: true }).click();
+  await summary('Showing 26 to 50 of 56 results');
   const previous = await grid.locator('.request-title-link').first().elementHandle();
   await page.locator('#refresh-queue').click();
   await page.waitForFunction(node => !node.isConnected, previous);
@@ -277,6 +313,89 @@ module.exports = async function verifyRequestTable({ page, context, baseURL, lib
   page.off('request', observeReopen);
   await page.locator('#request-dialog[open] .edit-form').waitFor(); await closeDetail();
   await page.locator('#status-tabs [data-status="suggestion"]').click();
-  await page.locator('#refresh-queue:not([disabled])').waitFor();
+  await page.locator('#request-grid[aria-busy="false"] .request-title-link').first().waitFor();
+  await verifyRecentTitles(page, { library, offPageId, offPageTitle, closedId, closeDetail });
   return actions;
 };
+
+async function verifyRecentTitles(page, { library, offPageId, offPageTitle, closedId, closeDetail }) {
+  const unavailable = '9223372036854775807';
+  const persisted = await page.evaluate(id => {
+    const prefix = 'asap.staff.recent.title_request.';
+    const key = Object.keys(sessionStorage).find(key => key.startsWith(prefix));
+    if (Object.keys(localStorage).some(key => key.startsWith(prefix))) throw new Error('Recent Requests used local storage.');
+    const items = JSON.parse(sessionStorage.getItem(key));
+    items.push({ type: 'title_request', id });
+    sessionStorage.setItem(key, JSON.stringify(items));
+    return items;
+  }, unavailable);
+  assert.ok(persisted.length <= 8);
+  assert.deepEqual(persisted, persisted.map(({ id }) => ({ type: 'title_request', id })));
+  assert.ok(persisted.some(item => item.id === offPageId) && persisted.some(item => item.id === closedId));
+
+  const grid = page.locator('#request-grid');
+  const menu = page.locator('#recent-work summary');
+  const item = id => page.locator(`#recent-request-list button[data-recent-id="${id}"]`);
+  const summaries = '/api/asap/staff/title-requests/recent';
+  const reads = [], record = request => {
+    const url = new URL(request.url());
+    if (url.pathname === summaries) reads.push(url.searchParams.getAll('ids'));
+  };
+  page.on('request', record);
+  try {
+    await page.reload();
+    await page.locator('#request-grid[aria-busy="false"] .request-title-link').first().waitFor();
+    assert.equal(await grid.locator(`[data-request-id="${offPageId}"], [data-request-id="${closedId}"]`).count(), 0);
+    assert.equal(reads.length, 0, 'Closed Recent Requests does not load summaries.');
+    await menu.click();
+    await page.getByRole('button', { name: `${offPageTitle} · Request ${offPageId}`, exact: true }).waitFor();
+    await page.getByRole('button', { name: `Table browser record 01 · Request ${closedId}`, exact: true }).waitFor();
+    assert.equal(await item(unavailable).textContent(), `Request ${unavailable}`);
+    assert.deepEqual(await page.locator('#recent-request-list button').evaluateAll(buttons => buttons.map(button => button.dataset.recentId)),
+      persisted.map(entry => entry.id));
+    const replacement = page.waitForResponse(response => new URL(response.url()).pathname === titleQueuePath);
+    await page.locator('#refresh-queue').click();
+    assert.equal((await replacement).status(), 200);
+    await page.locator('#request-grid[aria-busy="false"] .request-title-link').first().waitFor();
+    assert.deepEqual(reads, [persisted.map(entry => entry.id)], 'A queue refresh does not reload Recent Requests.');
+
+    let entered, release, finished;
+    const started = new Promise(resolve => { entered = resolve; });
+    const held = new Promise(resolve => { release = resolve; });
+    const complete = new Promise(resolve => { finished = resolve; });
+    const path = `**${summaries}?*`;
+    const holdPreviousScope = async route => {
+      if (new URL(route.request().url()).searchParams.get('scope') !== library) return route.continue();
+      const response = await route.fetch();
+      entered(response); await held;
+      try { await route.fulfill({ response }); }
+      catch (error) { if (!/closed|canceled|cancelled|invalid interception/i.test(error.message)) throw error; }
+      finally { finished(); }
+    };
+    await page.route(path, holdPreviousScope);
+    try {
+      await menu.click(); await menu.click();
+      const prior = await started;
+      assert.equal(prior.status(), 200);
+      assert.ok((await prior.json()).some(entry => entry.id === offPageId));
+      const contracted = page.waitForResponse(response => new URL(response.url()).pathname === summaries &&
+        new URL(response.url()).searchParams.get('scope') !== library);
+      await page.locator('#library-scope').selectOption({ label: 'Recorded home library' });
+      const response = await contracted;
+      assert.equal(response.status(), 200);
+      assert.deepEqual(await response.json(), []);
+      release(); await complete;
+      assert.equal(await item(offPageId).textContent(), `Request ${offPageId}`);
+      assert.equal(await item(closedId).textContent(), `Request ${closedId}`);
+    } finally { release(); await page.unroute(path); }
+
+    await page.locator('#library-scope').selectOption(library);
+    await page.getByRole('button', { name: `${offPageTitle} · Request ${offPageId}`, exact: true }).waitFor();
+    await item(unavailable).click();
+    await item(unavailable).waitFor({ state: 'detached' });
+    await menu.click();
+    await item(offPageId).click();
+    await page.locator('#request-dialog-kicker').filter({ hasText: `Request ${offPageId}` }).waitFor();
+    await closeDetail();
+  } finally { page.off('request', record); }
+}

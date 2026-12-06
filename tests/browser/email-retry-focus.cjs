@@ -1,4 +1,5 @@
 'use strict';
+const { isReadRequest } = require('../acceptance/helpers/staff-queue.cjs');
 const assert = require('node:assert/strict');
 const fs = require('node:fs/promises');
 const path = require('node:path');
@@ -30,7 +31,7 @@ async function main() {
     page.setDefaultTimeout(15000); page.setDefaultNavigationTimeout(20000);
     page.on('pageerror', error => report.pageErrors.push(error.message)); rejectNativeDialogs(page, report.pageErrors);
     page.on('request', request => {
-      if (!['GET', 'HEAD', 'OPTIONS'].includes(request.method())) report.writes.push({ path: new URL(request.url()).pathname, method: request.method() });
+      if (!isReadRequest(request)) report.writes.push({ path: new URL(request.url()).pathname, method: request.method() });
     });
     const settled = async () => {
       await page.locator('#email-operations-table:not([aria-busy])').waitFor();

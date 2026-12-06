@@ -1,5 +1,11 @@
 ALTER DATABASE CURRENT SET COMPATIBILITY_LEVEL = 160;
 
+-- Queue counts, page selection and row enrichment share a read-only snapshot.
+IF (SELECT [snapshot_isolation_state] FROM sys.databases WHERE [database_id] = DB_ID()) <> 1
+BEGIN
+    ALTER DATABASE CURRENT SET ALLOW_SNAPSHOT_ISOLATION ON;
+END;
+
 IF NOT EXISTS (SELECT 1 FROM [asap].[SchemaVersion] WHERE [Id] = 1)
 BEGIN
     INSERT INTO [asap].[SchemaVersion] ([Id], [Version], [UpdatedUtc])

@@ -1,4 +1,5 @@
 'use strict';
+const { titleQueuePath, readTitlePage } = require('../acceptance/helpers/staff-queue.cjs');
 const assert = require('node:assert/strict');
 const fs = require('node:fs/promises');
 const path = require('node:path');
@@ -221,25 +222,17 @@ const deferred = () => { let resolve; const promise = new Promise(done => { reso
   try {
     const context = await browser.newContext({ viewport: { width: 1280, height: 900 }, extraHTTPHeaders: headers(fixture.super) });
     await guard(context);
-    await context.route('**/api/asap/staff/title-requests?*', async route => {
-      report.reads.push(route.request().url());
+    await context.route(`**${titleQueuePath}`, async route => {
+      report.reads.push(route.request().postDataJSON());
       const control = nextRead; nextRead = null;
       if (control?.mode === 'failed') return route.fulfill({ status: 503, contentType: 'application/json', body: '{"message":"Deterministic count read failure"}' });
       if (control?.mode === 'malformed') return route.fulfill({ status: 200, contentType: 'application/json', body: '{"scope":"44201"}' });
       const response = await route.fetch();
-      const body = await response.json();
-      if (!response.ok() || !Array.isArray(body.items)) return route.fulfill({ response });
-      // Deterministic UI-only projection: the authorized SQL row exercises Tag and Similarity filters.
-      const tagged = { ...body, items: body.items.map(item => {
-        const target = String(item.id) === fixture.mutationId;
-        return { ...item, workflowTags: target ? ['Browser tag'] : [],
-          relatedRequests: { ...(item.relatedRequests || {}), count: target ? 1 : 0 } };
-      }) };
       if (control) {
         control.started.resolve();
         await control.release.promise;
       }
-      try { await route.fulfill({ response, json: tagged }); }
+      try { await route.fulfill({ response }); }
       catch (error) { if (!/closed|canceled|cancelled|invalid interception/i.test(error.message)) throw error; }
       finally { control?.completed.resolve(); }
     });
@@ -359,7 +352,7 @@ const deferred = () => { let resolve; const promise = new Promise(done => { reso
       await counts(page, fixture.libraryCounts);
     }
     assert.deepEqual(await page.locator('#status-tabs [data-status]').evaluateAll(tabs => tabs.map(tab => tab.tabIndex)), [0, -1, -1, -1, -1]);
-    assert.equal(report.reads.length, beforeTabs, 'Tab selection uses the already complete dataset.');
+    assert.deepEqual(report.reads.slice(beforeTabs).map(read => read.status), ['closed', 'hold_placed', 'pending_hold', 'outstanding_purchase', 'suggestion']);
     assert.equal(copyReads, beforeCopyReads, 'Title stage changes leave the copy totals alone.');
 
     const held = holdRead('hold');
@@ -421,10 +414,10 @@ const deferred = () => { let resolve; const promise = new Promise(done => { reso
     await ordinaryPage.goto(`${baseURL}/staff/?scope=${fixture.otherLibrary}`); await counts(ordinaryPage, updated);
     assert.equal(await ordinaryPage.locator('#scope-field').isVisible(), false);
     for (const scope of ['all', fixture.otherLibrary]) {
-      const response = await ordinaryContext.request.get(`${baseURL}/api/asap/staff/title-requests?scope=${scope}`);
+      const response = await readTitlePage(ordinaryContext.request, baseURL, { scope });
       assert.equal(response.status(), 200); const data = await response.json();
       assert.equal(data.scope, fixture.library); assert.ok(data.items.every(item => String(item.libraryOrgId) === fixture.library));
-      assert.deepEqual(stages.map(stage => data.items.filter(item => item.status === stage).length), updated);
+      assert.deepEqual(stages.map(stage => data.statusCounts[stage] ?? 0), updated);
     }
     await scan(ordinaryPage, 'counts-ordinary-authorized'); report.ordinaryScope = true;
     await ordinaryContext.close(); await context.close();

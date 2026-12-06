@@ -1,4 +1,5 @@
 using System.Net;
+using System.Net.Http.Json;
 using System.Text.Json;
 using Asap.Web.Features.Administration;
 using Asap.Web.Features.Email;
@@ -529,6 +530,7 @@ public sealed partial class PatronJourneyTests
         client.DefaultRequestHeaders.Add("Cookie", $"__Host-ASAP.Staff={protectedCookie}");
         Assert.IsFalse(client.DefaultRequestHeaders.Any(header => header.Key.StartsWith("X-ASAP-Test-", StringComparison.OrdinalIgnoreCase)),
             "This journey must authenticate only the protected cookie, never a testing identity header.");
+        string? activeAntiforgeryToken;
         using (var activeSession = await client.GetAsync("/api/asap/staff/session"))
         {
             Assert.AreEqual(HttpStatusCode.OK, activeSession.StatusCode);
@@ -539,6 +541,7 @@ public sealed partial class PatronJourneyTests
             StringAssert.Contains(antiforgeryCookie, "; httponly");
             using var body = JsonDocument.Parse(await activeSession.Content.ReadAsStringAsync());
             Assert.IsTrue(body.RootElement.GetProperty("authenticated").GetBoolean());
+            activeAntiforgeryToken = body.RootElement.GetProperty("antiforgeryToken").GetString();
         }
         await using (var context = await contextFactory.CreateDbContextAsync())
         {
@@ -546,7 +549,16 @@ public sealed partial class PatronJourneyTests
             organization.IsActive = false;
             await context.SaveChangesAsync();
         }
-        foreach (var path in new[] { "/api/asap/staff/title-requests", "/api/asap/staff/additional-copies", "/api/asap/staff/users" })
+        using (var queue = new HttpRequestMessage(HttpMethod.Post, "/api/asap/staff/title-requests/queue")
+        {
+            Content = JsonContent.Create(new TitleQueueQuery())
+        })
+        {
+            queue.Headers.Add("X-ASAP-Antiforgery", activeAntiforgeryToken);
+            using var denied = await client.SendAsync(queue);
+            Assert.AreEqual(HttpStatusCode.Forbidden, denied.StatusCode);
+        }
+        foreach (var path in new[] { "/api/asap/staff/additional-copies", "/api/asap/staff/users" })
         {
             using var denied = await client.GetAsync(path);
             Assert.AreEqual(HttpStatusCode.Forbidden, denied.StatusCode, path);
@@ -620,8 +632,14 @@ public sealed partial class PatronJourneyTests
             staff.Id,
             superAdmin.EntraTenantId,
             staff.NormalizedUserPrincipalName!);
-        using var client = CookieClient(cookieApplication, protectedCookie);
-        using (var currentIdentity = await client.GetAsync("/api/asap/staff/title-requests"))
+        using var client = cookieApplication.CreateClient(new WebApplicationFactoryClientOptions
+        {
+            BaseAddress = new Uri("https://localhost")
+        });
+        client.DefaultRequestHeaders.Add("Cookie", $"__Host-ASAP.Staff={protectedCookie}");
+        client.DefaultRequestHeaders.Add("X-ASAP-Antiforgery", await ReadAntiforgeryTokenAsync(client));
+        const string queuePath = "/api/asap/staff/title-requests/queue";
+        using (var currentIdentity = await client.PostAsJsonAsync(queuePath, new TitleQueueQuery()))
         {
             Assert.AreEqual(HttpStatusCode.OK, currentIdentity.StatusCode, await currentIdentity.Content.ReadAsStringAsync());
         }
@@ -637,7 +655,7 @@ public sealed partial class PatronJourneyTests
             CancellationToken.None);
         Assert.AreEqual("updated", changed.Code);
 
-        using var rejected = await client.GetAsync("/api/asap/staff/title-requests");
+        using var rejected = await client.PostAsJsonAsync(queuePath, new TitleQueueQuery());
         Assert.AreEqual(HttpStatusCode.Unauthorized, rejected.StatusCode);
         using var body = JsonDocument.Parse(await rejected.Content.ReadAsStringAsync());
         Assert.AreEqual("staff_session_invalid", body.RootElement.GetProperty("code").GetString());

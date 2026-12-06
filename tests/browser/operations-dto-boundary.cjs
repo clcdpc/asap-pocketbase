@@ -1,4 +1,5 @@
 'use strict';
+const { isReadRequest } = require('../acceptance/helpers/staff-queue.cjs');
 const { rejectNativeDialogs } = require('./confirmation.cjs');
 
 const assert = require('node:assert/strict');
@@ -179,7 +180,7 @@ async function main() {
       const page = await context.newPage();
       page.on('pageerror', error => report.pageErrors.push(error.message)); rejectNativeDialogs(page, report.pageErrors);
       page.on('request', request => {
-        if (!['GET', 'HEAD', 'OPTIONS'].includes(request.method())) report.writes++;
+        if (!isReadRequest(request)) report.writes++;
       });
       await page.goto(`${origin}/staff/?stage=operations`, { waitUntil: 'networkidle' });
       await page.locator('#operations-view').waitFor({ state: 'visible' });

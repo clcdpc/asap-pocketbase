@@ -1,4 +1,5 @@
 'use strict';
+const { isReadRequest } = require('../acceptance/helpers/staff-queue.cjs');
 const assert = require('node:assert/strict');
 const fs = require('node:fs/promises');
 const path = require('node:path');
@@ -24,7 +25,7 @@ const [baseURL, artifacts, staffId, tenantId, email, library] = process.argv.sli
   });
   page.on('request', request => {
     const pathname = new URL(request.url()).pathname;
-    if (!['GET', 'HEAD'].includes(request.method()) && !(pathname === '/api/asap/staff/search' && request.method() === 'POST')) {
+    if (!isReadRequest(request)) {
       report.writes.push({ method: request.method(), path: pathname });
     }
     if (new URL(request.url()).pathname === '/api/asap/staff/settings' && request.method() !== 'GET') {

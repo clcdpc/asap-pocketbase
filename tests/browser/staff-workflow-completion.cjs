@@ -1,4 +1,5 @@
 'use strict';
+const { readTitlePage } = require('../acceptance/helpers/staff-queue.cjs');
 const { decideConfirmation, rejectNativeDialogs } = require('./confirmation.cjs');
 const assert = require('node:assert/strict');
 const fs = require('node:fs/promises');
@@ -65,6 +66,7 @@ const [baseURL, artifacts, staffId, tenantId, email, sourceId, library, barcode,
     report.statusTransitions = await statusTransitions.verify({ page, context, baseURL, library, scan });
     report.listActions = await verifyRequestTable({ page, context, baseURL, library, scan });
     await page.locator('#request-search').fill(barcode);
+    await page.locator('#request-grid tbody:not([inert]) .grid-new-suggestion').waitFor({ state: 'visible' });
     await quick().waitFor(); await quick().focus(); await page.keyboard.press('Enter');
     await verifyFresh();
     assert.equal(await dialog.getByLabel(/^Title/).evaluate(node => node === document.activeElement), true);
@@ -136,9 +138,9 @@ const [baseURL, artifacts, staffId, tenantId, email, sourceId, library, barcode,
     assert.equal(await dialog.getByLabel(/Identifier number/i).inputValue(), 'BROWSER-MATCH');
     await catalog.click(); assert.equal(await page.locator('#polaris-query').inputValue(), title); await page.keyboard.press('Escape');
     assert.equal(await dialog.getByLabel('Email patron confirmation (optional)', { exact: true }).isChecked(), false);
-    const queueBefore = await context.request.get(`${baseURL}/api/asap/staff/title-requests?scope=${library}`);
+    const queueBefore = await readTitlePage(context.request, baseURL, { scope: library });
     assert.equal(queueBefore.status(), 200);
-    const priorSuggestions = (await queueBefore.json()).items.filter(item => item.status === 'suggestion').length;
+    const priorSuggestions = (await queueBefore.json()).total;
     const accepted = page.waitForResponse(response => response.url().endsWith('/staff/suggestions') && response.request().method() === 'POST');
     const detailLoaded = page.waitForResponse(response => /\/staff\/title-requests\/\d+$/.test(new URL(response.url()).pathname) && response.request().method() === 'GET')
       .then(response => ({ response }), error => ({ error }));

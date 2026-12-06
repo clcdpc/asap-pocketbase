@@ -1,4 +1,4 @@
-import { authorizedJson, isAbortError } from './http.js';
+import { authorizedJson, isAbortError, loadStaffSession } from './http.js';
 import { createLatestLoad } from '../../shared/latest-load.js';
 import { byDisplayLabel } from './display-order.js';
 import { externalResearchLinks, researchRecordUrl } from './research.js';
@@ -11,13 +11,13 @@ function detachGridContainer(container) {
   return replacement;
 }
 
-function createQueueGrid(options, container, onDisplay) {
+function createQueueGrid(options, container, onDisplay, canDisplay = null) {
   // Grid.js 6 forceRender reuses a mutable store/pipeline: old sort completions
   // can replace newer filtered rows. Give each revision its own instance while
   // keeping the outer queue/focus owner stable and preserving its selected sort.
   let disposed = false;
   let displayed = null;
-  let current = create(options);
+  let current = create(options, null, Boolean(canDisplay));
 
   function create(configuration, sort = null, stage = false) {
     // Grid.js normalizes columns in place; retain pristine options for later revisions.
@@ -74,21 +74,22 @@ function createQueueGrid(options, container, onDisplay) {
       frame.remove(); cleanup();
     } };
     const display = () => {
+      const active = container.contains(document.activeElement) ? document.activeElement : null;
+      displayed?.retire();
       container.replaceChildren(frame);
       displayed = revision;
-      onDisplay?.(frame, configuration);
+      onDisplay?.(frame, configuration, active);
     };
     if (stage) {
       // A status selection filters accepted rows. Grid.js first mounts an empty
-      // body, then commits data asynchronously. Keep the previous frame inert
+      // body, then commits data asynchronously. Keep the previous rows inert
       // until the replacement has committed its own rows, including an empty result.
       const present = () => {
         const state = grid.config.store.getState(), body = frame.querySelector('tbody');
         // Vendored Grid.js 6.2.0 status 3 is Rendered; its store may lead the DOM.
-        if (disposed || retired || pending || state.status !== 3 ||
+        if (disposed || retired || pending || canDisplay?.() === false || state.status !== 3 ||
             !body || body.rows.length !== Math.max(1, state.data?.rows.length ?? 0)) return;
         observer.disconnect(); unsubscribe();
-        displayed?.retire();
         display();
       };
       observer = new window.MutationObserver(present);
@@ -109,12 +110,9 @@ function createQueueGrid(options, container, onDisplay) {
       if (disposed) return;
       const sort = stage ? null : current.grid.config.store.getState().sort;
       if (current !== displayed) current.retire();
-      if (stage) {
-        displayed.frame.inert = true;
-        displayed.frame.setAttribute('aria-hidden', 'true');
-      }
-      else displayed?.retire();
-      current = create({ ...options, data: rows, pagination: { ...options.pagination, page } }, sort, stage);
+      if (stage) displayed?.frame.querySelector('tbody')?.setAttribute('inert', '');
+      const pagination = options.pagination && { ...options.pagination, page };
+      current = create({ ...options, data: rows, pagination }, sort, stage);
     },
     destroy() {
       if (disposed) return;
@@ -125,27 +123,29 @@ function createQueueGrid(options, container, onDisplay) {
   };
 }
 
+function labelGrid(grid, regionLabel) {
+  const wrapper = grid.querySelector('.gridjs-wrapper');
+  if (!wrapper) return;
+  if (regionLabel) {
+    wrapper.tabIndex = 0;
+    wrapper.setAttribute('role', 'region');
+    wrapper.setAttribute('aria-label', regionLabel);
+  }
+  for (const header of wrapper.querySelectorAll('thead th')) {
+    const button = header.querySelector('button.gridjs-sort');
+    if (!button) continue;
+    const label = header.querySelector('.gridjs-th-content').textContent.trim();
+    const ascending = button.classList.contains('gridjs-sort-asc');
+    const descending = button.classList.contains('gridjs-sort-desc');
+    header.setAttribute('aria-sort', ascending ? 'ascending' : descending ? 'descending' : 'none');
+    const action = `Sort ${label} ${ascending ? 'descending' : 'ascending'}`;
+    button.setAttribute('aria-label', action);
+    button.title = action;
+  }
+}
+
 function bindGridAccessibility(root, getGrid, signal, regionLabel) {
-  const gridAccessibility = new window.MutationObserver(() => {
-    const wrapper = getGrid().querySelector('.gridjs-wrapper');
-    if (!wrapper) return;
-    if (regionLabel) {
-      wrapper.tabIndex = 0;
-      wrapper.setAttribute('role', 'region');
-      wrapper.setAttribute('aria-label', regionLabel);
-    }
-    for (const header of wrapper.querySelectorAll('thead th')) {
-      const button = header.querySelector('button.gridjs-sort');
-      if (!button) continue;
-      const label = header.querySelector('.gridjs-th-content').textContent.trim();
-      const ascending = button.classList.contains('gridjs-sort-asc');
-      const descending = button.classList.contains('gridjs-sort-desc');
-      header.setAttribute('aria-sort', ascending ? 'ascending' : descending ? 'descending' : 'none');
-      const action = `Sort ${label} ${ascending ? 'descending' : 'ascending'}`;
-      button.setAttribute('aria-label', action);
-      button.title = action;
-    }
-  });
+  const gridAccessibility = new window.MutationObserver(() => labelGrid(getGrid(), regionLabel));
   gridAccessibility.observe(root, { childList: true, subtree: true, attributes: true, attributeFilter: ['class'] });
 
   root.addEventListener('keydown', event => {
@@ -203,11 +203,42 @@ function focusPort({ grid, label, fallback, sessionIdentity, getContext, copy, s
   };
 }
 
+async function readTitleQueue(path, options) {
+  // Keep private search terms in the POST body and recheck identity before accepting the read.
+  const result = await authorizedJson(path, options);
+  await loadStaffSession({ signal: options.signal });
+  return result;
+}
+
+function titleQueuePager({ page, pageSize, total }, onPage) {
+  const last = Math.ceil(total / pageSize);
+  const first = Math.max(1, Math.min(page - 1, last - 2));
+  const end = Math.min(last, first + 2);
+  const button = (value, label, text, current = false) => element('button', {
+    type: 'button', title: label, 'aria-label': label, text,
+    'aria-current': current ? 'page' : null, className: current ? 'gridjs-currentPage' : '',
+    disabled: value < 1 || value > last, onclick: () => onPage(value)
+  });
+  const number = (value, label = `Page ${value}`) => button(value, label, String(value), value === page);
+  const spread = () => element('span', { className: 'gridjs-spread', 'aria-hidden': 'true', text: '…' });
+  return element('div', { className: 'gridjs-footer' }, element('div', { className: 'gridjs-pagination' }, [
+    element('div', { className: 'gridjs-summary', role: 'status', 'aria-live': 'polite', title: `Page ${page} of ${last}`,
+      text: `Showing ${(page - 1) * pageSize + 1} to ${Math.min(page * pageSize, total)} of ${total} results` }),
+    element('div', { className: 'gridjs-pages' }, [
+      button(page - 1, 'Previous', 'Previous'),
+      ...(first > 1 ? [number(1, 'First page'), spread()] : []),
+      ...Array.from({ length: end - first + 1 }, (_, index) => number(first + index)),
+      ...(end < last ? [spread(), number(last)] : []),
+      button(page + 1, 'Next', 'Next')
+    ])
+  ]));
+}
+
 export function createTitleQueue({ root, sessionIdentity, claimsFilter, getContext, announce,
   onOpen, onScopeIntent, onStatusIntent, onScopeAccepted, onLibraries, onRefreshed, onRendered,
   onNewSuggestion = null, polarisLookup = null, onExplicitRefresh = () => {},
   resolveScope = () => getContext().scope,
-  request = authorizedJson }) {
+  request = readTitleQueue, debounceMs = 180 }) {
   const dom = {
     statusTabs: [...root.querySelectorAll('#status-tabs [data-status]')],
     countState: root.querySelector('#status-count-state'),
@@ -224,8 +255,8 @@ export function createTitleQueue({ root, sessionIdentity, claimsFilter, getConte
     grid: root.querySelector('#request-grid'),
     empty: root.querySelector('#queue-empty'),
   };
-  const state = { requests: [], grid: null, gridStatus: null, loadedContext: null, loadedOwner: null,
-    countState: 'unavailable', stale: true, refreshRequired: false, sequence: 0 };
+  const state = { requests: [], grid: null, result: null, loadedQuery: null, loadedOwner: null,
+    page: 1, sort: [], countState: 'unavailable', stale: true, refreshRequired: false, sequence: 0 };
   const statusCounts = dom.statusTabs.map(tab => {
     tab.querySelector('.status-count')?.remove();
     const label = tab.textContent.trim();
@@ -233,14 +264,14 @@ export function createTitleQueue({ root, sessionIdentity, claimsFilter, getConte
     tab.append(' ', count);
     return { tab, label, count };
   });
-  // The API accepts a library scope and returns every title status in that scope.
-  const isReady = context => !state.stale && !state.refreshRequired && state.loadedContext?.scope === context.scope &&
-    sessionIdentity.isCurrent(state.loadedOwner);
+  const isReady = (context, resetFilters = false) => !state.stale && !state.refreshRequired &&
+    sameQuery(context, resetFilters) && sessionIdentity.isCurrent(state.loadedOwner);
   const reads = createLatestLoad();
   const events = new window.AbortController();
-  const claimsControl = claimsFilter.bind(dom.claim, renderProjection);
+  const claimsControl = claimsFilter.bind(dom.claim, () => changeQuery());
   let pendingRefresh = null, hiddenResult = null, gridNeedsRender = false, libraryRevision = 0;
-  let disposed = false, acceptingScope = false, targetGeneration = 0, lookupContext = null;
+  let disposed = false, acceptingScope = false, targetGeneration = 0, lookupContext = null, searchTimer = null;
+  let renderedResult = null, clearLoading = null, loadingQuery = null;
   const gridAccessibility = bindGridAccessibility(root, () => dom.grid, events.signal, 'Title requests');
 
   function closeLookup() { if (lookupContext) polarisLookup?.close(lookupContext); lookupContext = null; }
@@ -249,9 +280,50 @@ export function createTitleQueue({ root, sessionIdentity, claimsFilter, getConte
   }
 
   function cancelRefresh() {
+    clearTimeout(searchTimer); searchTimer = null;
     reads.begin('queue').abort();
     pendingRefresh = null;
+    loadingQuery = null;
     dom.refresh.disabled = false;
+    finishLoading();
+  }
+
+  function finishLoading() {
+    dom.grid.setAttribute('aria-busy', 'false');
+    if (typeof clearLoading === 'function') clearLoading();
+    clearLoading = null;
+  }
+
+  function queryFor(context, scope = context.scope, resetFilters = false) {
+    const changedContext = scope !== getContext().scope || context.status !== getContext().status;
+    const reset = resetFilters || changedContext;
+    const hasFilters = dom.search.value.trim() || dom.tag.value !== 'all' || dom.similar.value !== 'all';
+    return { scope, status: context.status, search: reset ? '' : dom.search.value.trim(), claim: claimsFilter.value(),
+      tag: reset ? 'all' : dom.tag.value, similarity: !reset && context.status === 'suggestion' ? dom.similar.value : 'all',
+      sort: changedContext ? [] : state.sort, page: changedContext || reset && hasFilters ? 1 : state.page };
+  }
+
+  function sameQuery(context, resetFilters = false) {
+    return state.loadedQuery !== null && JSON.stringify(state.loadedQuery) === JSON.stringify(queryFor(context, context.scope, resetFilters));
+  }
+
+  function changeQuery({ debounce = false, keepPage = false } = {}) {
+    if (disposed || !sessionIdentity.actor()) return;
+    if (!keepPage) state.page = 1;
+    const context = getContext();
+    if (isReady(context) || loadingQuery === JSON.stringify(queryFor(context))) return;
+    invalidate(); cancelRefresh();
+    state.refreshRequired = true;
+    state.countState = 'loading'; renderCounts();
+    suspendRows();
+    if (debounce) searchTimer = setTimeout(() => { searchTimer = null; void refresh(); }, debounceMs);
+    else void refresh();
+  }
+
+  function suspendRows() {
+    const body = dom.grid.querySelector('tbody');
+    if (body?.contains(document.activeElement)) dom.refresh.focus();
+    body?.setAttribute('inert', '');
   }
 
   function requireRefresh(owner, scope) {
@@ -274,22 +346,34 @@ export function createTitleQueue({ root, sessionIdentity, claimsFilter, getConte
     if (dom.navigationState.textContent !== message) { dom.navigationState.textContent = message; }
   }
 
-  function validateResult(result, owner) {
+  function validateResult(result, query, owner) {
     const validScope = result?.scope === 'all' || typeof result?.scope === 'string' &&
       /^[1-9]\d{0,9}$/.test(result.scope) && Number(result.scope) > 1;
-    if (!validScope || owner.role !== 'super_admin' && result.scope !== String(owner.organizationId) || !Array.isArray(result.items) ||
-        result.items.some(item => !item || !statusCounts.some(({ tab }) => tab.dataset.status === item.status))) {
+    if (!validScope || owner.role !== 'super_admin' && result.scope !== String(owner.organizationId) ||
+        result.status !== query.status || result.pageSize !== 25 || !Number.isSafeInteger(result.total) || result.total < 0 ||
+        result.page !== Math.min(query.page, Math.max(1, Math.ceil(result.total / 25))) ||
+        !Array.isArray(result.items) || result.items.length !== Math.min(25, Math.max(0, result.total - (result.page - 1) * 25)) ||
+        result.items.some(item => item?.status !== query.status) || !result.statusCounts ||
+        statusCounts.some(({ tab }) => !Number.isSafeInteger(result.statusCounts[tab.dataset.status] ?? 0)) ||
+        !Number.isSafeInteger(result.suggestionClaimTotal) || !Array.isArray(result.workflowTags) ||
+        typeof result.tag !== 'string') {
       throw new Error('Requests could not be loaded. Refresh to try again.');
     }
   }
 
   function renderCounts() {
     const available = state.countState === 'ready' && !state.stale &&
-      state.loadedContext?.scope === getContext().scope && sessionIdentity.isCurrent(state.loadedOwner);
+      state.result?.scope === getContext().scope && sessionIdentity.isCurrent(state.loadedOwner);
     const loading = state.countState === 'loading';
+    if (loading) dom.grid.setAttribute('aria-busy', 'true');
     if (!available) { dom.empty.hidden = true; renderNavigationCount(); }
+    else {
+      const context = getContext();
+      renderNavigationCount(context.activeView === 'queue' && context.status === 'suggestion' && state.result.status === 'suggestion'
+        ? state.result.total : state.result.suggestionClaimTotal);
+    }
     for (const { tab, label, count } of statusCounts) {
-      const total = available ? state.requests.filter(request => request.status === tab.dataset.status).length : null;
+      const total = available ? state.result.statusCounts[tab.dataset.status] ?? 0 : null;
       count.textContent = available ? `(${total})` : loading ? '(…)' : '(—)';
       count.classList.toggle('quiet', !total);
       tab.setAttribute('aria-label', `${label} (${available ? total : loading ? 'count loading' : 'count unavailable'})`);
@@ -299,43 +383,42 @@ export function createTitleQueue({ root, sessionIdentity, claimsFilter, getConte
     dom.statusTabs.find(tab => tab === document.activeElement)?.scrollIntoView?.({ block: 'nearest', inline: 'nearest' });
   }
 
-  async function prepare(context, detail) {
+  async function prepare(context, detail, resetFilters = false) {
     const owner = sessionIdentity.preferences(), load = reads.begin('queue-target'), ticket = ++targetGeneration;
     const sequence = state.sequence;
     const live = () => !disposed && !load.signal.aborted && ticket === targetGeneration &&
       sequence === state.sequence && sessionIdentity.isCurrent(owner);
     try {
       const scope = owner.role === 'super_admin' ? context.scope : String(owner.organizationId);
-      const matchesDetail = items => !detail || items.some(item => item.id === detail.id &&
-        item.status === detail.status && item.version === detail.version);
-      // A hidden count read can serve the incoming view. A visible queue may be
-      // finishing another dialog's mutation, so validate the new target independently.
-      if (pendingRefresh && getContext().activeView !== 'queue' && scope === getContext().scope) {
-        const refreshed = await pendingRefresh;
-        if (!live() || !refreshed || !isReady(context)) { return null; }
-        if (matchesDetail(state.requests)) { return { scope, isCurrent: live, accept() {} }; }
-      }
-      const result = await request(`/api/asap/staff/title-requests?scope=${encodeURIComponent(scope)}`, { signal: load.signal });
+      const query = queryFor(context, scope, resetFilters || getContext().activeView !== 'queue');
+      const anchor = detail ? { id: detail.id, version: detail.version } : null;
+      const result = await request('/api/asap/staff/title-requests/queue', { method: 'POST', body: { ...query, anchor }, signal: load.signal });
       if (!live()) return null;
-      validateResult(result, owner);
-      if (!matchesDetail(result.items)) { throw new Error('The request changed. Open it again to review the current version.'); }
+      validateResult(result, query, owner);
+      if (detail && result.anchorMatches !== true) { throw new Error('The request changed. Open it again to review the current version.'); }
       return { scope: result.scope, isCurrent: live, accept() {
         if (disposed || !sessionIdentity.isCurrent(owner) || result.scope !== getContext().scope) { return; }
         cancelRefresh();
-        acceptResult(result, ++state.sequence, owner);
+        acceptResult(result, query, ++state.sequence, owner);
       } };
     } finally { reads.finish('queue-target', load.token); }
   }
 
-  function acceptResult(result, sequence, owner, catalog = libraryRevision, reviewed = false) {
-    if (disposed || !sessionIdentity.isCurrent(owner) || result.scope !== getContext().scope) return;
+  function acceptResult(result, query, sequence, owner, catalog = libraryRevision, reviewed = false) {
+    if (disposed || !sessionIdentity.isCurrent(owner) || result.scope !== getContext().scope || result.status !== getContext().status) return;
     state.requests = Object.freeze(result.items.map(item => Object.freeze({ ...item })));
-    state.loadedContext = Object.freeze({ scope: result.scope, status: getContext().status });
+    state.result = result;
+    state.page = result.page; state.sort = query.sort;
+    state.loadedQuery = { ...query, scope: result.scope, tag: result.tag, page: result.page };
     state.loadedOwner = owner;
     state.countState = 'ready';
     state.stale = false;
     state.refreshRequired = false;
-    renderCounts(); populateTags(); renderProjection({ preservePage: true });
+    if (dom.search.value.trim() !== query.search) dom.search.value = query.search;
+    dom.similar.value = query.similarity;
+    renderCounts(); populateTags(result.tag);
+    if (getContext().activeView === 'queue') renderGrid();
+    else gridNeedsRender = true;
     const presentation = { organizations: result.organizations, catalog, sequence };
     if (getContext().activeView === 'queue') { presentResult(presentation); }
     else {
@@ -352,13 +435,15 @@ export function createTitleQueue({ root, sessionIdentity, claimsFilter, getConte
 
   function presentResult(presentation) {
     publishLibraries(presentation);
-    onRefreshed({ sequence: presentation.sequence, items: state.requests, context: state.loadedContext });
+    onRefreshed({ sequence: presentation.sequence, items: state.requests,
+      context: { scope: state.result.scope, status: state.result.status } });
     hiddenResult = null;
   }
 
   function refresh(options = {}) {
     const owner = sessionIdentity.preferences();
     if (disposed || !owner) { return Promise.resolve(false); }
+    clearTimeout(searchTimer); searchTimer = null;
     const result = loadRequests(options, owner).finally(() => {
       if (pendingRefresh === result) { pendingRefresh = null; }
     });
@@ -367,7 +452,7 @@ export function createTitleQueue({ root, sessionIdentity, claimsFilter, getConte
   }
 
   function refreshOnEntry(options = {}) {
-    if (!isReady(getContext())) { return pendingRefresh ?? refresh(options); }
+    if (!isReady(getContext()) && searchTimer === null) { return pendingRefresh ?? refresh(options); }
   }
 
   async function loadRequests(options, owner) {
@@ -385,19 +470,22 @@ export function createTitleQueue({ root, sessionIdentity, claimsFilter, getConte
     }
     // A canceled authoritative reload still requires a read on navigation, while
     // accepted rows remain usable to open fresh details during that reload.
+    finishLoading();
     state.refreshRequired = true;
     state.countState = 'loading'; renderCounts();
     dom.refresh.disabled = true;
-    const clearLoading = !options.silent ? announce('Loading authorized requests...') : null;
+    clearLoading = !options.silent ? announce('Loading authorized requests...') : null;
     try {
       const resolution = resolveScope(owner, { silent: focusContext.activeView !== 'queue' });
       const review = typeof resolution === 'string' ? null : await resolution;
       const acceptedScope = typeof resolution === 'string' ? resolution : review?.scope;
       if (typeof acceptedScope !== 'string' || disposed || !load.isCurrent() || !sessionIdentity.isCurrent(owner)) return false;
       const scope = owner.role === 'super_admin' ? acceptedScope : String(owner.organizationId);
-      const result = await request(`/api/asap/staff/title-requests?scope=${encodeURIComponent(scope)}`, { signal: load.signal });
+      const query = queryFor(focusContext, scope);
+      loadingQuery = JSON.stringify(query);
+      const result = await request('/api/asap/staff/title-requests/queue', { method: 'POST', body: query, signal: load.signal });
       if (disposed || !load.isCurrent() || !sessionIdentity.isCurrent(owner) || focusContext.scope !== getContext().scope || focusContext.status !== getContext().status) return false;
-      validateResult(result, owner);
+      validateResult(result, query, owner);
       const publishLibraries = catalog === libraryRevision;
       if (review && !review.isCurrent()) { return false; }
       if (result.scope !== getContext().scope &&
@@ -406,7 +494,7 @@ export function createTitleQueue({ root, sessionIdentity, claimsFilter, getConte
         acceptingScope = true;
         try { onScopeAccepted(result.scope); } finally { acceptingScope = false; }
       }
-      acceptResult(result, sequence, owner, catalog, Boolean(review));
+      acceptResult(result, query, sequence, owner, catalog, Boolean(review));
       return true;
     } catch (error) {
       if (!disposed && load.isCurrent() && sessionIdentity.isCurrent(owner) &&
@@ -414,10 +502,12 @@ export function createTitleQueue({ root, sessionIdentity, claimsFilter, getConte
       return false;
     } finally {
       document.removeEventListener('focusin', moved);
-      if (typeof clearLoading === 'function') clearLoading();
       if (!disposed && load.isCurrent()) {
+        loadingQuery = null;
+        // A staged grid can be superseded by Refresh while its rows remain busy.
         dom.refresh.disabled = false;
-        if (state.countState === 'loading') { state.countState = 'unavailable'; renderCounts(); }
+        if (state.countState === 'loading') { state.countState = 'unavailable'; renderCounts(); finishLoading(); }
+        else if (getContext().activeView !== 'queue') finishLoading();
       }
       const currentContext = getContext();
       if (restoreRefresh && !focusMoved && !disposed && load.isCurrent() && sessionIdentity.isCurrent(owner) &&
@@ -448,6 +538,7 @@ export function createTitleQueue({ root, sessionIdentity, claimsFilter, getConte
     dom.search.value = '';
     dom.tag.value = 'all';
     dom.similar.value = 'all';
+    if (changed) state.page = 1;
     claimsControl.sync();
     return changed;
   }
@@ -455,23 +546,25 @@ export function createTitleQueue({ root, sessionIdentity, claimsFilter, getConte
   function retireProjection() {
     if (disposed) return;
     state.requests = [];
-    state.loadedContext = null;
+    state.result = null;
+    state.loadedQuery = null;
     state.loadedOwner = null;
     hiddenResult = null;
     state.countState = 'unavailable';
     state.stale = true;
     if (!acceptingScope) { invalidate(); cancelRefresh(); }
     renderCounts();
-    state.grid?.destroy?.();
+    state.grid?.destroy();
     // An older Grid.js render can finish after navigation; keep its container detached.
     dom.grid = detachGridContainer(dom.grid);
     state.grid = null;
+    renderedResult = null;
     populateTags();
     renderGrid();
   }
 
   function markStale(scope = 'system') {
-    if (!disposed && affectsProjection(scope, state.loadedContext?.scope ?? getContext().scope)) retireProjection();
+    if (!disposed && affectsProjection(scope, state.result?.scope ?? getContext().scope)) retireProjection();
   }
 
   function updateStatusTabs() {
@@ -484,38 +577,11 @@ export function createTitleQueue({ root, sessionIdentity, claimsFilter, getConte
     renderCounts();
   }
 
-  function populateTags() {
-    const selected = dom.tag.value;
-    const tags = [...new Set(state.requests.flatMap(request => request.workflowTags || []))]
-      .sort((first, second) => first.localeCompare(second));
+  function populateTags(selected = 'all') {
+    const tags = [...(state.result?.workflowTags ?? [])].sort((first, second) => first.localeCompare(second));
     dom.tag.replaceChildren(element('option', { value: 'all', text: 'All tags' }));
     for (const tag of tags) dom.tag.append(element('option', { value: tag, text: tag }));
     dom.tag.value = tags.includes(selected) ? selected : 'all';
-  }
-
-  function filteredRequests(status = getContext().status, useStageFilters = true) {
-    const query = useStageFilters ? dom.search.value.trim().toLocaleLowerCase() : '';
-    const claim = claimsFilter.value();
-    const tag = useStageFilters ? dom.tag.value : 'all';
-    const similarity = useStageFilters ? dom.similar.value : 'all';
-    return state.requests.filter(request => {
-      if (request.status !== status) { return false; }
-      if (status === 'suggestion' && similarity !== 'all') {
-        const count = request.relatedRequests?.count;
-        if (!Number.isInteger(count) || (similarity === 'similar' ? count < 1 : count !== 0)) return false;
-      }
-      const mine = request.claimedByStaffUserId === sessionIdentity.preferences()?.id;
-      const unclaimed = !request.claimedByStaffUserId;
-      if (claim === 'mine' && !mine) return false;
-      if (claim === 'unclaimed' && !unclaimed) return false;
-      if (claim === 'mine_unclaimed' && !mine && !unclaimed) return false;
-      if (tag !== 'all' && !(request.workflowTags || []).includes(tag)) return false;
-      if (!query) return true;
-      return [request.title, request.author, request.nameFirst, request.nameLast,
-        request.barcode, request.identifier, request.bibid, request.libraryOrgName]
-        .filter(Boolean)
-        .some(value => String(value).toLocaleLowerCase().includes(query));
-    });
   }
 
   function scopeForLibraryOrAll(libraryOrgId) {
@@ -525,21 +591,21 @@ export function createTitleQueue({ root, sessionIdentity, claimsFilter, getConte
 
   function queueColumns() {
     return [
-      { label: 'Barcode', kind: 'patron', value: request => request.barcode || 'Not recorded' },
+      { label: 'Barcode', kind: 'patron', sort: 'barcode', value: request => request.barcode || 'Not recorded' },
       // The combined bibliographic column sorts by Title; Author has its own search shortcut.
-      { label: 'Bibliographic details', kind: 'bibliographic', value: request => request.title },
-      { label: 'Format', kind: 'format', value: request => request.formatLabel || request.format || 'Not recorded' },
-      { label: 'Submitted', kind: 'submitted', value: request => request.created || '' },
-      { label: 'Library', kind: 'library', value: request => request.libraryOrgName },
-      { label: 'Claim', kind: 'claim', value: request => request.claimedByDisplayName || 'Unclaimed' },
-      { label: 'Identifier', kind: 'identifier', value: request => request.identifier || 'Not recorded' },
+      { label: 'Bibliographic details', kind: 'bibliographic', sort: 'title', value: request => request.title },
+      { label: 'Format', kind: 'format', sort: 'format', value: request => request.formatLabel || request.format || 'Not recorded' },
+      { label: 'Submitted', kind: 'submitted', sort: 'submitted', value: request => request.created || '' },
+      { label: 'Library', kind: 'library', sort: 'library', value: request => request.libraryOrgName },
+      { label: 'Claim', kind: 'claim', sort: 'claim', value: request => request.claimedByDisplayName || 'Unclaimed' },
+      { label: 'Identifier', kind: 'identifier', sort: 'identifier', value: request => request.identifier || 'Not recorded' },
       { label: 'Actions', kind: 'actions', value: request => request.id }
     ];
   }
 
   function liveRow(event, owner, request) {
     return sessionIdentity.isCurrent(owner) && !disposed && !state.stale && state.requests.includes(request) &&
-      request.status === getContext().status && getContext().activeView === 'queue' &&
+      sameQuery(getContext()) && getContext().activeView === 'queue' &&
       event.currentTarget.isConnected && dom.grid.contains(event.currentTarget);
   }
 
@@ -651,59 +717,85 @@ export function createTitleQueue({ root, sessionIdentity, claimsFilter, getConte
       id: request.id, actions, live, onOpen, fallback: dom.refresh });
   }
 
-  function renderProjection(options) {
-    const context = getContext();
-    if ((context.activeView !== 'queue' || context.status !== 'suggestion') && isReady(context)) {
-      renderNavigationCount(filteredRequests('suggestion', false).length);
-    }
-    if (context.activeView === 'queue') { renderGrid(options); }
-    else { gridNeedsRender = true; }
+  function sortColumn(column, combine) {
+    const previous = state.sort.find(item => item.column === column);
+    const next = { column, direction: previous?.direction === 'asc' ? 'desc' : 'asc' };
+    if (!combine) state.sort = [next];
+    else if (!previous) state.sort = [...state.sort, next];
+    else if (next.direction === 'asc') state.sort = state.sort.filter(item => item !== previous);
+    else state.sort = state.sort.map(item => item === previous ? next : item);
+    changeQuery({ keepPage: true });
   }
 
-  function renderGrid({ preservePage = false } = {}) {
+  function selectPage(page) {
+    if (page === state.page) return;
+    state.page = page;
+    changeQuery({ keepPage: true });
+  }
+
+  function renderGrid() {
     if (disposed) return;
     if (state.loadedOwner && !sessionIdentity.isCurrent(state.loadedOwner)) { retireProjection(); return; }
+    if (state.stale) { dom.grid.hidden = true; dom.empty.hidden = true; return; }
+    if (!sameQuery(getContext()) || state.result === renderedResult && !gridNeedsRender) return;
     gridNeedsRender = false;
-    closeLookup();
-    const owner = sessionIdentity.preferences();
-    onRendered();
-    const requests = filteredRequests();
-    if (getContext().status === 'suggestion' && isReady(getContext())) { renderNavigationCount(requests.length); }
-    if (state.stale) {
-      dom.grid.hidden = true;
-      dom.empty.hidden = true;
-      return;
-    }
-    if (state.gridStatus !== getContext().status) { dom.empty.hidden = true; }
+    renderedResult = state.result;
+    closeLookup(); onRendered();
+    dom.grid.setAttribute('aria-busy', 'true');
     const definitions = queueColumns();
-    const rows = requests.map(request => definitions.map(column => column.value(request)));
-    const currentPage = state.grid?.page() ?? 0;
-    const page = preservePage ? Math.max(0, Math.min(currentPage, Math.ceil(rows.length / 25) - 1)) : 0;
+    const rows = state.requests.map(request => definitions.map(column => column.value(request)));
     if (!state.grid) {
-      state.gridStatus = getContext().status;
+      const owner = state.loadedOwner;
       state.grid = createQueueGrid({
         columns: definitions.map(column => ({
-          name: column.label, attributes: { 'data-request-column': column.kind }, sort: column.kind !== 'actions',
+          name: column.label, attributes: { 'data-request-column': column.kind, 'data-queue-sort': column.sort },
           formatter: (cell, row) => formatCell(column, cell, row, owner)
         })),
-        data: rows,
-        // CSS supplies fractional Title widths; Grid.js sizing headers can replace the live Sort processor during a render.
-        autoWidth: false,
-        sort: true,
-        pagination: { limit: 25, summary: true, resetPageOnUpdate: false },
+        data: rows, autoWidth: false, sort: false,
         language: { noRecordsFound: 'No requests match these filters.' }
-      }, dom.grid, (frame, { data, pagination }) => {
-        frame.classList.toggle('single-page', data.length <= pagination.limit);
-        dom.grid.hidden = data.length === 0;
-        dom.empty.hidden = data.length !== 0 || !isReady(getContext());
-      });
-    } else {
-      // Refresh retains the current page, clamped to the accepted rows. Filters reset it.
-      state.grid.replaceRows(rows, page, state.gridStatus !== getContext().status);
-      state.gridStatus = getContext().status;
+      }, dom.grid, presentGrid, () => isReady(getContext()));
+    } else state.grid.replaceRows(rows, 0, true);
+  }
+
+  function presentGrid(frame, _configuration, previousFocus) {
+    const result = state.result;
+    for (const header of frame.querySelectorAll('th[data-queue-sort]')) {
+      const sort = state.loadedQuery.sort.find(item => item.column === header.dataset.queueSort);
+      const direction = sort?.direction ?? 'neutral';
+      header.classList.add('gridjs-th-sort');
+      header.tabIndex = 0;
+      header.append(element('button', { type: 'button', tabindex: -1, className: `gridjs-sort gridjs-sort-${direction}` }));
+    }
+    frame.classList.toggle('single-page', result.total <= result.pageSize);
+    if (result.total) frame.querySelector('.gridjs-container').append(titleQueuePager(result, page => {
+      if (state.result === result && frame.isConnected && sessionIdentity.isCurrent(state.loadedOwner)) selectPage(page);
+    }));
+    dom.grid.hidden = result.total === 0;
+    dom.empty.hidden = result.total !== 0 || !isReady(getContext());
+    labelGrid(frame, 'Title requests');
+    finishLoading();
+    if (previousFocus && document.activeElement === document.body && getContext().activeView === 'queue') {
+      let target = dom.refresh;
+      if (result.total > 0) {
+        const column = previousFocus.closest('th[data-queue-sort]')?.dataset.queueSort;
+        const header = column && frame.querySelector(`th[data-queue-sort="${column}"]`);
+        if (previousFocus.matches('.gridjs-wrapper')) target = frame.querySelector('.gridjs-wrapper');
+        else if (header) target = previousFocus.tagName === 'BUTTON' ? header.querySelector('button') : header;
+        else if (result.total > result.pageSize) {
+          target = [...frame.querySelectorAll('.gridjs-pages button:enabled')].find(item => item.title === previousFocus.title) ??
+            frame.querySelector('.gridjs-currentPage');
+        }
+      }
+      target?.focus({ preventScroll: true });
     }
   }
 
+  root.addEventListener('click', event => {
+    const header = event.target.closest('thead th[data-queue-sort]');
+    if (header && dom.grid.contains(header) && state.result?.status === getContext().status && sessionIdentity.isCurrent(state.loadedOwner)) {
+      sortColumn(header.dataset.queueSort, event.shiftKey);
+    }
+  }, { capture: true, signal: events.signal });
   root.addEventListener('click', event => {
     if (event.defaultPrevented || event.button > 0 || event.ctrlKey || event.metaKey || event.shiftKey || event.altKey ||
         event.target.closest('a, button, input, select, textarea, summary, [popover], [role="button"], [contenteditable]')) return;
@@ -724,13 +816,10 @@ export function createTitleQueue({ root, sessionIdentity, claimsFilter, getConte
   }, { signal: events.signal });
   bindStatusTabs(dom.statusTabs, 'status', onStatusIntent, events.signal);
   renderCounts();
-  dom.search.addEventListener('input', renderGrid, { signal: events.signal });
-  for (const input of [dom.tag, dom.similar]) input.addEventListener('change', renderGrid, { signal: events.signal });
+  dom.search.addEventListener('input', () => changeQuery({ debounce: true }), { signal: events.signal });
+  for (const input of [dom.tag, dom.similar]) input.addEventListener('change', () => changeQuery(), { signal: events.signal });
   return {
     refresh, prepare, invalidate, markStale, requireRefresh, render: renderGrid, setStaff, setLibraries,
-    resetFilters() {
-      if (resetQueueFilters() && isReady(getContext())) { renderProjection(); }
-    },
     isReady,
     find: id => state.requests.find(item => item.id === id), sequence: () => state.sequence,
     libraryScope: scopeForLibraryOrAll,
@@ -746,8 +835,8 @@ export function createTitleQueue({ root, sessionIdentity, claimsFilter, getConte
     activate({ previous }) {
       if (disposed) { return; }
       if (previous !== 'queue') {
-        const changed = resetQueueFilters();
-        if (isReady(getContext()) && (changed || gridNeedsRender)) { renderGrid(); }
+        resetQueueFilters();
+        if (isReady(getContext()) && gridNeedsRender) { renderGrid(); }
         if (hiddenResult && isReady(getContext())) { presentResult(hiddenResult); }
       }
       updateStatusTabs();
@@ -757,19 +846,20 @@ export function createTitleQueue({ root, sessionIdentity, claimsFilter, getConte
     contextChanged(next, previous) {
       if (disposed) return;
       dom.scope.value = next.scope;
-      if (next.status !== previous.status) {
-        invalidate(); resetQueueFilters(); updateStatusTabs();
-        if (next.scope === previous.scope) {
-          if (isReady(next)) { renderProjection(); }
-          else { retireProjection(); }
+      if (next.status !== previous.status || next.scope !== previous.scope) {
+        if (!acceptingScope) { invalidate(); cancelRefresh(); }
+        resetQueueFilters(); state.sort = []; state.page = 1;
+        if (next.scope !== previous.scope) retireProjection();
+        else {
+          state.refreshRequired = true; state.countState = 'loading';
+          suspendRows();
         }
-      }
-      if (next.scope !== previous.scope) { resetQueueFilters(); retireProjection(); }
-      else if (next.activeView !== 'queue' && previous.activeView === 'queue' && isReady(next)) {
-        renderNavigationCount(filteredRequests('suggestion', false).length);
+        updateStatusTabs();
+      } else if (next.activeView !== previous.activeView) {
+        renderCounts();
       }
     },
-    preferencesChanged() { if (disposed) { return; } claimsControl.sync(); renderProjection(); },
+    preferencesChanged() { if (disposed) { return; } claimsControl.sync(); if (!sameQuery(getContext())) changeQuery(); },
     clear: retireProjection,
     signedOut() { if (disposed) return; claimsControl.setStaff(null); retireProjection(); },
     dispose() { if (disposed) return; disposed = true; claimsControl.dispose(); gridAccessibility.disconnect(); events.abort(); invalidate(); cancelRefresh(); state.countState = 'unavailable'; renderNavigationCount(); dom.empty.hidden = true; state.grid?.destroy?.(); state.grid = null; dom.grid = detachGridContainer(dom.grid); state.requests = []; }

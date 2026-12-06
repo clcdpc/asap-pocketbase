@@ -1,3 +1,4 @@
+const { titleQueuePage } = require('./helpers/staff-controller.cjs');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const os = require('node:os');
@@ -31,6 +32,8 @@ async function scenario(action, profileDefault, explicitChoice, options = {}) {
     const id = '9007199254740993';
     const otherId = '9007199254740994';
     const templateId = '9007199254740995';
+    const otherRowLink = () => [...document.querySelectorAll(`a[data-request-id="${otherId}"]`)]
+      .find(link => !link.closest('[aria-hidden="true"], [inert], [hidden]'));
     dom = new JSDOM(fs.readFileSync(path.join(frontend, 'staff', 'index.html'), 'utf8'), {
       url: `https://localhost/staff/?request=${id}`,
       pretendToBeVisual: true
@@ -156,7 +159,8 @@ async function scenario(action, profileDefault, explicitChoice, options = {}) {
       if (url.endsWith('/session')) {
         return response(200, { authenticated: true, accessAllowed: true, antiforgeryToken: 'token', staff });
       }
-      if (url.includes('/title-requests?')) {
+      if (url.endsWith('/title-requests/queue')) {
+        const query = JSON.parse(options.body);
         if (recordedHoldForbidden || holdReviewFailed) {
           return response(401, { code: 'staff_session_invalid' });
         }
@@ -172,7 +176,9 @@ async function scenario(action, profileDefault, explicitChoice, options = {}) {
           }
           if (postCommitQueueLoads === 1 &&
               (scenarioOptions.closeDuringFollowup || scenarioOptions.supersededFollowup)) {
-            return new Promise(resolve => { releaseFollowupQueue = resolve; });
+            return new Promise(resolve => { releaseFollowupQueue = async reply => {
+              resolve(response(200, titleQueuePage(query, await reply.json(), staff.id)));
+            }; });
           }
           if (postCommitQueueLoads === 1 && scenarioOptions.followupDependencyAbort) {
             throw Object.assign(new Error('Queue dependency aborted'), { name: 'AbortError' });
@@ -184,12 +190,12 @@ async function scenario(action, profileDefault, explicitChoice, options = {}) {
         if (committed && scenarioOptions.queue403) {
           return response(403, { code: 'staff_scope_forbidden', accessAllowed: false });
         }
-        return response(200, { scope: scenarioOptions.supersededFollowup && !url.includes('scope=2') ? 'all' : '2',
+        return response(200, titleQueuePage(query, { scope: query.scope,
           organizations: scenarioOptions.supersededFollowup ? [{ id: 2, name: 'Library' }] : [],
           items: scenarioOptions.staleChoice || scenarioOptions.staleMutation ||
             scenarioOptions.duplicateRecovery
             || scenarioOptions.stalePickup
-            ? [currentRequest, otherRequest] : [currentRequest] });
+            ? [currentRequest, otherRequest] : [currentRequest] }, staff.id));
       }
       if (new URL(url, 'http://localhost').pathname.endsWith(`/title-requests/${id}`)) {
         if (scenarioOptions.automaticHoldReviewRetry && committed && currentRequest.version === 'v2') {
@@ -734,8 +740,8 @@ async function scenario(action, profileDefault, explicitChoice, options = {}) {
       if (otherRequest.status !== currentRequest.status) {
         document.querySelector(`[data-status="${otherRequest.status}"]`).click();
       }
-      await until(() => document.querySelector(`a[data-request-id="${otherId}"]`), 'other row appears');
-      document.querySelector(`a[data-request-id="${otherId}"]`).click();
+      await until(otherRowLink, 'other row appears');
+      otherRowLink().click();
       await until(() => document.querySelector('#request-dialog-title').textContent === 'Other request',
         'other detail opens');
     }
@@ -980,18 +986,18 @@ async function scenario(action, profileDefault, explicitChoice, options = {}) {
       document.querySelector('#close-request').click();
       assert.equal(document.querySelector('#request-dialog').open, true,
         'in-flight workflow action must remain visible after Close');
-      await until(() => document.querySelector(`a[data-request-id="${otherId}"]`),
+      await until(otherRowLink,
         'newer request is present in the queue');
-      document.querySelector(`a[data-request-id="${otherId}"]`).click();
+      otherRowLink().click();
       assert.equal(document.querySelector('#request-dialog-title').textContent, 'Original title',
         'opening another request must not abandon an unresolved workflow mutation');
       releaseMutation();
       await until(() => /Workflow action completed/.test(document.querySelector('#app-status').textContent),
         'the authoritative workflow result must finish before navigation');
       document.querySelector(`[data-status="${otherRequest.status}"]`).click();
-      await until(() => document.querySelector(`a[data-request-id="${otherId}"]`),
+      await until(otherRowLink,
         'the other request is reachable in its authoritative queue stage');
-      document.querySelector(`a[data-request-id="${otherId}"]`).click();
+      otherRowLink().click();
       await until(() => document.querySelector('#request-dialog-title').textContent === 'Other request',
         'forced newer request takes ownership of the dialog');
       await new Promise(resolve => setImmediate(resolve));
@@ -1005,16 +1011,16 @@ async function scenario(action, profileDefault, explicitChoice, options = {}) {
       assert.equal(mutationPayloads[0].version, 'v1');
       if (scenarioOptions.duplicateLateResponse) {
         await until(() => releaseDuplicate, 'duplicate response is pending');
-        await until(() => document.querySelector(`a[data-request-id="${otherId}"]`),
+        await until(otherRowLink,
           'other request is in the queue');
-        document.querySelector(`a[data-request-id="${otherId}"]`).click();
+        otherRowLink().click();
         assert.equal(document.querySelector('#request-dialog-title').textContent, 'Original title',
           'navigation must wait while the mutation has no authoritative result');
         releaseDuplicate();
         await until(() => document.querySelector('.duplicate-recovery'), 'authoritative duplicate response is handled');
-        await until(() => document.querySelector(`a[data-request-id="${otherId}"]`),
+        await until(otherRowLink,
           'the replacement queue must finish rendering before navigating from its current row');
-        document.querySelector(`a[data-request-id="${otherId}"]`).click();
+        otherRowLink().click();
         await until(() => document.querySelector('#request-dialog-title').textContent === 'Other request',
           'newer request takes ownership of the dialog');
         await new Promise(resolve => setImmediate(resolve));
@@ -1025,9 +1031,9 @@ async function scenario(action, profileDefault, explicitChoice, options = {}) {
       }
       if (scenarioOptions.duplicateNavigateDuringRefresh) {
         await until(() => releaseDuplicateDetail, 'duplicate detail refresh is pending');
-        await until(() => document.querySelector(`a[data-request-id="${otherId}"]`),
+        await until(otherRowLink,
           'other request is in the queue');
-        document.querySelector(`a[data-request-id="${otherId}"]`).click();
+        otherRowLink().click();
         await until(() => document.querySelector('#request-dialog-title').textContent === 'Other request',
           'newer request takes ownership during refresh');
         releaseDuplicateDetail();

@@ -79,10 +79,10 @@ public sealed partial class PatronJourneyTests
             Assert.IsNotNull(detail);
             var detailReads = probe.SnapshotAndReset();
             evidence["detail"] = detailReads;
-            var relatedReads = detailReads.Reads.Single(item => item.Columns.Contains("Title") &&
-                item.Columns.Contains("Identifier") && !item.Columns.Contains("Barcode"));
+            var relatedReads = detailReads.Reads.Single(item => item.Sql.Contains("[SimilarityIdentifier]", StringComparison.Ordinal));
             evidence["related"] = relatedReads;
-            Assert.AreEqual(list.Items.Count + 1, relatedReads.ReadCount, "The same authorized scope is read once; EF counts the final unsuccessful Read call.");
+            Assert.AreEqual(requestCount > 1 ? 2 : 1, relatedReads.ReadCount,
+                "Only grouped related counts cross the SQL boundary, plus the final unsuccessful Read call.");
             Assert.IsFalse(detailReads.Entities.ContainsKey(nameof(TitleRequestEvent)));
             Assert.IsFalse(detailReads.Entities.ContainsKey(nameof(HoldPlacementOperation)));
             Assert.AreEqual("hold_operation_incomplete", detail.Capabilities.BlockingReason);
@@ -145,10 +145,21 @@ public sealed partial class PatronJourneyTests
         }
     }
 
-    private sealed class RequestReadProbe : DbCommandInterceptor, IMaterializationInterceptor
+    private sealed class RequestReadProbe(Func<DbCommand, CancellationToken, Task>? beforeRead = null)
+        : DbCommandInterceptor, IMaterializationInterceptor
     {
         private readonly List<RequestSqlRead> reads = [];
         private readonly Dictionary<string, int> entities = [];
+
+        public override async ValueTask<InterceptionResult<DbDataReader>> ReaderExecutingAsync(DbCommand command,
+            CommandEventData eventData, InterceptionResult<DbDataReader> result, CancellationToken cancellationToken = default)
+        {
+            if (beforeRead is not null)
+            {
+                await beforeRead(command, cancellationToken);
+            }
+            return result;
+        }
 
         public object InitializedInstance(MaterializationInterceptionData data, object entity)
         {

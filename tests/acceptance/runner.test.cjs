@@ -289,15 +289,16 @@ test('read-only mode rejects accidental writes of every method and skips require
   assert.equal(skipped.report.scenarios[0].status, 'NOT RUN'); assert.equal(exitCode(skipped.report), 2);
 });
 
-test('read-only Search POST is narrowly exempt without admitting writes or remote requests', async t => {
-  const search = await dispatchProbe(t, { readOnly: true, path: '/api/asap/staff/search' });
-  assert.equal(search.dispatched, 1); assert.equal(search.aborted, 0);
-  assert.deepEqual(search.metadata, []); assert.equal(search.report.scenarios[0].status, 'PASS');
-  for (const input of [{ path: '/api/asap/staff/search/action' }, { path: '/api/asap/staff/search/' },
-    { path: '/api/asap/staff/search', method: 'DELETE' },
-    { path: 'https://example.org/api/asap/staff/search' }]) {
-    const rejected = await dispatchProbe(t, { readOnly: true, ...input });
-    assert.equal(rejected.dispatched, 0); assert.equal(rejected.aborted, 1);
+test('read-only Search and queue POSTs allow only the exact local read routes', async t => {
+  for (const path of ['/api/asap/staff/search', '/api/asap/staff/title-requests/queue']) {
+    const read = await dispatchProbe(t, { readOnly: true, path });
+    assert.equal(read.dispatched, 1); assert.equal(read.aborted, 0);
+    assert.deepEqual(read.metadata, []); assert.equal(read.report.scenarios[0].status, 'PASS');
+    for (const input of [{ path: path + '/action' }, { path: path + '/' },
+      { path, method: 'DELETE' }, { path: 'https://example.org' + path }]) {
+      const rejected = await dispatchProbe(t, { readOnly: true, ...input });
+      assert.equal(rejected.dispatched, 0); assert.equal(rejected.aborted, 1);
+    }
   }
 });
 

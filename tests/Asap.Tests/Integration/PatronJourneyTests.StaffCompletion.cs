@@ -157,7 +157,7 @@ public sealed partial class PatronJourneyTests
                 Assert.AreEqual(index == 0 ? "queued" : index == 3 ? "suppressed" : "not_requested",
                     body.RootElement.GetProperty("notificationStatus").GetString());
             }
-            using var listed = await staff.GetAsync($"/api/asap/staff/title-requests?scope={library}");
+            using var listed = await staff.PostAsJsonAsync("/api/asap/staff/title-requests/queue", new TitleQueueQuery(Scope: $"{library}"));
             Assert.AreEqual(HttpStatusCode.OK, listed.StatusCode, await listed.Content.ReadAsStringAsync());
             using var queue = JsonDocument.Parse(await listed.Content.ReadAsStringAsync());
             var items = queue.RootElement.GetProperty("items").EnumerateArray().ToArray();

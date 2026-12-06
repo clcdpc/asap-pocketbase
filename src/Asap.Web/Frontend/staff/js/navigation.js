@@ -429,9 +429,9 @@ export function createNavigationController({ router, sessionIdentity, detailHost
   }
   async function prepareDetailAlignment(name, target, owner, departure, resetFilters = false, detail, accepted) {
     const matchesDetail = !detail || (accepted?.version === detail.version && accepted?.status === detail.status);
-    const queue = matchesDetail && views[name].isReady(target)
+    const queue = matchesDetail && views[name].isReady(target, resetFilters)
       ? { scope: target.scope, isCurrent: departure.isCurrent, accept() {} }
-      : await views[name].prepare(target, detail);
+      : await views[name].prepare(target, detail, resetFilters);
     if (!queue?.isCurrent() || !departure.isCurrent() || !sessionIdentity.isCurrent(owner)) return null;
     return { scope: queue.scope,
       async commit() {
@@ -440,7 +440,7 @@ export function createNavigationController({ router, sessionIdentity, detailHost
         align({ scope: queue.scope, status: target.status, additionalCopyStatus: target.additionalCopyStatus });
         catalogStale = false;
         activate(name);
-        if (resetFilters) views[name].resetFilters();
+        if (resetFilters && name !== 'queue') views[name].resetFilters();
         queue.accept();
         return ticket;
       }

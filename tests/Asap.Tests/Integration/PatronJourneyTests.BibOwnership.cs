@@ -143,7 +143,7 @@ public sealed partial class PatronJourneyTests
                     string[] labels = ["Another patron requested this"];
                     CollectionAssert.AreEqual(labels, details.WorkflowTags.ToArray());
                     var list = await factory.Services.GetRequiredService<TitleRequestViewService>()
-                        .ListAsync(actor, LibraryScope.ForLibrary(2), CancellationToken.None);
+                        .ListAsync(actor, LibraryScope.ForLibrary(2), CancellationToken.None, new(Status: details.Status));
                     var gridRow = list!.Items.Single(item => item.Id == details.Id);
                     Assert.IsNull(gridRow.CatalogLookup);
                     CollectionAssert.AreEqual(labels, gridRow.WorkflowTags.ToArray());

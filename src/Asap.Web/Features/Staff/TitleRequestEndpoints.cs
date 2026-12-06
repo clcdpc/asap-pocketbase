@@ -25,7 +25,9 @@ public static partial class TitleRequestEndpoints
     public static IEndpointRouteBuilder MapTitleRequestEndpoints(this IEndpointRouteBuilder endpoints)
     {
         var group = endpoints.MapGroup("/api/asap/staff/title-requests").RequireAuthorization();
-        group.MapGet("", ListAsync);
+        group.MapPost("/queue", ListAsync).AddEndpointFilter<StaffAntiforgeryFilter>();
+        group.MapGet("/recent", GetRecentAsync);
+        group.MapGet("/closed-deletion-preview", PreviewClosedDeletionAsync);
         group.MapGet("/{id}", GetAsync);
         group.MapGet("/{id}/rejection-templates", RejectionTemplatesAsync);
         endpoints.MapGet("/api/asap/staff/research-configuration", ResearchConfigurationAsync)
@@ -514,18 +516,64 @@ public static partial class TitleRequestEndpoints
 
     private static async Task<IResult> ListAsync(
         HttpContext context,
-        string? scope,
+        TitleQueueQuery query,
         TitleRequestViewService views,
         CancellationToken cancellationToken)
     {
-        if (!LibraryScope.TryParse(scope, LibraryScope.All, out var parsedScope))
+        if (!LibraryScope.TryParse(query.Scope, LibraryScope.All, out var parsedScope))
         {
             return Results.BadRequest(new { code = "invalid_scope" });
         }
-        var result = await views.ListAsync(Current(context), parsedScope, cancellationToken);
+        if (!query.IsValid())
+        {
+            return Results.BadRequest(new { code = "invalid_queue_query", message = "Choose a valid request stage, filter, sort order and page." });
+        }
+        var result = await views.ListAsync(Current(context), parsedScope, cancellationToken, query);
         return result is null
             ? Results.BadRequest(new { code = "invalid_scope", message = "The workflow scope is invalid." })
             : Results.Json(result);
+    }
+
+    private static async Task<IResult> GetRecentAsync(
+        HttpContext context, [FromQuery] string[] ids, string? scope, TitleRequestViewService views,
+        CancellationToken cancellationToken)
+    {
+        if (!LibraryScope.TryParse(scope, LibraryScope.All, out var parsedScope) || parsedScope.Kind == LibraryScopeKind.System)
+        {
+            return Results.BadRequest(new { code = "invalid_scope" });
+        }
+        if (ids.Length is < 1 or > 8)
+        {
+            return Results.BadRequest(new { code = "invalid_recent_ids" });
+        }
+        var requestIds = new long[ids.Length];
+        for (var index = 0; index < ids.Length; index++)
+        {
+            if (!long.TryParse(ids[index], NumberStyles.None, CultureInfo.InvariantCulture, out requestIds[index]) || requestIds[index] <= 0)
+            {
+                return Results.BadRequest(new { code = "invalid_recent_ids" });
+            }
+        }
+
+        context.Response.Headers.CacheControl = "no-store";
+        return Results.Json(await views.GetRecentAsync(Current(context), parsedScope, requestIds, cancellationToken));
+    }
+
+    private static async Task<IResult> PreviewClosedDeletionAsync(
+        HttpContext context, string? scope, TitleRequestViewService views, CancellationToken cancellationToken)
+    {
+        var staff = Current(context);
+        if (staff.Role is not (StaffRole.Admin or StaffRole.SuperAdmin))
+        {
+            return Results.StatusCode(StatusCodes.Status403Forbidden);
+        }
+        var defaultScope = staff.Role == StaffRole.Admin ? LibraryScope.ForLibrary(staff.OrganizationId) : LibraryScope.All;
+        if (!LibraryScope.TryParse(scope, defaultScope, out var parsedScope))
+        {
+            return Results.BadRequest(new { code = "invalid_scope" });
+        }
+        var result = await views.PreviewClosedDeletionAsync(staff, parsedScope, cancellationToken);
+        return result is null ? Results.BadRequest(new { code = "invalid_scope" }) : Results.Json(result);
     }
 
     private static async Task<IResult> GetAsync(

@@ -1,7 +1,7 @@
 const assert = require('node:assert/strict');
 const path = require('node:path');
 const { test } = require('node:test');
-const { fixture } = require('./helpers/staff-controller.cjs');
+const { fixture, titleQueuePage } = require('./helpers/staff-controller.cjs');
 const stages = ['suggestion', 'outstanding_purchase', 'pending_hold', 'hold_placed', 'closed'];
 const choices = ['all', 'mine_unclaimed', 'mine', 'unclaimed'];
 const staff = { id: '20', tenantId: 'tenant', authenticationEmail: 'first@example.org', role: 'super_admin', organizationId: 1 };
@@ -23,10 +23,11 @@ test('Both actual queue projections retain one choice across statuses, scopes, r
         copy: stage === 'open' || stage === 'copy-closed', libraryOrgId, libraryOrgName: `Library ${libraryOrgId}`,
         claimedByStaffUserId, claimedByDisplayName: claimedByStaffUserId, workflowTags: [] }))));
     let hold = false, pending = [], review = null, acknowledgements = 0;
-    const request = copy => async () => {
-      const result = { scope: context.scope, status: context.additionalCopyStatus, organizations: [], availableLibraries: [],
+    const request = copy => async (url, init) => {
+      let result = { scope: context.scope, status: context.additionalCopyStatus, organizations: [], availableLibraries: [],
         items: data.filter(item => item.copy === copy && String(item.libraryOrgId) === context.scope &&
           (!copy || item.status === context.additionalCopyStatus)) };
+      if (!copy) result = titleQueuePage(init.body, result, identity.preferences().id);
       return hold ? new Promise(resolve => pending.push({ resolve, result })) : result;
     };
     const common = { sessionIdentity: identity, claimsFilter, getContext: () => context,
@@ -68,7 +69,7 @@ test('Both actual queue projections retain one choice across statuses, scopes, r
       title.preferencesChanged(); copy.preferencesChanged(); selected('all'); await rows(false); await rows(true);
       for (const value of choices) {
         choose(false, value);
-        for (const status of stages) { change({ status }); title.render(); selected(value); await rows(false); }
+        for (const status of stages) { change({ status }); await title.refreshOnEntry(); selected(value); await rows(false); }
         for (const additionalCopyStatus of ['open', 'closed']) {
           change({ activeView: 'additional-copies', additionalCopyStatus }); copy.activate({ previous: 'queue' }); await copy.refresh();
           selected(value); await rows(true); choose(true, value);

@@ -62,7 +62,8 @@ public sealed partial class PatronJourneyTests
             await using (var context = await contexts.CreateDbContextAsync())
             {
                 var newer = new TitleRequest { LibraryOrganizationId = scope, Barcode = "phase-order", Title = "Newer creation without a transition",
-                    MaterialFormatId = await context.MaterialFormats.Select(item => item.Id).FirstAsync(), Status = RequestStatus.Suggestion,
+                    MaterialFormatId = await context.MaterialFormats.Select(item => item.Id).FirstAsync(),
+                    Status = autoHold ? RequestStatus.PendingHold : RequestStatus.Closed, CloseReason = autoHold ? null : "manual",
                     CreatedUtc = timeProvider!.GetUtcNow().UtcDateTime.AddTicks(-1), UpdatedUtc = timeProvider.GetUtcNow().UtcDateTime };
                 context.TitleRequests.Add(newer);
                 await context.SaveChangesAsync();
@@ -77,7 +78,8 @@ public sealed partial class PatronJourneyTests
             await AssertTransitionPhaseAsync(seeded.Id, "promoted");
             var actor = await ReadConfiguredSuperAdminAsync();
             var list = await factory.Services.GetRequiredService<TitleRequestViewService>()
-                .ListAsync(actor, LibraryScope.ForLibrary(scope), CancellationToken.None);
+                .ListAsync(actor, LibraryScope.ForLibrary(scope), CancellationToken.None,
+                    new(Status: autoHold ? RequestStatus.PendingHold : RequestStatus.Closed));
             CollectionAssert.AreEqual(new[] { seeded.Id.ToString(), newerRequestId.Value.ToString() }, list!.Items.Select(item => item.Id).ToArray(),
                 "The older request's genuine promotion must sort ahead of a newer creation with no transition.");
         }
@@ -135,7 +137,8 @@ public sealed partial class PatronJourneyTests
         var actor = await ReadConfiguredSuperAdminAsync();
         var service = factory.Services.GetRequiredService<TitleRequestViewService>();
         var detail = await service.GetAsync(actor, requestId.ToString(), CancellationToken.None);
-        var list = await service.ListAsync(actor, LibraryScope.ForLibrary(request.LibraryOrganizationId), CancellationToken.None);
+        var list = await service.ListAsync(actor, LibraryScope.ForLibrary(request.LibraryOrganizationId), CancellationToken.None,
+            new(Status: request.Status));
         Assert.AreEqual(transition.CreatedUtc, detail!.PhaseEnteredAt);
         Assert.AreEqual(DateTimeKind.Utc, detail.PhaseEnteredAt.Kind);
         Assert.AreEqual(detail.PhaseEnteredAt, list!.Items.Single(item => item.Id == detail.Id).PhaseEnteredAt);

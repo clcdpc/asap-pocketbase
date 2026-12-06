@@ -19,7 +19,7 @@ public sealed partial class PatronJourneyTests
         using var admin = await PolarisQueueClientAsync(await ReadConfiguredSuperAdminAsync());
         using var staff = await PolarisQueueClientAsync(fixture.Actor);
         const int otherLibrary = 55102;
-        const string queue = "/api/asap/staff/title-requests?scope=all";
+        const string queue = "/api/asap/staff/title-requests/queue";
         var titleSource = new StaffSearchProvider("i551-title", "Title source", "https://example.test/?q={{title}}", 50);
         var idSource = new StaffSearchProvider("i551-id", "ID source", "https://example.test/?id={{identifier}}", 50);
         var localSource = new StaffSearchProvider("i551-local", "Local", "https://local.example.test/{{identifier}}", 40);
@@ -45,7 +45,7 @@ public sealed partial class PatronJourneyTests
                 FROM asap.ExternalSearchProvider WHERE ProviderKey LIKE 'i551-%';
                 """, ("@library", otherLibrary), ("@format", fixture.Source.MaterialFormatId));
 
-            var all = (await admin.GetFromJsonAsync<JsonElement>(queue)).GetProperty("items").EnumerateArray().ToArray();
+            var all = await QueueRows(admin, "all");
             var localRows = all.Where(row => row.GetProperty("libraryOrgId").GetInt32() == otherLibrary).ToArray();
             Assert.AreEqual(2, localRows.Length);
             var inherited = all.Single(row => row.GetProperty("id").GetString() == fixture.Source.Id.ToString());
@@ -61,8 +61,8 @@ public sealed partial class PatronJourneyTests
                     ? new[] { localSource, titleSource with { Label = "Library title search" } }
                     : new[] { titleSource, idSource }, actual);
             }
-            var restricted = await staff.GetFromJsonAsync<JsonElement>(queue);
-            Assert.IsTrue(restricted.GetProperty("items").EnumerateArray().All(row => row.GetProperty("libraryOrgId").GetInt32() == 2));
+            var restricted = await QueueRows(staff, "all");
+            Assert.IsTrue(restricted.All(row => row.GetProperty("libraryOrgId").GetInt32() == 2));
             using var forbidden = await staff.GetAsync(
                 $"/api/asap/staff/research-configuration?requestId={localRows[0].GetProperty("id").GetString()}");
             Assert.AreEqual(HttpStatusCode.NotFound, forbidden.StatusCode);
@@ -71,8 +71,7 @@ public sealed partial class PatronJourneyTests
                 UPDATE asap.ExternalSearchProviderOverride SET Label = 'Updated library source'
                 WHERE LibraryOrganizationId = @library AND Label = 'Library title search';
                 """, ("@library", otherLibrary));
-            var refresh = await admin.GetFromJsonAsync<JsonElement>($"/api/asap/staff/title-requests?scope={otherLibrary}");
-            var refreshed = refresh.GetProperty("items").EnumerateArray().ToArray();
+            var refreshed = await QueueRows(admin, $"{otherLibrary}");
             Assert.AreEqual(2, refreshed.Length);
             foreach (var row in refreshed)
             {
@@ -88,6 +87,19 @@ public sealed partial class PatronJourneyTests
                 DELETE FROM asap.TitleRequest WHERE LibraryOrganizationId = @library;
                 DELETE FROM asap.Organization WHERE Id = @library;
                 """, ("@library", otherLibrary));
+        }
+
+        static async Task<JsonElement[]> QueueRows(HttpClient client, string scope)
+        {
+            var rows = new List<JsonElement>();
+            foreach (var stage in new[] { "suggestion", "pending_hold" })
+            {
+                using var response = await client.PostAsJsonAsync(queue, new TitleQueueQuery(Scope: scope, Status: stage));
+                Assert.AreEqual(HttpStatusCode.OK, response.StatusCode, await response.Content.ReadAsStringAsync());
+                var page = await response.Content.ReadFromJsonAsync<JsonElement>();
+                rows.AddRange(page.GetProperty("items").EnumerateArray());
+            }
+            return rows.ToArray();
         }
     }
 
@@ -134,7 +146,8 @@ public sealed partial class PatronJourneyTests
             Assert.AreEqual(0, provider.RefreshCount);
 
             await SetResearchPatronPatternAsync("https://leap.example.test/patron/{{patron-id}}");
-            using var queue = await client.GetAsync("/api/asap/staff/title-requests?scope=all");
+            client.DefaultRequestHeaders.Add("X-ASAP-Antiforgery", await ReadAntiforgeryTokenAsync(client));
+            using var queue = await client.PostAsJsonAsync("/api/asap/staff/title-requests/queue", new TitleQueueQuery(Scope: "all"));
             Assert.AreEqual(HttpStatusCode.OK, queue.StatusCode);
             Assert.AreEqual(0, provider.PatronIdReadCount);
             using (var response = await client.GetAsync(

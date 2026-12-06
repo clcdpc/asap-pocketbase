@@ -1,4 +1,5 @@
 'use strict';
+const { isReadRequest } = require('../acceptance/helpers/staff-queue.cjs');
 const assert = require('node:assert/strict');
 const fs = require('node:fs/promises');
 const path = require('node:path');
@@ -26,7 +27,7 @@ const deferred = () => { let resolve; const promise = new Promise(done => { reso
       if (request.method() === 'GET' && ['/api/asap/staff/polaris/patron-codes', '/api/asap/staff/polaris/promotion-toms'].includes(url.pathname)) {
         report.referenceReads.push(request.url());
       }
-      if (!['GET', 'HEAD'].includes(request.method()) && !['/api/asap/staff/search'].includes(new URL(request.url()).pathname)) {
+      if (!isReadRequest(request)) {
         report.mutations.push({ path: new URL(request.url()).pathname, method: request.method() });
       }
       assert.ok(!new URL(request.url()).searchParams.has('query'), 'Private terms stay out of URLs');

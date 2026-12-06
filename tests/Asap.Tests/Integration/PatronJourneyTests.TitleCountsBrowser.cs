@@ -63,7 +63,14 @@ public sealed partial class PatronJourneyTests
             mutation.NameLast = "Patron";
             mutation.PreferredPickupBranchId = branch;
             mutation.PreferredPickupBranchName = "Tab count branch";
+            mutation.Identifier = "Browser–Tag identifier";
+            var relatedHistory = await setup.TitleRequests.Where(item => item.LibraryOrganizationId == library && item.Status == "closed")
+                .OrderBy(item => item.Id).FirstAsync();
+            relatedHistory.Identifier = "BROWSER TAG IDENTIFIER";
+            var tag = new WorkflowTag { Code = "browser_557_tag", Label = "Browser tag", SortOrder = 1 };
+            setup.WorkflowTags.Add(tag);
             await setup.SaveChangesAsync();
+            setup.TitleRequestWorkflowTags.Add(new TitleRequestWorkflowTag { TitleRequestId = mutation.Id, WorkflowTagId = tag.Id });
             mutationId = mutation.Id;
             var now = timeProvider!.GetUtcNow().UtcDateTime;
             setup.AdditionalCopyRequests.AddRange(Enumerable.Range(0, 29).Select(index => new AdditionalCopyRequest
@@ -112,6 +119,7 @@ public sealed partial class PatronJourneyTests
             await cleanup.AdditionalCopyRequests.Where(item => item.LibraryOrganizationId == library).ExecuteDeleteAsync();
             await cleanup.TitleRequestEvents.Where(item => item.TitleRequestId == mutationId).ExecuteDeleteAsync();
             await cleanup.TitleRequests.Where(item => item.LibraryOrganizationId == library || item.LibraryOrganizationId == otherLibrary).ExecuteDeleteAsync();
+            await cleanup.WorkflowTags.Where(item => item.Code == "browser_557_tag").ExecuteDeleteAsync();
             await cleanup.Organizations.Where(item => item.Id == library || item.Id == otherLibrary || item.Id == branch)
                 .ExecuteUpdateAsync(setters => setters.SetProperty(item => item.IsActive, false));
         }

@@ -1,5 +1,6 @@
 'use strict';
 const assert = require('node:assert/strict');
+const { isReadRequest } = require('../acceptance/helpers/staff-queue.cjs');
 const { decideConfirmation } = require('./confirmation.cjs');
 
 async function geometry(card, stacked) {
@@ -44,7 +45,7 @@ async function verifyEmailTemplateCards({ page, scan, report }) {
   assert.ok(count >= 5);
   assert.equal(await cards.locator('[data-template-toggle][aria-expanded="false"]').count(), count);
   const mutations = [];
-  const trackMutation = request => { if (request.method() !== 'GET') mutations.push(request.url()); };
+  const trackMutation = request => { if (!isReadRequest(request)) mutations.push(request.url()); };
   page.on('request', trackMutation);
   const receipt = { contexts: [], pickerFields: [], nativeHistory: false, collapsedValidation: false, stableRows: false };
   const verifyOptions = async (popup, keys) => {

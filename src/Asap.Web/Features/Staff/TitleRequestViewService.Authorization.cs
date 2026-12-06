@@ -1,11 +1,34 @@
+using System.Globalization;
 using Asap.Web.Infrastructure.Data;
 using Microsoft.EntityFrameworkCore;
 
 namespace Asap.Web.Features.Staff;
 
+internal sealed record RecentTitleRequest(string Id, string Title);
+
 public sealed partial class TitleRequestViewService
 {
     private sealed record RequestReadScope(long Id, int LibraryOrganizationId);
+
+    internal async Task<IReadOnlyList<RecentTitleRequest>> GetRecentAsync(
+        CurrentStaff staff, LibraryScope scope, long[] ids, CancellationToken cancellationToken)
+    {
+        var organizationId = staff.Role == StaffRole.SuperAdmin ? scope.OrganizationId : staff.OrganizationId;
+        await using var context = await contextFactory.CreateDbContextAsync(cancellationToken);
+        // Bind the projection to the identity and participation just verified by staff middleware.
+        var currentActor = from actor in context.StaffUsers
+                           join organization in context.Organizations on actor.OrganizationId equals organization.Id
+                           where actor.Id == staff.Id && actor.RowVersion == staff.RowVersion && organization.IsActive &&
+                               organization.OrganizationCodeId == staff.OrganizationCodeId
+                           select actor.Id;
+        var rows = await (from item in QueuePopulation(context, organizationId)
+                          join library in context.Organizations on item.LibraryOrganizationId equals library.Id
+                          where ids.Contains(item.Id) && currentActor.Any() &&
+                              library.Id > LibraryScope.SystemOrganizationId && library.OrganizationCodeId == OrganizationAuthority.LibraryOrganizationCodeId &&
+                              (organizationId == null || library.IsActive)
+                          select new { item.Id, item.Title }).ToListAsync(cancellationToken);
+        return rows.Select(item => new RecentTitleRequest(item.Id.ToString(CultureInfo.InvariantCulture), item.Title)).ToArray();
+    }
 
     private static async Task<RequestReadScope?> ResolveRequestReadScopeAsync(
         AsapDbContext context, CurrentStaff staff, string id, CancellationToken cancellationToken)

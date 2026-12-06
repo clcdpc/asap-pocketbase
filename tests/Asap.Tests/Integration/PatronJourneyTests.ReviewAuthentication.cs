@@ -1,4 +1,5 @@
 using System.Net;
+using System.Net.Http.Json;
 using System.Text.Json;
 using Asap.ReviewProviders;
 using Asap.Web.Features.Staff;
@@ -59,7 +60,10 @@ public sealed partial class PatronJourneyTests
             Assert.AreEqual(reviewerId.ToString(), staff.GetProperty("id").GetString());
             Assert.AreEqual("super_admin", staff.GetProperty("role").GetString());
             Assert.AreEqual(1, staff.GetProperty("organizationId").GetInt32());
-            using var queue = await client.GetAsync("/api/asap/staff/title-requests?scope=2&status=suggestion");
+            var query = new TitleQueueQuery(Scope: "2");
+            using var queueRequest = new HttpRequestMessage(HttpMethod.Post, "/api/asap/staff/title-requests/queue") { Content = JsonContent.Create(query) };
+            queueRequest.Headers.Add("X-ASAP-Antiforgery", body.RootElement.GetProperty("antiforgeryToken").GetString());
+            using var queue = await client.SendAsync(queueRequest);
             Assert.AreEqual(HttpStatusCode.OK, queue.StatusCode);
             using var queueBody = JsonDocument.Parse(await queue.Content.ReadAsStringAsync());
             Assert.AreEqual("2", queueBody.RootElement.GetProperty("scope").GetString());
@@ -77,7 +81,7 @@ public sealed partial class PatronJourneyTests
                 reviewer.IsActive = false;
                 await db.SaveChangesAsync();
             }
-            using var revoked = await client.GetAsync("/api/asap/staff/title-requests?scope=2&status=suggestion");
+            using var revoked = await client.PostAsJsonAsync("/api/asap/staff/title-requests/queue", query);
             Assert.AreEqual(HttpStatusCode.Unauthorized, revoked.StatusCode);
             using var cannotReissue = await client.PostAsync("/__test/review-session-core", null);
             Assert.AreEqual(HttpStatusCode.Forbidden, cannotReissue.StatusCode);

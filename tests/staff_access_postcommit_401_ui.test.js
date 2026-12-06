@@ -1,3 +1,4 @@
+const { titleQueuePage } = require('./helpers/staff-controller.cjs');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const os = require('node:os');
@@ -79,8 +80,8 @@ async function until(predicate, message) {
           }
         });
       }
-      if (url.includes('/title-requests?')) {
-        return response(200, { scope: 'all', organizations: [{ id: 2, name: 'Library Two' }], items: [] });
+      if (url.endsWith('/title-requests/queue')) {
+        return response(200, titleQueuePage(options.body, { scope: 'all', organizations: [{ id: 2, name: 'Library Two' }], items: [] }));
       }
       if (url.includes('/email-readiness')) return response(200, {});
       if (url.includes('/settings?orgId=')) return response(200, settings);
