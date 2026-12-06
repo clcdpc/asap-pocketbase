@@ -3202,9 +3202,10 @@ export function createSettingsController({
     // Otherwise leaving a focused editor switches static -> sticky between
     // pointerdown and pointerup, moving the action away from the pointer.
     listen(dom.saveBar, 'pointerdown', event => {
-      if (event.button !== 0) return;
+      if (event.button !== 0 || !event.target.closest('button')) return;
       dom.saveBar.classList.toggle('retain-static', window.getComputedStyle(dom.saveBar).position === 'static');
     }, true);
+    listen(dom.saveBar, 'pointercancel', () => dom.saveBar.classList.remove('retain-static'));
     listen(dom.saveBar, 'focusout', event => {
       if (!dom.saveBar.contains(event.relatedTarget)) dom.saveBar.classList.remove('retain-static');
     });

@@ -27,6 +27,11 @@ public sealed partial class PatronJourneyTests
         var result = await service.GetSettingsAsync(actor,
             systemScope ? LibraryScope.System : LibraryScope.ForLibrary(2), CancellationToken.None);
         Assert.AreEqual("ok", result.Code);
+        const string customizationTag = "-- Settings customization groups";
+        var customizationReads = probe.Commands.Where(sql => sql.StartsWith(customizationTag, StringComparison.Ordinal)).ToArray();
+        Assert.HasCount(1, customizationReads, "One projection should classify all selectable libraries.");
+        StringAssert.Matches(customizationReads[0], new Regex(@"SELECT \[\w+\]\.\[Id\], CASE"));
+        Assert.IsFalse(customizationReads[0].Contains("ProtectedServerToken", StringComparison.Ordinal));
         var versionReads = probe.Commands.Where(sql => sql.Contains("-- Settings version", StringComparison.Ordinal)).ToArray();
         Assert.AreEqual(17, versionReads.Length);
         foreach (var sql in versionReads)
@@ -37,7 +42,8 @@ public sealed partial class PatronJourneyTests
         foreach (var table in new[] { "SystemSettings", "WorkflowSettings", "PatronSettings", "EmailSettings" })
         {
             var reads = probe.Commands.Count(sql => sql.Contains($"FROM [asap].[{table}]", StringComparison.Ordinal) &&
-                !sql.Contains("-- Settings version", StringComparison.Ordinal));
+                !sql.Contains("-- Settings version", StringComparison.Ordinal) &&
+                !sql.StartsWith(customizationTag, StringComparison.Ordinal));
             Assert.AreEqual(systemScope || table == "SystemSettings" ? 1 : 2, reads,
                 $"{table} should be read once per scope, then reused for effective configuration and override detection.\n" +
                 string.Join("\n", probe.Commands.Where(sql => sql.Contains($"FROM [asap].[{table}]", StringComparison.Ordinal))));

@@ -834,21 +834,20 @@ td.gridjs-td, th.gridjs-th { min-width: 0; padding: 11px 12px; overflow-wrap: an
   .settings-template-card, .settings-template-preview, .template-placeholder-picker { border-color: CanvasText; }
   .settings-template-toggle:focus-visible, .template-placeholder-picker button:focus-visible { outline-color: Highlight; }
 }
-.settings-save-bar { position: static; display: flex; align-items: center; justify-content: space-between; gap: 18px; margin-top: 18px; padding: 12px 14px; background: var(--surface); border: 1px solid var(--line); }
-.settings-save-bar:not(.attention) { flex-wrap: wrap; }
+.settings-save-bar { position: static; display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 18px; margin-top: 18px; padding: 12px 14px; background: var(--surface); border: 1px solid var(--line); }
 .settings-save-bar.attention { position: sticky; bottom: 0; z-index: 3; box-shadow: 0 -5px 16px rgba(23,33,43,.08); }
 /* Keep a newly dirty bar from covering focused form controls or moving an
    editor's caret. The patron-code picker measures and clears its sticky footer. */
 .settings-form:has(:focus:not(.settings-save-bar *, #patron-code-picker)) .settings-save-bar.attention { position: static; }
-.settings-save-bar.attention.retain-static:focus-within { position: static; }
+.settings-save-bar.attention.retain-static { position: static; }
 @media (max-height: 480px) {
   .settings-form:not(:has(#settings-workflow:not([hidden]))) .settings-save-bar.attention { position: static; }
 }
-.settings-save-bar > div:first-child { min-width: 0; display: grid; gap: 2px; }
+.settings-save-bar > div:first-child { flex: 1 1 min-content; min-width: 0; display: grid; gap: 2px; }
 .settings-save-bar strong { color: var(--ink); }
 .settings-save-bar span { color: var(--muted); font-size: .86rem; }
 #settings-save-detail:empty { display: none; }
-.settings-save-bar .form-actions { margin-top: 0; }
+.settings-save-bar .form-actions { flex-shrink: 0; max-width: 100%; margin-top: 0; }
 .settings-template-list { display: grid; gap: 10px; min-width: 0; }
 #settings-reset-chooser { width: min(560px, calc(100vw - 12px)); }
 #settings-reset-chooser h3 { margin: 0 0 6px; font-size: 1rem; }

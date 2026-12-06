@@ -977,6 +977,11 @@ async function verifyPolarisSettings(page, width, scope, scan, report) {
           assert.ok(rowGaps.every(gap => gap >= 7),
             `${scope}: adjacent Settings actions need visible separation: ${JSON.stringify(rowGaps)}`);
           await scan(`workflow-actions-${scope}`);
+          if (width === 1440 && scope !== 'system') {
+            const rows = await page.locator('.settings-save-bar button:visible').evaluateAll(buttons =>
+              new Set(buttons.map(button => button.getBoundingClientRect().top)).size);
+            assert.equal(rows, 1, 'Library footer actions fit beside the draft status at desktop width.');
+          }
           await decideConfirmation(page, () => page.locator('#settings-discard').click(), dialog => dialog.accept());
           await page.locator('#settings-discard').waitFor({ state: 'hidden' });
           await page.locator('#settings-refresh:not([disabled])').waitFor();

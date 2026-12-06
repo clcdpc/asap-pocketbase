@@ -70,7 +70,7 @@ public sealed partial class AdministrationService
                     context.MaterialFormatCustomFieldRules.Any(item => item.LibraryOrganizationId == library.Id) ||
                     context.FormatAutoClaimRules.Any(item => item.LibraryOrganizationId == library.Id && item.IsActive),
                 Templates = customizedTemplates.Any(item => item.OrganizationId == library.Id)
-            }).ToArrayAsync(cancellationToken);
+            }).TagWith("Settings customization groups").ToArrayAsync(cancellationToken);
 
         var sectionsByLibrary = new Dictionary<int, string[]>();
         string[] selectedGroups = [];
