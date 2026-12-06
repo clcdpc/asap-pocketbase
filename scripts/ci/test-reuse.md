@@ -1,8 +1,9 @@
 # Reuse of current test evidence
 
-See [test selection and qualification](test-selection.md) for the current DAG
-and dependency audit. Schema 6 is the only supported evidence schema; earlier
-populations and former single-/two-executor workflows cannot qualify current tests.
+See [test selection and qualification](test-selection.md) for current suite
+ownership and the required gate. Schema 6 is the only supported evidence schema.
+Evidence from earlier populations and former single- or two-executor workflows
+cannot qualify current tests.
 
 Reuse is per suite (dotnet, browser, frontend), never a reduced passing count.
 Frontend selection includes root *.test.js files and the explicit portable
@@ -145,5 +146,5 @@ and runtime/test fixtures remain inputs, regardless of their extension.
 Historical receipts and superseded selection designs remain in Git history.
 Historical sequential-runner measurements and review findings are recorded in
 [test-selection.md](test-selection.md#sequential-runner-qualification-record).
-The preceding population/dependency audit remains in
-[ci-simplification.md](../../docs/implementation/ci-simplification.md).
+See the [original CI coverage and ownership audit](https://github.com/clcdpc/asap-pocketbase/blob/84549a8db29d4143db721fd97360c52d2480b216/docs/implementation/ci-simplification.md#coverage-and-ownership)
+in Git history.

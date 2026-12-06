@@ -13,13 +13,13 @@ function Test-AsapDirectoryEvidence {
 }
 
 function Get-AsapDeploymentDirectory {
-    param([Parameter(Mandatory)][string] $HostRoot)
+    param([Parameter(Mandatory)][string] $HostRoot, [switch] $AllowPendingMarker)
 
     $legacy = Join-Path $HostRoot 'Config'
     $canonical = Join-Path $HostRoot 'Deployment'
     $locations = @(foreach ($dir in @($legacy, $canonical)) {
         $config = Join-Path $dir 'deployment.json'
-        if (Test-AsapDirectoryEvidence $dir 'deployment-state.json.in-progress') {
+        if (-not $AllowPendingMarker -and (Test-AsapDirectoryEvidence $dir 'deployment-state.json.in-progress')) {
             throw "Unresolved deployment marker in '$dir'. Reconcile the deployment before continuing."
         }
         if (Test-Path -LiteralPath $config -PathType Leaf) {

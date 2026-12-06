@@ -14,12 +14,11 @@ checks remain mandatory. The known optional-command descendant-cleanup issue is
 deferred, not fixed here: address it before re-enabling resource diagnostics.
 No process-lifecycle implementation is changed by this switch.
 
-Ready PR, push and manual CI suites can reuse verified original executions;
-draft PRs run fast build/unit/frontend checks. See
-[CI policy and test reuse](test-reuse.md) for the draft/ready matrix, required
-full gate, PR cancellation groups, fingerprints, trust boundaries and forced
-full CI. When enabled, performance collection below wraps fresh .NET/SQL
-execution; reused runs link to original test timing instead of inventing samples.
+See [CI qualification](test-selection.md#execution-and-required-gate) for the
+draft and full gates and [test evidence reuse](test-reuse.md) for eligible
+events, fingerprints, trust boundaries and forced fresh testing. When enabled,
+performance collection wraps fresh .NET/SQL execution. Reused runs link to the
+original test timing.
 
 Full qualification occupies three concurrent standard GitHub-hosted Ubuntu 24.04 workers after
 preflight, with independent Release builds of the exact same event SHA.
@@ -41,8 +40,8 @@ CPU/memory/disk samples establish observed headroom rather than assuming it fits
 The non-browser test step runs
 `bash scripts/ci/run-with-performance.sh python3 -B scripts/ci/selection.py run`.
 The selector supplies the category filter and native-discovery count to the
-existing Release/no-build `dotnet test` invocation. See [required test selection](test-selection.md)
-for routine versus full populations and controlled benchmark instructions.
+existing Release/no-build `dotnet test` invocation. See the
+[required test populations](test-selection.md#mandatory-populations).
 Streams, working directory and test exit behavior are preserved, along with TRX
 reporter arguments and the opt-in `ASAP_CI_FIXTURE_TIMINGS` output path.
 Python 3.9+ and its standard library are sufficient on either Ubuntu runner.
@@ -206,8 +205,8 @@ separate shared initialization. SQL operations retain their original behavior.
 Only explicit completion sets `succeeded=true`; failed/cancelled scopes retain
 false. Writes are serialized and I/O errors cannot replace fixture exceptions.
 Nested spans must not be added to wall time; the report retains parent/process
-identity and interval unions. See [the measurement method](../../docs/implementation/ci-simplification.md)
-for operation boundaries and observed costs.
+identity and interval unions. See the [historical measurement record](https://github.com/clcdpc/asap-pocketbase/blob/84549a8db29d4143db721fd97360c52d2480b216/docs/implementation/ci-simplification.md#reproducible-measurements)
+for the original method and observed costs.
 
 ## SQL DMV snapshots
 
