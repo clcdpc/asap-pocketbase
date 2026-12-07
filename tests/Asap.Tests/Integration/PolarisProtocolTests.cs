@@ -86,7 +86,7 @@ public sealed partial class PolarisProtocolTests : PolarisProtocolTestSupport
 
     private async Task<PolarisPatronProvider> CreatePolarisProviderAsync(
         HttpMessageHandler handler, string accessId = "test-access",
-        ILogger<PolarisPatronProvider>? cleanupLogger = null)
+        ILogger<PolarisPatronProvider>? cleanupLogger = null, TimeProvider? timeProvider = null)
     {
         using var timing = FixtureTiming.Start(nameof(PolarisProtocolTests), "provider_fixture", TestContext.TestName);
         await using var connection = new SqlConnection(target);
@@ -99,7 +99,7 @@ public sealed partial class PolarisProtocolTests : PolarisProtocolTestSupport
         clients.Add(client);
         var result = new PolarisPatronProvider(
             services.GetRequiredService<IDbContextFactory<AsapDbContext>>(), protector,
-            new SingleClientFactory(client), TimeProvider.System,
+            new SingleClientFactory(client), timeProvider ?? TimeProvider.System,
             cleanupLogger ?? NullLogger<PolarisPatronProvider>.Instance);
         timing?.Complete();
         return result;

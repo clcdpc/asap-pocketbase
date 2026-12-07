@@ -111,6 +111,21 @@ public sealed partial class PolarisProtocolTests
     }
 
     [TestMethod]
+    public async Task ManualStaffSearchIncludesBluRayWithItsPolarisDescription()
+    {
+        var handler = new SequenceResponseHandler(
+            (HttpStatusCode.OK, PageResponse(1, [SearchRow(42, "Title", 54)])),
+            (HttpStatusCode.OK, ReadClcTomDefinitions()));
+        var provider = await CreatePolarisProviderAsync(handler);
+
+        var result = await provider.SearchBibsAsync("title", "Title", "", "", 2, 1, TestContext.CancellationToken);
+
+        Assert.AreEqual("4K Blu-ray", result.Results.Single().Format);
+        AssertSearchRequest(handler.RequestUris[0], "/search/bibs/keyword/TI", "Title", "RELEVANCE", 1);
+        StringAssert.EndsWith(handler.RequestUris[1].AbsolutePath, "/marctypeofmaterials");
+    }
+
+    [TestMethod]
     [DataRow(3, 15, 0, true)]
     [DataRow(int.MaxValue, int.MaxValue, 0, true)]
     [DataRow(2, 12, 0, false)]
@@ -141,7 +156,8 @@ public sealed partial class PolarisProtocolTests
         """;
 
     [TestMethod]
-    [DataRow("aeb,ebk", "0-8044-2957-X", "ISBN", "080442957X", 1)]
+    [DataRow("aeb,ebk", "0-8044-2957-X", "ISBN", "080442957X", 54)]
+    [DataRow("aeb,ebk,4kb", "0-8044-2957-X", "ISBN", "080442957X", 1)]
     [DataRow("bks", "001234567890", "UPC", "001234567890", 36)]
     [DataRow("", "n 78-89035", "LCCN", "n78089035", 41)]
     public async Task PurchaseDiscoverySendsOneFilteredIdentifierSearch(string codes, string query,
@@ -153,7 +169,7 @@ public sealed partial class PolarisProtocolTests
         var replies = new List<(HttpStatusCode, string)>();
         if (exclusions.Length > 0)
         {
-            replies.Add((HttpStatusCode.OK, TomDefinitions));
+            replies.Add((HttpStatusCode.OK, ReadClcTomDefinitions()));
         }
         replies.Add((HttpStatusCode.OK, PageResponse(1, [hit])));
         var handler = new SequenceResponseHandler(replies.ToArray());
@@ -186,16 +202,16 @@ public sealed partial class PolarisProtocolTests
         var total = scenario switch { "zero" => 0, "multiple" => 2, "large" or "short" => 111, _ => 1 };
         var count = scenario switch { "empty-hit" => 0, "short" => 1, _ => Math.Min(10, total) };
         var rows = Enumerable.Range(1, count).Select(id => SearchRow(id, "Title",
-            scenario switch { "missing-material" => null, "primary" => 36, _ => 1 })).ToArray();
+            scenario switch { "missing-material" => null, "primary" => 54, _ => 1 })).ToArray();
         foreach (var row in rows)
         {
             row["ISBN"] = scenario == "unconfirmed" ? "9780000000000" : "9780306406157";
-            row["TypeOfMaterialValues"] = scenario == "associated" ? new[] { 1, 36 } : new[] { 1 };
+            row["TypeOfMaterialValues"] = scenario == "associated" ? new[] { 1, 54 } : new[] { 1 };
         }
-        var handler = new SequenceResponseHandler((HttpStatusCode.OK, TomDefinitions), (HttpStatusCode.OK, PageResponse(total, rows)),
+        var handler = new SequenceResponseHandler((HttpStatusCode.OK, ReadClcTomDefinitions()), (HttpStatusCode.OK, PageResponse(total, rows)),
             (HttpStatusCode.OK, """{"PAPIErrorCode":0,"ControlNumber":1,"PrimaryTypeOfMaterial":1,"BibGetRows":[{"ElementID":1,"Label":"ISBN","Value":"9780000000000"}]}"""));
         var provider = await CreatePolarisProviderAsync(handler);
-        var result = await provider.LookupPurchaseIdentifierAsync("9780306406157", 2, ["ebk"], CancellationToken.None);
+        var result = await provider.LookupPurchaseIdentifierAsync("9780306406157", 2, ["4kb"], TestContext.CancellationToken);
         Assert.AreEqual(expected, result.Outcome);
         Assert.AreEqual(scenario is "multiple" or "large", result.MultipleMatches);
         Assert.IsNull(result.BibId);
@@ -235,7 +251,7 @@ public sealed partial class PolarisProtocolTests
     [DataRow("36")]
     public async Task PurchaseDiscoveryRequiresRecognizedTomBeforeSearching(string code)
     {
-        var handler = new StaticResponseHandler(HttpStatusCode.OK, TomDefinitions);
+        var handler = new StaticResponseHandler(HttpStatusCode.OK, ReadClcTomDefinitions());
         var provider = await CreatePolarisProviderAsync(handler);
         var result = await provider.LookupPurchaseIdentifierAsync("9780306406157", 2, [code], CancellationToken.None);
         Assert.AreEqual(IdentifierLookupOutcome.OperationalFailure, result.Outcome);
@@ -243,9 +259,17 @@ public sealed partial class PolarisProtocolTests
     }
 
     [TestMethod]
-    [DataRow(503, "{}")]
+    [DataRow(503, TomDefinitions)]
+    [DataRow(200, "not JSON")]
     [DataRow(200, "{\"PAPIErrorCode\":0,\"MARCTypeOfMaterialsRows\":[]}")]
     [DataRow(200, "{\"PAPIErrorCode\":2,\"MARCTypeOfMaterialsRows\":[{\"MARCTypeOfMaterialID\":36,\"Description\":\"eBook\",\"SearchCode\":\"ebk\"}]}")]
+    [DataRow(200, """{"PAPIErrorCode":-1,"MARCTypeOfMaterialsRows":[{"MARCTypeOfMaterialID":36,"Description":"Ebook","SearchCode":"ebk"}]}""")]
+    [DataRow(200, """{"PAPIErrorCode":1,"MARCTypeOfMaterialsRows":[{"MARCTypeOfMaterialID":0,"Description":"Book","SearchCode":"bks"}]}""")]
+    [DataRow(200, """{"PAPIErrorCode":1,"MARCTypeOfMaterialsRows":[{"MARCTypeOfMaterialID":36,"SearchCode":"ebk"}]}""")]
+    [DataRow(200, """
+        {"PAPIErrorCode":2,"MARCTypeOfMaterialsRows":[{"MARCTypeOfMaterialID":36,"Description":"Ebook","SearchCode":"ebk"},
+        {"MARCTypeOfMaterialID":36,"Description":"Book","SearchCode":"bks"}]}
+        """)]
     public async Task UnavailableTomDefinitionsBlockFilteredSearch(int status, string body)
     {
         var handler = new StaticResponseHandler((HttpStatusCode)status, body);
@@ -275,17 +299,38 @@ public sealed partial class PolarisProtocolTests
     [DataRow("excluded", IdentifierLookupOutcome.DefinitiveNotFound)]
     [DataRow("wrong-bib", IdentifierLookupOutcome.OperationalFailure)]
     [DataRow("contradiction", IdentifierLookupOutcome.OperationalFailure)]
+    [DataRow("associated", IdentifierLookupOutcome.OperationalFailure)]
     public async Task StaffPurchaseBibUsesExactControlNumberWithTheSameTomFilter(string scenario, IdentifierLookupOutcome expected)
     {
-        var detail = """{"PAPIErrorCode":0,"ControlNumber":42,"PrimaryTypeOfMaterial":1,"BibGetRows":[{"ElementID":1,"Value":"Title"}]}""";
-        var row = SearchRow(scenario == "wrong-bib" ? 43 : 42, "Title", scenario == "contradiction" ? 36 : 1);
+        var primary = scenario == "excluded" ? 54 : 1;
+        var detail = $$"""{"PAPIErrorCode":0,"ControlNumber":42,"PrimaryTypeOfMaterial":{{primary}},"BibGetRows":[{"ElementID":1,"Value":"Title"}]}""";
+        var row = SearchRow(scenario == "wrong-bib" ? 43 : 42, "Title", scenario == "contradiction" ? 54 : 1);
+        if (scenario == "associated")
+        {
+            row["TypeOfMaterialValues"] = new[] { 1, 54 };
+        }
         var search = scenario == "excluded" ? PageResponse(0, []) : PageResponse(1, [row]);
-        var handler = new SequenceResponseHandler((HttpStatusCode.OK, detail), (HttpStatusCode.OK, TomDefinitions), (HttpStatusCode.OK, search));
+        var handler = new SequenceResponseHandler((HttpStatusCode.OK, detail), (HttpStatusCode.OK, ReadClcTomDefinitions()), (HttpStatusCode.OK, search));
         var provider = await CreatePolarisProviderAsync(handler);
-        var result = await provider.ValidatePurchaseBibAsync(42, 2, ["aeb", "ebk"], CancellationToken.None);
+        var result = await provider.ValidatePurchaseBibAsync(42, 2, ["aeb", "ebk", "4kb"], TestContext.CancellationToken);
         Assert.AreEqual(expected, result.Outcome);
-        AssertSearchRequest(handler.RequestUris.Last(), "/search/bibs/boolean", "(CN=42) NOT (TOM=aeb OR TOM=ebk)", "PDTI", 1);
+        Assert.AreEqual(scenario == "excluded", result.FilteredByMaterialType);
+        AssertSearchRequest(handler.RequestUris.Last(), "/search/bibs/boolean", "(CN=42) NOT (TOM=aeb OR TOM=ebk OR TOM=4kb)", "PDTI", 1);
         Assert.AreEqual(3, handler.RequestCount);
+    }
+
+    [TestMethod]
+    public async Task StaffPurchaseBibWithoutExclusionsNeedsOnlyExactBibDetail()
+    {
+        const string detail = """{"PAPIErrorCode":0,"ControlNumber":42,"PrimaryTypeOfMaterial":54,"BibGetRows":[{"ElementID":1,"Value":"Title"}]}""";
+        var handler = new StaticResponseHandler(HttpStatusCode.OK, detail);
+        var provider = await CreatePolarisProviderAsync(handler);
+
+        var result = await provider.ValidatePurchaseBibAsync(42, 2, [], TestContext.CancellationToken);
+
+        Assert.AreEqual(IdentifierLookupOutcome.Found, result.Outcome);
+        Assert.AreEqual(42, result.BibId);
+        StringAssert.EndsWith(handler.RequestUris.Single().AbsolutePath, "/bib/42");
     }
 
     private static Dictionary<string, object?> SearchRow(int id, string title, int? materialType = null) =>

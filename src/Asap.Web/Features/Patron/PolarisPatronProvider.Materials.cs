@@ -88,6 +88,14 @@ public sealed partial class PolarisPatronProvider
                     throw new PolarisOperationalException("polaris_material_types_unavailable", "Material definitions were unavailable.");
                 }
                 var definitions = new Dictionary<int, PolarisTom>();
+                var codeIds = new Dictionary<string, int>(StringComparer.Ordinal);
+                var rowCount = rawRows.GetArrayLength();
+                var validCodes = error == 0 || error == rowCount;
+                if (!validCodes)
+                {
+                    logger.LogWarning("Polaris TOM reference result count {ResultCount} did not match {RowCount} rows for library {OrganizationId}",
+                        error, rowCount, organizationId);
+                }
                 foreach (var row in rawRows.EnumerateArray())
                 {
                     if (row.ValueKind != JsonValueKind.Object || HasDuplicateProperties(row) ||
@@ -95,15 +103,34 @@ public sealed partial class PolarisPatronProvider
                         !TryReadPositiveInt32(rawId, out var id) ||
                         !TryGetUniqueProperty(row, "Description", out var description) ||
                         description.ValueKind != JsonValueKind.String || Clean(description.GetString()) is not { } label ||
-                        !definitions.TryAdd(id, new PolarisTom(id,
-                            TryGetUniqueProperty(row, "SearchCode", out var searchCode) && searchCode.ValueKind == JsonValueKind.String
-                                ? searchCode.GetString()!.ToLowerInvariant() : "", label)))
+                        definitions.ContainsKey(id))
                     {
                         throw new PolarisOperationalException("polaris_material_types_unavailable", "Material definitions were incomplete.");
                     }
+
+                    var rawCode = TryGetUniqueProperty(row, "SearchCode", out var searchCode) && searchCode.ValueKind == JsonValueKind.String
+                        ? searchCode.GetString() : null;
+                    // Unicode case folding can turn a non-ASCII letter into an ASCII letter.
+                    var codeIsValid = PolarisTom.IsValidCode(rawCode);
+                    var canonicalCode = codeIsValid ? rawCode!.ToLowerInvariant() : "";
+                    definitions.Add(id, new PolarisTom(id, canonicalCode, label));
+                    if (!validCodes)
+                    {
+                        continue;
+                    }
+                    if (!codeIsValid)
+                    {
+                        logger.LogWarning("Polaris TOM reference has an invalid or missing search code for material {MaterialId} in library {OrganizationId} (length {SearchCodeLength})",
+                            id, organizationId, rawCode?.Length);
+                        validCodes = false;
+                    }
+                    else if (!codeIds.TryAdd(canonicalCode, id))
+                    {
+                        logger.LogWarning("Polaris TOM reference has duplicate search code {SearchCode} for materials {FirstMaterialId} and {MaterialId} in library {OrganizationId}",
+                            canonicalCode, codeIds[canonicalCode], id, organizationId);
+                        validCodes = false;
+                    }
                 }
-                var validCodes = (error == 0 || error == definitions.Count) && definitions.Values.All(row => PolarisTom.IsValidCode(row.SearchCode)) &&
-                    definitions.Values.Select(row => row.SearchCode).Distinct(StringComparer.Ordinal).Count() == definitions.Count;
                 return materialReferences[key] = new MaterialReference(validCodes ? now.AddHours(24) : now.AddMinutes(1), definitions, validCodes);
             }
             catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
