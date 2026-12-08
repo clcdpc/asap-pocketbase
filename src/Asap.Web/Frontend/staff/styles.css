@@ -581,7 +581,7 @@ td.gridjs-td, th.gridjs-th { min-width: 0; padding: 11px 12px; overflow-wrap: an
 .settings-fieldset > .settings-grid + .settings-grid { margin-top: 14px; }
 .settings-field { min-width: 0; display: grid; grid-template-columns: minmax(0, 1fr); gap: 5px; color: var(--ink); font-weight: 700; }
 .settings-timeouts { container-type: inline-size; }
-.settings-timeout-list { --timeout-columns: minmax(0, 1fr) minmax(6rem, 10rem) minmax(7rem, 10rem); display: grid; gap: 8px; }
+.settings-timeout-list { --timeout-columns: minmax(0, 1fr) minmax(7rem, 10rem) minmax(6rem, 10rem); display: grid; gap: 8px; }
 .settings-timeout-heading, .settings-timeout-rule { display: grid; grid-template-columns: var(--timeout-columns); align-items: start; gap: 8px 14px; min-width: 0; }
 .settings-timeout-heading { color: var(--muted); font-weight: 700; }
 .settings-timeout-rule { padding-block-start: 8px; border-block-start: 1px solid var(--line); }

@@ -540,18 +540,22 @@ export function createSettingsController({
     updateDirtyState();
   }
 
-  async function copyPublicValue(value, label) {
+  async function copyPublicValue(control, label) {
     const context = captureSettingsContext();
     const generation = copyGeneration;
     try {
-      await navigator.clipboard.writeText(value);
+      await navigator.clipboard.writeText(control.value);
       if (!isSettingsContextCurrent(context) || generation !== copyGeneration) return;
       dom.copyStatus.textContent = `${label} copied.`;
       notify(`${label} copied.`, 'success');
-    } catch (error) {
-      if (!isSettingsContextCurrent(context) || generation !== copyGeneration) return;
+    } catch {
+      if (!isSettingsContextCurrent(context) || generation !== copyGeneration || state.activePanel !== 'patron') return;
       dom.copyStatus.textContent = `${label} could not be copied. Select the text and copy it manually.`;
       notify(dom.copyStatus.textContent, 'error');
+      const disclosure = control.closest('details');
+      if (disclosure) disclosure.open = true;
+      focusSettingControl(control);
+      control.select();
     }
   }
 
@@ -1282,7 +1286,21 @@ export function createSettingsController({
     ];
     for (const [id, ruleEnabled] of dependents) {
       const control = document.getElementById(id);
+      // Native validation stops when the control is disabled.
+      if (!ruleEnabled && control.type === 'number' && control.willValidate && !control.validity.valid) {
+        const key = control.closest('[data-setting-key]').dataset.settingKey;
+        const intent = 'workflow.' + key;
+        if (state.scalarIntents.get(intent) !== 'reset') {
+          writeControl(control, state.baselineSnapshot.find(([controlId]) => controlId === id)?.[1]);
+          if (!isSystem()) {
+            state.scalarIntents.delete(intent);
+            state.scalarDisplays.set(id, control.value);
+            refreshScalarStatus('workflow', key);
+          }
+        }
+      }
       control.disabled = !ruleEnabled;
+      if (control.disabled && settingsValidationNotice?.control === control) clearSettingsValidation();
     }
   }
 
@@ -3407,12 +3425,12 @@ export function createSettingsController({
       await changeScope();
       if (!disposed && state.visible && dom.scope.isConnected) dom.scope.focus();
     });
-    for (const [buttonId, value, label] of [
+    for (const [buttonId, control, label] of [
       ['copy-patron-public-url', dom.publicUrl, 'Patron URL'],
       ['copy-patron-iframe', dom.iframeMarkup, 'Iframe markup'],
       ['copy-patron-loader', dom.loaderMarkup, 'Auto-resizing loader markup']
     ]) {
-      listen(root.querySelector(`#${buttonId}`), 'click', () => copyPublicValue(value.value, label));
+      listen(root.querySelector(`#${buttonId}`), 'click', () => copyPublicValue(control, label));
     }
     listen(dom.logo, 'change', previewLogoFile);
     listen(dom.discardLogoDraft, 'click', () => {

@@ -2722,13 +2722,23 @@ async function main() {
       await keyboardToggle(page.locator(`#${parentId}`));
       assert.equal(await daysInput.isDisabled(), false, `${parentId} re-enables its days input.`);
     }
+    const timeoutNotice = page.locator('#settings-message');
+    const timeoutMessage = page.locator('#suggestion-limit-message');
+    const savedTimeoutMessage = await timeoutMessage.inputValue();
+    const beforeInvalidTimeout = postedPayloads.length;
+    for (const days of [outstandingDaysInput, holdDaysInput, pendingDaysInput, additionalDaysInput]) await days.fill('0');
+    await page.locator('#settings-save').click();
+    await timeoutNotice.filter({ hasText: /Correct Unreviewed suggestion days/ }).waitFor();
+    assert.equal(postedPayloads.length, beforeInvalidTimeout, 'Enabled timeout rules prevent saving invalid Days.');
     for (const id of timeoutParentIds) await page.locator(`#${id}`).uncheck();
+    assert.equal(await timeoutNotice.innerText(), '', 'Disabling the invalid rule clears its validation feedback.');
     assert.equal(await outstandingDaysInput.isDisabled(), true);
     assert.equal(await outstandingEmailInput.isDisabled(), true);
     assert.equal(await rejectionTemplateInput.isDisabled(), true);
     assert.equal(await holdDaysInput.isDisabled(), true);
     assert.equal(await pendingDaysInput.isDisabled(), true);
     assert.equal(await additionalDaysInput.isDisabled(), true);
+    await timeoutMessage.fill('System timeout change with an unrelated draft');
     const disabledTimeoutPayload = await saveSettings();
     for (const [key, expected] of Object.entries({
       outstandingTimeoutEnabled: false,
@@ -2740,11 +2750,13 @@ async function main() {
       pendingHoldTimeoutEnabled: false,
       pendingHoldTimeoutDays: undefined,
       additionalCopyTimeoutEnabled: false,
-      additionalCopyTimeoutDays: undefined
+      additionalCopyTimeoutDays: undefined,
+      suggestionLimitMessage: 'System timeout change with an unrelated draft'
     })) assert.equal(disabledTimeoutPayload.workflow[key], expected, `${key} is changed explicitly or preserved by omission while disabled.`);
     await page.reload({ waitUntil: 'networkidle' });
     await waitForSettingsReady('system');
     await page.locator('#settings-nav-workflow').click();
+    assert.equal(await timeoutMessage.inputValue(), 'System timeout change with an unrelated draft');
     for (const [id, value] of [
       ['outstanding-timeout-days', '43'], ['outstanding-timeout-send-email', true],
       ['outstanding-timeout-rejection-template-id', testTemplateId], ['hold-pickup-timeout-days', '9'],
@@ -2765,10 +2777,13 @@ async function main() {
       ...systemTimeoutSnapshot,
       outstandingTimeoutEnabled: true,
       holdPickupTimeoutEnabled: true,
+      holdPickupTimeoutDays: testTimeouts.holdPickupTimeoutDays,
       pendingHoldTimeoutEnabled: true,
+      pendingHoldTimeoutDays: testTimeouts.pendingHoldTimeoutDays,
       additionalCopyTimeoutEnabled: true
     };
     await setTimeoutSnapshot(preservedSystemTimeouts);
+    await timeoutMessage.fill(savedTimeoutMessage);
     await saveSettings();
     await page.setViewportSize({ width: 1280, height: 900 });
     await scan(page, axeSource, args.artifactRoot, report, 'system-desktop', true);
@@ -3114,6 +3129,34 @@ async function main() {
     assert.equal(await libraryTimeoutControl('outstandingTimeoutSendEmail').isChecked(), true);
     assert.equal(await libraryTimeoutControl('outstandingTimeoutRejectionTemplateId').inputValue(), testTemplateId);
 
+    const libraryPickupDays = libraryTimeoutControl('holdPickupTimeoutDays');
+    const libraryPickupEnabled = libraryTimeoutControl('holdPickupTimeoutEnabled');
+    assert.equal(await libraryPickupDays.inputValue(), '9');
+    await libraryPickupDays.fill('0');
+    const beforeInvalidLibraryTimeout = postedPayloads.length;
+    await page.locator('#settings-save').click();
+    await timeoutNotice.filter({ hasText: /Correct Unpicked hold days/ }).waitFor();
+    assert.equal(postedPayloads.length, beforeInvalidLibraryTimeout);
+    await libraryPickupEnabled.uncheck();
+    assert.equal(await timeoutNotice.innerText(), '');
+    const libraryPendingEnabled = libraryTimeoutControl('pendingHoldTimeoutEnabled');
+    await libraryPendingEnabled.check();
+    await setLibraryTimeoutValue('pendingHoldTimeoutDays', '18');
+    const disabledLibraryTimeoutPayload = await saveSettings();
+    assert.equal(disabledLibraryTimeoutPayload.workflow.holdPickupTimeoutEnabled, false);
+    assert.equal(Object.hasOwn(disabledLibraryTimeoutPayload.workflow, 'holdPickupTimeoutDays'), false);
+    assert.equal(disabledLibraryTimeoutPayload.workflow.pendingHoldTimeoutDays, 18);
+    assert.equal(await libraryPickupDays.isDisabled(), true);
+    assert.equal(await libraryPickupDays.inputValue(), '9');
+    assert.equal(await librarySetting(libraryTimeoutOverride('holdPickupTimeoutDays')), false,
+      'Abandoning invalid Days does not store a Library override.');
+    assert.equal(await libraryTimeoutControl('pendingHoldTimeoutDays').inputValue(), '18');
+    await useSystemValue(page, libraryTimeoutOverride('holdPickupTimeoutEnabled'));
+    assert.equal(await libraryPickupDays.isDisabled(), false);
+    assert.equal(await libraryPickupDays.inputValue(), '9');
+    await useSystemValue(page, libraryTimeoutOverride('pendingHoldTimeoutDays'));
+    await libraryPendingEnabled.uncheck();
+
     await useSystemValue(page, libraryTimeoutOverride('outstandingTimeoutEnabled'));
     assert.equal(await libraryTimeoutControl('outstandingTimeoutEnabled').isChecked(), true,
       'Removing the explicit false override displays the inherited true System parent.');
@@ -3137,6 +3180,10 @@ async function main() {
     assert.equal(resetLibraryTimeoutPayload.workflow.outstandingTimeoutSendEmail, undefined);
     assert.equal(resetLibraryTimeoutPayload.workflow.outstandingTimeoutRejectionTemplateId, undefined,
       'Resetting the parent keeps the independently owned nonblank template choice.');
+    assert.equal(resetLibraryTimeoutPayload.workflow.holdPickupTimeoutEnabled, null);
+    assert.equal(resetLibraryTimeoutPayload.workflow.pendingHoldTimeoutEnabled, false);
+    assert.equal(resetLibraryTimeoutPayload.workflow.pendingHoldTimeoutDays, null,
+      'An explicit Days reset is persisted even with its timeout off.');
     await page.reload({ waitUntil: 'networkidle' });
     await waitForSettingsReady('2');
     await page.locator('#settings-nav-workflow').click();
@@ -3149,6 +3196,12 @@ async function main() {
     assert.equal(await libraryTimeoutControl('outstandingTimeoutSendEmail').isDisabled(), false);
     assert.equal(await libraryTimeoutControl('outstandingTimeoutRejectionTemplateId').inputValue(), testTemplateId);
     assert.equal(await libraryTimeoutControl('outstandingTimeoutRejectionTemplateId').isDisabled(), false);
+    assert.equal(await libraryPickupDays.isDisabled(), false);
+    assert.equal(await libraryPickupDays.inputValue(), '9');
+    assert.equal(await librarySetting(libraryTimeoutOverride('holdPickupTimeoutDays')), false);
+    assert.equal(await libraryTimeoutControl('pendingHoldTimeoutDays').isDisabled(), true);
+    assert.equal(await libraryTimeoutControl('pendingHoldTimeoutDays').inputValue(), '17');
+    assert.equal(await librarySetting(libraryTimeoutOverride('pendingHoldTimeoutDays')), false);
 
     await libraryTimeoutControl('outstandingTimeoutEnabled').uncheck();
     await useSystemValue(page, libraryTimeoutOverride('outstandingTimeoutEnabled'));

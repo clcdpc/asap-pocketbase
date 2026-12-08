@@ -141,6 +141,8 @@ async function setupController(settingsModule, frontendRoot, staff, fetchHandler
   fs.cpSync(path.join(frontendRoot, 'shared'), path.join(temporary, 'shared'), { recursive: true });
   fs.writeFileSync(path.join(temporary, 'package.json'), '{"type":"module"}\n');
 
+  // Roster recovery tests publish an unrelated successful copy notice.
+  navigator.clipboard = { writeText: async () => {} };
   try {
     const settingsModule = await import(pathToFileURL(path.join(temporary, 'staff', 'js', 'settings.js')).href);
     let users = [
@@ -872,7 +874,7 @@ async function setupController(settingsModule, frontendRoot, staff, fetchHandler
       button(self, 'Save changes').click(); await flush();
       document.getElementById('copy-patron-public-url').click(); await flush();
       const newerNotice = document.getElementById('settings-message').textContent;
-      assert.match(newerNotice, /copied|could not be copied/);
+      assert.equal(newerNotice, 'Patron URL copied.');
       button(other, 'Cancel').click();
       assert.equal(document.getElementById('settings-message').textContent, newerNotice,
         'Recovering a blocked draft clears only its owned notice, preserving a newer unrelated notice.');
@@ -1174,7 +1176,7 @@ async function setupController(settingsModule, frontendRoot, staff, fetchHandler
         if (newer) {
           document.getElementById('copy-patron-public-url').click(); await flush();
           newerNotice = document.getElementById('settings-message').textContent;
-          assert.match(newerNotice, /copied|could not be copied/);
+          assert.equal(newerNotice, 'Patron URL copied.');
         }
         // An accepted roster can lose an account after an external scope or
         // eligibility change. Confirmed discard must retire its feedback owner.
@@ -1451,6 +1453,7 @@ async function setupController(settingsModule, frontendRoot, staff, fetchHandler
 
     console.log('Settings Staff Access roster, lifecycle, audit, and scope checks passed');
   } finally {
+    delete navigator.clipboard;
     fs.rmSync(temporary, { recursive: true, force: true });
   }
 })().catch(error => {

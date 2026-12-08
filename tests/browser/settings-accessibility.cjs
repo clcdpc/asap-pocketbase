@@ -17,7 +17,8 @@ function settingsData(scope) {
   const empty = { exists: false, values: [] };
   const templates = keys.map((templateKey, index) => ({ id: String(index + 1), organizationId: 1,
     templateKey, subject: sourceText, body: sourceText, enabled: true, version: 'template-v1' }));
-  const configured = { workflow: { suggestionLimitMessage: sourceText, commonAuthorsEnabled: true, excludedPromotionToms: ['aeb', 'ebk'],
+  const configured = { workflow: { suggestionLimitMessage: sourceText, holdPickupTimeoutDays: 14,
+      commonAuthorsEnabled: true, excludedPromotionToms: ['aeb', 'ebk'],
       commonAuthorsLabel: 'Common creators', commonAuthorsHelp: 'Select creators', commonAuthorsMessage: 'Creator guidance' },
     patron: { successMessage: sourceText },
     email: { fromAddress: 'fixture@example.org', fromName: 'Fixture' },
@@ -33,6 +34,11 @@ function settingsData(scope) {
       },
       origins: [], providers: [], formats: [], customFields: [], formatRules: [], autoClaimRules: [], templates },
     effective: { formats: [], externalSearchProviders: [], customFields: [], logoAltText: 'Fixture' },
+    publicPatron: scope === 'system' ? null : {
+      url: 'https://fixture.example.org/patron/?libraryOrgId=2',
+      iframe: '<iframe src="https://fixture.example.org/patron/?libraryOrgId=2">\n</iframe>',
+      autoResize: '<script src="https://fixture.example.org/patron/embed.js"></script>'
+    },
     emails: configured.email, templatePlaceholders: ['name', 'title', 'author', 'format', 'barcode', 'firstName', 'lastName'],
     patronCodeChoices: [], autoClaimStaff: [] };
 }
@@ -801,7 +807,28 @@ async function runSourceComponents(artifacts) {
         assert.equal(await address.evaluate(node => node === document.activeElement), true,
           'Native validation reveals and focuses the sole From address editor.');
         assert.equal(writes.length, 0);
+        const senderNotice = await page.locator('#settings-message').innerText();
+        await page.locator('#settings-nav-workflow').click();
+        const pickup = page.locator('#hold-pickup-timeout-enabled');
+        const days = page.locator('#hold-pickup-timeout-days');
+        await pickup.check();
+        await pickup.uncheck();
+        assert.equal(await page.locator('#settings-message').innerText(), senderNotice,
+          'Disabling a timeout preserves validation feedback for the sender.');
+        await page.locator('#settings-nav-smtp').click();
         await address.fill('fixture@example.org');
+        await page.locator('#settings-nav-workflow').click();
+        await pickup.check();
+        await days.fill('');
+        await days.press('-');
+        assert.equal(await days.evaluate(input => input.validity.badInput), true);
+        await page.locator('#settings-save').click();
+        assert.match(await page.locator('#settings-message').innerText(), /Correct Unpicked hold days/);
+        assert.equal(writes.length, 0);
+        await pickup.uncheck();
+        assert.equal(await days.inputValue(), '14', 'Turning off the rule restores its saved Days after malformed input.');
+        assert.equal(await page.locator('#settings-message').innerText(), '');
+        assert.equal(await page.locator('#settings-save').isDisabled(), true);
       }
       for (const name of ['start', 'polaris', 'smtp', 'staff', 'workflow', 'patron', 'templates']) {
         await page.locator(`#settings-nav-${name}`).click();
@@ -818,6 +845,21 @@ async function runSourceComponents(artifacts) {
       }
       await page.locator('#settings-nav-workflow').click();
       await page.locator('#settings-workflow').waitFor({ state: 'visible' });
+      for (const rule of ['outstanding', 'hold-pickup', 'pending-hold', 'additional-copy']) {
+        const enabled = page.locator('#' + rule + '-timeout-enabled');
+        const days = page.locator('#' + rule + '-timeout-days');
+        assert.equal(await days.isDisabled(), true);
+        await enabled.focus();
+        await page.keyboard.press('Space');
+        await page.keyboard.press('Tab');
+        await prove(days);
+        const daysBounds = await days.boundingBox();
+        const enabledBounds = await enabled.boundingBox();
+        assert.ok(enabledBounds.x + enabledBounds.width < daysBounds.x, 'Enabled appears before Days in the same row.');
+        await page.keyboard.press('Shift+Tab');
+        await prove(enabled);
+        await page.keyboard.press('Space');
+      }
       const promotionToms = page.getByRole('listbox', { name: 'Excluded TOMs for automatic promotion' });
       await page.locator('#auto-promote').focus();
       await page.keyboard.press('Tab');
@@ -1331,6 +1373,41 @@ async function runSourceComponents(artifacts) {
       shortFooterFixtures = configuration.name === 'mobile';
       await page.locator('#settings-scope').selectOption('2');
       await page.waitForFunction(() => window.accessibilitySettings.currentScope() === '2' && window.accessibilitySettings.isReady());
+      if (configuration.name === 'desktop') {
+        await page.locator('#settings-nav-patron').click();
+        await page.evaluate(() => Object.defineProperty(navigator, 'clipboard', {
+          configurable: true, value: { writeText: async () => { throw new Error('Clipboard denied'); } }
+        }));
+        const copyStatus = page.locator('#patron-copy-status');
+        for (const [suffix, field, label] of [
+          ['iframe', 'patron-iframe-markup', 'Iframe markup'],
+          ['loader', 'patron-loader-markup', 'Auto-resizing loader markup'],
+          ['public-url', 'patron-public-url', 'Patron URL']
+        ]) {
+          const control = page.locator('#' + field);
+          if (suffix !== 'public-url') assert.equal(await control.isHidden(), true);
+          await page.locator('#copy-patron-' + suffix).click();
+          await copyStatus.filter({ hasText: label + ' could not be copied. Select the text and copy it manually.' }).waitFor();
+          await prove(control);
+          assert.equal(await control.evaluate(input => input.readOnly && input.value.length > 0 &&
+            input.selectionStart === 0 && input.selectionEnd === input.value.length), true);
+          if (suffix !== 'public-url') await control.locator('..').locator('summary').press('Space');
+        }
+        await page.evaluate(() => {
+          navigator.clipboard.writeText = () => new Promise((resolve, reject) => { window.rejectClipboard = reject; });
+        });
+        await page.locator('#copy-patron-iframe').click();
+        await page.locator('#settings-nav-workflow').click();
+        const before = await settingsLayout(page);
+        const previousCopyStatus = await copyStatus.textContent();
+        await page.evaluate(() => window.rejectClipboard(new Error('Late clipboard denial')));
+        const after = await settingsLayout(page);
+        assert.equal(await copyStatus.textContent(), previousCopyStatus);
+        assert.equal(await page.locator('#patron-iframe-markup').evaluate(input => input.closest('details').open), false);
+        assert.equal(await page.locator('#settings-workflow').evaluate(panel => panel === document.activeElement), true);
+        assert.equal(after.settingsY, before.settingsY);
+        assert.equal(await page.locator('#settings-save').isDisabled(), true);
+      }
       if (shortFooterFixtures) {
         await verifyShortFooterFocus(page, prove, scan);
         assert.equal(writes.length, 1, 'The short-viewport keyboard checks do not save drafts.');

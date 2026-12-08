@@ -785,6 +785,7 @@ async function verifyPolarisSettings(page, width, scope, scan, report) {
                       await auditSpacing(`${state}-${button}`);
                       if (field !== 'patron-public-url') {
                         const markup = page.locator(`#${field}`);
+                        assert.equal(await markup.isHidden(), true, 'Successful copy leaves the disclosure closed.');
                         const disclosure = markup.locator('..').locator('summary');
                         await disclosure.press('Space');
                         assert.equal(await markup.isVisible(), true);

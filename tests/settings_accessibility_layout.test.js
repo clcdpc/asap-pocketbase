@@ -260,12 +260,14 @@ const { JSDOM } = require('jsdom');
     assert.ok(providerHelp.compareDocumentPosition(document.getElementById('external-search-provider-editor')) & window.Node.DOCUMENT_POSITION_FOLLOWING);
     assert.strictEqual(document.getElementById('external-search-provider-editor').contains(providerHelp), false);
     assert.strictEqual(legend('outstanding-timeout-enabled'), 'Timeouts');
+    assert.deepStrictEqual([...document.querySelectorAll('.settings-timeout-heading span')].map(heading => heading.textContent),
+      ['Automatic action', 'Enabled', 'Days']);
     assert.deepStrictEqual(controls(fieldset('outstanding-timeout-enabled')), [
-      'outstanding-timeout-days', 'outstanding-timeout-enabled',
+      'outstanding-timeout-enabled', 'outstanding-timeout-days',
       'outstanding-timeout-send-email', 'outstanding-timeout-rejection-template-id',
-      'hold-pickup-timeout-days', 'hold-pickup-timeout-enabled',
-      'pending-hold-timeout-days', 'pending-hold-timeout-enabled',
-      'additional-copy-timeout-days', 'additional-copy-timeout-enabled'
+      'hold-pickup-timeout-enabled', 'hold-pickup-timeout-days',
+      'pending-hold-timeout-enabled', 'pending-hold-timeout-days',
+      'additional-copy-timeout-enabled', 'additional-copy-timeout-days'
     ]);
     const timeoutRules = [...document.querySelectorAll('.settings-timeout-rule')];
     assert.deepStrictEqual(timeoutRules.map(rule => rule.dataset.timeoutRule), [
@@ -277,7 +279,7 @@ const { JSDOM } = require('jsdom');
     }
     const outstandingRule = timeoutRules[0];
     assert.deepStrictEqual([...outstandingRule.querySelectorAll(':scope > .settings-field')]
-      .map(field => field.querySelector('input, select').id), ['outstanding-timeout-days', 'outstanding-timeout-enabled']);
+      .map(field => field.querySelector('input, select').id), ['outstanding-timeout-enabled', 'outstanding-timeout-days']);
     const timeoutSubgroup = outstandingRule.querySelector('.settings-timeout-subgroup');
     assert.strictEqual(document.getElementById(timeoutSubgroup.getAttribute('aria-labelledby')).textContent,
       'Send auto-rejection email', 'The email/template subgroup is named by its existing checkbox label.');

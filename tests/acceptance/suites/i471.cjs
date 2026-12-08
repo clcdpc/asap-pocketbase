@@ -316,7 +316,7 @@ const scenarios = [
     const { focus, native200, writes, ...outcomes } = report.draftBlockers;
     await writeEvidence(t, { ...outcomes, focus, native200, writeCount: writes.length });
   } },
-  { id: 'i471-real-conflict', writes: true, requirements: ['#463: real SQL version conflict, truthful authoritative refresh and audit state, successful explicit retry'], run: async t => {
+  { id: 'i471-real-conflict', writes: true, requirements: ['#463: real SQL conflict retains the draft, blocks Save, and supports explicit reload and retry without auditing the rejected write'], run: async t => {
     const scope = '47104', initial = await open(t, scope, 'workflow'), before = await sql(t, scope);
     const field = t.page.locator('#suggestion-limit-message'); await field.fill('Synthetic losing draft');
     await post(t, scope, { workflow: { suggestionLimitMessage: 'Synthetic concurrent winner' } });
@@ -324,16 +324,30 @@ const scenarios = [
     assert.notEqual(winner.version, initial.version); assert.equal(committed.audits, before.audits + 1);
     const response = t.page.waitForResponse(isSave); await t.page.locator('#settings-save').click();
     assert.equal((await response).status(), 409);
-    await t.page.locator('#settings-message').filter({ hasText: 'These settings changed elsewhere. Review the refreshed values before saving again.' }).waitFor();
-    await ready(t.page, scope);
-    assert.equal(await field.inputValue(), 'Synthetic concurrent winner'); assert.equal(await t.page.locator('#settings-save').isDisabled(), true);
-    assert.equal(await t.page.locator('#settings-save-title').textContent(), 'No unsaved changes');
-    assert.equal((await read(t, scope)).version, winner.version); assert.equal((await sql(t, scope)).audits, committed.audits);
+    await t.page.locator('#settings-message.error').filter({ hasText: /Your edits are retained/ }).waitFor();
+    assert.equal(await field.inputValue(), 'Synthetic losing draft');
+    assert.equal(await t.page.locator('#settings-version').inputValue(), initial.version);
+    assert.equal(await t.page.locator('#settings-save').isDisabled(), true);
+    assert.equal(await t.page.locator('#settings-save-title').textContent(), 'Conflict; edits retained');
+    const afterConflict = await read(t, scope);
+    assert.equal(afterConflict.version, winner.version);
+    assert.equal(afterConflict.workflow.suggestionLimitMessage, 'Synthetic concurrent winner');
+    assert.equal((await sql(t, scope)).audits, committed.audits);
     await checkpoint(t.page, t.directory, t.id + '-blocked');
+
+    await decideConfirmation(t.page, () => t.page.locator('#settings-refresh').click(), dialog => dialog.accept());
+    await t.page.waitForFunction(version => document.getElementById('settings-version').value === version, winner.version);
+    await ready(t.page, scope);
+    assert.equal(await field.inputValue(), 'Synthetic concurrent winner');
+    assert.equal(await t.page.locator('#settings-save-title').textContent(), 'No unsaved changes');
+
     await field.fill('Synthetic explicit retry'); await save(t);
-    assert.equal((await read(t, scope)).workflow.suggestionLimitMessage, 'Synthetic explicit retry');
+    const retried = await read(t, scope);
+    assert.equal(retried.workflow.suggestionLimitMessage, 'Synthetic explicit retry');
+    assert.notEqual(retried.version, winner.version);
     assert.equal((await sql(t, scope)).audits, before.audits + 2);
-    await writeEvidence(t, { status: 409, authoritativeRefresh: true, conflictWroteNoAudit: true, explicitRetrySaved: true });
+    await writeEvidence(t, { status: 409, draftRetained: true, saveBlocked: true, authoritativeValueRetained: true,
+      conflictWroteNoAudit: true, explicitReloadRestoredWinner: true, explicitRetrySaved: true });
   } }
 ];
 module.exports = { id: 'i471', mutations: true, scenarios,

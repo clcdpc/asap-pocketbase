@@ -598,11 +598,11 @@
               <fieldset class="settings-fieldset settings-timeouts">
                 <legend data-settings-group="timeouts">Timeouts</legend>
                 <div class="settings-timeout-list">
-                  <div class="settings-timeout-heading" aria-hidden="true"><span>Automatic action</span><span>Days</span><span>Enabled</span></div>
+                  <div class="settings-timeout-heading" aria-hidden="true"><span>Automatic action</span><span>Enabled</span><span>Days</span></div>
                   <div class="settings-timeout-rule" data-timeout-rule="outstanding" role="group" aria-labelledby="outstanding-timeout-rule-label">
                     <strong class="settings-timeout-name" id="outstanding-timeout-rule-label">Auto-reject unreviewed suggestions</strong>
-                    <div class="settings-field" data-setting-section="workflow" data-setting-key="outstandingTimeoutDays"><label for="outstanding-timeout-days" class="sr-only">Unreviewed suggestion days</label><span class="settings-timeout-caption" aria-hidden="true">Days</span><input id="outstanding-timeout-days" type="number" min="1" max="3650"></div>
                     <div class="settings-field settings-timeout-enabled" data-setting-section="workflow" data-setting-key="outstandingTimeoutEnabled"><label for="outstanding-timeout-enabled" class="sr-only">Auto-reject unreviewed suggestions</label><span class="settings-timeout-caption" aria-hidden="true">Enabled</span><input id="outstanding-timeout-enabled" type="checkbox"></div>
+                    <div class="settings-field" data-setting-section="workflow" data-setting-key="outstandingTimeoutDays"><label for="outstanding-timeout-days" class="sr-only">Unreviewed suggestion days</label><span class="settings-timeout-caption" aria-hidden="true">Days</span><input id="outstanding-timeout-days" type="number" min="1" max="3650"></div>
                     <div class="settings-timeout-subgroup" role="group" aria-labelledby="outstanding-timeout-email-label">
                       <label class="settings-field check-field" data-setting-section="workflow" data-setting-key="outstandingTimeoutSendEmail"><input id="outstanding-timeout-send-email" type="checkbox"><span id="outstanding-timeout-email-label">Send auto-rejection email</span></label>
                       <label class="settings-field" data-setting-section="workflow" data-setting-key="outstandingTimeoutRejectionTemplateId"><span>Rejection template</span><select id="outstanding-timeout-rejection-template-id"><option value="">Use no rejection template</option></select></label>
@@ -610,18 +610,18 @@
                   </div>
                   <div class="settings-timeout-rule" data-timeout-rule="hold-pickup" role="group" aria-labelledby="hold-pickup-timeout-rule-label">
                     <strong class="settings-timeout-name" id="hold-pickup-timeout-rule-label">Close unpicked holds</strong>
-                    <div class="settings-field" data-setting-section="workflow" data-setting-key="holdPickupTimeoutDays"><label for="hold-pickup-timeout-days" class="sr-only">Unpicked hold days</label><span class="settings-timeout-caption" aria-hidden="true">Days</span><input id="hold-pickup-timeout-days" type="number" min="1" max="3650"></div>
                     <div class="settings-field settings-timeout-enabled" data-setting-section="workflow" data-setting-key="holdPickupTimeoutEnabled"><label for="hold-pickup-timeout-enabled" class="sr-only">Close unpicked holds automatically</label><span class="settings-timeout-caption" aria-hidden="true">Enabled</span><input id="hold-pickup-timeout-enabled" type="checkbox"></div>
+                    <div class="settings-field" data-setting-section="workflow" data-setting-key="holdPickupTimeoutDays"><label for="hold-pickup-timeout-days" class="sr-only">Unpicked hold days</label><span class="settings-timeout-caption" aria-hidden="true">Days</span><input id="hold-pickup-timeout-days" type="number" min="1" max="3650"></div>
                   </div>
                   <div class="settings-timeout-rule" data-timeout-rule="pending-hold" role="group" aria-labelledby="pending-hold-timeout-rule-label">
                     <strong class="settings-timeout-name" id="pending-hold-timeout-rule-label">Close pending holds</strong>
-                    <div class="settings-field" data-setting-section="workflow" data-setting-key="pendingHoldTimeoutDays"><label for="pending-hold-timeout-days" class="sr-only">Pending hold days</label><span class="settings-timeout-caption" aria-hidden="true">Days</span><input id="pending-hold-timeout-days" type="number" min="1" max="3650"></div>
                     <div class="settings-field settings-timeout-enabled" data-setting-section="workflow" data-setting-key="pendingHoldTimeoutEnabled"><label for="pending-hold-timeout-enabled" class="sr-only">Close pending holds automatically</label><span class="settings-timeout-caption" aria-hidden="true">Enabled</span><input id="pending-hold-timeout-enabled" type="checkbox"></div>
+                    <div class="settings-field" data-setting-section="workflow" data-setting-key="pendingHoldTimeoutDays"><label for="pending-hold-timeout-days" class="sr-only">Pending hold days</label><span class="settings-timeout-caption" aria-hidden="true">Days</span><input id="pending-hold-timeout-days" type="number" min="1" max="3650"></div>
                   </div>
                   <div class="settings-timeout-rule" data-timeout-rule="additional-copy" role="group" aria-labelledby="additional-copy-timeout-rule-label">
                     <strong class="settings-timeout-name" id="additional-copy-timeout-rule-label">Close open additional-copy tasks</strong>
-                    <div class="settings-field" data-setting-section="workflow" data-setting-key="additionalCopyTimeoutDays"><label for="additional-copy-timeout-days" class="sr-only">Additional-copy days</label><span class="settings-timeout-caption" aria-hidden="true">Days</span><input id="additional-copy-timeout-days" type="number" min="1" max="3650"></div>
                     <div class="settings-field settings-timeout-enabled" data-setting-section="workflow" data-setting-key="additionalCopyTimeoutEnabled"><label for="additional-copy-timeout-enabled" class="sr-only">Close open additional-copy tasks automatically</label><span class="settings-timeout-caption" aria-hidden="true">Enabled</span><input id="additional-copy-timeout-enabled" type="checkbox"></div>
+                    <div class="settings-field" data-setting-section="workflow" data-setting-key="additionalCopyTimeoutDays"><label for="additional-copy-timeout-days" class="sr-only">Additional-copy days</label><span class="settings-timeout-caption" aria-hidden="true">Days</span><input id="additional-copy-timeout-days" type="number" min="1" max="3650"></div>
                   </div>
                 </div>
               </fieldset>
