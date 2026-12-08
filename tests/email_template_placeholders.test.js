@@ -156,87 +156,69 @@ const { JSDOM } = require('jsdom');
     delete document.execCommand;
     open(body);
 
-    const saveBar = root.querySelector('.settings-save-bar');
     const sender = document.getElementById('email-template-from-name');
-    const focusEnvironment = { scrollBy: window.scrollBy, requestAnimationFrame: window.requestAnimationFrame,
-      visualViewport: window.visualViewport, innerHeight: window.innerHeight };
-    const revealFrames = [], pageScrolls = [];
-    let fieldTop = 254;
-    window.innerHeight = 402;
-    window.visualViewport = { offsetTop: 0, height: 402 };
+    const scroller = document.getElementById('settings-scroll');
+    const originalFrame = window.requestAnimationFrame;
+    const revealFrames = [], reveals = [];
+    const nearest = { block: 'nearest', inline: 'nearest' };
+    for (const [control, name] of [[body, 'Body'], [subject, 'Subject'], [body.parentElement, 'Body field'], [trigger(body), 'Body trigger']]) {
+      control.scrollIntoView = options => reveals.push({ name, ...options });
+    }
     window.requestAnimationFrame = callback => revealFrames.push(callback);
-    window.scrollBy = options => { pageScrolls.push(options); fieldTop -= options.top; };
-    body.getBoundingClientRect = () => ({ top: fieldTop, bottom: fieldTop + 180, width: 582, height: 180 });
-    saveBar.getBoundingClientRect = () => ({ top: 270, bottom: 402, height: 132 });
-    saveBar.style.position = 'sticky';
-    saveBar.classList.add('attention');
     const flushReveals = () => revealFrames.splice(0).forEach(callback => callback());
     sender.focus();
     body.value = 'First\nSecond & é'; body.setSelectionRange(6, 12);
     body.scrollTop = 22; body.scrollLeft = 3;
     const inputsBeforeReveal = inputCount;
     body.focus();
-    assert.deepEqual(pageScrolls, [{ top: 170, behavior: 'instant' }],
-      'Keyboard focus reveals the complete editor above the actual wrapped save bar with focus-ring clearance.');
-    assert.equal(body.getBoundingClientRect().bottom, 264);
+    assert.deepEqual(reveals, [{ name: 'Body', ...nearest }], 'The focused Body uses native scrolling.');
     assert.deepEqual([body.selectionStart, body.selectionEnd, body.scrollTop, body.scrollLeft], [6, 12, 22, 3]);
     assert.equal(inputCount, inputsBeforeReveal, 'Revealing focus cannot dirty the draft.');
-    fieldTop = 254;
     flushReveals();
-    assert.equal(pageScrolls.length, 2, 'A settled-focus frame corrects a later native focus scroll.');
-    assert.equal(body.getBoundingClientRect().bottom, 264);
-    sender.focus(); fieldTop = -20; body.focus();
-    assert.deepEqual(pageScrolls.at(-1), { top: -26, behavior: 'instant' }, 'An editor above the viewport is revealed too.');
-    flushReveals();
-    sender.focus(); fieldTop = 254; body.focus(); fieldTop = 254;
-    const scrollsBeforeStaleScope = pageScrolls.length;
+    assert.deepEqual(reveals, [{ name: 'Body', ...nearest }, { name: 'Body', ...nearest }],
+      'The settled-focus frame rechecks the same editor.');
+    sender.focus(); body.focus();
+    const scrollsBeforeStaleScope = reveals.length;
     scope = 'retired-focus-scope';
     flushReveals();
-    assert.equal(pageScrolls.length, scrollsBeforeStaleScope, 'A queued reveal cannot scroll a replacement Settings context.');
+    assert.equal(reveals.length, scrollsBeforeStaleScope, 'A queued reveal cannot scroll a replacement Settings context.');
     scope = 'system';
-    sender.focus(); fieldTop = 254; body.focus();
-    const scrollsBeforeReturn = pageScrolls.length;
+    sender.focus(); body.focus();
+    const scrollsBeforeOpen = reveals.length;
     trigger(body).click();
-    fieldTop = 254;
     assert.equal(popup(body).contains(document.activeElement), true);
-    assert.equal(pageScrolls.length, scrollsBeforeReturn, 'Picker-button focus does not reveal an editor.');
+    assert.deepEqual(reveals.slice(scrollsBeforeOpen), [
+      { name: 'Body field', ...nearest }, { name: 'Body trigger', ...nearest }
+    ], 'Opening uses native scrolling for the field group and its trigger.');
+    const scrollsBeforeReturn = reveals.length;
     popup(body).querySelector('[data-placeholder-key="title"]').click();
     assert.equal(document.activeElement, body);
     assert.equal(body.value, 'First\n{{title}} & é');
     flushReveals();
-    assert.equal(pageScrolls.length, scrollsBeforeReturn,
+    assert.equal(reveals.length, scrollsBeforeReturn,
       'Focus away into the picker and insertion back into the same Body retire every older queued reveal.');
     assert.deepEqual([body.scrollTop, body.scrollLeft], [22, 3], 'Insertion preserves both editor scroll offsets.');
     assert.equal(inputCount, inputsBeforeReveal + 1, 'Only insertion edits the draft during focus restoration.');
-    sender.focus(); fieldTop = 254; body.focus(); fieldTop = 254;
-    const scrollsBeforePopulation = pageScrolls.length;
+    sender.focus(); body.focus();
+    const scrollsBeforePopulation = reveals.length;
     helper.populate(keys); open(body);
     flushReveals();
-    assert.equal(pageScrolls.length, scrollsBeforePopulation, 'Population retires an earlier reveal even if the same editor opens again.');
-    saveBar.style.position = 'static';
-    window.innerHeight = 201; window.visualViewport = { offsetTop: 0, height: 201 };
-    sender.focus(); fieldTop = 100; body.focus();
-    assert.deepEqual(pageScrolls.at(-1), { top: 85, behavior: 'instant' }, 'Native 400% focus also respects a static bar and the short viewport.');
-    fieldTop = 160;
-    body.dispatchEvent(new window.Event('input', { bubbles: true }));
-    assert.deepEqual(pageScrolls.at(-1), { top: 145, behavior: 'instant' }, 'Ordinary typing reveals Body after its header excerpt grows.');
+    assert.equal(reveals.length, scrollsBeforePopulation, 'Population retires an earlier reveal even if the same editor opens again.');
+    focus(subject, 'Long single-line Subject draft', 6);
     flushReveals();
-    trigger(body).click(); fieldTop = 160;
-    const scrollsBeforeStaticInsertion = pageScrolls.length;
-    popup(body).querySelector('[data-placeholder-key="title"]').click();
+    const beforeSubjectInput = reveals.length;
+    subject.dispatchEvent(new window.Event('input', { bubbles: true }));
     flushReveals();
-    assert.equal(pageScrolls.length, scrollsBeforeStaticInsertion, 'Placeholder insertion still suppresses measured reveal and preserves exact scroll.');
-    trigger(body).focus(); fieldTop = 160; trigger(body).click();
-    assert.deepEqual(pageScrolls.at(-1), { top: 55, behavior: 'instant' }, 'Opening Body at native 400% reveals its center while its trigger remains above it.');
-    const scrollsBeforeQueuedEvent = pageScrolls.length;
+    assert.deepEqual(reveals.slice(beforeSubjectInput), [{ name: 'Subject', ...nearest }]);
+    trigger(body).focus(); trigger(body).click();
+    const scrollsBeforeQueuedEvent = reveals.length;
     window.dispatchEvent(new window.Event('scroll'));
-    assert.equal(trigger(body).getAttribute('aria-expanded'), 'true', 'An already-applied focus scroll cannot dismiss the newly anchored picker.');
+    scroller.dispatchEvent(new window.Event('scroll'));
+    assert.equal(trigger(body).getAttribute('aria-expanded'), 'true', 'Queued scroll events at the anchor position keep the picker open.');
     popup(body).querySelector('[data-placeholder-key="title"]').click(); flushReveals();
-    assert.equal(pageScrolls.length, scrollsBeforeQueuedEvent, 'Direct picker insertion preserves its post-opening page scroll.');
-    delete body.getBoundingClientRect;
-    delete saveBar.getBoundingClientRect;
-    saveBar.style.removeProperty('position'); saveBar.classList.remove('attention');
-    Object.assign(window, focusEnvironment);
+    assert.equal(reveals.length, scrollsBeforeQueuedEvent, 'Direct picker insertion preserves the Settings view.');
+    for (const control of [body, subject, body.parentElement, trigger(body)]) delete control.scrollIntoView;
+    window.requestAnimationFrame = originalFrame;
 
     for (const failure of ['unrelated', 'outside', 'blur', 'window-blur', 'readOnly', 'disabled', 'fieldset', 'hidden',
       'scope', 'actor', 'generation', 'inactive', 'value', 'collapse', 'refresh']) {
@@ -271,7 +253,7 @@ const { JSDOM } = require('jsdom');
     document.dispatchEvent(new window.KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
     assert.equal(document.activeElement, trigger(body));
     assert.equal(trigger(body).getAttribute('aria-expanded'), 'false');
-    for (const outside of [window, document, panel, body]) {
+    for (const outside of [window, document, scroller, panel, body]) {
       focus(body, 'Scroll keeps this draft', 7);
       const inputsBeforeScroll = inputCount;
       trigger(body).click();
@@ -283,6 +265,7 @@ const { JSDOM } = require('jsdom');
         assert.equal(document.activeElement, option);
       }
       if (outside === window || outside === document) window.scrollY++;
+      if (outside === scroller) scroller.scrollTop++;
       if (outside === body) body.scrollTop++;
       outside.dispatchEvent(new window.Event('scroll'));
       assert.equal(trigger(body).getAttribute('aria-expanded'), 'false', 'Later page/editor/ancestor scroll dismisses the anchored picker.');
