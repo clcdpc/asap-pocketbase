@@ -286,10 +286,9 @@ export function createEmailTemplatePlaceholders({ root, panel, listen, captureCo
       const prior = entry.scrollBeforeBlur;
       const scroll = document.activeElement !== control && prior && isContextCurrent(prior.context) &&
         prior.value === control.value && prior.start === start && prior.end === end ? prior : control;
-      if (role === 'body' && root.classList.contains('bounded')) {
+      if (scroll.settingsTop != null && root.classList.contains('bounded')) {
         // Focusing the trigger can move the pane away from the editing line.
-        if (scroll.settingsTop != null) scroller.scrollTop = scroll.settingsTop;
-        else control.scrollIntoView?.({ block: 'nearest', inline: 'nearest' });
+        scroller.scrollTop = scroll.settingsTop;
         entry.scrollBeforeBlur = null;
       } else {
         control.parentElement.scrollIntoView?.({ block: 'nearest', inline: 'nearest' });

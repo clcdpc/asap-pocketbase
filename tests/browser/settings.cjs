@@ -817,6 +817,7 @@ async function verifyDirtyTemplateCaret(page) {
   await page.locator('#email-submit-body-placeholders [data-placeholder-key="title"]').press('Enter');
   const result = await focusProof(body);
   assert.ok(result.active && result.caret?.visible, 'Insertion returns focus to a visible caret: ' + JSON.stringify(result));
+  assert.equal((await settingsLayout(page)).settingsY, layout.settingsY);
   const inserted = draft + '{{title}}';
   assert.equal(await body.inputValue(), inserted);
   assert.deepEqual(await body.evaluate(node => [node.selectionStart, node.selectionEnd]), [inserted.length, inserted.length]);
