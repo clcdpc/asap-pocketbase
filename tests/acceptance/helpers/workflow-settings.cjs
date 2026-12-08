@@ -60,25 +60,29 @@ async function chipGeometry(page) {
 }
 
 // Deliberately recreate native focus scrolling's blind spot: an input that is
-// in the viewport, but half covered by the dirty Settings footer.
+// in the available viewport, with its lower half clipped by the pane or footer.
 async function obscurePicker(page) {
   // A different draft field can still own focus; settle that native view
   // change before arranging an intentionally obscured picker.
   await page.locator('#patron-code-picker').evaluate(input => input.ownerDocument.activeElement?.blur?.());
   await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
   const overlap = await page.locator('#patron-code-picker').evaluate(input => {
-    const footer = document.querySelector('.settings-save-bar.attention');
-    if (!footer) throw new Error('The regression requires an active dirty-state footer');
-    // The first scroll can move a sticky footer from its normal-flow limit
-    // to the viewport edge. Remeasure that real footer before final alignment.
-    for (let adjustment = 0; adjustment < 2; adjustment++) {
+    const pane = input.closest('#settings-scroll');
+    const bounded = pane && getComputedStyle(pane).overflowY === 'auto';
+    const footer = !pane && document.querySelector('.settings-save-bar.attention');
+    const sticky = footer && getComputedStyle(footer).position === 'sticky';
+    const owner = bounded ? pane : document.scrollingElement;
+    const bottom = () => Math.min(innerHeight, bounded ? pane.getBoundingClientRect().bottom :
+      sticky ? footer.getBoundingClientRect().top : innerHeight);
+    // Scrolling can first move the old footer into its sticky position.
+    for (let adjustment = 0; adjustment < (sticky ? 2 : 1); adjustment++) {
       const r = input.getBoundingClientRect();
-      window.scrollBy(0, r.top - (footer.getBoundingClientRect().top - r.height / 2));
+      owner.scrollTop += r.top - (bottom() - r.height / 2);
     }
-    return { input: input.getBoundingClientRect().toJSON(), footer: footer.getBoundingClientRect().toJSON(), scrollY };
+    return { input: input.getBoundingClientRect().toJSON(), bottom: bottom() };
   });
-  assert.ok(overlap.input.bottom - overlap.footer.top > 1,
-    'The regression explicitly starts with the input behind the sticky footer: ' + JSON.stringify(overlap));
+  assert.ok(overlap.input.top < overlap.bottom && overlap.input.bottom - overlap.bottom > 1,
+    'The regression starts with a partially clipped input: ' + JSON.stringify(overlap));
 }
 
 async function pickerGeometry(page, { open = true, active = true } = {}) {
@@ -94,6 +98,9 @@ async function pickerGeometry(page, { open = true, active = true } = {}) {
     };
     const list = document.querySelector('#patron-code-options');
     const footer = document.querySelector('.settings-save-bar.attention');
+    const pane = input.closest('#settings-scroll');
+    const bounded = Boolean(pane && getComputedStyle(pane).overflowY === 'auto');
+    const stickyFooter = Boolean(!pane && footer && getComputedStyle(footer).position === 'sticky');
     const selected = document.getElementById(input.getAttribute('aria-activedescendant'));
     const viewport = window.visualViewport;
     const clipping = [];
@@ -111,27 +118,40 @@ async function pickerGeometry(page, { open = true, active = true } = {}) {
       optionsFit: [...list.children].every(option => option.scrollWidth <= option.clientWidth + 1),
       active: selected ? rect(selected) : null, activeReachable: selected ? visible(selected) : false,
       footer: footer ? rect(footer) : null,
+      pane: pane ? rect(pane) : null, bounded, stickyFooter,
       footerContent: footer ? [...footer.querySelectorAll('strong, span, button')]
         .filter(node => node.getClientRects().length).map(node => ({ ...rect(node), reachable: visible(node) })) : [],
       inheritanceHeight: document.querySelector('#patron-codes-inherit-field')?.getBoundingClientRect().height || 0,
-      clipping, scrollX, scrollY, pageOverflow: document.documentElement.scrollWidth > innerWidth
+      clipping, scrollX, scrollY, scrollTop: bounded ? pane.scrollTop : scrollY,
+      pageOverflow: document.documentElement.scrollWidth > innerWidth
     };
   });
   const fits = (r, bounds) => r.left >= bounds.left - 1 && r.right <= bounds.right + 1 &&
     r.top >= bounds.top - 1 && r.bottom <= bounds.bottom + 1;
   const intersects = (a, b) => a && b && a.left < b.right && a.right > b.left && a.top < b.bottom && a.bottom > b.top;
-  assert.ok(geometry.footer, 'The sticky Unsaved changes footer is active');
-  assert.ok(fits(geometry.footer, geometry.viewport), 'The complete footer remains in the visible viewport');
-  assert.ok(fits(geometry.input, geometry.viewport), 'The complete focused input fits the visual viewport');
-  assert.equal(intersects(geometry.input, geometry.footer), false, 'The input does not intersect the sticky footer');
+  assert.ok(geometry.footer, 'The Unsaved changes footer is active');
+  if (geometry.pane) {
+    assert.ok(geometry.pane.bottom <= geometry.footer.top + 1, 'The footer follows the Settings scroll region');
+  }
+  if (geometry.bounded || geometry.stickyFooter) {
+    assert.ok(fits(geometry.footer, geometry.viewport), 'The complete footer remains in the visible viewport');
+    assert.ok(geometry.footerContent.every(control => control.reachable), 'Footer status and controls remain unobstructed');
+  }
+  const usable = { ...geometry.viewport };
+  if (geometry.bounded) {
+    usable.top = Math.max(usable.top, geometry.pane.top);
+    usable.bottom = Math.min(usable.bottom, geometry.pane.bottom);
+  }
+  if (geometry.stickyFooter) usable.bottom = Math.min(usable.bottom, geometry.footer.top);
+  assert.ok(fits(geometry.input, usable), 'The complete focused input fits the usable viewport');
+  assert.equal(intersects(geometry.input, geometry.footer), false, 'The input does not intersect the footer');
   assert.equal(geometry.focused, true, 'DOM focus stays on the combobox');
   assert.equal(geometry.inputReachable, true, 'The input is unobstructed at its edges and center');
-  assert.ok(geometry.footerContent.every(control => control.reachable), 'Footer status and controls remain unobstructed');
   assert.equal(geometry.pageOverflow, false, 'The page has no horizontal overflow');
   if (open) {
     assert.equal(geometry.expanded, 'true');
     assert.ok(geometry.list?.height > 2, 'The dropdown has usable visible height');
-    assert.ok(fits(geometry.list, geometry.viewport), 'The dropdown fits the visual viewport');
+    assert.ok(fits(geometry.list, usable), 'The dropdown fits the usable viewport');
     assert.equal(intersects(geometry.list, geometry.input), false, 'The dropdown does not cover its input');
     assert.equal(intersects(geometry.list, geometry.footer), false, 'The dropdown does not intersect the footer');
     assert.ok(geometry.clipping.every(bounds => fits(geometry.list, bounds)), 'No overflow ancestor clips the dropdown');

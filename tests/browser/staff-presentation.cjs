@@ -6,7 +6,7 @@ const fs = require('node:fs/promises');
 const path = require('node:path');
 const { chromium } = require('playwright');
 const { providerGeometry } = require('../acceptance/helpers/workflow-settings.cjs');
-const { runSourceComponents } = require('./settings-accessibility.cjs');
+const { runSourceComponents, settingsLayout, assertBoundedSettings } = require('./settings-accessibility.cjs');
 const settingsSpacingRecorder = require('./settings-spacing.cjs');
 const materialFormatsLayout = require('./material-formats-layout.cjs');
 const [baseURL, artifacts, staffId, tenantId, email] = process.argv.slice(2);
@@ -504,11 +504,12 @@ async function verifyPolarisSettings(page, width, scope, scan, report) {
         const draftStatus = () => page.locator('#settings-form').evaluate(form => ({
           dirty: !document.getElementById('settings-discard').hidden,
           title: document.getElementById('settings-save-title').textContent,
-          attention: form.querySelector('.settings-save-bar').classList.contains('attention'),
+          attention: document.querySelector('.settings-save-bar').classList.contains('attention'),
           saveDisabled: document.getElementById('settings-save').disabled, inert: form.inert
         }));
         const auditSpacing = async state => {
           const before = await draftStatus(), writesBefore = apiWrites.length;
+          await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
           let geometry;
           try { geometry = await recordSpacing(state); }
           finally { await page.screenshot({ path: path.join(artifacts, `${state}.png`), fullPage: true }); }
@@ -984,14 +985,13 @@ async function verifyPolarisSettings(page, width, scope, scan, report) {
             const save = page.locator('#settings-save');
             const footer = page.locator('.settings-save-bar');
             assert.equal(await save.isDisabled(), true, 'Clean Settings disables Save.');
-            await save.scrollIntoViewIfNeeded();
-            const bounds = await save.boundingBox();
-            await page.mouse.click(bounds.x + bounds.width / 2, bounds.y + bounds.height / 2);
-            assert.equal(await footer.evaluate(node => node.classList.contains('retain-static')), false);
-            await page.locator('#suggestion-limit-message').fill('Footer retention draft');
-            await page.locator('#settings-nav-workflow').focus();
-            assert.equal(await footer.evaluate(node => getComputedStyle(node).position), 'sticky');
-            await page.evaluate(() => window.scrollBy({ top: 180, behavior: 'instant' }));
+            await page.locator('#suggestion-limit-message').fill('Settings footer draft');
+            const before = await settingsLayout(page);
+            assertBoundedSettings(before);
+            await page.locator('#settings-scroll').evaluate(pane => { pane.scrollTop += 180; });
+            const after = await settingsLayout(page);
+            assert.ok(after.settingsY > before.settingsY, 'The Settings content scrolls.');
+            assert.deepEqual(after.footer, before.footer, 'Scrolling the content leaves the footer in place.');
             const reachable = await footer.locator('#settings-discard, #settings-save').evaluateAll(buttons =>
               buttons.map(button => {
                 const { x, y, width, height } = button.getBoundingClientRect();

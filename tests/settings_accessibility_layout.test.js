@@ -300,8 +300,16 @@ const { JSDOM } = require('jsdom');
     assert.doesNotMatch(css, /#patron-code-availability[^{}]*\{[^}]*display:\s*none/,
       'Empty picker announcements do not rely on hiding the live region.');
     assert.match(css, /\.settings-timeouts\s*\{\s*container-type:\s*inline-size;/);
-    assert.match(css, /\.settings-save-bar\s*\{\s*position:\s*static;/);
-    assert.match(css, /\.settings-save-bar\.attention\s*\{\s*position:\s*sticky;\s*bottom:\s*0;/);
+    assert.match(css, /@container\s*\(max-width:\s*33rem\)\s*\{[^]*?\.settings-timeout-rule\s*\{\s*grid-template-columns:\s*repeat\(2,\s*minmax\(0,\s*1fr\)\)/,
+      'Timeouts respond to their actual available width at CSS zoom.');
+    const scroll = document.querySelector('#settings-scroll');
+    assert.equal(scroll.nextElementSibling, document.querySelector('.settings-save-bar'));
+    const footerButtons = [...scroll.nextElementSibling.querySelectorAll('button')];
+    assert.equal(footerButtons.length, 4);
+    for (const button of footerButtons) {
+      assert.equal(button.form, document.querySelector('#settings-form'));
+    }
+    assert.ok([...document.querySelectorAll('[data-settings-panel-content]')].every(panel => scroll.contains(panel)));
     assert.match(css, /@media[^{}]*max-width:\s*760px[^]*?\.settings-grid\s*\{\s*grid-template-columns:\s*1fr;/);
     assert.match(css, /\.settings-common-authors-options\s*\{\s*min-width:\s*0;\s*margin:\s*0;\s*padding:\s*0;\s*border:\s*0;/);
     assert.match(css, /\.suggestion-message-editor\s*\{[^}]*grid-template-columns:\s*minmax\(0,\s*1fr\)\s+auto;/);

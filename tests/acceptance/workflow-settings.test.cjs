@@ -11,7 +11,7 @@ const frontend = path.resolve(__dirname, '../../src/Asap.Web/Frontend');
 
 // Focused browser regression with the shipped DOM/CSS/editor and a deterministic
 // catalog. Real SQL-backed scope and read-only behavior stay in the S1 suite.
-test('system and inherited patron-code pickers clear the footer at native zoom and limited heights', async t => {
+test('system and inherited patron-code pickers fit their scroll region at native zoom and limited heights', async t => {
   const profile = await fs.mkdtemp(path.join(os.tmpdir(), 'asap-picker-layout-'));
   const extension = path.resolve(__dirname, '../browser/native-zoom-extension');
   const context = await chromium.launchPersistentContext(profile, {
@@ -40,6 +40,7 @@ test('system and inherited patron-code pickers clear the footer at native zoom a
   await page.goto('https://localhost:8080/staff/');
   await page.evaluate(async () => {
     const { createSettingsDomainEditors } = await import('/staff/js/settings-domains.js');
+    const { bindSettingsScrolling } = await import('/staff/js/settings.js');
     const root = document.querySelector('#settings-view');
     for (let node = root; node; node = node.parentElement) node.hidden = false;
     for (const node of document.querySelectorAll('#workspace > section')) node.hidden = node !== root;
@@ -56,9 +57,9 @@ test('system and inherited patron-code pickers clear the footer at native zoom a
     const footer = root.querySelector('.settings-save-bar');
     footer.classList.add('attention');
     root.querySelector('#settings-save-title').textContent = 'Unsaved changes';
-    root.querySelector('#settings-save-detail').textContent = 'Changes are local until you save this settings context.';
     root.querySelector('#settings-discard').hidden = false;
     root.querySelector('#settings-reset').hidden = false;
+    bindSettingsScrolling(root, new AbortController().signal);
   });
   const input = page.locator('#patron-code-picker');
   const sizes = [[1440, 1000, 2], [1280, 900, 1.5], [1440, 1000, 1], [390, 844, 1], [720, 340, 1]];
@@ -76,12 +77,12 @@ test('system and inherited patron-code pickers clear the footer at native zoom a
     for (let count = 0; count < 14; count++) {
       await input.press('ArrowDown');
       const navigated = await pickerGeometry(page);
-      assert.equal(navigated.scrollY, opened.scrollY, 'Only the suggestion list scrolls during keyboard navigation');
+      assert.equal(navigated.scrollTop, opened.scrollTop, 'Only the suggestion list scrolls during keyboard navigation');
     }
     await input.press('ArrowUp');
     await pickerGeometry(page);
     await input.press('Escape');
-    assert.equal((await pickerGeometry(page, { open: false })).scrollY, opened.scrollY, 'Escape does not jump the page');
+    assert.equal((await pickerGeometry(page, { open: false })).scrollTop, opened.scrollTop, 'Escape preserves the scroll position');
     await input.fill('no matching code');
     await pickerGeometry(page, { open: false });
     await input.fill('');
@@ -94,7 +95,12 @@ test('system and inherited patron-code pickers clear the footer at native zoom a
     await pickerGeometry(page, { open: false });
     await input.fill('Branch');
     await input.press('ArrowDown');
-    await input.evaluate(node => window.scrollBy(0, node.getBoundingClientRect().top - visualViewport.offsetTop - 12));
+    await input.evaluate(node => {
+      const pane = node.closest('#settings-scroll'), bounded = getComputedStyle(pane).overflowY === 'auto';
+      const owner = bounded ? pane : document.scrollingElement;
+      const top = bounded ? pane.getBoundingClientRect().top : visualViewport.offsetTop;
+      owner.scrollTop += node.getBoundingClientRect().top - top - 12;
+    });
     const settle = () => page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
     await settle();
     const below = await pickerGeometry(page);
@@ -105,10 +111,21 @@ test('system and inherited patron-code pickers clear the footer at native zoom a
     await page.locator('#settings-save-detail').evaluate(node => { node.textContent = 'Wrapped unsaved status '.repeat(8); });
     await settle();
     await pickerGeometry(page);
-    const priorScroll = await page.evaluate(() => scrollY);
-    await page.evaluate(() => window.scrollBy(0, 150));
+    const movement = await input.evaluate(node => {
+      const pane = node.closest('#settings-scroll');
+      const bounded = getComputedStyle(pane).overflowY === 'auto';
+      const owner = bounded ? pane : document.scrollingElement;
+      const before = owner.scrollTop;
+      const top = bounded ? pane.getBoundingClientRect().top : visualViewport.offsetTop;
+      owner.scrollTop += node.getBoundingClientRect().bottom - top + 24;
+      return { before, after: owner.scrollTop, clipped: node.getBoundingClientRect().bottom < top };
+    });
     await settle();
-    assert.equal(await page.evaluate(() => scrollY), priorScroll + 150, 'Scrolling away never traps the page at the focused input');
+    assert.ok(movement.clipped && movement.after > movement.before, 'The user can scroll the input fully out of view');
+    assert.equal(await input.evaluate(node => {
+      const pane = node.closest('#settings-scroll');
+      return getComputedStyle(pane).overflowY === 'auto' ? pane.scrollTop : scrollY;
+    }), movement.after, 'The list does not pull the Settings view back to the input');
     assert.equal(await input.getAttribute('aria-expanded'), 'false', 'An offscreen anchor dismisses its list');
     await input.press('ArrowDown');
     const choosing = await pickerGeometry(page);
@@ -116,7 +133,7 @@ test('system and inherited patron-code pickers clear the footer at native zoom a
     await input.press('Enter');
     const selected = await pickerGeometry(page, { open: false });
     const reflow = selected.inheritanceHeight - choosing.inheritanceHeight;
-    const scroll = selected.scrollY - choosing.scrollY;
+    const scroll = selected.scrollTop - choosing.scrollTop;
     if (reflow === 0) assert.equal(scroll, 0, 'Choosing a suggestion preserves page position without ownership reflow');
     else {
       assert.ok(scroll >= Math.min(0, reflow) - 1 && scroll <= Math.max(0, reflow) + 1,
@@ -127,7 +144,7 @@ test('system and inherited patron-code pickers clear the footer at native zoom a
     const chip = page.locator('#patron-codes-editor [data-code-id="' + chosen.replace('patron-code-option-', '') + '"]');
     assert.equal(await chip.count(), 1);
     await chip.getByRole('button').click();
-    await page.locator('#settings-save-detail').evaluate(node => { node.textContent = 'Changes are local until you save this settings context.'; });
+    await page.locator('#settings-save-detail').evaluate(node => { node.textContent = ''; });
   }
   await page.evaluate(require('axe-core').source);
   assert.deepEqual(await page.evaluate(async () => (await axe.run()).violations

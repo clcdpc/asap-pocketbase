@@ -620,7 +620,7 @@ export function createSettingsDomainEditors({ root, onChange = () => {}, onRetry
     codes: root.querySelector('#patron-codes-editor'),
     codeSearch: root.querySelector('#patron-code-picker'),
     codeOptions: root.querySelector('#patron-code-options'),
-    saveBar: root.querySelector('.settings-save-bar'),
+    scroller: root.querySelector('#settings-scroll'),
     codeSelection: root.querySelector('#patron-code-selection'),
     codeCount: root.querySelector('#patron-code-count'),
     codeAvailability: root.querySelector('#patron-code-availability'),
@@ -951,22 +951,8 @@ export function createSettingsDomainEditors({ root, onChange = () => {}, onRetry
     const focusTarget = target || input || addButtons.creators;
     focusTarget?.focus();
     if (!row || focusTarget !== input) return;
-
-    const view = root.ownerDocument.defaultView;
-    const style = view.getComputedStyle(input);
-    const clearance = Math.max(6, (parseFloat(style.outlineWidth) || 0) + (parseFloat(style.outlineOffset) || 0)) + 1;
-    const viewport = view.visualViewport;
-    const top = (viewport?.offsetTop || 0) + clearance;
-    let bottom = (viewport?.offsetTop || 0) + (viewport?.height || view.innerHeight) - clearance;
-    const saveBar = root.querySelector('.settings-save-bar');
-    if (saveBar && view.getComputedStyle(saveBar).position === 'sticky') {
-      bottom = Math.min(bottom, saveBar.getBoundingClientRect().top - clearance);
-    }
-
-    const bounds = row.getBoundingClientRect();
-    if (!bounds.height || bounds.height > bottom - top) return;
-    const scroll = bounds.top < top ? bounds.top - top : Math.max(0, bounds.bottom - bottom);
-    if (scroll) view.scrollBy({ top: scroll, behavior: 'instant' });
+    row.scrollIntoView?.({ block: 'nearest', inline: 'nearest' });
+    input.scrollIntoView?.({ block: 'nearest', inline: 'nearest' });
   }
 
   function updateCodeWarning() {
@@ -1065,8 +1051,7 @@ export function createSettingsDomainEditors({ root, onChange = () => {}, onRetry
   function scrollActiveCode() {
     const active = document.getElementById(dom.codeSearch.getAttribute('aria-activedescendant'));
     if (!active || dom.codeOptions.hidden) return;
-    // scrollIntoView also scrolls the page, where it cannot account for the
-    // sticky save bar. Keyboard navigation must scroll only the listbox.
+    // Keyboard navigation scrolls only the listbox.
     const list = dom.codeOptions.getBoundingClientRect();
     const option = active.getBoundingClientRect();
     const top = list.top + dom.codeOptions.clientTop;
@@ -1077,25 +1062,20 @@ export function createSettingsDomainEditors({ root, onChange = () => {}, onRetry
 
   function positionCodePicker(reveal = false) {
     if (disposed || document.activeElement !== dom.codeSearch || !dom.codeSearch.getClientRects().length) return;
+    if (reveal) dom.codeSearch.scrollIntoView({ block: 'nearest', inline: 'nearest' });
     const viewport = window.visualViewport;
-    // Allow room for the input's focus ring, independent of zoom or footer wrapping.
     const gap = 6;
-    const top = (viewport?.offsetTop || 0) + gap;
-    let bottom = (viewport?.offsetTop || 0) + (viewport?.height || window.innerHeight) - gap;
-    if (dom.saveBar?.classList.contains('attention')) {
-      bottom = Math.min(bottom, dom.saveBar.getBoundingClientRect().top - gap);
-    }
-    let input = dom.codeSearch.getBoundingClientRect();
+    const viewportTop = viewport?.offsetTop || 0;
+    const viewportBottom = viewportTop + (viewport?.height || window.innerHeight);
+    const pane = root.classList.contains('bounded') ? dom.scroller.getBoundingClientRect() : null;
+    const top = Math.max(viewportTop, pane?.top ?? viewportTop) + gap;
+    const bottom = Math.min(viewportBottom, pane?.bottom ?? viewportBottom) - gap;
+    const input = dom.codeSearch.getBoundingClientRect();
     if (!reveal && (input.top < top - 1 || input.bottom > bottom + 1)) {
       // Scrolling away dismisses the list instead of pulling the page back to
       // the focused input. Opening/focusing explicitly reveals it again.
       closeCodePicker();
       return;
-    }
-    const scroll = input.top < top ? input.top - top : Math.max(0, input.bottom - bottom);
-    if (scroll) {
-      window.scrollBy({ top: scroll, behavior: 'instant' });
-      input = dom.codeSearch.getBoundingClientRect();
     }
     if (dom.codeOptions.hidden) return;
     const above = Math.max(0, input.top - top - gap);
@@ -2434,21 +2414,17 @@ export function createSettingsDomainEditors({ root, onChange = () => {}, onRetry
   listen(dom.codeSearch, 'input', renderCodeOptions);
   listen(dom.codeSearch, 'click', renderCodeOptions);
   listen(dom.codeSearch, 'focus', () => positionCodePicker(true));
+  listen(dom.scroller, 'scroll', () => positionCodePicker());
   listen(window, 'scroll', () => positionCodePicker());
   listen(window, 'resize', () => positionCodePicker(true));
   listen(window.visualViewport, 'resize', () => positionCodePicker(true));
   listen(window.visualViewport, 'scroll', () => positionCodePicker());
-  // Dirty-state status and responsive footer wrapping can change the usable
-  // viewport while the combobox keeps focus (including immediately after selection).
-  const codeLayoutObserver = window.ResizeObserver ? new window.ResizeObserver(() => positionCodePicker(true)) : null;
-  codeLayoutObserver?.observe(dom.saveBar);
+  const codeLayoutObserver = window.ResizeObserver ? new window.ResizeObserver(() => {
+    if (!dom.codeOptions.hidden) positionCodePicker(true);
+  }) : null;
+  codeLayoutObserver?.observe(dom.scroller);
   codeLayoutObserver?.observe(dom.codeSearch);
-  const codeFooterObserver = new window.MutationObserver(() => positionCodePicker(true));
-  codeFooterObserver.observe(dom.saveBar, { attributes: true, attributeFilter: ['class'], childList: true, subtree: true, characterData: true });
-  events.signal.addEventListener('abort', () => {
-    codeLayoutObserver?.disconnect();
-    codeFooterObserver.disconnect();
-  }, { once: true });
+  events.signal.addEventListener('abort', () => codeLayoutObserver?.disconnect(), { once: true });
   listen(dom.codeSearch, 'keydown', event => {
     if (event.key === 'Escape') {
       if (!dom.codeOptions.hidden) event.stopPropagation();
