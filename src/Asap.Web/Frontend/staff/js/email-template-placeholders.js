@@ -44,7 +44,7 @@ export function exampleTemplateText(text, templateKey, usage, advertised = PLACE
 }
 
 export function createEmailTemplatePlaceholders({ root, panel, listen, captureContext, isContextCurrent, isActive, renderEmail,
-  onReveal = () => {}, onValidationError = () => {} }) {
+  onReveal = () => {}, onValidationError = () => {}, onBodyInserted = () => {} }) {
   const document = root.ownerDocument;
   const view = document.defaultView;
   const cards = new WeakMap();
@@ -332,6 +332,7 @@ export function createEmailTemplatePlaceholders({ root, panel, listen, captureCo
       } finally {
         restoringEditorFocus = false;
       }
+      if (role === 'body') onBodyInserted(control);
       status.textContent = `${token} inserted into ${target.name} ${role === 'body' ? 'Body' : 'Subject'}.`;
     });
     listen(popup, 'toggle', event => { if (event.newState === 'closed' && opened?.entry === entry) clear(); });

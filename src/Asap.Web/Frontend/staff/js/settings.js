@@ -6,7 +6,7 @@ import { actorKey } from './session-identity.js';
 import { unconfirmedResponseError } from './mutation-outcome.js';
 import { createEmailTemplatePlaceholders } from './email-template-placeholders.js';
 import { createPatronTextPlaceholders } from './patron-text-placeholders.js';
-import { insertPlaceholderText } from './placeholder-editing.js';
+import { insertPlaceholderText, revealTextareaCaret } from './placeholder-editing.js';
 import { createEmailTestController } from './email-test.js';
 import { confirmAction, controlSnapshot } from './confirmation.js';
 import { byDisplayLabel } from './display-order.js';
@@ -522,6 +522,7 @@ export function createSettingsController({
     root, panel: root.querySelector('#settings-templates'), listen,
     renderEmail: (body, signal) => authorizedJson('/api/asap/staff/settings/email-preview', { method: 'POST', body, signal }),
     onReveal: () => activatePanel('templates'),
+    onBodyInserted: control => queueSettingsReveal(control, { afterBodyInsertion: true }),
     onValidationError: (control, message) => {
       if (templateValidationTarget) templateValidationTarget = { control, message };
     },
@@ -1074,10 +1075,10 @@ export function createSettingsController({
     dom.saveBar.classList.toggle('in-flow', height > 0 && nextSpace === null);
     const needsReveal = nextSpace !== null && (spaceAboveFooter === null || nextSpace < spaceAboveFooter);
     spaceAboveFooter = nextSpace;
-    if (needsReveal) queueSettingsReveal(document.activeElement, true);
+    if (needsReveal) queueSettingsReveal(document.activeElement, { footerOnly: true });
   }
 
-  function revealSettingsControl(control, context, sequence, footerOnly) {
+  function revealSettingsControl(control, context, sequence, { footerOnly, afterBodyInsertion }) {
     // Keep a pressed target still while allowing focus reveal after a click rerenders a control.
     if (sequence !== settingsFocusSequence || !isSettingsContextCurrent(context) || !state.visible ||
         state.pendingMutation || state.loading || dom.form.hidden || dom.form.inert || document.activeElement !== control ||
@@ -1093,23 +1094,27 @@ export function createSettingsController({
     const bottom = Math.min(viewportBottom, footerTop) - clearance;
     const footerOverlaps = footerTop < viewportBottom && bounds.bottom > bottom && bounds.top < viewportBottom &&
       bounds.bottom > viewportTop;
-    const pointerButton = control.matches('button, a') && !control.matches(':focus-visible');
-    if (!footerOverlaps && (footerOnly || pointerButton || state.activePanel !== 'staff')) return;
+    const pointerAction = control.matches('button, a, summary') && !control.matches(':focus-visible');
     const fits = bounds.height <= bottom - top;
+    const alignCaret = afterBodyInsertion && !fits && footerTop < viewportBottom;
+    if (!alignCaret && !footerOverlaps && (footerOnly || pointerAction || state.activePanel !== 'staff')) return;
     if (!fits && footerTop >= viewportBottom) return;
+    const caret = alignCaret ? revealTextareaCaret(control, bounds) : null;
     const center = (bounds.top + bounds.bottom) / 2;
-    const start = fits ? bounds.top : center, end = fits ? bounds.bottom : center;
-    const scroll = start < top ? start - top : Math.max(0, end - bottom);
+    const start = caret?.top ?? (fits ? bounds.top : center), end = caret?.bottom ?? (fits ? bounds.bottom : center);
+    const limitTop = caret ? viewportTop + 1 : top, limitBottom = caret ? footerTop - 1 : bottom;
+    const scroll = start < limitTop ? start - limitTop : Math.max(0, end - limitBottom);
     if (scroll) window.scrollBy({ top: scroll, behavior: 'instant' });
   }
 
-  function queueSettingsReveal(control, footerOnly = false) {
-    if (!control?.matches?.('input, select, textarea, button, a[href]') || !dom.form.contains(control)) return;
+  function queueSettingsReveal(control, options = {}) {
+    if (!control?.matches?.('input, select, textarea, button, a[href], summary') || !dom.form.contains(control)) return;
     const staffPanel = state.activePanel === 'staff';
     if (!staffPanel && spaceAboveFooter === null) return;
     const context = captureSettingsContext(), sequence = ++settingsFocusSequence;
-    if (!footerOnly && staffPanel) revealSettingsControl(control, context, sequence, false);
-    window.requestAnimationFrame?.(() => revealSettingsControl(control, context, sequence, footerOnly));
+    const reveal = () => revealSettingsControl(control, context, sequence, options);
+    if (!options.footerOnly && staffPanel) reveal();
+    window.requestAnimationFrame?.(reveal);
   }
 
   function notify(message, kind = '') {
@@ -1750,6 +1755,7 @@ export function createSettingsController({
       dirty: () => controls.some((control, index) => control.value !== record.baseline[index]),
       sync() {
         const dirty = record.dirty();
+        const showDraftBadge = dirty && unsaved.hidden;
         const hidden = property(record.user, 'active') === false && !dom.staffShowInactive.checked;
         const returnToFilter = hidden && row.contains(document.activeElement);
         if (hidden) retireStaffEmailValidation(email);
@@ -1760,6 +1766,7 @@ export function createSettingsController({
         save.disabled = (!dirty && syncHelp.hidden) || record.conflict || state.awaitingReload || Boolean(state.pendingMutation);
         cancel.disabled = !dirty && !record.conflict;
         if (returnToFilter) dom.staffShowInactive.focus();
+        else if (showDraftBadge && editor.contains(document.activeElement)) queueSettingsReveal(document.activeElement);
       },
       reset() {
         retireStaffEmailValidation(email);
@@ -3316,9 +3323,9 @@ export function createSettingsController({
     listen(dom.form, 'change', draftChanged);
     listen(dom.form, 'focusin', event => queueSettingsReveal(event.target));
     listen(root, 'keydown', event => {
-      // Keyboard use can reveal focus on a pointer-focused button without a
+      // Keyboard use can reveal focus on a pointer-focused control without a
       // new focusin event. Recheck after its native activation and layout.
-      if (event.target.matches?.('button')) queueSettingsReveal(event.target);
+      if (event.target.matches?.('button, summary')) queueSettingsReveal(event.target);
     });
     listen(dom.form, 'input', event => {
       const notice = staffEmailValidationNotice;

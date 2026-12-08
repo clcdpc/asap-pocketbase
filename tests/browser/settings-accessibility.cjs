@@ -6,6 +6,7 @@ const { chromium } = require('playwright');
 const { decideConfirmation, rejectNativeDialogs } = require('./confirmation.cjs');
 
 const sourceText = 'Prefix selected suffix';
+const shortTemplateBody = 'one\ntwo\nthree\nfour\nfive\nsix';
 const keys = ['suggestion_submitted', 'purchase_approved', 'already_owned', 'hold_placed', 'rejected'];
 const frontend = path.resolve(__dirname, '../../src/Asap.Web/Frontend');
 
@@ -42,7 +43,7 @@ async function focusProof(control) {
     const footer = document.querySelector('.settings-save-bar');
     const barPosition = getComputedStyle(footer).position;
     const bottom = barPosition === 'sticky' && !footer.contains(node) ? Math.min(innerHeight, footer.getBoundingClientRect().top) : innerHeight;
-    const fullVerticalRequired = Boolean(node.closest('.settings-staff-roster, #staff-audit-history, #patron-login-note')) &&
+    const fullVerticalRequired = Boolean(node.closest('.settings-staff-roster, #staff-audit-history, #patron-login-note, .settings-system-comparison summary')) &&
       bounds.height + extent * 2 <= bottom;
     let caret = null;
     if (node.matches('input[type="text"], input[type="email"], textarea') && node.selectionEnd !== null) {
@@ -340,6 +341,98 @@ async function verifyPromotionTomLayout(page, scan, captureView, setChoicesAvail
   return results;
 }
 
+async function verifyShortFooterFocus(page, prove, scan) {
+  const viewport = page.viewportSize();
+  const footer = page.locator('.settings-save-bar');
+  const discard = () => page.evaluate(() => window.accessibilitySettings.discardDraft());
+  const frames = () => page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
+
+  await page.setViewportSize({ width: 390, height: 524 });
+  await page.locator('#settings-nav-patron').click();
+  await page.locator('#patron-login-note').fill('A library-specific draft');
+  await page.keyboard.press('Tab');
+  const comparison = page.locator('[data-setting-key="loginNote"] .settings-system-comparison summary');
+  assert.equal((await prove(comparison)).barPosition, 'sticky');
+  const comparisonOpen = () => comparison.evaluate(summary => summary.parentElement.open);
+  await page.keyboard.press('Enter');
+  assert.equal(await comparisonOpen(), true);
+  await page.keyboard.press('Space');
+  assert.equal(await comparisonOpen(), false);
+  await page.keyboard.press('Shift+Tab');
+  assert.equal(await page.locator('#patron-login-note').evaluate(note => note === document.activeElement), true);
+  await frames();
+  await comparison.evaluate(node => window.scrollBy({ top: node.getBoundingClientRect().bottom -
+    document.querySelector('.settings-save-bar').getBoundingClientRect().top + 2, behavior: 'instant' }));
+  const disclosure = await comparison.boundingBox();
+  await page.mouse.move(disclosure.x + disclosure.width / 2, disclosure.y + disclosure.height / 2);
+  await page.mouse.down();
+  await frames();
+  assert.deepEqual(await comparison.boundingBox(), disclosure, 'Pointer focus leaves the disclosure in place until release.');
+  assert.equal(await comparison.evaluate(node => node === document.activeElement), true);
+  await page.mouse.up();
+  assert.equal(await comparisonOpen(), true);
+  await scan('short-viewport-system-value');
+  await discard();
+
+  await page.setViewportSize({ width: 390, height: 389 });
+  await page.locator('#settings-nav-templates').click();
+  await page.locator('[data-template-key="suggestion_submitted"] [data-template-toggle]').press('Enter');
+  const body = page.locator('#email-submit-body');
+  await body.focus();
+  await page.keyboard.press('Control+End');
+  assert.equal((await focusProof(body)).caret?.visible, true);
+  const bodyTrigger = page.getByRole('button', { name: 'Insert placeholder into Submission confirmation Body', exact: true });
+  await bodyTrigger.press('Enter');
+  const editorScroll = () => body.evaluate(node => [node.scrollTop, node.scrollLeft]);
+  const beforeInsertion = await editorScroll();
+  await page.locator('#email-submit-body-placeholders [data-placeholder-key="title"]').press('Enter');
+  const proof = await prove(body);
+  const footerTop = await footer.evaluate(bar => bar.getBoundingClientRect().top);
+  assert.equal(proof.barPosition, 'sticky');
+  assert.ok(proof.bounds.bottom - proof.bounds.top > footerTop, 'The Body cannot fit above the sticky footer.');
+  assert.ok(proof.caret?.visible && proof.caret.top + proof.caret.height <= footerTop, JSON.stringify(proof));
+  assert.ok(footerTop - proof.caret.top - proof.caret.height <= 3, 'The page moves only enough to reveal the caret.');
+  const inserted = shortTemplateBody + '{{title}}';
+  assert.equal(await body.inputValue(), inserted);
+  assert.deepEqual(await body.evaluate(node => [node.selectionStart, node.selectionEnd]), [inserted.length, inserted.length]);
+  assert.deepEqual(await editorScroll(), beforeInsertion);
+  await page.keyboard.press('Control+Z');
+  assert.equal(await body.inputValue(), shortTemplateBody);
+  await page.keyboard.press('Control+Shift+Z');
+  assert.equal(await body.inputValue(), inserted);
+  await scan('short-viewport-template-caret');
+  await discard();
+
+  await page.setViewportSize({ width: 390, height: 300 });
+  await page.locator('#settings-nav-staff').click();
+  await page.waitForFunction(() => document.getElementById('staff-roster-counts').textContent.includes('1 active account') &&
+    !document.getElementById('staff-access-status').textContent);
+  const row = page.locator('.settings-staff-row');
+  await row.locator('.settings-staff-summary').press('Enter');
+  await page.keyboard.press('Tab');
+  const email = row.getByLabel(/^Email address/);
+  await prove(email);
+  // Place the clean editor at the bottom before typing, as a user can by scrolling.
+  await email.evaluate(node => window.scrollBy({ top: node.getBoundingClientRect().bottom - innerHeight + 9, behavior: 'instant' }));
+  assert.equal((await focusProof(email)).fullVertical, true);
+  assert.equal(await row.getByText('Unsaved changes').isHidden(), true);
+  await page.keyboard.type('x');
+  const rosterFocus = await prove(email);
+  assert.equal(rosterFocus.barPosition, 'static');
+  assert.equal(rosterFocus.fullVertical, true);
+  assert.equal(await row.getByText('Unsaved changes').isVisible(), true);
+  const revealedScroll = await page.evaluate(() => scrollY);
+  await page.mouse.wheel(0, -12);
+  await page.waitForFunction(previous => scrollY < previous, revealedScroll);
+  const manualScroll = await page.evaluate(() => scrollY);
+  await page.keyboard.type('y');
+  await frames();
+  assert.equal(await page.evaluate(() => scrollY), manualScroll, 'Later typing preserves deliberate page scrolling.');
+  await scan('short-viewport-first-roster-edit');
+  await discard();
+  await page.setViewportSize(viewport);
+}
+
 async function runSourceComponents(artifacts) {
   await fs.mkdir(artifacts, { recursive: true });
   const axe = await fs.readFile(require.resolve('axe-core/axe.min.js'), 'utf8');
@@ -357,7 +450,7 @@ async function runSourceComponents(artifacts) {
       args: [`--disable-extensions-except=${extension}`, `--load-extension=${extension}`, `--window-size=${configuration.width},${configuration.height}`]
     });
     const errors = [], external = [], writes = [];
-    let tomChoicesAvailable = true;
+    let tomChoicesAvailable = true, shortFooterFixtures = false;
     try {
       await context.route('**/*', async route => {
         const url = new URL(route.request().url());
@@ -365,7 +458,12 @@ async function runSourceComponents(artifacts) {
         if (url.pathname === '/api/asap/staff/session') return route.fulfill({ json: { authenticated: true, antiforgeryToken: 'fixture-token' } });
         if (url.pathname === '/api/asap/staff/settings') {
           if (route.request().method() !== 'GET') { writes.push(route.request().postDataJSON()); return route.fulfill({ json: { code: 'saved', data: { orgId: 'system', version: 'settings-v2' } } }); }
-          return route.fulfill({ json: settingsData(url.searchParams.get('orgId')) });
+          const data = settingsData(url.searchParams.get('orgId'));
+          if (shortFooterFixtures) {
+            data.stored.configuredSystem.patron.loginNote = 'Choose your library.\nSign in with your library card.';
+            data.stored.templates[0].body = shortTemplateBody;
+          }
+          return route.fulfill({ json: data });
         }
         if (url.pathname === '/api/asap/staff/organizations') return route.fulfill({ json: { data: [
           { id: 1, name: 'System', organizationCodeId: 1, parentOrganizationId: null, isActive: true, version: 'org1' },
@@ -447,6 +545,7 @@ async function runSourceComponents(artifacts) {
         assert.equal(proof.active && proof.inViewport && proof.unobscured && proof.contained && proof.focusVisible && proof.outlineWidth >= 2 &&
           (!proof.fullVerticalRequired || proof.fullVertical),
           true, JSON.stringify(proof));
+        return proof;
       };
       const orientation = configuration.width / zoom <= 760 ? 'horizontal' : 'vertical';
       assert.equal(await page.locator('#settings-nav').getAttribute('aria-orientation'), orientation);
@@ -900,8 +999,13 @@ async function runSourceComponents(artifacts) {
       assert.equal(await page.locator('#suggestion-limit-message').inputValue(), 'Pointer discard draft');
       await decideConfirmation(page, () => pointerClick(page.locator('#settings-discard')), dialog => dialog.accept());
       await page.waitForFunction(() => document.getElementById('settings-save-title').textContent === 'No unsaved changes');
+      shortFooterFixtures = configuration.name === 'mobile';
       await page.locator('#settings-scope').selectOption('2');
       await page.waitForFunction(() => window.accessibilitySettings.currentScope() === '2' && window.accessibilitySettings.isReady());
+      if (shortFooterFixtures) {
+        await verifyShortFooterFocus(page, prove, scan);
+        assert.equal(writes.length, 1, 'The short-viewport keyboard checks do not save drafts.');
+      }
       if (configuration.name === 'native-400') {
         await page.locator('#settings-nav-patron').click();
         const note = page.locator('#patron-login-note');
