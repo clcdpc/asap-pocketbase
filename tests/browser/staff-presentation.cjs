@@ -6,7 +6,7 @@ const fs = require('node:fs/promises');
 const path = require('node:path');
 const { chromium } = require('playwright');
 const { providerGeometry } = require('../acceptance/helpers/workflow-settings.cjs');
-const { runSourceComponents, scrollClearOfFooter } = require('./settings-accessibility.cjs');
+const { runSourceComponents } = require('./settings-accessibility.cjs');
 const settingsSpacingRecorder = require('./settings-spacing.cjs');
 const materialFormatsLayout = require('./material-formats-layout.cjs');
 const [baseURL, artifacts, staffId, tenantId, email] = process.argv.slice(2);
@@ -253,12 +253,7 @@ async function verifyPolarisSettings(page, width, scope, scan, report) {
           report.externalRequests.push(route.request().url()); return route.abort();
         });
         const page = await context.newPage();
-        const spacingRecorder = settingsSpacingRecorder(page, path.join(artifacts, `${persistent ? 'persistent' : 'overlay'}-${width}-spacing`));
-        const recordSpacing = async state => {
-          const focused = page.locator('#settings-form :focus');
-          if (await focused.count()) await scrollClearOfFooter(focused);
-          return spacingRecorder(state);
-        };
+        const recordSpacing = settingsSpacingRecorder(page, path.join(artifacts, `${persistent ? 'persistent' : 'overlay'}-${width}-spacing`));
         await fs.mkdir(path.join(artifacts, `${persistent ? 'persistent' : 'overlay'}-${width}-spacing`), { recursive: true });
         page.on('pageerror', error => report.pageErrors.push(error.message)); rejectNativeDialogs(page, report.pageErrors);
         const staffSettingsPosts = [], apiWrites = [];

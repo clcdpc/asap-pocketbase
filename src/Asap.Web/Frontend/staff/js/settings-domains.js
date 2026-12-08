@@ -1082,7 +1082,7 @@ export function createSettingsDomainEditors({ root, onChange = () => {}, onRetry
     const gap = 6;
     const top = (viewport?.offsetTop || 0) + gap;
     let bottom = (viewport?.offsetTop || 0) + (viewport?.height || window.innerHeight) - gap;
-    if (dom.saveBar?.classList.contains('attention')) {
+    if (dom.saveBar && window.getComputedStyle(dom.saveBar).position === 'sticky') {
       bottom = Math.min(bottom, dom.saveBar.getBoundingClientRect().top - gap);
     }
     let input = dom.codeSearch.getBoundingClientRect();

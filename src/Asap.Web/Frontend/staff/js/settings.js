@@ -386,7 +386,8 @@ export function createSettingsController({
   let pendingInheritanceNotice = null;
   let templateValidationTarget = null;
   let staffEmailValidationNotice = null;
-  let staffFocusSequence = 0;
+  let settingsFocusSequence = 0;
+  let spaceAboveFooter = null;
 
   function releaseLogoDraft() {
     if (logoDraftUrl) URL.revokeObjectURL(logoDraftUrl);
@@ -826,7 +827,7 @@ export function createSettingsController({
     }
     if (target && !target.matches('input, select, textarea, button, [tabindex]')) target.setAttribute('tabindex', '-1');
     focusSettingControl(target);
-    queueStaffReveal(target);
+    queueSettingsReveal(target);
     if (typeof notice.clearNavigation === 'function') notice.clearNavigation();
     notice.clearNavigation = announce(`Showing ${destination.label} in ${settingsPanelLabels.get(destination.panel)}. ${destination.recovery ? `${destination.recovery} ` : ''}Unsaved changes are preserved.`);
   }
@@ -1064,28 +1065,52 @@ export function createSettingsController({
     if (isSettingsContextCurrent(notice.context)) notice.clear();
   }
 
-  function revealStaffControl(control, context, sequence) {
-    if (sequence !== staffFocusSequence || !isSettingsContextCurrent(context) || !state.visible || state.activePanel !== 'staff' ||
-        state.pendingMutation || state.loading || dom.form.hidden || dom.form.inert || document.activeElement !== control ||
-        !control.isConnected || !root.contains(control) || !control.closest('.settings-staff-roster') ||
-        !control.matches('input, select, textarea, button') || control.matches(':disabled') || control.closest('[hidden], [inert]')) return;
-    // A pointer is already over its button. Moving it during pointerdown can
-    // lose the click; keyboard focus still needs the measured outline reveal.
-    if (control.matches('button') && !control.matches(':focus-visible')) return;
-    const view = root.ownerDocument.defaultView, bounds = control.getBoundingClientRect(), style = view.getComputedStyle(control);
-    const clearance = Math.max(6, (parseFloat(style.outlineWidth) || 0) + (parseFloat(style.outlineOffset) || 0)) + 1;
-    const viewport = view.visualViewport, top = (viewport?.offsetTop || 0) + clearance;
-    const bottom = (viewport?.offsetTop || 0) + (viewport?.height || view.innerHeight) - clearance;
-    if (!bounds.width || !bounds.height || bounds.height > bottom - top) return;
-    const scroll = bounds.top < top ? bounds.top - top : Math.max(0, bounds.bottom - bottom);
-    if (scroll) view.scrollBy({ top: scroll, behavior: 'instant' });
+  function syncSaveFooter() {
+    const height = dom.saveBar.classList.contains('attention') ? dom.saveBar.getBoundingClientRect().height : 0;
+    const viewportHeight = window.visualViewport?.height || window.innerHeight;
+    // Leave room for two standard Settings controls and their focus outlines.
+    const available = viewportHeight - height;
+    const nextSpace = height > 0 && available >= 96 ? available : null;
+    dom.saveBar.classList.toggle('in-flow', height > 0 && nextSpace === null);
+    const needsReveal = nextSpace !== null && (spaceAboveFooter === null || nextSpace < spaceAboveFooter);
+    spaceAboveFooter = nextSpace;
+    if (needsReveal) queueSettingsReveal(document.activeElement, true);
   }
 
-  function queueStaffReveal(control) {
-    if (!control?.matches?.('input, select, textarea, button') || !control.closest('.settings-staff-roster')) return;
-    const context = captureSettingsContext(), sequence = ++staffFocusSequence;
-    revealStaffControl(control, context, sequence);
-    root.ownerDocument.defaultView.requestAnimationFrame?.(() => revealStaffControl(control, context, sequence));
+  function revealSettingsControl(control, context, sequence, footerOnly) {
+    if (sequence !== settingsFocusSequence || !isSettingsContextCurrent(context) || !state.visible ||
+        state.pendingMutation || state.loading || dom.form.hidden || dom.form.inert || document.activeElement !== control ||
+        !dom.form.contains(control) || dom.saveBar.contains(control) || control.id === 'patron-code-picker' ||
+        control.matches(':disabled, :active') || control.closest('[hidden], [inert], [popover]')) return;
+    // A pointer is already over its button. Moving it during pointerdown can
+    // lose the click; keyboard focus still needs the measured outline reveal.
+    if (!footerOnly && control.matches('button, a') && !control.matches(':focus-visible')) return;
+    const bounds = control.getBoundingClientRect(), style = window.getComputedStyle(control);
+    if (!bounds.width || !bounds.height) return;
+    const clearance = Math.max(6, (parseFloat(style.outlineWidth) || 0) + (parseFloat(style.outlineOffset) || 0)) + 1;
+    const viewport = window.visualViewport, viewportTop = viewport?.offsetTop || 0;
+    const top = viewportTop + clearance, viewportBottom = viewportTop + (viewport?.height || window.innerHeight);
+    const footer = spaceAboveFooter === null ? null : dom.saveBar.getBoundingClientRect();
+    const footerTop = footer?.bottom > viewportTop ? footer.top : viewportBottom;
+    const bottom = Math.min(viewportBottom, footerTop) - clearance;
+    if (footerOnly || !control.closest('.settings-staff-roster')) {
+      if (footerTop >= viewportBottom || bounds.bottom <= bottom || bounds.top >= viewportBottom || bounds.bottom <= viewportTop) return;
+    }
+    const fits = bounds.height <= bottom - top;
+    if (!fits && footerTop >= viewportBottom) return;
+    const center = (bounds.top + bounds.bottom) / 2;
+    const start = fits ? bounds.top : center, end = fits ? bounds.bottom : center;
+    const scroll = start < top ? start - top : Math.max(0, end - bottom);
+    if (scroll) window.scrollBy({ top: scroll, behavior: 'instant' });
+  }
+
+  function queueSettingsReveal(control, footerOnly = false) {
+    if (!control?.matches?.('input, select, textarea, button, a[href]') || !dom.form.contains(control)) return;
+    const roster = control.closest('.settings-staff-roster');
+    if (!roster && spaceAboveFooter === null) return;
+    const context = captureSettingsContext(), sequence = ++settingsFocusSequence;
+    if (!footerOnly && roster) revealSettingsControl(control, context, sequence, false);
+    window.requestAnimationFrame?.(() => revealSettingsControl(control, context, sequence, footerOnly));
   }
 
   function notify(message, kind = '') {
@@ -1152,6 +1177,7 @@ export function createSettingsController({
     const dirty = isDirty();
     const settingsDirty = hasSettingsDraft();
     const needsAttention = dirty || state.conflict || state.awaitingReload || state.outcomeUncertain || state.saving;
+    const attentionChanged = needsAttention !== dom.saveBar.classList.contains('attention');
     dom.saveBar.classList.toggle('attention', needsAttention);
     dom.save.disabled = !settingsDirty || state.conflict || state.awaitingReload || state.saving || (isSystem() && !state.organizationsReady);
     const brandingLocked = state.conflict || state.awaitingReload || Boolean(state.pendingMutation);
@@ -1179,6 +1205,7 @@ export function createSettingsController({
     dom.resetIndividual.disabled = !canChooseReset();
     for (const row of staffRows.values()) row.sync();
     emailTest.sync();
+    if (attentionChanged) syncSaveFooter();
   }
 
   function draftChanged(event) {
@@ -1191,7 +1218,6 @@ export function createSettingsController({
       pendingInheritanceNotice?.();
       pendingInheritanceNotice = notify(`${event.resetLabel}: using the System value is pending. Save settings to apply.`, '');
     }
-    queueStaffReveal(event?.target);
   }
 
   function rawSection(section) {
@@ -3256,6 +3282,11 @@ export function createSettingsController({
     if (disposed || state.bound) return;
     state.bound = true;
     listen(dom.form, 'submit', saveSettings);
+    const footerObserver = window.ResizeObserver ? new window.ResizeObserver(syncSaveFooter) : null;
+    footerObserver?.observe(dom.saveBar, { box: 'border-box' });
+    events.signal.addEventListener('abort', () => footerObserver?.disconnect(), { once: true });
+    listen(window, 'resize', syncSaveFooter);
+    listen(window.visualViewport, 'resize', syncSaveFooter);
     const trackInheritanceEdit = event => {
       const control = event.target;
       if (isSystem() || !state.data || !control.matches('input, textarea, select') || control.disabled) return;
@@ -3284,14 +3315,11 @@ export function createSettingsController({
     listen(dom.form, 'change', trackInheritanceEdit, true);
     listen(dom.form, 'input', draftChanged);
     listen(dom.form, 'change', draftChanged);
-    listen(root.ownerDocument, 'focusin', event => {
-      staffFocusSequence++;
-      queueStaffReveal(event.target);
-    });
+    listen(dom.form, 'focusin', event => queueSettingsReveal(event.target));
     listen(root, 'keydown', event => {
       // Keyboard use can reveal focus on a pointer-focused button without a
       // new focusin event. Recheck after its native activation and layout.
-      if (event.target.matches?.('button')) queueStaffReveal(event.target);
+      if (event.target.matches?.('button')) queueSettingsReveal(event.target);
     });
     listen(dom.form, 'input', event => {
       const notice = staffEmailValidationNotice;

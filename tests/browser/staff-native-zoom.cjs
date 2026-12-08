@@ -497,11 +497,13 @@ module.exports.verifyRoster = async function verifyStaffRosterNativeZoom({ baseU
           const hit = document.elementFromPoint(x, y);
           const style = getComputedStyle(control), outlineExtent = control.matches(':focus-visible')
             ? Math.max(0, (parseFloat(style.outlineWidth) || 0) + (parseFloat(style.outlineOffset) || 0)) : 0;
+          const footer = document.querySelector('.settings-save-bar');
+          const bottom = getComputedStyle(footer).position === 'sticky' ? Math.min(innerHeight, footer.getBoundingClientRect().top) : innerHeight;
           return { active: control === document.activeElement, inViewport: x >= 0 && x < innerWidth && y >= 0 && y < innerHeight,
             unobscured: hit === control || control.contains(hit), center: { x, y },
             bounds: { left: bounds.left, right: bounds.right, top: bounds.top, bottom: bounds.bottom },
-            outlineExtent, fullVerticalRequired: bounds.height + outlineExtent * 2 <= innerHeight,
-            fullVertical: bounds.top - outlineExtent >= 0 && bounds.bottom + outlineExtent <= innerHeight,
+            outlineExtent, fullVerticalRequired: bounds.height + outlineExtent * 2 <= bottom,
+            fullVertical: bounds.top - outlineExtent >= 0 && bounds.bottom + outlineExtent <= bottom,
             hit: hit ? { tag: hit.localName, id: hit.id, className: String(hit.className) } : null };
         });
         const session = await context.newCDPSession(page), metrics = await session.send('Page.getLayoutMetrics');
@@ -544,8 +546,6 @@ module.exports.verifyRoster = async function verifyStaffRosterNativeZoom({ baseU
       const email = row.getByLabel(/^Email address/);
       assert.equal(await email.evaluate(input => input === document.activeElement), true);
       await email.fill('native.roster.draft@example.org');
-      // At 200% zoom the sticky footer can cover the email field until the user scrolls.
-      await email.evaluate(input => input.scrollIntoView({ block: 'center', behavior: 'instant' }));
       await scanRoster('staff-roster-expanded', email);
       await filter.focus(); await page.keyboard.press('Space');
       await inactive.locator('.settings-staff-summary').press('Enter');
@@ -563,7 +563,6 @@ module.exports.verifyRoster = async function verifyStaffRosterNativeZoom({ baseU
       const createEmail = page.locator('#staff-add-email');
       assert.equal(await createEmail.evaluate(input => input === document.activeElement), true);
       await createEmail.fill('native.create.draft@example.org');
-      await createEmail.evaluate(input => input.scrollIntoView({ block: 'center', behavior: 'instant' }));
       await scanRoster('staff-roster-add', createEmail);
       await page.keyboard.press('Escape');
       assert.equal(await add.evaluate(button => button === document.activeElement), true);

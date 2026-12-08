@@ -41,8 +41,9 @@ async function focusProof(control) {
       ? Math.max(0, parseFloat(style.outlineWidth) + parseFloat(style.outlineOffset)) : 0;
     const footer = document.querySelector('.settings-save-bar');
     const barPosition = getComputedStyle(footer).position;
-    const availableHeight = barPosition === 'sticky' ? Math.min(innerHeight, footer.getBoundingClientRect().top) : innerHeight;
-    const fullVerticalRequired = Boolean(node.closest('.settings-staff-roster')) && bounds.height + extent * 2 <= availableHeight;
+    const bottom = barPosition === 'sticky' && !footer.contains(node) ? Math.min(innerHeight, footer.getBoundingClientRect().top) : innerHeight;
+    const fullVerticalRequired = Boolean(node.closest('.settings-staff-roster, #staff-audit-history, #patron-login-note')) &&
+      bounds.height + extent * 2 <= bottom;
     let caret = null;
     if (node.matches('input[type="text"], input[type="email"], textarea') && node.selectionEnd !== null) {
       const measure = document.createElement('canvas').getContext('2d');
@@ -64,7 +65,7 @@ async function focusProof(control) {
       unobscured: hit === node || node.contains(hit), x, y,
       focusVisible: node.matches(':focus-visible'), outlineWidth: parseFloat(getComputedStyle(node).outlineWidth),
       bounds: { left: bounds.left, right: bounds.right, top: bounds.top, bottom: bounds.bottom }, outlineExtent: extent,
-      fullVerticalRequired, fullVertical: bounds.top - extent >= 0 && bounds.bottom + extent <= innerHeight,
+      fullVerticalRequired, fullVertical: bounds.top - extent >= 0 && bounds.bottom + extent <= bottom,
       caret,
       horizontal: node.localName === 'input' ? { scrollLeft: node.scrollLeft, scrollWidth: node.scrollWidth,
         clientWidth: node.clientWidth, roundedMaximum: node.scrollWidth - node.clientWidth } : null,
@@ -72,18 +73,6 @@ async function focusProof(control) {
       hit: hit?.id || hit?.className, barPosition };
   });
 }
-
-// The user can scroll a focused control clear of the sticky footer.
-const scrollClearOfFooter = (control, point) => control.evaluate((node, point) => {
-  const bounds = node.getBoundingClientRect();
-  const { x, y } = point ?? { x: bounds.left + bounds.width / 2, y: bounds.top + bounds.height / 2 };
-  const footer = document.elementFromPoint(x, y)?.closest('.settings-save-bar.attention');
-  if (footer) {
-    const footerTop = footer.getBoundingClientRect().top;
-    const target = point ? footerTop / 2 : Math.min(footerTop - 1, bounds.height / 2 + 8);
-    window.scrollBy({ top: y - target, behavior: 'instant' });
-  }
-}, point);
 
 async function clampedHorizontalMaximum(control) {
   // scrollWidth/clientWidth are integer CSS pixels while scrollLeft can be a
@@ -459,10 +448,6 @@ async function runSourceComponents(artifacts) {
           (!proof.fullVerticalRequired || proof.fullVertical),
           true, JSON.stringify(proof));
       };
-      const proveAfterFooterScroll = async control => {
-        await scrollClearOfFooter(control);
-        await prove(control);
-      };
       const orientation = configuration.width / zoom <= 760 ? 'horizontal' : 'vertical';
       assert.equal(await page.locator('#settings-nav').getAttribute('aria-orientation'), orientation);
       const firstTab = page.locator('#settings-nav-start'); await firstTab.focus(); await page.keyboard.press(orientation === 'vertical' ? 'ArrowDown' : 'ArrowRight');
@@ -746,40 +731,61 @@ async function runSourceComponents(artifacts) {
       await page.evaluate(() => window.accessibilitySettings.discardDraft());
       await page.locator('[data-template-key="suggestion_submitted"] [data-template-toggle]').press('Enter');
       await page.locator('#email-submit-subject').focus(); await page.keyboard.press('Tab'); await page.keyboard.press('Tab');
-      await page.keyboard.type('First dirty Body'); await proveAfterFooterScroll(body); await scan('first-dirty-body');
+      await page.keyboard.type('First dirty Body'); await prove(body); await scan('first-dirty-body');
       await page.evaluate(() => window.accessibilitySettings.discardDraft());
       await page.locator('[data-template-key="suggestion_submitted"] [data-template-toggle]').press('Enter');
       const bodyTrigger = page.getByRole('button', { name: 'Insert placeholder into Submission confirmation Body', exact: true });
       await bodyTrigger.focus(); await bodyTrigger.press('Enter');
-      const beforeInsertion = await body.evaluate(node => [scrollX, scrollY, node.scrollTop, node.scrollLeft]);
+      const beforeInsertion = await body.evaluate(node => ({
+        page: [scrollX, scrollY], editor: [node.scrollTop, node.scrollLeft], bottom: node.getBoundingClientRect().bottom
+      }));
       await page.locator('#email-submit-body-placeholders [data-placeholder-key="title"]').press('Enter');
       assert.equal(await body.inputValue(), `${sourceText}{{title}}`);
-      assert.deepEqual(await body.evaluate(node => [scrollX, scrollY, node.scrollTop, node.scrollLeft]), beforeInsertion);
-      const { caret } = await focusProof(body);
-      assert.ok(caret, 'Direct Body insertion restores the caret.');
-      await scrollClearOfFooter(body, { x: caret.left + 1, y: caret.top + caret.height / 2 });
-      assert.equal((await focusProof(body)).caret?.visible, true, 'The Body caret is visible after scrolling it clear of the footer.');
-      await proveAfterFooterScroll(body);
+      await prove(body);
+      const bodyFocus = receipt.focus.at(-1);
+      assert.equal(bodyFocus.caret?.visible, true, 'Direct Body insertion restores a visible caret.');
+      const afterInsertion = await body.evaluate(node => ({
+        page: [scrollX, scrollY], editor: [node.scrollTop, node.scrollLeft],
+        footerTop: document.querySelector('.settings-save-bar').getBoundingClientRect().top
+      }));
+      assert.deepEqual(afterInsertion.editor, beforeInsertion.editor, 'Insertion preserves both editor scroll offsets.');
+      assert.equal(afterInsertion.page[0], beforeInsertion.page[0]);
+      const footerOverlap = bodyFocus.barPosition === 'sticky'
+        ? Math.max(0, beforeInsertion.bottom + bodyFocus.outlineExtent - afterInsertion.footerTop) : 0;
+      const pageShift = afterInsertion.page[1] - beforeInsertion.page[1];
+      assert.ok(footerOverlap > 0 ? pageShift >= 0 && pageShift <= footerOverlap + 2 : pageShift === 0,
+        JSON.stringify({ beforeInsertion, afterInsertion, footerOverlap, pageShift }));
       await scan('direct-body-picker-insertion');
       await page.evaluate(() => window.accessibilitySettings.discardDraft());
       await page.locator('#settings-nav-staff').click();
       const row = page.locator('.settings-staff-row'); await row.waitFor();
       await row.locator('.settings-staff-summary').press('Enter'); await page.keyboard.press('Tab');
-      const email = row.locator('input[type="email"]'); await page.keyboard.type('x'); await proveAfterFooterScroll(email);
+      const email = row.locator('input[type="email"]'); await page.keyboard.type('x'); await prove(email);
       await scan('first-dirty-staff-email');
-      for (let index = 0; index < 6; index++) { await page.keyboard.press('Tab'); await proveAfterFooterScroll(page.locator(':focus')); }
+      if (configuration.name === 'mobile') {
+        const revealedScroll = await page.evaluate(() => scrollY);
+        await page.mouse.wheel(0, -24);
+        await page.waitForFunction(previous => scrollY < previous, revealedScroll);
+        const manualScroll = await page.evaluate(() => scrollY);
+        await page.keyboard.type('y');
+        await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
+        assert.equal(await page.evaluate(() => scrollY), manualScroll, 'Later typing preserves the user’s page scroll.');
+      }
+      for (let index = 0; index < 6; index++) { await page.keyboard.press('Tab'); await prove(page.locator(':focus')); }
+      await page.keyboard.press('Tab'); await prove(page.locator('#staff-audit-history'));
+      await page.keyboard.press('Shift+Tab'); await prove(row.getByRole('button', { name: 'Save changes', exact: true }));
       await page.keyboard.press('Shift+Tab');
       assert.equal(await row.getByRole('button', { name: 'Cancel', exact: true }).evaluate(node => node === document.activeElement), true);
       await page.keyboard.press('Enter'); await prove(email);
       assert.equal(await email.inputValue(), 'fixture@example.org');
       await page.keyboard.press('Tab');
       const displayName = row.locator('input[type="text"]');
-      await page.keyboard.type(' x'); await proveAfterFooterScroll(displayName);
+      await page.keyboard.type(' x'); await prove(displayName);
       await row.getByRole('button', { name: 'Cancel', exact: true }).click();
       await page.keyboard.press('Tab'); await page.keyboard.press('Tab');
       const role = row.locator('select').first();
       await page.keyboard.press('ArrowUp');
-      assert.equal(await role.inputValue(), 'admin'); await proveAfterFooterScroll(role);
+      assert.equal(await role.inputValue(), 'admin'); await prove(role);
       await row.getByRole('button', { name: 'Cancel', exact: true }).click();
       const rowCancel = row.getByRole('button', { name: 'Cancel', exact: true });
       await email.fill(''); await row.getByRole('button', { name: 'Save changes', exact: true }).click();
@@ -789,7 +795,7 @@ async function runSourceComponents(artifacts) {
       assert.equal(await page.evaluate(() => window.accessibilitySettings.isDirty()), false);
       assert.equal(await page.locator('#staff-access-status').textContent(), '', 'Row Cancel retires its owned required notice.');
       await email.fill(''); await row.getByRole('button', { name: 'Save changes', exact: true }).click();
-      await page.keyboard.press('Escape'); await proveAfterFooterScroll(row.locator('.settings-staff-summary'));
+      await page.keyboard.press('Escape'); await prove(row.locator('.settings-staff-summary'));
       assert.equal(await email.inputValue(), '', 'Row Escape retains its draft.');
       assert.equal(await page.evaluate(() => window.accessibilitySettings.isDirty()), true);
       assert.equal(await page.locator('#staff-access-status').textContent(), '', 'Row Escape retires its owned required notice.');
@@ -799,17 +805,17 @@ async function runSourceComponents(artifacts) {
       await page.evaluate(() => document.getElementById('staff-show-inactive').focus({ preventScroll: true }));
       // Settle the setup focus reveal before arranging the pointer target.
       await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
-      // Arrange the button just above the sticky footer before pointerdown.
+      // Arrange the button at the visible bottom edge before pointerdown.
       // Nothing scrolls or refocuses the target before pointerup.
       await rowCancel.evaluate(node => {
         const footer = document.querySelector('.settings-save-bar').getBoundingClientRect();
-        scrollBy(0, node.getBoundingClientRect().bottom - footer.top);
+        scrollBy(0, node.getBoundingClientRect().bottom - Math.min(innerHeight, footer.top));
       });
       await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
       const pointerBefore = await rowCancel.boundingBox();
-      const footerTop = await page.locator('.settings-save-bar').evaluate(node => node.getBoundingClientRect().top);
-      assert.ok(Math.abs(pointerBefore.y + pointerBefore.height - footerTop) <= 1, JSON.stringify(pointerBefore));
-      const point = { x: pointerBefore.x + pointerBefore.width / 2, y: Math.min(footerTop - 1, pointerBefore.y + pointerBefore.height - 1) };
+      const visibleBottom = await page.locator('.settings-save-bar').evaluate(node => Math.min(innerHeight, node.getBoundingClientRect().top));
+      assert.ok(Math.abs(pointerBefore.y + pointerBefore.height - visibleBottom) <= 1, JSON.stringify(pointerBefore));
+      const point = { x: pointerBefore.x + pointerBefore.width / 2, y: Math.min(visibleBottom - 1, pointerBefore.y + pointerBefore.height - 1) };
       await page.mouse.move(point.x, point.y); await page.mouse.down();
       const pointerDown = await rowCancel.boundingBox();
       assert.deepEqual(pointerDown, pointerBefore, 'Pointer focus cannot move a roster button before release.');
@@ -852,7 +858,7 @@ async function runSourceComponents(artifacts) {
       assert.equal(await page.locator('#staff-access-status').textContent(), '');
       await page.locator('#staff-add-toggle').press('Enter');
       await page.locator('#staff-add-submit').click();
-      await page.locator('#staff-add-email').fill('sam'); await proveAfterFooterScroll(page.locator('#staff-add-email'));
+      await page.locator('#staff-add-email').fill('sam'); await prove(page.locator('#staff-add-email'));
       assert.equal(await page.locator('#staff-access-status').textContent(), '', 'Nonempty partial input retires only its obsolete required notice.');
       const staffWritesBefore = writes.length;
       await page.locator('#staff-add-submit').click();
@@ -860,7 +866,7 @@ async function runSourceComponents(artifacts) {
       assert.equal(writes.length, staffWritesBefore, 'A partial email does not dispatch a mutation.');
       await page.locator('#staff-add-email').fill('corrected@example.org');
       assert.equal(await page.locator('#staff-access-status').textContent(), '');
-      await page.keyboard.press('Escape'); await proveAfterFooterScroll(page.locator('#staff-add-toggle'));
+      await page.keyboard.press('Escape'); await prove(page.locator('#staff-add-toggle'));
       await page.locator('#staff-add-toggle').press('Enter');
       assert.equal(await page.locator('#staff-add-email').inputValue(), 'corrected@example.org', 'Escape preserves the Add draft.');
       await page.locator('#staff-add-email').fill(''); await page.locator('#staff-add-submit').click();
@@ -896,6 +902,41 @@ async function runSourceComponents(artifacts) {
       await page.waitForFunction(() => document.getElementById('settings-save-title').textContent === 'No unsaved changes');
       await page.locator('#settings-scope').selectOption('2');
       await page.waitForFunction(() => window.accessibilitySettings.currentScope() === '2' && window.accessibilitySettings.isReady());
+      if (configuration.name === 'native-400') {
+        await page.locator('#settings-nav-patron').click();
+        const note = page.locator('#patron-login-note');
+        const footer = page.locator('.settings-save-bar');
+        const measureFooter = () => footer.evaluate(bar => ({
+          position: getComputedStyle(bar).position, height: bar.getBoundingClientRect().height,
+          viewport: visualViewport.height, dirty: bar.classList.contains('attention')
+        }));
+        await note.focus();
+        const clean = await measureFooter();
+        await page.keyboard.type('x');
+        const short = await measureFooter();
+        assert.ok(short.dirty && short.height > short.viewport && short.height > clean.height, JSON.stringify({ clean, short }));
+        assert.equal(short.position, 'static', 'A library draft with a taller footer leaves the editor in view.');
+        await prove(note);
+        assert.equal(await note.inputValue(), 'x');
+        await scan('library-draft-at-native-400');
+
+        await page.setViewportSize({ width: configuration.width, height: 1800 });
+        await page.waitForFunction(() => getComputedStyle(document.querySelector('.settings-save-bar')).position === 'sticky');
+        const tall = await measureFooter();
+        assert.ok(tall.dirty && tall.viewport > tall.height, JSON.stringify(tall));
+        await prove(note);
+        await page.setViewportSize({ width: configuration.width, height: 805 });
+        await page.waitForFunction(() => getComputedStyle(document.querySelector('.settings-save-bar')).position === 'static');
+        const shortAgain = await measureFooter();
+        assert.ok(shortAgain.dirty && shortAgain.height > shortAgain.viewport, JSON.stringify(shortAgain));
+        assert.equal(await note.inputValue(), 'x');
+        receipt.libraryFooterResize = { clean, short, tall, shortAgain };
+        assert.equal(await page.locator('#settings-reset').isEnabled(), true);
+        assert.equal(await page.locator('#settings-reset-individual').isEnabled(), true);
+        await decideConfirmation(page, () => page.locator('#settings-discard').click(), dialog => dialog.accept());
+        await page.waitForFunction(() => document.getElementById('settings-save-title').textContent === 'No unsaved changes');
+        assert.equal(await note.inputValue(), '');
+      }
       await firstTab.click();
       assert.equal(await page.locator('#excluded-promotion-toms').isDisabled(), true);
       assert.equal(await page.locator('#manage-library-participation').isDisabled(), true);
@@ -941,7 +982,7 @@ async function runSourceComponents(artifacts) {
   return states;
 }
 
-module.exports = { runSourceComponents, contrast, scrollClearOfFooter };
+module.exports = { runSourceComponents, contrast };
 if (require.main === module) runSourceComponents(path.resolve(process.argv[2])).then(states => {
   console.log(JSON.stringify(states.map(state => ({ name: state.name, zoom: state.zoom, cdpZoom: state.cdpZoom,
     width: state.width, height: state.height, focus: state.focus.length, history: state.history.length, violations: state.violations.length }))));
