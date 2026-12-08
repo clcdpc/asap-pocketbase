@@ -1094,7 +1094,7 @@ export function createSettingsController({
     const footerOverlaps = footerTop < viewportBottom && bounds.bottom > bottom && bounds.top < viewportBottom &&
       bounds.bottom > viewportTop;
     const pointerButton = control.matches('button, a') && !control.matches(':focus-visible');
-    if (!footerOverlaps && (footerOnly || pointerButton || !control.closest('.settings-staff-roster'))) return;
+    if (!footerOverlaps && (footerOnly || pointerButton || state.activePanel !== 'staff')) return;
     const fits = bounds.height <= bottom - top;
     if (!fits && footerTop >= viewportBottom) return;
     const center = (bounds.top + bounds.bottom) / 2;
@@ -1105,10 +1105,10 @@ export function createSettingsController({
 
   function queueSettingsReveal(control, footerOnly = false) {
     if (!control?.matches?.('input, select, textarea, button, a[href]') || !dom.form.contains(control)) return;
-    const roster = control.closest('.settings-staff-roster');
-    if (!roster && spaceAboveFooter === null) return;
+    const staffPanel = state.activePanel === 'staff';
+    if (!staffPanel && spaceAboveFooter === null) return;
     const context = captureSettingsContext(), sequence = ++settingsFocusSequence;
-    if (!footerOnly && roster) revealSettingsControl(control, context, sequence, false);
+    if (!footerOnly && staffPanel) revealSettingsControl(control, context, sequence, false);
     window.requestAnimationFrame?.(() => revealSettingsControl(control, context, sequence, footerOnly));
   }
 
