@@ -510,6 +510,7 @@ async function verifyPolarisSettings(page, width, scope, scan, report) {
         }));
         const auditSpacing = async state => {
           const before = await draftStatus(), writesBefore = apiWrites.length;
+          await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
           let geometry;
           try { geometry = await recordSpacing(state); }
           finally { await page.screenshot({ path: path.join(artifacts, `${state}.png`), fullPage: true }); }

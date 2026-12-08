@@ -1078,13 +1078,11 @@ export function createSettingsController({
   }
 
   function revealSettingsControl(control, context, sequence, footerOnly) {
+    // Keep a pressed target still while allowing focus reveal after a click rerenders a control.
     if (sequence !== settingsFocusSequence || !isSettingsContextCurrent(context) || !state.visible ||
         state.pendingMutation || state.loading || dom.form.hidden || dom.form.inert || document.activeElement !== control ||
         !dom.form.contains(control) || dom.saveBar.contains(control) || control.id === 'patron-code-picker' ||
         control.matches(':disabled, :active') || control.closest('[hidden], [inert], [popover]')) return;
-    // A pointer is already over its button. Moving it during pointerdown can
-    // lose the click; keyboard focus still needs the measured outline reveal.
-    if (!footerOnly && control.matches('button, a') && !control.matches(':focus-visible')) return;
     const bounds = control.getBoundingClientRect(), style = window.getComputedStyle(control);
     if (!bounds.width || !bounds.height) return;
     const clearance = Math.max(6, (parseFloat(style.outlineWidth) || 0) + (parseFloat(style.outlineOffset) || 0)) + 1;
@@ -1093,9 +1091,10 @@ export function createSettingsController({
     const footer = spaceAboveFooter === null ? null : dom.saveBar.getBoundingClientRect();
     const footerTop = footer?.bottom > viewportTop ? footer.top : viewportBottom;
     const bottom = Math.min(viewportBottom, footerTop) - clearance;
-    if (footerOnly || !control.closest('.settings-staff-roster')) {
-      if (footerTop >= viewportBottom || bounds.bottom <= bottom || bounds.top >= viewportBottom || bounds.bottom <= viewportTop) return;
-    }
+    const footerOverlaps = footerTop < viewportBottom && bounds.bottom > bottom && bounds.top < viewportBottom &&
+      bounds.bottom > viewportTop;
+    const pointerButton = control.matches('button, a') && !control.matches(':focus-visible');
+    if (!footerOverlaps && (footerOnly || pointerButton || !control.closest('.settings-staff-roster'))) return;
     const fits = bounds.height <= bottom - top;
     if (!fits && footerTop >= viewportBottom) return;
     const center = (bounds.top + bounds.bottom) / 2;
