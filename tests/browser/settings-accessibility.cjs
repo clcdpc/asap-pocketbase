@@ -7,6 +7,8 @@ const { decideConfirmation, rejectNativeDialogs } = require('./confirmation.cjs'
 
 const sourceText = 'Prefix selected suffix';
 const shortTemplateBody = 'one\ntwo\nthree\nfour\nfive\nsix';
+const rejectedLoginNote = 'Bring a favorite book.';
+const loginNoteError = 'Include a library card reminder in the Login note.';
 const keys = ['suggestion_submitted', 'purchase_approved', 'already_owned', 'hold_placed', 'rejected'];
 const frontend = path.resolve(__dirname, '../../src/Asap.Web/Frontend');
 
@@ -26,7 +28,7 @@ function settingsData(scope) {
     stored: { systemSettings: { enabledLibraryOrgIds: [2], libraryOrgIds: [2] }, polaris: {},
       configuredSystem: configured, libraryOverride: scope === 'system' ? null : {
         publicationOptions: empty, commonCreators: { exists: false, values: [] }, allowedPatronCodeIds: empty,
-        providers: [], templates: []
+        providers: [], formats: [], templates: []
       },
       origins: [], providers: [], formats: [], customFields: [], formatRules: [], autoClaimRules: [], templates },
     effective: { formats: [], externalSearchProviders: [], customFields: [], logoAltText: 'Fixture' },
@@ -365,6 +367,36 @@ async function verifyPromotionTomLayout(page, scan, captureView, setChoicesAvail
   return results;
 }
 
+async function verifyFocusAfterFooterGrowth(page, prove, scan) {
+  await page.locator('#settings-nav-workflow').click();
+  const checkbox = page.getByRole('checkbox', { name: 'Let patrons decline automatic holds', exact: true });
+  const initial = await checkbox.isChecked();
+  await checkbox.focus();
+  await checkbox.evaluate(node => {
+    const pane = node.closest('#settings-scroll');
+    pane.scrollTop += node.getBoundingClientRect().bottom - pane.getBoundingClientRect().bottom + 10;
+  });
+  const before = await settingsLayout(page);
+  assertBoundedSettings(before);
+  const focused = await focusProof(checkbox);
+  assert.ok(focused.active && focused.fullVertical && before.pane.bottom - focused.bounds.bottom <= 11,
+    'The focused checkbox starts fully visible near the lower edge of the pane.');
+
+  await page.keyboard.press('Space');
+  const after = await prove(checkbox);
+  assert.equal(after.fullVertical, true, 'The first Space keeps the whole focus outline above the footer.');
+  const shrunk = await settingsLayout(page);
+  assertBoundedSettings(shrunk);
+  assert.ok(shrunk.footer.height > before.footer.height && shrunk.pane.height < before.pane.height);
+  assert.equal(await checkbox.isChecked(), !initial);
+
+  await page.keyboard.press('Space');
+  assert.equal(await checkbox.isChecked(), initial, 'A second Space toggles the same checkbox.');
+  assert.equal(await page.locator('#settings-save-title').textContent(), 'No unsaved changes');
+  await scan('workflow-checkbox-after-toggle');
+  await page.locator('#settings-nav-start').click();
+}
+
 async function verifyShortFooterFocus(page, prove, scan) {
   const viewport = page.viewportSize();
   const discard = () => page.evaluate(() => window.accessibilitySettings.discardDraft());
@@ -491,6 +523,50 @@ async function verifyShortFooterFocus(page, prove, scan) {
   await page.setViewportSize(viewport);
 }
 
+async function verifyRejectedSaveFeedback(page, pointerClick, scan, writes) {
+  const viewport = page.viewportSize();
+  await page.setViewportSize({ width: 390, height: 325 });
+  await page.locator('#settings-nav-patron').click();
+  const loginNote = page.locator('#patron-login-note');
+  const formNote = page.locator('#patron-suggestion-form-note');
+  const formDraft = 'Suggestions can take a few days to review.';
+  const correctedLoginNote = 'Bring your library card to sign in.';
+  const save = page.locator('#settings-save');
+  const before = writes.length;
+  await loginNote.fill(rejectedLoginNote);
+  await formNote.fill(formDraft);
+  const layout = await settingsLayout(page);
+  assert.ok(!layout.bounded && layout.pageScrolls, JSON.stringify(layout));
+
+  const [rejection] = await Promise.all([
+    page.waitForResponse(response => response.url().endsWith('/api/asap/staff/settings') && response.request().method() === 'POST'),
+    pointerClick(save)
+  ]);
+  assert.equal(rejection.status(), 400);
+  await page.waitForFunction(message => document.getElementById('settings-message').textContent === message, loginNoteError);
+  const feedback = await page.locator('#settings-message').evaluate(node => {
+    const bounds = node.getBoundingClientRect();
+    const hit = document.elementFromPoint(bounds.left + bounds.width / 2, bounds.top + bounds.height / 2);
+    return { visible: bounds.top >= 0 && bounds.bottom <= innerHeight && hit === node, top: bounds.top, bottom: bounds.bottom };
+  });
+  assert.ok(feedback.visible, `The rejection is visible without manually scrolling: ${JSON.stringify(feedback)}`);
+  assert.equal(writes.length, before + 1);
+  assert.equal(await loginNote.inputValue(), rejectedLoginNote);
+  assert.equal(await formNote.inputValue(), formDraft);
+  await scan('short-viewport-save-rejection');
+
+  await loginNote.fill(correctedLoginNote);
+  await pointerClick(save);
+  await page.waitForFunction(() => document.getElementById('settings-message').textContent === 'Settings saved.' &&
+    document.getElementById('settings-save-title').textContent === 'No unsaved changes');
+  assert.equal(writes.length, before + 2, 'The corrected draft saves on the next click.');
+  assert.equal(writes.at(-1).orgId, '2');
+  assert.deepEqual(writes.at(-1).patron, { loginNote: correctedLoginNote, suggestionFormNote: formDraft });
+  assert.equal(await loginNote.inputValue(), correctedLoginNote);
+  assert.equal(await formNote.inputValue(), formDraft);
+  await page.setViewportSize(viewport);
+}
+
 async function runSourceComponents(artifacts) {
   await fs.mkdir(artifacts, { recursive: true });
   const axe = await fs.readFile(require.resolve('axe-core/axe.min.js'), 'utf8');
@@ -509,17 +585,32 @@ async function runSourceComponents(artifacts) {
     });
     const errors = [], external = [], writes = [];
     let tomChoicesAvailable = true, shortFooterFixtures = false;
+    let savedPatronOverrides;
     try {
       await context.route('**/*', async route => {
         const url = new URL(route.request().url());
         if (url.origin !== 'http://asap.test') { external.push(url.href); return route.abort(); }
         if (url.pathname === '/api/asap/staff/session') return route.fulfill({ json: { authenticated: true, antiforgeryToken: 'fixture-token' } });
         if (url.pathname === '/api/asap/staff/settings') {
-          if (route.request().method() !== 'GET') { writes.push(route.request().postDataJSON()); return route.fulfill({ json: { code: 'saved', data: { orgId: 'system', version: 'settings-v2' } } }); }
+          if (route.request().method() !== 'GET') {
+            const body = route.request().postDataJSON();
+            writes.push(body);
+            if (body.orgId === '2') {
+              if (body.patron.loginNote === rejectedLoginNote) {
+                return route.fulfill({ status: 400, json: { code: 'settings_invalid', message: loginNoteError } });
+              }
+              savedPatronOverrides = body.patron;
+            }
+            return route.fulfill({ json: { code: 'saved', data: { orgId: body.orgId, version: 'settings-v2' } } });
+          }
           const data = settingsData(url.searchParams.get('orgId'));
           if (shortFooterFixtures) {
             data.stored.configuredSystem.patron.loginNote = 'Choose your library.\nSign in with your library card.';
             data.stored.templates[0].body = shortTemplateBody;
+          }
+          if (savedPatronOverrides && data.orgId === '2') {
+            data.stored.libraryOverride.patron = savedPatronOverrides;
+            data.version = 'settings-v2';
           }
           return route.fulfill({ json: data });
         }
@@ -606,6 +697,7 @@ async function runSourceComponents(artifacts) {
           true, JSON.stringify(proof));
         return proof;
       };
+      if (configuration.name === 'mobile') await verifyFocusAfterFooterGrowth(page, prove, scan);
       const orientation = configuration.width / zoom <= 760 ? 'horizontal' : 'vertical';
       assert.equal(await page.locator('#settings-nav').getAttribute('aria-orientation'), orientation);
       const firstTab = page.locator('#settings-nav-start'); await firstTab.focus(); await page.keyboard.press(orientation === 'vertical' ? 'ArrowDown' : 'ArrowRight');
@@ -1105,6 +1197,7 @@ async function runSourceComponents(artifacts) {
       if (shortFooterFixtures) {
         await verifyShortFooterFocus(page, prove, scan);
         assert.equal(writes.length, 1, 'The short-viewport keyboard checks do not save drafts.');
+        await verifyRejectedSaveFeedback(page, pointerClick, scan, writes);
       }
       if (configuration.name === 'native-400') {
         await page.locator('#settings-nav-patron').click();

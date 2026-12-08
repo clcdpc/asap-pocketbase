@@ -228,16 +228,34 @@ export function bindSettingsScrolling(root, signal) {
   if (!window.ResizeObserver) return;
   const sidebar = root.querySelector('.settings-sidebar');
   const footer = root.querySelector('.settings-save-bar');
+  const scroller = root.querySelector('#settings-scroll');
+  let previousHeight = 0;
   const observer = new window.ResizeObserver(() => {
-    if (!root.getClientRects().length) return;
+    if (!root.getClientRects().length) {
+      previousHeight = 0;
+      return;
+    }
     // Keep enough room to edit a multiline field. In short windows the same
     // form and footer flow into the document and remain reachable by scrolling.
     const stickyNavigation = window.getComputedStyle(sidebar).position === 'sticky' ? sidebar.offsetHeight + 28 : 0;
     const height = root.clientHeight - footer.offsetHeight;
+    const lostHeight = previousHeight - height;
+    previousHeight = height;
     const bounded = height >= Math.max(160, stickyNavigation);
-    if (bounded === root.classList.contains('bounded')) return;
-    root.classList.toggle('bounded', bounded);
     const focus = root.ownerDocument.activeElement;
+    if (bounded !== root.classList.contains('bounded')) {
+      root.classList.toggle('bounded', bounded);
+    } else {
+      if (!bounded || lostHeight <= 0 || !scroller.contains(focus) || focus.matches(':active') ||
+          focus.closest(':popover-open, dialog:modal')) return;
+      const pane = scroller.getBoundingClientRect();
+      const field = focus.getBoundingClientRect();
+      const style = window.getComputedStyle(focus);
+      const outline = focus.matches(':focus-visible') ? Math.max(0, parseFloat(style.outlineWidth) + parseFloat(style.outlineOffset)) : 0;
+      const bottom = field.bottom + outline;
+      // Leave focus alone if it was already outside the pane before the resize.
+      if (field.top - outline < pane.top || bottom <= pane.bottom || bottom > pane.bottom + lostHeight) return;
+    }
     if (root.contains(focus)) focus.scrollIntoView({ block: 'nearest', inline: 'nearest' });
   });
   observer.observe(root);
@@ -2795,18 +2813,19 @@ export function createSettingsController({
         markUnconfirmedMutation('Settings change outcome is uncertain. Reload current values before retrying.');
         return;
       }
+      if (error.status === 401 || isAbortError(error)) return;
+      let message = error.message || 'The settings could not be saved.';
       if (error.status === 409) {
-        const stale = error.response?.code === 'stale_version';
-        if (stale) {
+        if (error.response?.code === 'stale_version') {
           state.conflict = true;
-          notify('These settings changed elsewhere. Your edits are retained. Copy any edits you need to keep, then discard changes and reload before saving again.', 'error');
+          message = 'These settings changed elsewhere. Your edits are retained. Copy any edits you need to keep, then discard changes and reload before saving again.';
         } else if (error.response?.code === 'template_referenced') {
-          notify('This rejection template is used by auto-rejection. Your edits are retained. Review the workflow setting before deleting it.', 'error');
-        } else {
-          notify(error.message || 'The settings could not be saved.', 'error');
+          message = 'This rejection template is used by auto-rejection. Your edits are retained. Review the workflow setting before deleting it.';
         }
-      } else if (error.status !== 401 && !isAbortError(error)) {
-        notify(error.message || 'The settings could not be saved.', 'error');
+      }
+      notify(message, 'error');
+      if (state.visible && !root.classList.contains('bounded')) {
+        dom.message.scrollIntoView?.({ block: 'center', inline: 'nearest' });
       }
     } finally {
       if (isSettingsContextCurrent(mutation.context)) state.saving = false;
