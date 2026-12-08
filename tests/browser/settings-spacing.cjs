@@ -71,6 +71,8 @@ module.exports = function settingsSpacingRecorder(page, artifactRoot) {
         });
       const controls = [...document.querySelectorAll('#settings-form :is(input:not([type="hidden"]), textarea, select, button), .settings-save-bar button')].filter(visible).map(control => {
         const popup = control.closest('[popover]');
+        const pane = control.closest('#settings-scroll');
+        const clip = !popup && pane && getComputedStyle(pane).overflowY === 'auto' ? bounds(pane) : null;
         const container = popup || control.closest('.settings-field, .settings-domain-field, .settings-template-field, .settings-staff-editor, .settings-fieldset, .settings-save-bar') || panel;
         let scroll = null;
         for (let ancestor = control.parentElement; popup && ancestor && popup.contains(ancestor); ancestor = ancestor.parentElement) {
@@ -88,7 +90,8 @@ module.exports = function settingsSpacingRecorder(page, artifactRoot) {
         return { control: control.id || control.getAttribute('aria-label') || name(control), bounds: bounds(control),
           container: name(container), containerBounds: bounds(container),
           position: getComputedStyle(control).position, scroll, focused: control === document.activeElement,
-          centerInViewport: x >= 0 && x < innerWidth && y >= 0 && y < innerHeight,
+          centerInViewport: x >= Math.max(0, clip?.left ?? 0) && x < Math.min(innerWidth, clip?.right ?? innerWidth) &&
+            y >= Math.max(0, clip?.top ?? 0) && y < Math.min(innerHeight, clip?.bottom ?? innerHeight),
           centerOwned: hit === control || control.contains(hit),
           disabled: control.matches(':disabled') };
       });

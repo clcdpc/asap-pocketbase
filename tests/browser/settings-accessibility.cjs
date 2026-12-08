@@ -897,8 +897,11 @@ async function runSourceComponents(artifacts) {
       await page.keyboard.type('First dirty Body');
       const dirtyBody = await prove(body);
       if (['desktop', 'mobile'].includes(configuration.name)) {
-        assert.ok(Math.abs(cleanBody.bounds.top - dirtyBody.bounds.top) <= 1,
-          `The attention bar does not move a visible caret: ${JSON.stringify({ clean: cleanBody, dirty: dirtyBody })}`);
+        const showEditor = cleanBody.bounds.bottom + cleanBody.outlineExtent > dirtyBody.limits.bottom;
+        const allowance = showEditor ? Math.max(0, cleanBody.limits.bottom - dirtyBody.limits.bottom) : 0;
+        const movedUp = cleanBody.bounds.top - dirtyBody.bounds.top;
+        assert.ok(cleanBody.caret?.visible && dirtyBody.caret?.visible && movedUp >= -1 && movedUp <= allowance + 1,
+          `The first edit keeps the caret visible and moves the editor only when it needs room: ${JSON.stringify({ clean: cleanBody, dirty: dirtyBody })}`);
         receipt.dirtyLayout = await settingsLayout(page);
         assertBoundedSettings(receipt.dirtyLayout);
       }
