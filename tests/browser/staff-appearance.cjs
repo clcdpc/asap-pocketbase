@@ -42,6 +42,7 @@ async function assertStaffAppearance(page, scheme, name, { surfaces = [], text =
       const outside = rendered(node.parentElement, [0, 0, 0, 0]);
       return { selector, background, foreground, luminance: luminance(background), contrast: ratio(foreground, background),
         boundaryContrast: Math.min(ratio(boundary, background), ratio(boundary, outside)),
+        boundaryStyle: style.borderTopStyle, boundaryWidth: parseFloat(style.borderTopWidth),
         colorScheme: style.colorScheme, disabled: node.matches(':disabled'), opacity: Number(style.opacity),
         textSource: node.matches('input, textarea') ? node.value ? 'value' : 'empty' : 'content',
         displayedCharacters: (node.matches('input, textarea') ? node.value : node.textContent).trim().length };
@@ -128,8 +129,43 @@ async function verifyStaffAppearance({ page, baseURL, library, staffIds, scan, r
       await page.setViewportSize({ width, height: 900 });
       const prefix = `appearance-${scheme}-${width}`;
       const check = async (name, samples, capture = true, resolved = scheme) => {
-        await assertStaffAppearance(page, resolved, `${prefix}-${name}`, samples, report.appearance);
+        const state = await assertStaffAppearance(page, resolved, `${prefix}-${name}`, samples, report.appearance);
         if (capture) await scan(`${prefix}-${name}`);
+        return state;
+      };
+      const focusOverviewShortcut = async () => {
+        await page.locator('#settings-nav-start').click();
+        await page.keyboard.press('Tab');
+        const shortcut = page.locator('#settings-start [data-settings-target="settings-application-url"]');
+        assert.equal(await shortcut.evaluate(button => document.activeElement === button && button.matches(':focus-visible') &&
+          getComputedStyle(button).outlineStyle !== 'none' && parseFloat(getComputedStyle(button).outlineWidth) >= 2), true);
+        return shortcut;
+      };
+      const checkOverview = async scope => {
+        await focusOverviewShortcut();
+        const overview = '#settings-start .settings-overview';
+        const cards = Array.from({ length: 6 }, (_, index) => `${overview} > li:nth-child(${index + 1})`);
+        assert.equal(await page.locator(`${overview} > li`).count(), cards.length);
+        const system = scope === 'system';
+        const participation = page.locator('#organizations-status-message');
+        assert.equal(await page.locator('#settings-scope').inputValue(), scope);
+        assert.match(await participation.innerText(), system
+          ? /^\d+ of \d+ synchronized libraries active in ASAP/
+          : /^This library is active in ASAP\. Participation is managed at System level\./);
+        const state = await check(`settings-overview-${scope}`, {
+          surfaces: cards,
+          text: ['#settings-start .settings-panel-heading h2', ...cards.flatMap(card => [`${card} strong`, `${card} p`])],
+          actions: cards.filter((_, index) => system || index !== 2).map(card => `${card} > button`),
+          disabledActions: system ? [] : ['#manage-library-participation']
+        });
+        for (const card of state.surfaces) {
+          assert.equal(card.boundaryStyle, 'solid');
+          assert.ok(card.boundaryWidth >= 1 && card.boundaryContrast > 1, `${card.selector} has a visible boundary`);
+        }
+        assert.ok(state.text.every(sample => sample.displayedCharacters > 0), 'Every overview caption has visible text.');
+        assert.match(await page.locator('#settings-overview-portal').innerText(), system
+          ? /Select an active library/
+          : /Public URL and embed markup are available for this library|Set a valid system Staff URL/);
       };
       await goto(`stage=suggestion&scope=${library}`);
       await page.locator('#request-grid .request-title-link').first().waitFor();
@@ -257,14 +293,21 @@ async function verifyStaffAppearance({ page, baseURL, library, staffIds, scan, r
         await page.locator('#staff-add-toggle').click();
         await check(`add-staff-scope-${scope}`, { surfaces: ['#staff-add-form'], controls: ['#staff-add-email'] }, false);
         await page.locator('#staff-add-cancel').click();
+        await checkOverview(scope);
         if (scope === 'system' && width === 1280) {
-          for (const section of ['start', 'polaris', 'smtp', 'workflow', 'patron', 'templates']) {
+          for (const [section, control] of [
+            ['polaris', '#polaris-host'], ['smtp', '#email-from-address'], ['workflow', '#suggestion-limit'],
+            ['patron', '#patron-page-title'], ['templates', null]
+          ]) {
             await page.locator(`#settings-nav-${section}`).click();
-            await check(`system-settings-${section}`, { surfaces: [`#settings-${section} .settings-fieldset, #settings-${section} .settings-template-card`],
-              text: [`#settings-${section} .settings-panel-heading p`],
-              controls: [`#settings-${section} input:not([type="checkbox"]):not([type="hidden"]):not(:disabled)`] }, false);
+            await check(`system-settings-${section}`, { surfaces: [`#settings-${section} :is(.settings-fieldset, .settings-template-card)`],
+              text: [`#settings-${section} .settings-panel-heading h2`],
+              controls: control ? [control] : [],
+              actions: control ? [] : ['#settings-templates [data-settings-target="settings-sender"]'] }, false);
           }
         }
+        await page.locator('#settings-nav-staff').click();
+        await settingsReady();
       }
       const display = row(staffIds[0]).getByRole('textbox', { name: /^Display name/ });
       const secondDisplay = row(staffIds[1]).getByRole('textbox', { name: /^Display name/ });
@@ -300,18 +343,16 @@ async function verifyStaffAppearance({ page, baseURL, library, staffIds, scan, r
 
       // Every Settings section shares the same shell; exercise disabled system
       // fields in library context and the final compact/picker/template controls.
-      for (const section of width === 1280 ? ['start', 'polaris', 'smtp', 'workflow', 'patron', 'templates'] : ['workflow', 'templates']) {
+      for (const section of width === 1280 ? ['polaris', 'smtp', 'workflow', 'patron', 'templates'] : ['workflow', 'templates']) {
         await page.locator(`#settings-nav-${section}`).click();
-        const disabledSamples = section === 'start' ? {
-          disabledControls: [], help: ['#organizations-status-message'], disabledActions: ['#manage-library-participation']
-        } : section === 'polaris' ? {
+        const disabledSamples = section === 'polaris' ? {
           disabledControls: [], help: ['#settings-polaris .settings-scope-explanation', '#polaris-api-key-status'],
           disabledActions: ['#btn-test-polaris', '#btn-sync-organizations']
         } : section === 'patron' ? {
           disabledControls: ['#ui-system-not-enabled-msg', '#ui-misconfigured-msg'],
           help: ['#ui-system-not-enabled-help', '#ui-misconfigured-help'], disabledActions: []
         } : { disabledControls: [], help: [], disabledActions: [] };
-        await check(`settings-${section}`, { surfaces: [`#settings-${section} :is(.settings-fieldset, .settings-template-card, .settings-overview li)`],
+        await check(`settings-${section}`, { surfaces: [`#settings-${section} :is(.settings-fieldset, .settings-template-card)`],
           text: [`#settings-${section} .settings-panel-heading h2`, ...disabledSamples.help], controls: ['#settings-scope'],
           disabledControls: disabledSamples.disabledControls, disabledActions: disabledSamples.disabledActions }, disabledSamples.help.length > 0);
       }
@@ -345,8 +386,18 @@ async function verifyStaffAppearance({ page, baseURL, library, staffIds, scan, r
         await decideConfirmation(page, () => page.locator('#settings-discard').click(), decision => decision.accept()); await settingsReady();
         await page.setViewportSize({ width, height: 900 });
       }
-      await page.locator('#settings-nav-staff').click();
       await page.emulateMedia({ forcedColors: 'active' });
+      const overviewShortcut = await focusOverviewShortcut();
+      const overviewNative = await overviewShortcut.evaluate(button => {
+        const card = button.closest('li');
+        const surface = getComputedStyle(card);
+        const action = getComputedStyle(button);
+        return { cardBorder: surface.borderTopColor, cardBackground: surface.backgroundColor,
+          cardBorderWidth: parseFloat(surface.borderTopWidth), actionText: action.color, actionFace: action.backgroundColor };
+      });
+      assert.ok(overviewNative.cardBorderWidth >= 1 && overviewNative.cardBorder !== overviewNative.cardBackground);
+      await scan(`${prefix}-forced-colors-overview`);
+      await page.locator('#settings-nav-staff').click();
       const nativePair = await page.evaluate(() => {
         const probe = document.createElement('span');
         probe.style.color = 'ButtonText'; probe.style.background = 'ButtonFace'; probe.hidden = true;
@@ -363,7 +414,9 @@ async function verifyStaffAppearance({ page, baseURL, library, staffIds, scan, r
       assert.equal(nativePair.selectedFill, nativePair.nativeText, 'Selected Settings label contrasts with its native text backplate.');
       assert.equal(nativePair.selectedFace, nativePair.nativeFace);
       assert.equal(nativePair.actionFill, nativePair.nativeText, 'Filled action uses resolved system text, including its text fill.');
-      report.appearance.push({ name: `${prefix}-forced-native-pairs`, scheme, nativePair });
+      assert.equal(overviewNative.actionText, nativePair.nativeText, 'Overview shortcuts use resolved native button text.');
+      assert.equal(overviewNative.actionFace, nativePair.nativeFace);
+      report.appearance.push({ name: `${prefix}-forced-native-pairs`, scheme, nativePair, overviewNative });
       await display.focus(); await page.keyboard.press('Tab');
       assert.equal(await page.locator(':focus-visible').count(), 1);
       assert.ok(await page.locator(':focus-visible').evaluate(node => parseFloat(getComputedStyle(node).outlineWidth) >= 2));

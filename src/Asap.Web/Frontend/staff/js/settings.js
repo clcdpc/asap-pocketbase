@@ -387,6 +387,7 @@ export function createSettingsController({
   let clearGlobalNotification = null;
   let blockedDraftNotice = null;
   let pendingInheritanceNotice = null;
+  let settingsValidationNotice = null;
   let templateValidationTarget = null;
   let staffEmailValidationNotice = null;
   let staffFocusSequence = 0;
@@ -931,6 +932,7 @@ export function createSettingsController({
     closeResetChooser();
     state.scalarIntents.delete(LOGO_RESET_KEY);
     clearBlockedDraftNotice();
+    clearSettingsValidation();
     emailTest.invalidate();
     state.loading = false;
     placeholders.clear(); patronPlaceholders.clear(); suggestionLimitPlaceholders.clear();
@@ -1198,6 +1200,9 @@ export function createSettingsController({
 
   function draftChanged(event) {
     if (event?.target === dom.staffShowInactive) return;
+    if (settingsValidationNotice && event?.target === settingsValidationNotice.control && event.target.validity.valid) {
+      clearSettingsValidation();
+    }
     if (event?.target === dom.crossLibraryLogin) renderCrossLibraryHelp();
     if (commonAuthorsResetReveal) syncCommonAuthorsOptions();
     drafts.touch(event?.target); updateDirtyState();
@@ -2064,6 +2069,7 @@ export function createSettingsController({
 
   function populate(data) {
     pendingInheritanceNotice?.(); pendingInheritanceNotice = null;
+    clearSettingsValidation();
     const commonAuthorsOptionsHadFocus = dom.commonAuthorsOptions?.contains(document.activeElement) === true;
     pendingCommonAuthorsFocus = false;
     commonAuthorsResetReveal = false;
@@ -2317,6 +2323,8 @@ export function createSettingsController({
       clearLoading?.();
       if (isSettingsOperationCurrent(loadState)) {
         if (dom.staffRefresh) dom.staffRefresh.disabled = false;
+        // A late roster notice can wrap above the currently focused editor.
+        queueStaffReveal(document.activeElement);
       }
       reads.finish('administration-staff-access', loadState.token);
     }
@@ -2665,6 +2673,34 @@ export function createSettingsController({
       delete payload.polaris;
     }
     return payload;
+  }
+
+  function clearSettingsValidation() {
+    settingsValidationNotice?.clear();
+    settingsValidationNotice = null;
+  }
+
+  function revealInvalidSetting(event) {
+    if (!state.visible || !state.data || state.pendingMutation || dom.form.inert) return;
+    // Check in form order before native submission validates every control.
+    const control = [...dom.form.elements].find(field => field.willValidate && !field.validity.valid &&
+      !field.closest('[data-settings-ignore="true"], [inert]'));
+    if (!control) return;
+    event.preventDefault();
+    const panel = control.closest('[data-settings-panel-content]').dataset.settingsPanelContent;
+    const section = settingsPanelLabels.get(panel);
+    const label = settingsFields.find(field => field.control === control)?.label ||
+      control.labels?.[0]?.textContent.trim() || 'the highlighted setting';
+    if (state.activePanel !== panel && !activatePanel(panel, true)) {
+      notify(`Resolve the email test recovery notice before opening ${section} to correct ${label}.`, 'error');
+      return;
+    }
+    openSettingEditor(control);
+    const disclosure = control.closest('details');
+    if (disclosure) disclosure.open = true;
+    settingsValidationNotice = { control, clear: notify(`Correct ${label} in ${section}. ${control.validationMessage}`, 'error') };
+    focusSettingControl(control);
+    control.reportValidity();
   }
 
   async function saveSettings(event) {
@@ -3257,9 +3293,6 @@ export function createSettingsController({
     if (disposed || state.bound) return;
     state.bound = true;
     listen(dom.form, 'submit', saveSettings);
-    listen(dom.senderAddress, 'invalid', () => {
-      if (state.visible && state.data && state.activePanel !== 'smtp') activatePanel('smtp', true);
-    });
     // Preserve the resolved footer position while pointer focus enters it.
     // Otherwise leaving a focused editor switches static -> sticky between
     // pointerdown and pointerup, moving the action away from the pointer.
@@ -3402,6 +3435,7 @@ export function createSettingsController({
       if (!await confirmSettings('Discard settings changes?', 'Discard unsaved settings changes?', 'Discard changes', 'danger')) return;
       await load({ silent: true });
     });
+    listen(dom.save, 'click', revealInvalidSetting);
     listen(dom.reset, 'click', resetSettings);
     listen(dom.resetIndividual, 'click', openResetChooser);
     listen(dom.closeResetChooser, 'click', () => closeResetChooser(true));
@@ -3478,6 +3512,7 @@ export function createSettingsController({
     closeResetChooser();
     state.visible = false;
     clearGlobalNotification?.();
+    clearSettingsValidation();
     emailTest.invalidate();
     placeholders.clear(); patronPlaceholders.clear(); suggestionLimitPlaceholders.refresh();
     placeholders.retireValidationNotice();

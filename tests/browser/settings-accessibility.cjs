@@ -354,6 +354,7 @@ async function runSourceComponents(artifacts) {
     });
     const errors = [], external = [], writes = [];
     let tomChoicesAvailable = true;
+    let rosterRead, releaseRosterRead;
     try {
       await context.route('**/*', async route => {
         const url = new URL(route.request().url());
@@ -379,6 +380,7 @@ async function runSourceComponents(artifacts) {
         }
         if (url.pathname === '/api/asap/staff/users') {
           if (route.request().method() !== 'GET') { writes.push({ staff: route.request().postDataJSON() }); return route.fulfill({ status: 400, json: { message: 'Unexpected staff mutation in the presentation fixture.' } }); }
+          if (rosterRead) await rosterRead;
           return route.fulfill({ json: { canAssignSuperAdmin: true, users: [
           { id: '20', displayName: 'Fixture Staff', userPrincipalName: 'fixture@example.org', notificationEmail: 'fixture@example.org',
             role: 'staff', organizationId: 2, active: true, version: 'user-v1' }
@@ -790,10 +792,32 @@ async function runSourceComponents(artifacts) {
       assert.equal(receipt.focus.at(-1).caret?.visible, true, 'Direct Body insertion retains a visible caret while preserving exact insertion scroll.');
       await scan('direct-body-picker-insertion');
       await page.evaluate(() => window.accessibilitySettings.discardDraft());
+      if (configuration.name === 'native-200-wrapped') {
+        rosterRead = new Promise(resolve => { releaseRosterRead = resolve; });
+      }
       await page.locator('#settings-nav-staff').click();
       const row = page.locator('.settings-staff-row'); await row.waitFor();
+      if (rosterRead) {
+        await page.locator('#staff-access-status').filter({ hasText: /Loading staff access/ }).waitFor();
+        const wrapped = await page.locator('.settings-staff-toolbar').evaluate(toolbar => {
+          const heading = toolbar.querySelector('h3').getBoundingClientRect();
+          const actions = toolbar.querySelector('.settings-inline-actions').getBoundingClientRect();
+          const bounds = toolbar.getBoundingClientRect();
+          return actions.top >= heading.bottom && actions.left >= bounds.left && actions.right <= bounds.right;
+        });
+        assert.equal(wrapped, true, 'The roster actions wrap inside the narrow native viewport.');
+      }
       await row.locator('.settings-staff-summary').press('Enter'); await page.keyboard.press('Tab');
       const email = row.locator('input[type="email"]'); await page.keyboard.type('x'); await prove(email);
+      if (rosterRead) {
+        const draftEmail = await email.inputValue();
+        assert.notEqual(draftEmail, 'fixture@example.org');
+        releaseRosterRead();
+        await page.locator('#staff-access-status').filter({ hasText: /Edits changed during roster reload/ }).waitFor();
+        await prove(email);
+        assert.equal(await email.inputValue(), draftEmail, 'The late roster read retains the first edit.');
+        receipt.lateRosterReadFocus = receipt.focus.at(-1);
+      }
       await scan('first-dirty-staff-email');
       for (let index = 0; index < 6; index++) { await page.keyboard.press('Tab'); await prove(page.locator(':focus')); }
       await page.keyboard.press('Shift+Tab');
@@ -960,7 +984,7 @@ async function runSourceComponents(artifacts) {
       }
       await fs.writeFile(path.join(artifacts, `${configuration.name}-failure.json`), JSON.stringify(diagnostic, null, 2));
       throw error;
-    } finally { await context.close(); }
+    } finally { releaseRosterRead?.(); await context.close(); }
   }
   return states;
 }

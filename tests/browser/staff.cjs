@@ -3352,6 +3352,76 @@ async function runOwnershipTransfers(browser, args, axeSource, report) {
   } finally { await context.close(); }
 }
 
+async function verifyCrossPanelSettingsValidation(page, writeCount) {
+  const save = page.locator('#settings-save');
+  const leap = page.locator('#leap-bib-url-pattern'), sender = page.locator('#email-from-address');
+  const limit = page.locator('#suggestion-limit'), message = page.locator('#suggestion-limit-message');
+  const saved = [await leap.inputValue(), await sender.inputValue(), await limit.inputValue(), await message.inputValue()];
+  const draft = 'Keep this other Settings edit through validation.';
+  const before = writeCount();
+  const expectInvalid = async (panel, field, action = () => save.click()) => {
+    await action();
+    assert.equal(await page.locator(`#settings-nav-${panel}`).getAttribute('aria-selected'), 'true');
+    assert.equal(await field.evaluate(node => {
+      const bounds = node.getBoundingClientRect();
+      const hit = document.elementFromPoint(bounds.left + bounds.width / 2, bounds.top + bounds.height / 2);
+      return document.activeElement === node && hit === node;
+    }), true, 'The invalid field receives focus in the viewport.');
+    const reason = await field.evaluate(node => node.validationMessage);
+    assert.ok(reason && (await page.locator('#settings-message.error').innerText()).includes(reason));
+    assert.equal(await message.inputValue(), draft);
+    assert.equal(writeCount(), before, 'Invalid Settings cannot dispatch a mutation.');
+  };
+
+  await leap.fill('not-a-url');
+  await page.locator('#settings-nav-smtp').click();
+  await sender.fill('not-an-email');
+  await page.locator('#settings-nav-workflow').click();
+  await limit.fill('0');
+  await message.fill(draft);
+  await page.locator('#settings-nav-staff').click();
+  await page.locator('#staff-add-toggle').click();
+  const staffEmail = page.locator('#staff-add-email');
+  await staffEmail.fill('independent-staff-draft');
+  await expectInvalid('polaris', leap);
+  await expectInvalid('polaris', leap, () => leap.press('Enter'));
+  await leap.fill(saved[0]);
+  await expectInvalid('smtp', sender);
+  await sender.fill(saved[1]);
+  await expectInvalid('workflow', limit);
+  await limit.fill(saved[2]);
+  await save.click();
+  await page.locator('#settings-draft-blockers button').filter({ hasText: 'New staff-account draft' }).click();
+  assert.equal(await staffEmail.inputValue(), 'independent-staff-draft');
+  await page.locator('#staff-add-submit').click();
+  assert.equal(await staffEmail.evaluate(node => document.activeElement === node && node.validity.typeMismatch), true,
+    'The staff editor still uses its own native validation.');
+  assert.equal(writeCount(), before);
+  await page.locator('#staff-add-cancel').click();
+
+  const disabledDays = page.locator('#hold-pickup-timeout-days');
+  assert.equal(await disabledDays.isDisabled(), true);
+  const savedMin = await disabledDays.getAttribute('min');
+  // An inapplicable dependent field must remain outside native validation.
+  await disabledDays.evaluate(node => { node.min = '999999'; });
+  const saveMessage = async value => {
+    const accepted = page.waitForResponse(response => response.request().method() === 'POST' &&
+      new URL(response.url()).pathname === '/api/asap/staff/settings');
+    await save.click();
+    const response = await accepted;
+    assert.equal(response.status(), 200, await response.text());
+    assert.equal(response.request().postDataJSON().workflow.suggestionLimitMessage, value);
+    await page.locator('#settings-message.success').filter({ hasText: /^Settings saved\.$/ }).waitFor();
+    assert.equal(await message.inputValue(), value);
+  };
+  await saveMessage(draft);
+  assert.equal(writeCount(), before + 1);
+  await disabledDays.evaluate((node, min) => node.setAttribute('min', min), savedMin);
+  await page.locator('#settings-nav-workflow').click();
+  await message.fill(saved[3]);
+  await saveMessage(saved[3]);
+}
+
 async function runNavigationSupport(browser, args, axeSource, report) {
   const { context, traffic } = await createContext(
     browser, { width: 1280, height: 900 }, args.baseOrigin, args.superIdentity);
@@ -3498,6 +3568,12 @@ async function runNavigationSupport(browser, args, axeSource, report) {
       await page.unroute('**/api/asap/config?libraryOrgId=999999', inactiveConfig);
     }
 
+    await page.goto(`${args.baseOrigin}/staff/?stage=settings&settingsScope=system#settings-polaris`,
+      { waitUntil: 'networkidle' });
+    await page.locator('#leap-bib-url-pattern').waitFor({ state: 'visible' });
+    await verifyCrossPanelSettingsValidation(page, () => navigationWrites);
+    report.settingsNativeValidation = true;
+
     await page.goto(`${args.baseOrigin}/staff/?stage=settings&settingsScope=2#settings-smtp`,
       { waitUntil: 'networkidle' });
     await page.locator('#settings-smtp').waitFor({ state: 'visible' });
@@ -3557,34 +3633,45 @@ async function runNavigationSupport(browser, args, axeSource, report) {
     });
     const writesBeforePreview = navigationWrites;
     const selectedLogo = await page.locator('#branding-logo').inputValue();
-    const previewSpacing = await recordBrandingSpacing('supplemental-branding-visible-preview');
-    const visiblePreview = await page.locator('#branding-preview').evaluate(image => {
-      const source = document.getElementById('branding-preview-source'), grid = image.nextElementSibling;
-      const bounds = element => {
-        const box = element.getBoundingClientRect();
-        return { top: box.top, bottom: box.bottom, left: box.left, right: box.right, width: box.width, height: box.height };
-      };
-      const scale = parseFloat(getComputedStyle(document.documentElement).zoom) || 1;
-      return { source: bounds(source), image: bounds(image), grid: bounds(grid),
-        sourceToPreviewGap: (bounds(image).top - bounds(source).bottom) / scale,
-        previewToGridGap: (bounds(grid).top - bounds(image).bottom) / scale,
-        sourceLabel: source.textContent, sourceProtocol: new URL(image.currentSrc).protocol,
-        loaded: image.complete, naturalWidth: image.naturalWidth, naturalHeight: image.naturalHeight,
-        followingGrid: grid.classList.contains('settings-grid') };
-    });
-    report.brandingVisiblePreview = { scope: previewSpacing.scope, ...visiblePreview,
-      screenshot: 'branding-unsaved-visible-preview.png', spacingReceipt: 'branding-preview-spacing/settings-spacing.json' };
-    await page.screenshot({ path: path.join(args.artifactRoot, report.brandingVisiblePreview.screenshot), fullPage: true });
-    await fs.writeFile(path.join(brandingSpacingRoot, 'visible-preview.json'), JSON.stringify(report.brandingVisiblePreview, null, 2));
-    assert.equal(previewSpacing.scope, '2');
-    assert.equal(visiblePreview.loaded, true); assert.equal(visiblePreview.sourceProtocol, 'blob:');
-    assert.equal(visiblePreview.naturalWidth, 160); assert.equal(visiblePreview.naturalHeight, 48);
-    assert.ok(visiblePreview.image.width >= 128 && visiblePreview.image.height >= 38, 'The loaded Branding preview is visibly sized.');
-    assert.equal(visiblePreview.followingGrid, true);
-    for (const gap of [visiblePreview.sourceToPreviewGap, visiblePreview.previewToGridGap]) {
-      assert.ok(gap >= 11.8 && gap <= 12.2, `Visible Branding preview keeps its 12px gaps: ${JSON.stringify(visiblePreview)}`);
+    report.brandingVisiblePreview = [];
+    for (const [layout, width] of [['columns', 1280], ['stacked', 390]]) {
+      await page.setViewportSize({ width, height: 900 });
+      const previewSpacing = await recordBrandingSpacing(`supplemental-branding-visible-preview-${layout}`);
+      const visible = await page.locator('#branding-preview').evaluate(image => {
+        const layout = image.closest('.settings-branding-layout');
+        const controls = layout.querySelector(':scope > div');
+        const source = controls.querySelector('#branding-preview-source');
+        const bounds = element => element.getBoundingClientRect().toJSON();
+        return { layout: bounds(layout), image: bounds(image), controls: bounds(controls), source: bounds(source),
+          grid: bounds(controls.querySelector('.settings-grid')), sourceLabel: source.textContent,
+          sourceProtocol: new URL(image.currentSrc).protocol, loaded: image.complete,
+          naturalWidth: image.naturalWidth, naturalHeight: image.naturalHeight };
+      });
+      const screenshot = `branding-unsaved-visible-preview-${layout}.png`;
+      report.brandingVisiblePreview.push({ mode: layout, scope: previewSpacing.scope, ...visible,
+        screenshot, spacingReceipt: 'branding-preview-spacing/settings-spacing.json' });
+      await page.screenshot({ path: path.join(args.artifactRoot, screenshot), fullPage: true });
+      assert.equal(previewSpacing.scope, '2');
+      assert.equal(visible.loaded, true); assert.equal(visible.sourceProtocol, 'blob:');
+      assert.equal(visible.naturalWidth, 160); assert.equal(visible.naturalHeight, 48);
+      assert.match(visible.sourceLabel, /Unsaved image preview/);
+      assert.ok(visible.image.width >= 128 && visible.image.height >= 38, 'The loaded Branding preview is visibly sized.');
+      assert.ok(visible.source.bottom <= visible.grid.top, 'Preview information stays above the editing controls.');
+      for (const box of [visible.image, visible.controls, visible.source, visible.grid]) {
+        assert.ok(box.left >= visible.layout.left && box.right <= visible.layout.right,
+          `Branding stays inside the layout at ${width}px: ${JSON.stringify(visible)}`);
+      }
+      if (layout === 'columns') {
+        assert.ok(visible.image.right < visible.controls.left && Math.abs(visible.image.top - visible.controls.top) < 1,
+          'The preview and controls share the top of adjacent columns.');
+      } else {
+        assert.ok(visible.image.bottom < visible.controls.top && Math.abs(visible.image.left - visible.controls.left) < 1,
+          'The preview stacks above the aligned controls on a narrow screen.');
+      }
+      assert.equal(await page.locator('#branding-logo').inputValue(), selectedLogo);
     }
-    assert.equal(await page.locator('#branding-logo').inputValue(), selectedLogo);
+    await fs.writeFile(path.join(brandingSpacingRoot, 'visible-preview.json'), JSON.stringify(report.brandingVisiblePreview, null, 2));
+    await page.setViewportSize({ width: 1280, height: 900 });
     assert.equal(navigationWrites, writesBeforePreview, 'Capturing the visible preview never writes an API.');
     let prematureSettingsSaves = 0;
     const unexpectedSettingsSave = route => {
