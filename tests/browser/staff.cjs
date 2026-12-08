@@ -4683,16 +4683,19 @@ async function runOperationalCatalogCommits(browser, args, axeSource, report) {
     const organizations = await context.request.get(`${args.baseOrigin}/api/asap/staff/organizations`);
     const library = (await organizations.json()).data.find(item => item.id === 2);
     assert.equal(library.isActive, true);
-    await page.locator(`#settings-organization-catalog [data-organization-id="${library.id}"]`).waitFor();
+    const participation = page.locator(`#settings-organization-catalog [data-organization-id="${library.id}"]`).getByRole('switch');
+    await participation.waitFor();
     await page.waitForFunction(() => !document.querySelector('#settings-form').hasAttribute('aria-busy') && !document.querySelector('#settings-form').inert);
+    assert.equal(await participation.getAttribute('aria-checked'), 'true');
     // The participation change starts an authoritative title read while Settings is still active.
     const failQueue = route => route.fulfill({ status: 503, contentType: 'application/json',
       json: { message: 'Forced unavailable queue after confirmed participation change' } });
     await page.route(`**${titleQueuePath}`, failQueue);
     await page.route('**/api/asap/staff/additional-copies?*', failQueue);
-    await decideConfirmation(page, () => page.getByRole('button', { name: `Deactivate ${library.name}`, exact: true }).click(), dialog => dialog.accept());
+    await decideConfirmation(page, () => participation.click(), dialog => dialog.accept());
     await page.locator('#settings-message').filter({ hasText: `${library.name} deactivated.` }).waitFor();
     await page.waitForFunction(() => !document.querySelector('#settings-form').hasAttribute('aria-busy'));
+    assert.equal(await participation.getAttribute('aria-checked'), 'false');
     assert.equal(await page.locator('#request-grid .request-title-link').count(), 0);
     assert.equal(await page.locator('#additional-copy-grid .grid-open').count(), 0);
     assert.equal(await page.locator('#operations-scope').inputValue(), 'all');
@@ -4717,11 +4720,13 @@ async function runOperationalCatalogCommits(browser, args, axeSource, report) {
     await page.unroute('**/api/asap/staff/additional-copies?*', failQueue);
     await page.locator('[data-view="settings"]').click();
     await page.getByRole('tab', { name: 'Polaris', exact: true }).click();
-    await page.locator(`#settings-organization-catalog [data-organization-id="${library.id}"]`).waitFor();
+    await participation.waitFor();
     await page.waitForFunction(() => !document.querySelector('#settings-form').hasAttribute('aria-busy') && !document.querySelector('#settings-form').inert);
-    await decideConfirmation(page, () => page.getByRole('button', { name: `Activate ${library.name}`, exact: true }).click(), dialog => dialog.accept());
+    assert.equal(await participation.getAttribute('aria-checked'), 'false');
+    await decideConfirmation(page, () => participation.click(), dialog => dialog.accept());
     await page.locator('#settings-message').filter({ hasText: `${library.name} activated.` }).waitFor();
     await page.waitForFunction(() => !document.querySelector('#settings-form').hasAttribute('aria-busy'));
+    assert.equal(await participation.getAttribute('aria-checked'), 'true');
     await page.locator('[data-view="queue"]').click();
     await page.locator('#library-scope option[value="2"]').waitFor({ state: 'attached' });
     await page.locator('#library-scope').selectOption('2');
