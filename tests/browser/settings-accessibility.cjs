@@ -73,6 +73,18 @@ async function focusProof(control) {
   });
 }
 
+// The user can scroll a focused control clear of the sticky footer.
+const scrollClearOfFooter = (control, point) => control.evaluate((node, point) => {
+  const bounds = node.getBoundingClientRect();
+  const { x, y } = point ?? { x: bounds.left + bounds.width / 2, y: bounds.top + bounds.height / 2 };
+  const footer = document.elementFromPoint(x, y)?.closest('.settings-save-bar.attention');
+  if (footer) {
+    const footerTop = footer.getBoundingClientRect().top;
+    const target = point ? footerTop / 2 : Math.min(footerTop - 1, bounds.height / 2 + 8);
+    window.scrollBy({ top: y - target, behavior: 'instant' });
+  }
+}, point);
+
 async function clampedHorizontalMaximum(control) {
   // scrollWidth/clientWidth are integer CSS pixels while scrollLeft can be a
   // fractional native pixel at browser zoom. Measure its exact clamp only
@@ -447,17 +459,6 @@ async function runSourceComponents(artifacts) {
           (!proof.fullVerticalRequired || proof.fullVertical),
           true, JSON.stringify(proof));
       };
-      // The user can scroll a focused control clear of the sticky footer.
-      const scrollClearOfFooter = (control, point) => control.evaluate((node, point) => {
-        const bounds = node.getBoundingClientRect();
-        const { x, y } = point ?? { x: bounds.left + bounds.width / 2, y: bounds.top + bounds.height / 2 };
-        const footer = document.elementFromPoint(x, y)?.closest('.settings-save-bar.attention');
-        if (footer) {
-          const footerTop = footer.getBoundingClientRect().top;
-          const target = point ? footerTop / 2 : Math.min(footerTop - 1, bounds.height / 2 + 8);
-          window.scrollBy({ top: y - target, behavior: 'instant' });
-        }
-      }, point);
       const proveAfterFooterScroll = async control => {
         await scrollClearOfFooter(control);
         await prove(control);
@@ -940,7 +941,7 @@ async function runSourceComponents(artifacts) {
   return states;
 }
 
-module.exports = { runSourceComponents, contrast };
+module.exports = { runSourceComponents, contrast, scrollClearOfFooter };
 if (require.main === module) runSourceComponents(path.resolve(process.argv[2])).then(states => {
   console.log(JSON.stringify(states.map(state => ({ name: state.name, zoom: state.zoom, cdpZoom: state.cdpZoom,
     width: state.width, height: state.height, focus: state.focus.length, history: state.history.length, violations: state.violations.length }))));
