@@ -505,7 +505,7 @@ async function verifyPolarisSettings(page, width, scope, scan, report) {
         const draftStatus = () => page.locator('#settings-form').evaluate(form => ({
           dirty: !document.getElementById('settings-discard').hidden,
           title: document.getElementById('settings-save-title').textContent,
-          attention: form.querySelector('.settings-save-bar').classList.contains('attention'),
+          attention: document.querySelector('.settings-save-bar').classList.contains('attention'),
           saveDisabled: document.getElementById('settings-save').disabled, inert: form.inert
         }));
         const auditSpacing = async state => {

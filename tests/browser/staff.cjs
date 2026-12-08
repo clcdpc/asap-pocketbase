@@ -9,7 +9,7 @@ const path = require('node:path');
 const { URL } = require('node:url');
 const { verifyRoster: verifyStaffRosterNativeZoom, verifyAnalytics: verifyStaffAnalyticsNativeZoom } = require('./staff-native-zoom.cjs');
 const settingsSpacingRecorder = require('./settings-spacing.cjs');
-const { settingsLayout, assertBoundedSettings } = require('./settings-accessibility.cjs');
+const { focusProof, settingsLayout, assertBoundedSettings } = require('./settings-accessibility.cjs');
 
 async function revealRequestActions(page) {
   await page.locator('#request-dialog[open] .action-bar').waitFor();
@@ -4495,22 +4495,22 @@ async function runSettingsLayout(browser, args, axeSource, report) {
           assert.equal(await page.locator('#settings-message').textContent(), '', 'Recovery clears its own transient loading state');
 
           const draft = page.locator('#ui-misconfigured-msg');
+          const otherField = page.locator('#ui-system-not-enabled-msg');
           const original = await draft.inputValue();
-          const draftValue = `${original} Layout draft`;
-          await draft.fill(draftValue);
+          const draftValue = 'Layout draft';
+          await otherField.focus();
+          await page.keyboard.press('Tab');
+          assert.equal(await draft.evaluate(node => node === document.activeElement), true);
+          await page.keyboard.press('Control+A');
+          await page.keyboard.type(draftValue);
           assertBoundedSettings(await settingsLayout(page));
           assert.equal(await page.locator('#settings-save-title').innerText(), 'Unsaved changes');
           assert.equal(await page.locator('#settings-save-detail').isHidden(), true);
-          const firstDirtyFocus = await draft.evaluate(control => {
-            const bounds = control.getBoundingClientRect(), x = bounds.left + bounds.width / 2, y = bounds.top + bounds.height / 2;
-            return { active: document.activeElement === control, inViewport: x >= 0 && x < innerWidth && y >= 0 && y < innerHeight,
-              unobscured: document.elementFromPoint(x, y) === control };
-          });
-          assert.deepEqual(firstDirtyFocus, { active: true, inViewport: true, unobscured: true },
-            'First dirtiness preserves natural editor focus before any test scrolling or axe.');
+          const firstDirtyFocus = await focusProof(draft);
+          assert.ok(firstDirtyFocus.active && firstDirtyFocus.inViewport && firstDirtyFocus.unobscured && firstDirtyFocus.caret?.visible,
+            `First edit preserves the field and caret in view before test scrolling or axe. ${JSON.stringify(firstDirtyFocus)}`);
           assert.equal(await page.locator('#settings-save').isDisabled(), false);
           assert.equal(await page.locator('#settings-discard').isVisible(), true);
-          const otherField = page.locator('#ui-system-not-enabled-msg');
           await otherField.focus();
           assert.equal(await otherField.evaluate(node => node === document.activeElement), true);
           assertBoundedSettings(await settingsLayout(page));

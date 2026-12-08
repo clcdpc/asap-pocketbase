@@ -78,7 +78,9 @@ async function focusProof(control) {
 async function settingsLayout(page) {
   return page.locator('#settings-scroll').evaluate(pane => {
     const bar = document.querySelector('.settings-save-bar');
+    const status = document.getElementById('app-status');
     return { pane: pane.getBoundingClientRect().toJSON(), footer: bar.getBoundingClientRect().toJSON(),
+      status: status.getClientRects().length ? status.getBoundingClientRect().toJSON() : null,
       bounded: getComputedStyle(pane).overflowY === 'auto', innerHeight, pageY: scrollY, settingsY: pane.scrollTop,
       pageScrolls: document.documentElement.scrollHeight > innerHeight + 1,
       settingsScrolls: pane.scrollHeight > pane.clientHeight + 1 };
@@ -88,6 +90,8 @@ async function settingsLayout(page) {
 function assertBoundedSettings(layout) {
   assert.ok(layout.bounded && !layout.pageScrolls && layout.pane.bottom <= layout.footer.top + 1 &&
     Math.abs(layout.innerHeight - layout.footer.bottom) <= 1, JSON.stringify(layout));
+  assert.ok(!layout.status || layout.status.bottom <= layout.pane.top + 1,
+    'A global status message stays above the Settings workspace and its footer.');
 }
 
 async function clampedHorizontalMaximum(control) {
@@ -936,7 +940,13 @@ async function runSourceComponents(artifacts) {
         const restored = await settingsLayout(page);
         assert.equal(restored.pane.height, revealed.pane.height);
         assert.equal(restored.settingsY, revealed.settingsY);
-        receipt.wrappedFooter = { revealed, wrapped, restored };
+        const status = page.locator('#app-status');
+        await status.evaluate(node => { node.textContent = 'A staff update is available for review.'; });
+        const withStatus = await settingsLayout(page);
+        assert.ok(withStatus.status?.height > 0);
+        assertBoundedSettings(withStatus);
+        await status.evaluate(node => { node.textContent = ''; });
+        receipt.wrappedFooter = { revealed, wrapped, restored, withStatus };
         const emailBounds = await email.boundingBox();
         await page.mouse.move(emailBounds.x + emailBounds.width / 2, emailBounds.y + emailBounds.height / 2);
         await page.mouse.wheel(0, -24);
@@ -1166,7 +1176,7 @@ async function runSourceComponents(artifacts) {
   return states;
 }
 
-module.exports = { runSourceComponents, contrast, settingsLayout, assertBoundedSettings };
+module.exports = { runSourceComponents, contrast, focusProof, settingsLayout, assertBoundedSettings };
 if (require.main === module) runSourceComponents(path.resolve(process.argv[2])).then(states => {
   console.log(JSON.stringify(states.map(state => ({ name: state.name, zoom: state.zoom, cdpZoom: state.cdpZoom,
     width: state.width, height: state.height, focus: state.focus.length, history: state.history.length, violations: state.violations.length }))));
