@@ -849,7 +849,7 @@ td.gridjs-td, th.gridjs-th { min-width: 0; padding: 11px 12px; overflow-wrap: an
 .settings-save-bar { display: flex; flex: none; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px 18px; padding: 8px 14px; border-top: 1px solid var(--line); }
 .settings-save-bar.attention { background: var(--surface); border: 1px solid var(--line); }
 #settings-scroll:has(#settings-form[hidden]) + .settings-save-bar { display: none; }
-.settings-save-bar > div:first-child { flex: 1 1 min-content; min-width: 0; display: grid; gap: 2px; }
+.settings-save-bar > div:first-child { flex: 1 1 max-content; min-width: 0; display: grid; gap: 2px; }
 .settings-save-bar strong { color: var(--ink); }
 .settings-save-bar span { color: var(--muted); font-size: .86rem; }
 #settings-save-detail:empty { display: none; }
