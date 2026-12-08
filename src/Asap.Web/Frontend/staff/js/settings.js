@@ -1135,6 +1135,13 @@ export function createSettingsController({
     };
   }
 
+  function notifyFooterOutcome(message, kind) {
+    notify(message, kind);
+    if (state.visible && !root.classList.contains('bounded')) {
+      dom.message.scrollIntoView?.({ block: 'center', inline: 'nearest' });
+    }
+  }
+
   function hasSettingsDraft() {
     return state.data !== null && !state.awaitingReloadMutation &&
       (!sameSnapshot(state.baselineSnapshot, snapshotForm(dom.form)) || state.baselineOwnership !== ownershipSnapshot());
@@ -2710,7 +2717,7 @@ export function createSettingsController({
     event?.preventDefault();
     if (!state.data || !isDirty() || state.conflict || state.awaitingReload || state.saving || state.pendingMutation) return;
     if (isSystem() && !state.organizationsReady) {
-      notify('The organization list is unavailable or incomplete. Reload settings before saving.', 'error');
+      notifyFooterOutcome('The organization list is unavailable or incomplete. Reload settings before saving.', 'error');
       return;
     }
     if (dom.logo.files?.length) {
@@ -2724,9 +2731,10 @@ export function createSettingsController({
       payload = collectPayload();
     } catch (error) {
       const message = error.message || 'The settings are invalid. Reload settings before saving.';
-      const clearNotice = notify(message, 'error');
       if (templateValidationTarget?.message === message) {
-        placeholders.ownValidationNotice(templateValidationTarget.control, message, clearNotice);
+        placeholders.ownValidationNotice(templateValidationTarget.control, message, notify(message, 'error'));
+      } else {
+        notifyFooterOutcome(message, 'error');
       }
       return;
     } finally {
@@ -2791,26 +2799,25 @@ export function createSettingsController({
       if (!isSettingsOperationCurrent(mutation)) return;
       const refreshed = await load({ silent: true, owner: mutation });
       if (isSettingsOperationCurrent(mutation)) {
-        notify(refreshed ? 'Settings saved.' :
+        notifyFooterOutcome(refreshed ? 'Settings saved.' :
           'Settings saved, but current values could not be refreshed. Reload before editing again.',
         refreshed ? 'success' : 'error');
       }
     } catch (error) {
-      recordFailure(mutation, error, 'Settings change outcome is uncertain. Reload current values before retrying.');
+      recordFailure(mutation, error, 'Settings change outcome is uncertain. Reload current values before retrying.', notifyFooterOutcome);
       if (!isSettingsOperationCurrent(mutation)) return;
       if (committed) {
-        notify(totalFormatDeletes > 0
+        notifyFooterOutcome(totalFormatDeletes > 0
           ? `${committedMessage()} A follow-up action failed. Reload before editing again.`
           : 'Settings saved, but a follow-up action failed. Reload before editing again.', 'error');
         return;
       }
-      if (isUnconfirmedMutationFailure(error, mutation)) {
+      if (mutation.outcome === 'uncertain') {
         if (payload.email?.clearPostmarkToken) {
           dom.postmarkTokenStatus.textContent = 'Postmark token removal outcome is uncertain. Reload current settings before retrying.';
         } else if (payload.email?.postmarkToken) {
           dom.postmarkTokenStatus.textContent = 'Postmark token replacement outcome is uncertain. Reload current settings before retrying.';
         }
-        markUnconfirmedMutation('Settings change outcome is uncertain. Reload current values before retrying.');
         return;
       }
       if (error.status === 401 || isAbortError(error)) return;
@@ -2823,10 +2830,7 @@ export function createSettingsController({
           message = 'This rejection template is used by auto-rejection. Your edits are retained. Review the workflow setting before deleting it.';
         }
       }
-      notify(message, 'error');
-      if (state.visible && !root.classList.contains('bounded')) {
-        dom.message.scrollIntoView?.({ block: 'center', inline: 'nearest' });
-      }
+      notifyFooterOutcome(message, 'error');
     } finally {
       if (isSettingsContextCurrent(mutation.context)) state.saving = false;
       finishSettingsMutation(mutation);
@@ -2858,24 +2862,23 @@ export function createSettingsController({
       state.awaitingReload = true;
       notify('Inherited overrides reset. Refreshing current values...', 'success');
       const refreshed = await load({ silent: true, owner: mutation });
-      if (isSettingsOperationCurrent(mutation)) notify(refreshed ? 'Inherited overrides reset.' :
+      if (isSettingsOperationCurrent(mutation)) notifyFooterOutcome(refreshed ? 'Inherited overrides reset.' :
         'Inherited overrides reset, but current values could not be refreshed. Reload before editing.',
       refreshed ? 'success' : 'error');
     } catch (error) {
-      recordFailure(mutation, error, 'Settings change outcome is uncertain. Reload current values before retrying.');
+      recordFailure(mutation, error, 'Override reset outcome is uncertain. Reload current values before retrying.', notifyFooterOutcome);
       if (!isSettingsOperationCurrent(mutation)) return;
       if (committed) {
-        notify('Inherited overrides reset, but current values could not be refreshed. Reload before editing.', 'error');
+        notifyFooterOutcome('Inherited overrides reset, but current values could not be refreshed. Reload before editing.', 'error');
         return;
       }
-      if (isUnconfirmedMutationFailure(error, mutation)) {
-        markUnconfirmedMutation('Override reset outcome is uncertain. Reload current values before retrying.');
-        return;
-      }
+      if (mutation.outcome === 'uncertain' || error.status === 401) return;
       if (error.status === 409) {
         state.conflict = true;
-        notify('These settings changed elsewhere. Your edits are retained. Copy any edits you need to keep, then discard changes and reload before resetting.', 'error');
-      } else if (error.status !== 401) notify(error.message || 'The inherited overrides could not be reset.', 'error');
+        notifyFooterOutcome('These settings changed elsewhere. Your edits are retained. Copy any edits you need to keep, then discard changes and reload before resetting.', 'error');
+      } else {
+        notifyFooterOutcome(error.message || 'The inherited overrides could not be reset.', 'error');
+      }
     } finally {
       finishSettingsMutation(mutation);
       if (isSettingsContextCurrent(mutation.context)) updateDirtyState();

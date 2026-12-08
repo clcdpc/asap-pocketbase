@@ -7,6 +7,7 @@ const { decideConfirmation, rejectNativeDialogs } = require('./confirmation.cjs'
 
 const sourceText = 'Prefix selected suffix';
 const shortTemplateBody = 'one\ntwo\nthree\nfour\nfive\nsix';
+const inheritedLoginNote = 'Choose your library.\nSign in with your library card.';
 const rejectedLoginNote = 'Bring a favorite book.';
 const loginNoteError = 'Include a library card reminder in the Login note.';
 const keys = ['suggestion_submitted', 'purchase_approved', 'already_owned', 'hold_placed', 'rejected'];
@@ -523,7 +524,17 @@ async function verifyShortFooterFocus(page, prove, scan) {
   await page.setViewportSize(viewport);
 }
 
-async function verifyRejectedSaveFeedback(page, pointerClick, scan, writes) {
+async function assertVisibleWithoutScrolling(control) {
+  const feedback = await control.evaluate(node => {
+    const bounds = node.getBoundingClientRect();
+    const hit = document.elementFromPoint(bounds.left + bounds.width / 2, bounds.top + bounds.height / 2);
+    return { id: node.id, visible: bounds.top >= 0 && bounds.bottom <= innerHeight && node.contains(hit),
+      top: bounds.top, bottom: bounds.bottom };
+  });
+  assert.ok(feedback.visible, `Expected visible feedback or reload without scrolling: ${JSON.stringify(feedback)}`);
+}
+
+async function verifyShortFooterOutcomes(page, pointerClick, scan, writes) {
   const viewport = page.viewportSize();
   await page.setViewportSize({ width: 390, height: 325 });
   await page.locator('#settings-nav-patron').click();
@@ -532,6 +543,7 @@ async function verifyRejectedSaveFeedback(page, pointerClick, scan, writes) {
   const formDraft = 'Suggestions can take a few days to review.';
   const correctedLoginNote = 'Bring your library card to sign in.';
   const save = page.locator('#settings-save');
+  const feedback = page.locator('#settings-message');
   const before = writes.length;
   await loginNote.fill(rejectedLoginNote);
   await formNote.fill(formDraft);
@@ -544,12 +556,7 @@ async function verifyRejectedSaveFeedback(page, pointerClick, scan, writes) {
   ]);
   assert.equal(rejection.status(), 400);
   await page.waitForFunction(message => document.getElementById('settings-message').textContent === message, loginNoteError);
-  const feedback = await page.locator('#settings-message').evaluate(node => {
-    const bounds = node.getBoundingClientRect();
-    const hit = document.elementFromPoint(bounds.left + bounds.width / 2, bounds.top + bounds.height / 2);
-    return { visible: bounds.top >= 0 && bounds.bottom <= innerHeight && hit === node, top: bounds.top, bottom: bounds.bottom };
-  });
-  assert.ok(feedback.visible, `The rejection is visible without manually scrolling: ${JSON.stringify(feedback)}`);
+  await assertVisibleWithoutScrolling(feedback);
   assert.equal(writes.length, before + 1);
   assert.equal(await loginNote.inputValue(), rejectedLoginNote);
   assert.equal(await formNote.inputValue(), formDraft);
@@ -559,11 +566,52 @@ async function verifyRejectedSaveFeedback(page, pointerClick, scan, writes) {
   await pointerClick(save);
   await page.waitForFunction(() => document.getElementById('settings-message').textContent === 'Settings saved.' &&
     document.getElementById('settings-save-title').textContent === 'No unsaved changes');
+  await assertVisibleWithoutScrolling(feedback);
   assert.equal(writes.length, before + 2, 'The corrected draft saves on the next click.');
   assert.equal(writes.at(-1).orgId, '2');
   assert.deepEqual(writes.at(-1).patron, { loginNote: correctedLoginNote, suggestionFormNote: formDraft });
   assert.equal(await loginNote.inputValue(), correctedLoginNote);
   assert.equal(await formNote.inputValue(), formDraft);
+  await scan('short-viewport-save-success');
+
+  const reset = async () => {
+    const [response] = await Promise.all([
+      page.waitForResponse(response => new URL(response.url()).pathname === '/api/asap/staff/settings/reset' &&
+        response.request().method() === 'POST'),
+      decideConfirmation(page, () => pointerClick(page.locator('#settings-reset')), dialog => dialog.accept())
+    ]);
+    assert.equal(new URL(response.url()).searchParams.get('organizationId'), '2');
+    return response;
+  };
+  const accepted = await reset();
+  assert.equal(accepted.status(), 200);
+  assert.equal(accepted.request().postDataJSON().version, 'settings-v2');
+  await page.waitForFunction(() => document.getElementById('settings-message').textContent === 'Inherited overrides reset.' &&
+    document.getElementById('settings-version').value === 'settings-v3' &&
+    document.getElementById('settings-save-title').textContent === 'No unsaved changes');
+  await assertVisibleWithoutScrolling(feedback);
+  assert.equal(await loginNote.inputValue(), inheritedLoginNote);
+  assert.equal(await formNote.inputValue(), '');
+  assert.equal(await save.isDisabled(), true);
+  await scan('short-viewport-reset-success');
+
+  await loginNote.fill(correctedLoginNote);
+  const stale = await reset();
+  assert.equal(stale.status(), 409);
+  assert.equal(stale.request().postDataJSON().version, 'settings-v3');
+  await page.waitForFunction(() => document.getElementById('settings-save-title').textContent === 'Conflict; edits retained');
+  assert.match(await feedback.textContent(), /Your edits are retained.*reload before resetting/);
+  await assertVisibleWithoutScrolling(feedback);
+  const reload = page.locator('#settings-refresh');
+  await assertVisibleWithoutScrolling(reload);
+  assert.equal(await reload.isEnabled(), true);
+  assert.equal(await loginNote.inputValue(), correctedLoginNote);
+  assert.equal(await save.isDisabled(), true);
+  await scan('short-viewport-reset-conflict');
+  await decideConfirmation(page, () => pointerClick(reload), dialog => dialog.accept());
+  await page.waitForFunction(() => window.accessibilitySettings.isReady() && document.getElementById('settings-version').value === 'settings-v4');
+  assert.equal(await loginNote.inputValue(), inheritedLoginNote);
+
   await page.setViewportSize(viewport);
 }
 
@@ -585,7 +633,7 @@ async function runSourceComponents(artifacts) {
     });
     const errors = [], external = [], writes = [];
     let tomChoicesAvailable = true, shortFooterFixtures = false;
-    let savedPatronOverrides;
+    let savedPatronOverrides, libraryVersion = 'settings-v1';
     try {
       await context.route('**/*', async route => {
         const url = new URL(route.request().url());
@@ -600,19 +648,30 @@ async function runSourceComponents(artifacts) {
                 return route.fulfill({ status: 400, json: { code: 'settings_invalid', message: loginNoteError } });
               }
               savedPatronOverrides = body.patron;
+              libraryVersion = 'settings-v2';
             }
             return route.fulfill({ json: { code: 'saved', data: { orgId: body.orgId, version: 'settings-v2' } } });
           }
           const data = settingsData(url.searchParams.get('orgId'));
           if (shortFooterFixtures) {
-            data.stored.configuredSystem.patron.loginNote = 'Choose your library.\nSign in with your library card.';
+            data.stored.configuredSystem.patron.loginNote = inheritedLoginNote;
             data.stored.templates[0].body = shortTemplateBody;
           }
-          if (savedPatronOverrides && data.orgId === '2') {
-            data.stored.libraryOverride.patron = savedPatronOverrides;
-            data.version = 'settings-v2';
+          if (data.orgId === '2') {
+            if (savedPatronOverrides) data.stored.libraryOverride.patron = savedPatronOverrides;
+            data.version = libraryVersion;
           }
           return route.fulfill({ json: data });
+        }
+        if (url.pathname === '/api/asap/staff/settings/reset' && route.request().method() === 'POST') {
+          // A concurrent change after the first reset invalidates the next reset's version.
+          if (libraryVersion === 'settings-v3') libraryVersion = 'settings-v4';
+          if (route.request().postDataJSON().version !== libraryVersion) {
+            return route.fulfill({ status: 409, json: { code: 'stale_version', message: 'These settings changed in another session.' } });
+          }
+          savedPatronOverrides = undefined;
+          libraryVersion = 'settings-v3';
+          return route.fulfill({ json: { code: 'reset', data: { orgId: '2', version: libraryVersion } } });
         }
         if (url.pathname === '/api/asap/staff/organizations') return route.fulfill({ json: { data: [
           { id: 1, name: 'System', organizationCodeId: 1, parentOrganizationId: null, isActive: true, version: 'org1' },
@@ -1197,7 +1256,7 @@ async function runSourceComponents(artifacts) {
       if (shortFooterFixtures) {
         await verifyShortFooterFocus(page, prove, scan);
         assert.equal(writes.length, 1, 'The short-viewport keyboard checks do not save drafts.');
-        await verifyRejectedSaveFeedback(page, pointerClick, scan, writes);
+        await verifyShortFooterOutcomes(page, pointerClick, scan, writes);
       }
       if (configuration.name === 'native-400') {
         await page.locator('#settings-nav-patron').click();
