@@ -384,7 +384,7 @@ module.exports = async function verifyStaffNativeZoom({ baseURL, artifacts, head
           selection: [node.selectionStart, node.selectionEnd], scrollTop: node.scrollTop, scrollLeft: node.scrollLeft,
           textFitsWithoutWrapping: lines.every(line => measure.measureText(line).width <=
             node.clientWidth - parseFloat(style.paddingLeft) - parseFloat(style.paddingRight)),
-          stickyBar: { ...bar, position: getComputedStyle(barNode).position,
+          footer: { ...bar,
             fieldOverlapFraction: overlapWidth * overlapHeight / (field.width * field.height) },
           viewport: { width: innerWidth, height: innerHeight, devicePixelRatio, scale: visualViewport.scale,
             htmlZoom: getComputedStyle(document.documentElement).zoom, bodyZoom: getComputedStyle(document.body).zoom } };
@@ -491,18 +491,20 @@ module.exports.verifyRoster = async function verifyStaffRosterNativeZoom({ baseU
       const filter = page.getByRole('checkbox', { name: 'Show inactive accounts', exact: true });
       const scanRoster = async (name, focused) => {
         await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
-        // Capture the keyboard/editing result before axe can scroll the page.
-        // A manual scroll here would hide focus occlusion from the dirty bar.
+        // Capture focus before axe can scroll the page.
         const focus = await focused.evaluate(control => {
           const bounds = control.getBoundingClientRect(), x = (bounds.left + bounds.right) / 2, y = (bounds.top + bounds.bottom) / 2;
           const hit = document.elementFromPoint(x, y);
           const style = getComputedStyle(control), outlineExtent = control.matches(':focus-visible')
             ? Math.max(0, (parseFloat(style.outlineWidth) || 0) + (parseFloat(style.outlineOffset) || 0)) : 0;
+          const pane = control.closest('#settings-scroll');
+          const clip = getComputedStyle(pane).overflowY === 'auto' ? pane.getBoundingClientRect() : null;
+          const top = Math.max(0, clip?.top ?? 0), bottom = Math.min(innerHeight, clip?.bottom ?? innerHeight);
           return { active: control === document.activeElement, inViewport: x >= 0 && x < innerWidth && y >= 0 && y < innerHeight,
             unobscured: hit === control || control.contains(hit), center: { x, y },
             bounds: { left: bounds.left, right: bounds.right, top: bounds.top, bottom: bounds.bottom },
-            outlineExtent, fullVerticalRequired: bounds.height + outlineExtent * 2 <= innerHeight,
-            fullVertical: bounds.top - outlineExtent >= 0 && bounds.bottom + outlineExtent <= innerHeight,
+            outlineExtent, fullVerticalRequired: bounds.height + outlineExtent * 2 <= bottom - top,
+            fullVertical: bounds.top - outlineExtent >= top && bounds.bottom + outlineExtent <= bottom,
             hit: hit ? { tag: hit.localName, id: hit.id, className: String(hit.className) } : null };
         });
         const session = await context.newCDPSession(page), metrics = await session.send('Page.getLayoutMetrics');

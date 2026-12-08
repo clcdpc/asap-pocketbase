@@ -9,6 +9,7 @@ const path = require('node:path');
 const { URL } = require('node:url');
 const { verifyRoster: verifyStaffRosterNativeZoom, verifyAnalytics: verifyStaffAnalyticsNativeZoom } = require('./staff-native-zoom.cjs');
 const settingsSpacingRecorder = require('./settings-spacing.cjs');
+const { focusProof, settingsLayout, assertBoundedSettings } = require('./settings-accessibility.cjs');
 
 async function revealRequestActions(page) {
   await page.locator('#request-dialog[open] .action-bar').waitFor();
@@ -3647,6 +3648,9 @@ async function runNavigationSupport(browser, args, axeSource, report) {
       'A conflicting Settings version cannot clear the saved logo before explicit resolution');
     assert.equal(await page.locator('#save-branding-logo').isDisabled(), true);
     assert.equal(await page.locator('#settings-save-title').textContent(), 'Conflict; edits retained');
+    const conflictLayout = await settingsLayout(page);
+    assertBoundedSettings(conflictLayout);
+    assert.match(await page.locator('#settings-save-detail').innerText(), /Copy any edits you need to keep/);
     assert.match(await page.locator('#branding-logo').inputValue(), /preview\.gif$/,
       'A logo conflict must retain the unsaved image selection');
     await decideConfirmation(page, () => page.locator('#settings-switch-system').click(), dialog => dialog.dismiss());
@@ -3717,13 +3721,12 @@ async function runNavigationSupport(browser, args, axeSource, report) {
     assert.equal(await placeholderTrigger.getAttribute('aria-expanded'), 'false');
     assert.equal(await page.locator('#settings-save-title').textContent(), 'Unsaved changes');
     assert.equal(await page.locator('#email-submit-subject').evaluate(node => node === document.activeElement), true);
-    assert.equal(await page.locator('.settings-save-bar.attention').evaluate(bar => getComputedStyle(bar).position), 'static',
-      'Insertion keeps the bar in flow while the restored Subject owns focus.');
+    assertBoundedSettings(await settingsLayout(page));
     await decideConfirmation(page, () => page.locator('#settings-discard').click(), dialog => dialog.accept());
     await page.waitForFunction(expected => document.getElementById('email-submit-subject').value === expected,
       originalSubject);
     assert.equal(await page.locator('.settings-save-bar.attention').count(), 0);
-    assert.equal(await page.locator('.settings-save-bar').evaluate(bar => getComputedStyle(bar).position), 'static');
+    assert.equal(await page.locator('#settings-save-title').textContent(), 'No unsaved changes');
     assert.equal(await page.locator('#settings-discard').isHidden(), true);
     assert.equal(await page.locator('#settings-save').isDisabled(), true);
     assert.equal(await page.locator('#settings-reset').isHidden(), true);
@@ -4029,6 +4032,7 @@ async function runStaffRoster(browser, args, axeSource, report) {
     assert.equal(await inactiveRow.isHidden(), true);
     assert.equal(await mountedInactive.evaluate(input => input.willValidate), false);
     assert.equal(await page.locator('#settings-save-title').textContent(), 'Unsaved changes');
+    assert.equal(await page.locator('#settings-save-detail').innerText(), 'Save changes in each staff editor, or cancel the edits.');
     await capture('desktop', 'staff-roster-inactive-draft-hidden');
     await page.keyboard.press('Space');
     assert.equal(await mountedInactive.evaluate(input => input === document.querySelector(`[data-staff-id="${input.closest('article').dataset.staffId}"] input[type="email"]`)), true);
@@ -4110,6 +4114,8 @@ async function runStaffRoster(browser, args, axeSource, report) {
       document.getElementById('staff-access-status').textContent.includes('could not be refreshed'));
     assert.equal(await firstRow.getByLabel(/^Display name/).inputValue(), 'Rosa Zulu');
     assert.equal(await page.locator('#settings-save-title').textContent(), 'Saved; reload needed');
+    assertBoundedSettings(await settingsLayout(page));
+    assert.equal(await page.locator('#settings-save-detail').innerText(), 'The save committed. Reload current settings before editing again.');
     await capture('desktop', 'staff-roster-preserved-review');
     assert.equal(await page.locator('#settings-refresh').evaluate(button => button.closest('form') === null), true);
     const reviewRetry = page.waitForResponse(response => response.request().method() === 'GET' &&
@@ -4432,7 +4438,7 @@ async function runSettingsLayout(browser, args, axeSource, report) {
         await page.waitForFunction(() => !document.getElementById('settings-form').hidden);
         if (section.name === 'staff') await page.locator('#staff-add-toggle').click();
         assert.equal(await page.locator('.settings-save-bar.attention').count(), 0);
-        assert.equal(await page.locator('.settings-save-bar').evaluate(bar => getComputedStyle(bar).position), 'static');
+        assert.equal(await page.locator('#settings-save-title').textContent(), 'No unsaved changes');
         assert.equal(await page.locator('#settings-save').isDisabled(), true);
         assert.equal(await page.locator('#settings-discard').isHidden(), true);
         assert.equal(await page.locator('#settings-reset').isHidden(), true);
@@ -4489,20 +4495,45 @@ async function runSettingsLayout(browser, args, axeSource, report) {
           assert.equal(await page.locator('#settings-message').textContent(), '', 'Recovery clears its own transient loading state');
 
           const draft = page.locator('#ui-misconfigured-msg');
+          const otherField = page.locator('#ui-system-not-enabled-msg');
           const original = await draft.inputValue();
-          await draft.fill(`${original} Layout draft`);
-          assert.equal(await page.locator('.settings-save-bar.attention').evaluate(bar => getComputedStyle(bar).position), 'static',
-            'The attention bar stays in flow while a form control owns focus.');
-          const firstDirtyFocus = await draft.evaluate(control => {
-            const bounds = control.getBoundingClientRect(), x = bounds.left + bounds.width / 2, y = bounds.top + bounds.height / 2;
-            return { active: document.activeElement === control, inViewport: x >= 0 && x < innerWidth && y >= 0 && y < innerHeight,
-              unobscured: document.elementFromPoint(x, y) === control };
-          });
-          assert.deepEqual(firstDirtyFocus, { active: true, inViewport: true, unobscured: true },
-            'First dirtiness preserves natural editor focus before any test scrolling or axe.');
+          const draftValue = 'Layout draft';
+          await otherField.focus();
+          await page.keyboard.press('Tab');
+          assert.equal(await draft.evaluate(node => node === document.activeElement), true);
+          await page.keyboard.press('Control+A');
+          await page.keyboard.type(draftValue);
+          assertBoundedSettings(await settingsLayout(page));
+          assert.equal(await page.locator('#settings-save-title').innerText(), 'Unsaved changes');
+          assert.equal(await page.locator('#settings-save-detail').isHidden(), true);
+          const firstDirtyFocus = await focusProof(draft);
+          assert.ok(firstDirtyFocus.active && firstDirtyFocus.inViewport && firstDirtyFocus.unobscured && firstDirtyFocus.caret?.visible,
+            `First edit preserves the field and caret in view before test scrolling or axe. ${JSON.stringify(firstDirtyFocus)}`);
           assert.equal(await page.locator('#settings-save').isDisabled(), false);
           assert.equal(await page.locator('#settings-discard').isVisible(), true);
-          await page.evaluate(() => window.scrollTo(0, document.documentElement.scrollHeight));
+          await otherField.focus();
+          assert.equal(await otherField.evaluate(node => node === document.activeElement), true);
+          assertBoundedSettings(await settingsLayout(page));
+
+          await page.locator('#settings-nav-polaris').click();
+          const polaris = page.locator('#settings-polaris');
+          await polaris.waitFor();
+          assertBoundedSettings(await settingsLayout(page));
+          await page.setViewportSize({ ...viewport, height: 540 });
+          const host = page.locator('#polaris-host');
+          await host.focus();
+          const beforeScroll = await settingsLayout(page);
+          assertBoundedSettings(beforeScroll);
+          await page.locator('#settings-scroll').evaluate(pane => { pane.scrollTop += 100; });
+          const afterScroll = await settingsLayout(page);
+          assert.ok(afterScroll.settingsY > beforeScroll.settingsY, 'Settings content scrolls independently.');
+          assert.equal(await host.evaluate(node => node === document.activeElement), true);
+          assert.deepEqual(afterScroll.footer, beforeScroll.footer, 'The footer stays at the workspace bottom while content scrolls.');
+          await page.setViewportSize(viewport);
+          await page.locator('#settings-nav-start').click();
+          assert.equal(await draft.inputValue(), draftValue);
+
+          await page.locator('#settings-scroll').evaluate(pane => { pane.scrollTop = pane.scrollHeight; });
           const contentReachable = await page.locator('#settings-start input:not(:disabled), #settings-start textarea:not(:disabled)').last()
             .evaluate(control => {
               const bounds = control.getBoundingClientRect();
@@ -4514,7 +4545,7 @@ async function runSettingsLayout(browser, args, axeSource, report) {
           await scan(page, axeSource, args.artifactRoot, report, name, 'settings-attention-save-bar');
           await draft.fill(original);
           assert.equal(await page.locator('.settings-save-bar.attention').count(), 0);
-          assert.equal(await page.locator('.settings-save-bar').evaluate(bar => getComputedStyle(bar).position), 'static');
+          assert.equal(await page.locator('#settings-save-title').textContent(), 'No unsaved changes');
           assert.equal(await page.locator('#settings-save').isDisabled(), true);
           assert.equal(await page.locator('#settings-discard').isHidden(), true);
         }
@@ -4590,6 +4621,10 @@ async function runSettingsLayout(browser, args, axeSource, report) {
       }
       assert.deepEqual(errors, [], `${name} settings raised browser errors`);
       assert.equal(traffic.externalRequests, 0, `${name} settings requested external assets`);
+      await page.locator('.view-tab[data-view="queue"]').click();
+      await page.locator('#queue-view').waitFor({ state: 'visible' });
+      assert.equal(await page.locator('body').evaluate(body => getComputedStyle(body).display), 'block',
+        'Requests resumes ordinary document layout after leaving Settings.');
     } finally {
       await context.close();
     }

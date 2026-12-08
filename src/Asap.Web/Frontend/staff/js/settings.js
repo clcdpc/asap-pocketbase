@@ -224,6 +224,46 @@ function templateEffectiveRows(data, organizationId) {
   }).concat(library.filter(row => row.isCustom));
 }
 
+export function bindSettingsScrolling(root, signal) {
+  if (!window.ResizeObserver) return;
+  const sidebar = root.querySelector('.settings-sidebar');
+  const footer = root.querySelector('.settings-save-bar');
+  const scroller = root.querySelector('#settings-scroll');
+  let previousHeight = 0;
+  const observer = new window.ResizeObserver(() => {
+    if (!root.getClientRects().length) {
+      previousHeight = 0;
+      return;
+    }
+    // Keep enough room to edit a multiline field. In short windows the same
+    // form and footer flow into the document and remain reachable by scrolling.
+    const stickyNavigation = window.getComputedStyle(sidebar).position === 'sticky' ? sidebar.offsetHeight + 28 : 0;
+    const height = root.clientHeight - footer.offsetHeight;
+    const lostHeight = previousHeight - height;
+    previousHeight = height;
+    const bounded = height >= Math.max(160, stickyNavigation);
+    const focus = root.ownerDocument.activeElement;
+    if (bounded !== root.classList.contains('bounded')) {
+      root.classList.toggle('bounded', bounded);
+    } else {
+      if (!bounded || lostHeight <= 0 || !scroller.contains(focus) || focus.matches(':active') ||
+          focus.closest(':popover-open, dialog:modal')) return;
+      const pane = scroller.getBoundingClientRect();
+      const field = focus.getBoundingClientRect();
+      const style = window.getComputedStyle(focus);
+      const outline = focus.matches(':focus-visible') ? Math.max(0, parseFloat(style.outlineWidth) + parseFloat(style.outlineOffset)) : 0;
+      const bottom = field.bottom + outline;
+      // Leave focus alone if it was already outside the pane before the resize.
+      if (field.top - outline < pane.top || bottom <= pane.bottom || bottom > pane.bottom + lostHeight) return;
+    }
+    if (root.contains(focus)) focus.scrollIntoView({ block: 'nearest', inline: 'nearest' });
+  });
+  observer.observe(root);
+  observer.observe(sidebar);
+  observer.observe(footer, { box: 'border-box' });
+  signal.addEventListener('abort', () => observer.disconnect(), { once: true });
+}
+
 export function createSettingsController({
   root,
   tab,
@@ -254,6 +294,7 @@ export function createSettingsController({
     clearPostmarkToken: root.querySelector('#email-clear-postmark-token'),
     postmarkTokenStatus: root.querySelector('#email-token-status'),
     form: root.querySelector('#settings-form'),
+    scroller: root.querySelector('#settings-scroll'),
     version: root.querySelector('#settings-version'),
     nav: [...root.querySelectorAll('#settings-nav [data-settings-panel]')],
     panels: [...root.querySelectorAll('[data-settings-panel-content]')],
@@ -678,7 +719,7 @@ export function createSettingsController({
       event.preventDefault();
       event.stopPropagation();
       clear();
-      trigger.focus({ preventScroll: true });
+      trigger.focus();
     });
     listen(view, 'resize', clear);
     listen(view, 'blur', clear);
@@ -826,7 +867,6 @@ export function createSettingsController({
     }
     if (target && !target.matches('input, select, textarea, button, [tabindex]')) target.setAttribute('tabindex', '-1');
     focusSettingControl(target);
-    queueStaffReveal(target);
     if (typeof notice.clearNavigation === 'function') notice.clearNavigation();
     notice.clearNavigation = announce(`Showing ${destination.label} in ${settingsPanelLabels.get(destination.panel)}. ${destination.recovery ? `${destination.recovery} ` : ''}Unsaved changes are preserved.`);
   }
@@ -895,7 +935,7 @@ export function createSettingsController({
     placeholders.clear();
     suggestionLimitPlaceholders.clear();
     state.pendingMutation = operation;
-    dom.form.inert = true;
+    dom.saveBar.inert = dom.form.inert = true;
     dom.form.setAttribute('aria-busy', 'true');
     dom.refresh.disabled = false;
   }
@@ -904,7 +944,7 @@ export function createSettingsController({
     if (state.pendingMutation !== operation) return;
     state.pendingMutation = null;
     if (!isSettingsContextCurrent(operation.context)) return;
-    dom.form.inert = state.awaitingReload;
+    dom.saveBar.inert = dom.form.inert = state.awaitingReload;
     dom.form.removeAttribute('aria-busy');
     dom.refresh.disabled = false;
     restoreCommonAuthorsFocus();
@@ -1064,28 +1104,19 @@ export function createSettingsController({
     if (isSettingsContextCurrent(notice.context)) notice.clear();
   }
 
-  function revealStaffControl(control, context, sequence) {
-    if (sequence !== staffFocusSequence || !isSettingsContextCurrent(context) || !state.visible || state.activePanel !== 'staff' ||
-        state.pendingMutation || state.loading || dom.form.hidden || dom.form.inert || document.activeElement !== control ||
-        !control.isConnected || !root.contains(control) || !control.closest('.settings-staff-roster') ||
-        !control.matches('input, select, textarea, button') || control.matches(':disabled') || control.closest('[hidden], [inert]')) return;
-    // A pointer is already over its button. Moving it during pointerdown can
-    // lose the click; keyboard focus still needs the measured outline reveal.
-    if (control.matches('button') && !control.matches(':focus-visible')) return;
-    const view = root.ownerDocument.defaultView, bounds = control.getBoundingClientRect(), style = view.getComputedStyle(control);
-    const clearance = Math.max(6, (parseFloat(style.outlineWidth) || 0) + (parseFloat(style.outlineOffset) || 0)) + 1;
-    const viewport = view.visualViewport, top = (viewport?.offsetTop || 0) + clearance;
-    const bottom = (viewport?.offsetTop || 0) + (viewport?.height || view.innerHeight) - clearance;
-    if (!bounds.width || !bounds.height || bounds.height > bottom - top) return;
-    const scroll = bounds.top < top ? bounds.top - top : Math.max(0, bounds.bottom - bottom);
-    if (scroll) view.scrollBy({ top: scroll, behavior: 'instant' });
-  }
-
   function queueStaffReveal(control) {
-    if (!control?.matches?.('input, select, textarea, button') || !control.closest('.settings-staff-roster')) return;
+    if (!control?.matches?.('input, select, textarea, button') || !control.closest('#settings-staff')) return;
     const context = captureSettingsContext(), sequence = ++staffFocusSequence;
-    revealStaffControl(control, context, sequence);
-    root.ownerDocument.defaultView.requestAnimationFrame?.(() => revealStaffControl(control, context, sequence));
+    const reveal = () => {
+      if (sequence !== staffFocusSequence || !isSettingsContextCurrent(context) || !state.visible || state.activePanel !== 'staff' ||
+          state.pendingMutation || state.loading || dom.form.inert || document.activeElement !== control ||
+          control.matches(':disabled, :active') || control.closest('[hidden], [inert]')) return;
+      // Leave the pointer target in place until its native click can complete.
+      if (control.matches('button:not(:focus-visible)')) return;
+      control.scrollIntoView?.({ block: 'nearest', inline: 'nearest' });
+    };
+    reveal();
+    window.requestAnimationFrame?.(reveal);
   }
 
   function notify(message, kind = '') {
@@ -1102,6 +1133,13 @@ export function createSettingsController({
       }
       if (typeof clearAnnouncement === 'function') clearAnnouncement();
     };
+  }
+
+  function notifyFooterOutcome(message, kind) {
+    notify(message, kind);
+    if (state.visible && !root.classList.contains('bounded')) {
+      dom.message.scrollIntoView?.({ block: 'center', inline: 'nearest' });
+    }
   }
 
   function hasSettingsDraft() {
@@ -1170,8 +1208,8 @@ export function createSettingsController({
       ? 'The save committed. Reload current settings before editing again.'
       : isSystem() && !state.organizationsReady
       ? 'The organization list is unavailable or incomplete. Reload settings before saving.'
-      : dirty
-      ? settingsDirty ? 'Changes are local until you save this settings context.' : 'Save changes in each staff editor, or cancel the edits.'
+      : dirty && !settingsDirty
+      ? 'Save changes in each staff editor, or cancel the edits.'
       : '';
     dom.reset.hidden = isSystem();
     dom.reset.disabled = state.conflict || state.awaitingReload || Boolean(state.pendingMutation);
@@ -1191,7 +1229,6 @@ export function createSettingsController({
       pendingInheritanceNotice?.();
       pendingInheritanceNotice = notify(`${event.resetLabel}: using the System value is pending. Save settings to apply.`, '');
     }
-    queueStaffReveal(event?.target);
   }
 
   function rawSection(section) {
@@ -1725,6 +1762,7 @@ export function createSettingsController({
       dirty: () => controls.some((control, index) => control.value !== record.baseline[index]),
       sync() {
         const dirty = record.dirty();
+        const showDraftBadge = dirty && unsaved.hidden;
         const hidden = property(record.user, 'active') === false && !dom.staffShowInactive.checked;
         const returnToFilter = hidden && row.contains(document.activeElement);
         if (hidden) retireStaffEmailValidation(email);
@@ -1735,6 +1773,7 @@ export function createSettingsController({
         save.disabled = (!dirty && syncHelp.hidden) || record.conflict || state.awaitingReload || Boolean(state.pendingMutation);
         cancel.disabled = !dirty && !record.conflict;
         if (returnToFilter) dom.staffShowInactive.focus();
+        else if (showDraftBadge && editor.contains(document.activeElement)) queueStaffReveal(document.activeElement);
       },
       reset() {
         retireStaffEmailValidation(email);
@@ -2246,7 +2285,7 @@ export function createSettingsController({
         catalogChanged: review?.outcome === 'uncertain' &&
           ['administration-settings-organization-sync', 'administration-settings-participation'].includes(review.slot) });
       dom.form.hidden = false;
-      dom.form.inert = Boolean(state.pendingMutation || state.awaitingReload);
+      dom.saveBar.inert = dom.form.inert = Boolean(state.pendingMutation || state.awaitingReload);
       restoreCommonAuthorsFocus();
       patronPlaceholders.refresh();
       if (wasHidden) dom.panels.find(item => item.dataset.settingsPanelContent === state.activePanel)?.focus({ preventScroll: true });
@@ -2308,7 +2347,7 @@ export function createSettingsController({
       if (review?.slot === 'administration-staff-mutation') {
         state.unconfirmedMutation = null; state.outcomeUncertain = false; state.awaitingReload = false; state.awaitingReloadMutation = null;
       }
-      dom.form.inert = Boolean(state.pendingMutation || state.awaitingReload);
+      dom.saveBar.inert = dom.form.inert = Boolean(state.pendingMutation || state.awaitingReload);
       if (options.discard) resetStaffCreateDraft();
       renderStaffUsers({ discard: options.discard === true });
       updateDirtyState();
@@ -2678,7 +2717,7 @@ export function createSettingsController({
     event?.preventDefault();
     if (!state.data || !isDirty() || state.conflict || state.awaitingReload || state.saving || state.pendingMutation) return;
     if (isSystem() && !state.organizationsReady) {
-      notify('The organization list is unavailable or incomplete. Reload settings before saving.', 'error');
+      notifyFooterOutcome('The organization list is unavailable or incomplete. Reload settings before saving.', 'error');
       return;
     }
     if (dom.logo.files?.length) {
@@ -2692,9 +2731,10 @@ export function createSettingsController({
       payload = collectPayload();
     } catch (error) {
       const message = error.message || 'The settings are invalid. Reload settings before saving.';
-      const clearNotice = notify(message, 'error');
       if (templateValidationTarget?.message === message) {
-        placeholders.ownValidationNotice(templateValidationTarget.control, message, clearNotice);
+        placeholders.ownValidationNotice(templateValidationTarget.control, message, notify(message, 'error'));
+      } else {
+        notifyFooterOutcome(message, 'error');
       }
       return;
     } finally {
@@ -2759,41 +2799,38 @@ export function createSettingsController({
       if (!isSettingsOperationCurrent(mutation)) return;
       const refreshed = await load({ silent: true, owner: mutation });
       if (isSettingsOperationCurrent(mutation)) {
-        notify(refreshed ? 'Settings saved.' :
+        notifyFooterOutcome(refreshed ? 'Settings saved.' :
           'Settings saved, but current values could not be refreshed. Reload before editing again.',
         refreshed ? 'success' : 'error');
       }
     } catch (error) {
-      recordFailure(mutation, error, 'Settings change outcome is uncertain. Reload current values before retrying.');
+      recordFailure(mutation, error, 'Settings change outcome is uncertain. Reload current values before retrying.', notifyFooterOutcome);
       if (!isSettingsOperationCurrent(mutation)) return;
       if (committed) {
-        notify(totalFormatDeletes > 0
+        notifyFooterOutcome(totalFormatDeletes > 0
           ? `${committedMessage()} A follow-up action failed. Reload before editing again.`
           : 'Settings saved, but a follow-up action failed. Reload before editing again.', 'error');
         return;
       }
-      if (isUnconfirmedMutationFailure(error, mutation)) {
+      if (mutation.outcome === 'uncertain') {
         if (payload.email?.clearPostmarkToken) {
           dom.postmarkTokenStatus.textContent = 'Postmark token removal outcome is uncertain. Reload current settings before retrying.';
         } else if (payload.email?.postmarkToken) {
           dom.postmarkTokenStatus.textContent = 'Postmark token replacement outcome is uncertain. Reload current settings before retrying.';
         }
-        markUnconfirmedMutation('Settings change outcome is uncertain. Reload current values before retrying.');
         return;
       }
+      if (error.status === 401 || isAbortError(error)) return;
+      let message = error.message || 'The settings could not be saved.';
       if (error.status === 409) {
-        const stale = error.response?.code === 'stale_version';
-        if (stale) {
+        if (error.response?.code === 'stale_version') {
           state.conflict = true;
-          notify('These settings changed elsewhere. Your edits are retained. Copy any edits you need to keep, then discard changes and reload before saving again.', 'error');
+          message = 'These settings changed elsewhere. Your edits are retained. Copy any edits you need to keep, then discard changes and reload before saving again.';
         } else if (error.response?.code === 'template_referenced') {
-          notify('This rejection template is used by auto-rejection. Your edits are retained. Review the workflow setting before deleting it.', 'error');
-        } else {
-          notify(error.message || 'The settings could not be saved.', 'error');
+          message = 'This rejection template is used by auto-rejection. Your edits are retained. Review the workflow setting before deleting it.';
         }
-      } else if (error.status !== 401 && !isAbortError(error)) {
-        notify(error.message || 'The settings could not be saved.', 'error');
       }
+      notifyFooterOutcome(message, 'error');
     } finally {
       if (isSettingsContextCurrent(mutation.context)) state.saving = false;
       finishSettingsMutation(mutation);
@@ -2825,24 +2862,23 @@ export function createSettingsController({
       state.awaitingReload = true;
       notify('Inherited overrides reset. Refreshing current values...', 'success');
       const refreshed = await load({ silent: true, owner: mutation });
-      if (isSettingsOperationCurrent(mutation)) notify(refreshed ? 'Inherited overrides reset.' :
+      if (isSettingsOperationCurrent(mutation)) notifyFooterOutcome(refreshed ? 'Inherited overrides reset.' :
         'Inherited overrides reset, but current values could not be refreshed. Reload before editing.',
       refreshed ? 'success' : 'error');
     } catch (error) {
-      recordFailure(mutation, error, 'Settings change outcome is uncertain. Reload current values before retrying.');
+      recordFailure(mutation, error, 'Override reset outcome is uncertain. Reload current values before retrying.', notifyFooterOutcome);
       if (!isSettingsOperationCurrent(mutation)) return;
       if (committed) {
-        notify('Inherited overrides reset, but current values could not be refreshed. Reload before editing.', 'error');
+        notifyFooterOutcome('Inherited overrides reset, but current values could not be refreshed. Reload before editing.', 'error');
         return;
       }
-      if (isUnconfirmedMutationFailure(error, mutation)) {
-        markUnconfirmedMutation('Override reset outcome is uncertain. Reload current values before retrying.');
-        return;
-      }
+      if (mutation.outcome === 'uncertain' || error.status === 401) return;
       if (error.status === 409) {
         state.conflict = true;
-        notify('These settings changed elsewhere. Your edits are retained. Copy any edits you need to keep, then discard changes and reload before resetting.', 'error');
-      } else if (error.status !== 401) notify(error.message || 'The inherited overrides could not be reset.', 'error');
+        notifyFooterOutcome('These settings changed elsewhere. Your edits are retained. Copy any edits you need to keep, then discard changes and reload before resetting.', 'error');
+      } else {
+        notifyFooterOutcome(error.message || 'The inherited overrides could not be reset.', 'error');
+      }
     } finally {
       finishSettingsMutation(mutation);
       if (isSettingsContextCurrent(mutation.context)) updateDirtyState();
@@ -3114,7 +3150,7 @@ export function createSettingsController({
         populateScopeOptions();
         state.conflict = false;
         populate(data);
-        renderStaffUsers(); dom.form.hidden = false; dom.form.inert = state.awaitingReload; dom.refresh.disabled = false;
+        renderStaffUsers(); dom.form.hidden = false; dom.saveBar.inert = dom.form.inert = state.awaitingReload; dom.refresh.disabled = false;
         restoreCommonAuthorsFocus();
         onRefreshed(operation.context.owner, { kind: 'settings', scope });
       } };
@@ -3127,7 +3163,8 @@ export function createSettingsController({
   function activatePanel(name, updateUrl = false) {
     if (disposed || !dom.nav.some(button => button.dataset.settingsPanel === name) ||
         !state.staff || state.staff.role === 'staff') return false;
-    if (name !== state.activePanel) {
+    const changed = name !== state.activePanel;
+    if (changed) {
       if (!emailTest.retainForDeparture()) return false;
       closeResetChooser();
       if (commonAuthorsResetReveal) {
@@ -3145,6 +3182,7 @@ export function createSettingsController({
       button.tabIndex = active ? 0 : -1;
     }
     for (const panel of dom.panels) panel.hidden = panel.dataset.settingsPanelContent !== name;
+    if (changed) dom.scroller.scrollTop = 0;
     dom.staffCreateForm.disabled = dom.staffCreateForm.hidden || name !== 'staff';
     for (const record of staffRows.values()) record.sync();
     if (name === 'patron') patronPlaceholders.refresh();
@@ -3200,7 +3238,7 @@ export function createSettingsController({
       cancelSettingsOperations();
       pendingCommonAuthorsFocus = false;
       state.pendingMutation = null; state.saving = false; state.conflict = false; state.outcomeUncertain = false; state.awaitingReload = false; state.awaitingReloadMutation = null; state.unconfirmedMutation = null;
-      dom.form.inert = false; dom.form.removeAttribute('aria-busy');
+      dom.saveBar.inert = dom.form.inert = false; dom.form.removeAttribute('aria-busy');
       releaseLogoDraft();
       copyGeneration += 1;
       state.data = null;
@@ -3256,17 +3294,7 @@ export function createSettingsController({
     if (disposed || state.bound) return;
     state.bound = true;
     listen(dom.form, 'submit', saveSettings);
-    // Preserve the resolved footer position while pointer focus enters it.
-    // Otherwise leaving a focused editor switches static -> sticky between
-    // pointerdown and pointerup, moving the action away from the pointer.
-    listen(dom.saveBar, 'pointerdown', event => {
-      if (event.button !== 0 || !event.target.closest('button:enabled')) return;
-      dom.saveBar.classList.toggle('retain-static', window.getComputedStyle(dom.saveBar).position === 'static');
-    }, true);
-    listen(dom.saveBar, 'pointercancel', () => dom.saveBar.classList.remove('retain-static'));
-    listen(dom.saveBar, 'focusout', event => {
-      if (!dom.saveBar.contains(event.relatedTarget)) dom.saveBar.classList.remove('retain-static');
-    });
+    bindSettingsScrolling(root, events.signal);
     const trackInheritanceEdit = event => {
       const control = event.target;
       if (isSystem() || !state.data || !control.matches('input, textarea, select') || control.disabled) return;
@@ -3295,10 +3323,7 @@ export function createSettingsController({
     listen(dom.form, 'change', trackInheritanceEdit, true);
     listen(dom.form, 'input', draftChanged);
     listen(dom.form, 'change', draftChanged);
-    listen(root.ownerDocument, 'focusin', event => {
-      staffFocusSequence++;
-      queueStaffReveal(event.target);
-    });
+    listen(dom.form, 'focusin', event => queueStaffReveal(event.target));
     listen(root, 'keydown', event => {
       // Keyboard use can reveal focus on a pointer-focused button without a
       // new focusin event. Recheck after its native activation and layout.
@@ -3472,6 +3497,7 @@ export function createSettingsController({
 
   async function activate(panel = state.activePanel) {
     if (disposed || !state.staff || state.staff.role === 'staff') return;
+    if (!state.visible) dom.scroller.scrollTop = 0;
     state.visible = true;
     activatePanel(panel);
     populateScopeOptions();

@@ -6,6 +6,7 @@ export function insertPlaceholderText(control, token, start, end, scrollPosition
   const expected = `${before.slice(0, start)}${token}${before.slice(end)}`;
   const { scrollTop, scrollLeft } = scrollPosition;
   const pageX = view.scrollX, pageY = view.scrollY;
+  const scroller = control.closest('#settings-scroll'), settingsTop = scroller?.scrollTop;
   control.focus({ preventScroll: true });
   control.setSelectionRange(start, end);
   // A single-line editor may reset its horizontal view on blur. Begin its
@@ -44,4 +45,5 @@ export function insertPlaceholderText(control, token, start, end, scrollPosition
     else if (caret > control.scrollLeft + width) control.scrollLeft = caret - width;
   }
   if (view.scrollX !== pageX || view.scrollY !== pageY) view.scrollTo({ left: pageX, top: pageY, behavior: 'instant' });
+  if (scroller && scroller.scrollTop !== settingsTop) scroller.scrollTop = settingsTop;
 }

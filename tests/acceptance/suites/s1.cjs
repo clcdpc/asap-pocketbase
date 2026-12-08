@@ -85,11 +85,11 @@ async function pickerLayout(t, scope, name) {
   const opened = await pickerGeometry(t.page);
   for (const key of ['ArrowDown', 'ArrowUp']) {
     await input.press(key);
-    assert.equal((await pickerGeometry(t.page)).scrollY, opened.scrollY, key + ' scrolls only the list');
+    assert.equal((await pickerGeometry(t.page)).scrollTop, opened.scrollTop, key + ' scrolls only the list');
   }
   await evidence(t, name);
   await input.press('Escape');
-  assert.equal((await pickerGeometry(t.page, { open: false })).scrollY, opened.scrollY, 'Escape preserves focus and page position');
+  assert.equal((await pickerGeometry(t.page, { open: false })).scrollTop, opened.scrollTop, 'Escape preserves focus and scroll position');
   await input.fill('no matching patron code');
   await pickerGeometry(t.page, { open: false });
   await input.fill('');
@@ -108,7 +108,7 @@ async function pickerLayout(t, scope, name) {
   assert.equal(await input.inputValue(), '');
   const chosen = await pickerGeometry(t.page, { open: false });
   const reflow = chosen.inheritanceHeight - choosing.inheritanceHeight;
-  const scroll = chosen.scrollY - choosing.scrollY;
+  const scroll = chosen.scrollTop - choosing.scrollTop;
   // The first direct edit adds ownership/reset content above the picker. Allow
   // only that measured reflow; focus and unobstructed visibility remain required.
   if (reflow === 0) assert.equal(scroll, 0, 'Selection preserves page position without ownership reflow');

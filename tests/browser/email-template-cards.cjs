@@ -188,10 +188,17 @@ async function verifyEmailTemplateCards({ page, scan, report }) {
     await toggle.click();
     assert.equal(await subject.inputValue(), `${prefix}${adjacent}${suffix}`);
     await trigger.scrollIntoViewIfNeeded(); await settleLayout(); await trigger.focus(); await trigger.press('Enter');
-    const scrollBeforeDismissal = await page.evaluate(() => scrollY);
-    await page.evaluate(() => window.scrollBy(0, scrollY > 0 ? -60 : 60));
-    await page.waitForFunction(before => scrollY !== before &&
-      document.querySelector('#email-submit-subject-placeholders')?.matches(':popover-open') === false, scrollBeforeDismissal);
+    const scrollBeforeDismissal = await page.locator('#settings-scroll').evaluate(pane => {
+      const owner = getComputedStyle(pane).overflowY === 'auto' ? pane : document.scrollingElement;
+      const before = owner.scrollTop;
+      owner.scrollTop += before > 0 ? -Math.min(60, before) : 60;
+      return before;
+    });
+    await page.waitForFunction(before => {
+      const pane = document.getElementById('settings-scroll');
+      const owner = getComputedStyle(pane).overflowY === 'auto' ? pane : document.scrollingElement;
+      return owner.scrollTop !== before && document.getElementById('email-submit-subject-placeholders')?.matches(':popover-open') === false;
+    }, scrollBeforeDismissal);
     assert.equal(await trigger.evaluate(node => node === document.activeElement), true,
       'Real page scrolling dismisses the picker and restores its trigger focus.');
     assert.equal(await subject.inputValue(), `${prefix}${adjacent}${suffix}`);
@@ -289,11 +296,11 @@ async function verifyEmailTemplateCards({ page, scan, report }) {
     }
     receipt.stableRows = true;
     assert.deepEqual(mutations, [], 'Disclosure, editing, insertion, validation and row actions never autosave.');
-  } finally {
     if (await page.locator('#settings-discard').isVisible()) {
       await decideConfirmation(page, () => page.locator('#settings-discard').click(), dialog => dialog.accept());
       await page.locator('#settings-discard').waitFor({ state: 'hidden' });
     }
+  } finally {
     page.off('request', trackMutation);
     await page.emulateMedia({ forcedColors: 'none' });
     await page.setViewportSize({ width: 1280, height: 900 });

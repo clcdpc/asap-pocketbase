@@ -230,7 +230,7 @@ async function flush() {
     note.dispatchEvent(new dom.window.Event('input', { bubbles: true }));
     assert.strictEqual(saveBar.classList.contains('attention'), true);
     assert.strictEqual(save.disabled, false);
-    assert.strictEqual(saveDetail.textContent, 'Changes are local until you save this settings context.');
+    assert.strictEqual(saveDetail.textContent, '');
     assert.strictEqual(discard.hidden, false);
     assert.strictEqual(patronBadge(), null, 'A new draft does not mark the group as customized.');
     assert.strictEqual(reset.hidden, false);

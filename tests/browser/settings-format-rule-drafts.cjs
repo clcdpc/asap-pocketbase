@@ -208,7 +208,14 @@ async function runLibraryFormatRuleDrafts(page, args, report, ready) {
   assert.ok(saved.stored.customFields.find(field => field.key === newKey)?.id);
   assert.deepEqual(saved.stored.formatRules.find(rule => rule.code === newCode).customFields,
     { [newKey]: { mode: 'required', labelOverride: 'New rule witness' } });
-  await addedRule.locator('[data-rule-toggle]').click();
+  const ruleToggle = addedRule.locator('[data-rule-toggle]');
+  await ruleToggle.click();
+  const toggleFocus = await ruleToggle.evaluate(node => {
+    const box = node.getBoundingClientRect();
+    return { active: document.activeElement === node,
+      visible: node.contains(document.elementFromPoint(box.left + box.width / 2, box.top + box.height / 2)) };
+  });
+  assert.deepEqual(toggleFocus, { active: true, visible: true }, 'Opening the saved rule leaves focus on its visible toggle.');
   assert.equal(await custom.locator('select').inputValue(), 'required');
   assert.equal(await custom.locator('input').inputValue(), 'New rule witness');
   assert.deepEqual(saved.stored.customFields.find(field => field.key === newKey).options.map(option => option.id), optionIds);
