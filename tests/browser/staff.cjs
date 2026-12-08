@@ -4861,7 +4861,7 @@ async function main() {
     await runSettingsLayout(browser, args, axeSource, report);
     await runOperationalCatalogCommits(browser, args, axeSource, report);
     await runRejectionNotificationAndReopen(browser, args, axeSource, report);
-    assert.equal(report.states.length, 81, 'Expected eighty-one major staff browser states');
+    assert.equal(report.states.length, 83, 'Expected 83 major staff browser states, including Email templates at both widths');
     await fs.writeFile(
       path.join(args.artifactRoot, 'staff-browser-results.json'),
       JSON.stringify(report, null, 2),

@@ -642,7 +642,7 @@ public sealed partial class PatronJourneyTests : PolarisProtocolTestSupport
             Assert.AreEqual("eaudiobook", staffSuggestion.GetProperty("format").GetString());
             createdSuggestionId = long.Parse(staffSuggestion.GetProperty("id").GetString()!,
                 System.Globalization.CultureInfo.InvariantCulture);
-            Assert.HasCount(81, report.RootElement.GetProperty("states").EnumerateArray().ToArray());
+            Assert.HasCount(83, report.RootElement.GetProperty("states").EnumerateArray().ToArray());
             foreach (var flag in new[] { "disclosures", "independentDrafts", "singleEmail", "atomicSave", "conflictRecovery", "lifecycle", "create", "nativeValidationOwner", "keyboardFocus", "responsiveContainment", "activeFilter", "scopedCounts", "hiddenDrafts", "ownedFeedbackRecovery", "independentSaves", "preservedReviewRecovery" })
             {
                 Assert.IsTrue(report.RootElement.GetProperty("staffRoster").GetProperty(flag).GetBoolean(), flag);
