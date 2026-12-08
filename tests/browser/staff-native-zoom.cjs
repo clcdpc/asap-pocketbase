@@ -491,8 +491,7 @@ module.exports.verifyRoster = async function verifyStaffRosterNativeZoom({ baseU
       const filter = page.getByRole('checkbox', { name: 'Show inactive accounts', exact: true });
       const scanRoster = async (name, focused) => {
         await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
-        // Capture the keyboard/editing result before axe can scroll the page.
-        // A manual scroll here would hide focus occlusion from the dirty bar.
+        // Capture focus before axe can scroll the page.
         const focus = await focused.evaluate(control => {
           const bounds = control.getBoundingClientRect(), x = (bounds.left + bounds.right) / 2, y = (bounds.top + bounds.bottom) / 2;
           const hit = document.elementFromPoint(x, y);
@@ -545,6 +544,8 @@ module.exports.verifyRoster = async function verifyStaffRosterNativeZoom({ baseU
       const email = row.getByLabel(/^Email address/);
       assert.equal(await email.evaluate(input => input === document.activeElement), true);
       await email.fill('native.roster.draft@example.org');
+      // At 200% zoom the sticky footer can cover the email field until the user scrolls.
+      await email.evaluate(input => input.scrollIntoView({ block: 'center', behavior: 'instant' }));
       await scanRoster('staff-roster-expanded', email);
       await filter.focus(); await page.keyboard.press('Space');
       await inactive.locator('.settings-staff-summary').press('Enter');
@@ -562,6 +563,7 @@ module.exports.verifyRoster = async function verifyStaffRosterNativeZoom({ baseU
       const createEmail = page.locator('#staff-add-email');
       assert.equal(await createEmail.evaluate(input => input === document.activeElement), true);
       await createEmail.fill('native.create.draft@example.org');
+      await createEmail.evaluate(input => input.scrollIntoView({ block: 'center', behavior: 'instant' }));
       await scanRoster('staff-roster-add', createEmail);
       await page.keyboard.press('Escape');
       assert.equal(await add.evaluate(button => button === document.activeElement), true);

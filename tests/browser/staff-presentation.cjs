@@ -971,12 +971,7 @@ async function verifyPolarisSettings(page, width, scope, scan, report) {
             const save = page.locator('#settings-save');
             const footer = page.locator('.settings-save-bar');
             assert.equal(await save.isDisabled(), true, 'Clean Settings disables Save.');
-            await save.scrollIntoViewIfNeeded();
-            const bounds = await save.boundingBox();
-            await page.mouse.click(bounds.x + bounds.width / 2, bounds.y + bounds.height / 2);
-            assert.equal(await footer.evaluate(node => node.classList.contains('retain-static')), false);
-            await page.locator('#suggestion-limit-message').fill('Footer retention draft');
-            await page.locator('#settings-nav-workflow').focus();
+            await page.locator('#suggestion-limit-message').fill('Sticky footer draft');
             assert.equal(await footer.evaluate(node => getComputedStyle(node).position), 'sticky');
             await page.evaluate(() => window.scrollBy({ top: 180, behavior: 'instant' }));
             const reachable = await footer.locator('#settings-discard, #settings-save').evaluateAll(buttons =>

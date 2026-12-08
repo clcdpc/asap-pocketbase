@@ -1170,8 +1170,8 @@ export function createSettingsController({
       ? 'The save committed. Reload current settings before editing again.'
       : isSystem() && !state.organizationsReady
       ? 'The organization list is unavailable or incomplete. Reload settings before saving.'
-      : dirty
-      ? settingsDirty ? 'Changes are local until you save this settings context.' : 'Save changes in each staff editor, or cancel the edits.'
+      : dirty && !settingsDirty
+      ? 'Save changes in each staff editor, or cancel the edits.'
       : '';
     dom.reset.hidden = isSystem();
     dom.reset.disabled = state.conflict || state.awaitingReload || Boolean(state.pendingMutation);
@@ -3256,17 +3256,6 @@ export function createSettingsController({
     if (disposed || state.bound) return;
     state.bound = true;
     listen(dom.form, 'submit', saveSettings);
-    // Preserve the resolved footer position while pointer focus enters it.
-    // Otherwise leaving a focused editor switches static -> sticky between
-    // pointerdown and pointerup, moving the action away from the pointer.
-    listen(dom.saveBar, 'pointerdown', event => {
-      if (event.button !== 0 || !event.target.closest('button:enabled')) return;
-      dom.saveBar.classList.toggle('retain-static', window.getComputedStyle(dom.saveBar).position === 'static');
-    }, true);
-    listen(dom.saveBar, 'pointercancel', () => dom.saveBar.classList.remove('retain-static'));
-    listen(dom.saveBar, 'focusout', event => {
-      if (!dom.saveBar.contains(event.relatedTarget)) dom.saveBar.classList.remove('retain-static');
-    });
     const trackInheritanceEdit = event => {
       const control = event.target;
       if (isSystem() || !state.data || !control.matches('input, textarea, select') || control.disabled) return;

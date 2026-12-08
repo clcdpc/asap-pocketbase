@@ -2916,7 +2916,9 @@ async function main() {
     assert.equal(submittedRule.customFields.authority_retired.labelOverride, 'Historical label');
     assert.equal(submittedRule.customFields[dynamicKey].mode, 'required');
     assert.equal(submittedRule.customFields[dynamicKey].labelOverride, 'Browser choice');
-    await page.locator('#settings-message').filter({ hasText: 'Settings saved.' }).waitFor();
+    await page.locator('#settings-message').filter({ hasText: /^Settings saved\.$/ }).waitFor();
+    assert.equal(await page.locator('.settings-save-bar').evaluate(bar => getComputedStyle(bar).position), 'static',
+      'A successful save returns the footer to the form flow.');
     await page.reload({ waitUntil: 'networkidle' });
     await waitForSettingsReady('2');
     await page.locator('#settings-nav-workflow').click();

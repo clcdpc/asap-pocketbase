@@ -56,7 +56,6 @@ test('system and inherited patron-code pickers clear the footer at native zoom a
     const footer = root.querySelector('.settings-save-bar');
     footer.classList.add('attention');
     root.querySelector('#settings-save-title').textContent = 'Unsaved changes';
-    root.querySelector('#settings-save-detail').textContent = 'Changes are local until you save this settings context.';
     root.querySelector('#settings-discard').hidden = false;
     root.querySelector('#settings-reset').hidden = false;
   });
@@ -127,7 +126,7 @@ test('system and inherited patron-code pickers clear the footer at native zoom a
     const chip = page.locator('#patron-codes-editor [data-code-id="' + chosen.replace('patron-code-option-', '') + '"]');
     assert.equal(await chip.count(), 1);
     await chip.getByRole('button').click();
-    await page.locator('#settings-save-detail').evaluate(node => { node.textContent = 'Changes are local until you save this settings context.'; });
+    await page.locator('#settings-save-detail').evaluate(node => { node.textContent = ''; });
   }
   await page.evaluate(require('axe-core').source);
   assert.deepEqual(await page.evaluate(async () => (await axe.run()).violations
