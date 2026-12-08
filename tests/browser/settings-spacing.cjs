@@ -38,9 +38,8 @@ module.exports = function settingsSpacingRecorder(page, artifactRoot) {
       const panel = document.querySelector('.settings-panel:not([hidden])');
       const containers = [...document.querySelectorAll(
         '#settings-form, .settings-panel, .settings-domain-block, .settings-panel > .settings-fieldset, #patron-public-links, ' +
-        '.patron-code-summary, .patron-public-notes, .settings-grid, .settings-timeout-rule, .settings-timeout-subgroup, ' +
-        '.settings-staff-roster, .settings-staff-editor, .settings-organization-group, ' +
-        '.settings-organization-reference-group, .settings-template-list, .settings-save-bar, ' +
+        '.patron-code-summary, .settings-grid, .settings-timeout-list, .settings-timeout-rule, .settings-timeout-subgroup, ' +
+        '.settings-staff-roster, .settings-staff-editor, .settings-overview, .settings-template-list, .settings-save-bar, ' +
         '.settings-staff-controls, .settings-template-details, .settings-template-admin, .settings-template-layout, ' +
         '.settings-template-fields, .settings-rule-details, .settings-rule-section, .settings-rule-fields')].filter(visible);
       const stacks = containers.map(container => {
@@ -59,7 +58,7 @@ module.exports = function settingsSpacingRecorder(page, artifactRoot) {
               gap: Math.round((after.top - before.bottom) * 100) / 100 };
           }) };
       });
-      const actions = [...document.querySelectorAll('.settings-domain-heading, .settings-inline-actions, .settings-row-actions, .settings-staff-actions')]
+      const actions = [...document.querySelectorAll('.settings-domain-heading, .settings-heading-actions, .settings-inline-actions, .settings-row-actions, .settings-staff-actions')]
         .filter(visible).map(group => {
           const children = [...group.children].filter(visible);
           return { group: name(group), gaps: children.slice(1).map((node, index) => {

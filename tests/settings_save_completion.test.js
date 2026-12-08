@@ -216,7 +216,7 @@ async function flush() {
     const reset = document.getElementById('settings-reset');
     const individual = document.getElementById('settings-reset-individual');
     const chooser = document.getElementById('settings-reset-chooser');
-    const patronBadge = () => document.querySelector('[data-settings-group="patronText"] .settings-customized');
+    const patronBadge = () => document.querySelector('#patron-text-heading .settings-customized');
     assert.strictEqual(saveBar.classList.contains('attention'), false);
     assert.strictEqual(save.disabled, true, document.getElementById('settings-message').textContent);
     assert.strictEqual(discard.hidden, true);
@@ -569,7 +569,7 @@ async function flush() {
     await retiredController.activate('patron');
     finishEarlierRead();
     assert.strictEqual(await earlierRefresh, false);
-    assert.strictEqual(document.querySelector('[data-settings-group="patronText"] .settings-customized'), null);
+    assert.strictEqual(document.querySelector('#patron-text-heading .settings-customized'), null);
     assert.strictEqual(document.querySelector('#settings-scope option[value="2"]').textContent, 'Library Two');
     const laterTrigger = document.getElementById('settings-reset-individual');
     laterTrigger.click();

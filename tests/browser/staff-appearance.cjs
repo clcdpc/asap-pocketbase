@@ -303,14 +303,16 @@ async function verifyStaffAppearance({ page, baseURL, library, staffIds, scan, r
       for (const section of width === 1280 ? ['start', 'polaris', 'smtp', 'workflow', 'patron', 'templates'] : ['workflow', 'templates']) {
         await page.locator(`#settings-nav-${section}`).click();
         const disabledSamples = section === 'start' ? {
-          disabledControls: ['#ui-system-not-enabled-msg', '#ui-misconfigured-msg'],
-          help: ['#ui-system-not-enabled-help', '#ui-misconfigured-help'], disabledActions: ['#manage-library-participation']
+          disabledControls: [], help: ['#organizations-status-message'], disabledActions: ['#manage-library-participation']
         } : section === 'polaris' ? {
           disabledControls: [], help: ['#settings-polaris .settings-scope-explanation', '#polaris-api-key-status'],
           disabledActions: ['#btn-test-polaris', '#btn-sync-organizations']
+        } : section === 'patron' ? {
+          disabledControls: ['#ui-system-not-enabled-msg', '#ui-misconfigured-msg'],
+          help: ['#ui-system-not-enabled-help', '#ui-misconfigured-help'], disabledActions: []
         } : { disabledControls: [], help: [], disabledActions: [] };
-        await check(`settings-${section}`, { surfaces: [`#settings-${section} .settings-fieldset, #settings-${section} .settings-template-card`],
-          text: [`#settings-${section} .settings-panel-heading p`, ...disabledSamples.help], controls: ['#settings-scope'],
+        await check(`settings-${section}`, { surfaces: [`#settings-${section} :is(.settings-fieldset, .settings-template-card, .settings-overview li)`],
+          text: [`#settings-${section} .settings-panel-heading h2`, ...disabledSamples.help], controls: ['#settings-scope'],
           disabledControls: disabledSamples.disabledControls, disabledActions: disabledSamples.disabledActions }, disabledSamples.help.length > 0);
       }
       await page.locator('.settings-template-toggle').first().click();

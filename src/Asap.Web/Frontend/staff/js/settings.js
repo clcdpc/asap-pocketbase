@@ -253,6 +253,9 @@ export function createSettingsController({
     postmarkToken: root.querySelector('#email-postmark-token'),
     clearPostmarkToken: root.querySelector('#email-clear-postmark-token'),
     postmarkTokenStatus: root.querySelector('#email-token-status'),
+    senderAddress: root.querySelector('#email-from-address'),
+    senderName: root.querySelector('#email-from-name'),
+    senderSummary: root.querySelector('#email-template-sender'),
     form: root.querySelector('#settings-form'),
     version: root.querySelector('#settings-version'),
     nav: [...root.querySelectorAll('#settings-nav [data-settings-panel]')],
@@ -273,7 +276,6 @@ export function createSettingsController({
     polarisAnnouncement: root.querySelector('#polaris-action-announcement'),
     organizationStatus: root.querySelector('#organizations-status-message'),
     organizations: root.querySelector('#settings-organizations-list'),
-    referenceOrganizations: root.querySelector('#settings-reference-organizations'),
     manageParticipation: root.querySelector('#manage-library-participation'),
     organizationCatalog: root.querySelector('#settings-organization-catalog'),
     staffStatus: root.querySelector('#staff-access-status'),
@@ -344,6 +346,7 @@ export function createSettingsController({
   };
   let currentStaffUrlSuggestion = null;
   let acceptedPostmarkToken = false;
+  let savedSender = [];
   let pendingCommonAuthorsFocus = false;
   let commonAuthorsResetReveal = false;
   const commonAuthorsReadOnlyControls = new Set();
@@ -404,16 +407,28 @@ export function createSettingsController({
     const links = object(property(data, 'publicPatron'));
     const url = stringValue(property(links, 'url'));
     dom.publicLinks.hidden = !url;
-    dom.publicStatus.textContent = url ? 'Public links for the selected active library.' :
-      stringValue(property(data, 'publicPatronUnavailableReason'));
+    dom.publicStatus.textContent = url ? '' : stringValue(property(data, 'publicPatronUnavailableReason'));
     dom.publicUrl.value = url;
     dom.iframeMarkup.value = stringValue(property(links, 'iframe'));
     dom.loaderMarkup.value = stringValue(property(links, 'autoResize'));
+    for (const disclosure of dom.publicLinks.querySelectorAll('details')) disclosure.open = false;
     dom.crossLibraryUrl.hidden = !url;
     if (url) dom.crossLibraryUrl.href = url;
     else dom.crossLibraryUrl.removeAttribute('href');
     dom.copyStatus.textContent = '';
     copyGeneration += 1;
+  }
+
+  function renderOverview(data, systemSettings, polaris) {
+    root.querySelector('#settings-overview-staff-url').textContent = clean(systemSettings.staffUrl) || 'No Staff URL saved.';
+    root.querySelector('#settings-overview-polaris').textContent = clean(polaris?.host)
+      ? 'Polaris host saved. Test the connection at System level.'
+      : 'No Polaris host saved. Connection settings are managed at System level.';
+    root.querySelector('#settings-overview-postmark').textContent = acceptedPostmarkToken
+      ? 'A protected System Postmark token is saved.' : 'No System Postmark token saved.';
+    root.querySelector('#settings-overview-portal').textContent = dom.publicUrl.value
+      ? 'Public URL and embed markup are available for this library.'
+      : stringValue(data.publicPatronUnavailableReason);
   }
 
   function hasSavedLibraryLogo() {
@@ -922,7 +937,7 @@ export function createSettingsController({
     placeholders.retireValidationNotice();
     scopePreparation = null;
     cancelPolarisTest();
-    dom.syncOrganizations.disabled = false;
+    dom.syncOrganizations.disabled = !isSystem();
     contextGeneration += 1; drafts.dispose(); drafts = createDraftScope();
     settingsDraft = registerSettingsDraft();
     staffDrafts.clear(); rosterDrafts.clear(); staffRows.clear(); staffCreateDraft = null;
@@ -937,7 +952,7 @@ export function createSettingsController({
   function cancelPolarisTest() {
     reads.begin('administration-polaris-test').abort();
     polarisTest = null;
-    dom.testPolaris.disabled = false;
+    dom.testPolaris.disabled = !isSystem();
     clearPolarisFeedback();
   }
 
@@ -1225,7 +1240,6 @@ export function createSettingsController({
     ];
     for (const [id, ruleEnabled] of dependents) {
       const control = document.getElementById(id);
-      const field = control.closest('[data-setting-section][data-setting-key]');
       control.disabled = !ruleEnabled;
     }
   }
@@ -1336,6 +1350,11 @@ export function createSettingsController({
 
   function configureScopedFields() {
     const system = isSystem();
+    dom.testPolaris.disabled = !system || Boolean(polarisTest);
+    dom.syncOrganizations.disabled = !system || state.pendingMutation?.slot === 'administration-settings-organization-sync';
+    dom.manageParticipation.disabled = !system;
+    root.querySelector('#patron-embed-origins-field').hidden = !system;
+    root.querySelector('#patron-embed-policy-help').hidden = system;
     document.getElementById('email-clear-postmark-token').disabled = !system;
     for (const field of root.querySelectorAll('[data-setting-section][data-setting-key]')) {
       const section = field.dataset.settingSection;
@@ -1422,14 +1441,23 @@ export function createSettingsController({
   }
 
   function setSender(email) {
-    const address = property(email, 'fromAddress');
-    const name = property(email, 'fromName');
-    writeControl(document.getElementById('email-from-address'), address);
-    writeControl(document.getElementById('email-template-from-address'), address);
-    writeControl(document.getElementById('email-from-name'), name);
-    writeControl(document.getElementById('email-template-from-name'), name);
-    document.getElementById('email-postmark-token').value = '';
-    document.getElementById('email-clear-postmark-token').checked = false;
+    writeControl(dom.senderAddress, property(email, 'fromAddress'));
+    writeControl(dom.senderName, property(email, 'fromName'));
+    savedSender = [dom.senderAddress.value, dom.senderName.value];
+    renderSenderSummary();
+    dom.postmarkToken.value = '';
+    dom.clearPostmarkToken.checked = false;
+  }
+
+  function renderSenderSummary() {
+    const [address, name] = [dom.senderAddress.value, dom.senderName.value];
+    const dirty = address !== savedSender[0] || name !== savedSender[1] ||
+      state.scalarIntents.has('email.fromAddress') || state.scalarIntents.has('email.fromName');
+    const display = address
+      ? name ? `${name} <${address}>` : address
+      : name ? `${name} (no From email address)` : 'No sender configured';
+    dom.senderSummary.textContent = `${dirty ? 'Unsaved sender draft' : 'Saved sender'}: ${display}`;
+    markCustomized(dom.senderSummary, !isSystem() && state.data?.customizations?.selectedGroups?.includes('sender'));
   }
 
   function setCollections(data) {
@@ -1550,80 +1578,36 @@ export function createSettingsController({
 
   function renderOrganizations() {
     dom.organizations.replaceChildren();
-    dom.referenceOrganizations.replaceChildren();
     const label = organization => `${organization.name}${organization.abbreviation ? ` (${organization.abbreviation})` : ''}`;
     const libraries = byDisplayLabel(state.organizations.filter(isLibraryOrganization), label);
     const activeCount = libraries.filter(organization => organization.isActive).length;
-    dom.organizationStatus.textContent = libraries.length
+    const systemSummary = libraries.length
       ? `${activeCount} of ${libraries.length} synchronized libraries active in ASAP; ${libraries.length - activeCount} inactive.`
       : 'No eligible libraries are synchronized. Sync organizations in Polaris to load library participation.';
-    const organizationRow = (organization, parents = []) => {
-      const isLibrary = isLibraryOrganization(organization);
-      const active = isLibrary && Boolean(organization.isActive);
-      const name = node('span', { className: 'settings-organization-name', text: label(organization) });
-      if (parents.length) name.append(node('small', {
-        className: 'settings-organization-parent', text: `Within: ${parents.map(label).join(' → ')}`
-      }));
+    const library = libraries.find(organization => organization.id === Number(state.scope));
+    dom.organizationStatus.textContent = isSystem() ? systemSummary
+      : `This library is ${library?.isActive ? 'active' : 'inactive'} in ASAP. Participation is managed at System level.`;
+    for (const organization of libraries) {
+      const active = organization.isActive;
+      const status = node('span', { text: active ? 'Active' : 'Inactive' });
       const item = node('li', { className: 'settings-list-row', 'data-organization-id': organization.id }, [
-        name,
-        node('span', { className: `status-badge${active ? '' : ' blocked'}`, text: isLibrary ? active ? 'Active' : 'Inactive' : 'Reference only' })
+        node('span', { className: 'settings-organization-name', text: label(organization) })
       ]);
-      if (isLibrary && state.staff?.role === 'super_admin') {
+      if (state.staff?.role === 'super_admin') {
+        status.setAttribute('aria-hidden', 'true');
         const action = node('button', {
-          type: 'button',
-          className: 'secondary-button',
-          title: active ? `Deactivate ${organization.name}` : `Activate ${organization.name}`,
-          'aria-label': active ? `Deactivate ${organization.name}` : `Activate ${organization.name}`
-        }, [node('i', { className: `fa fa-${active ? 'ban' : 'check'}`, 'aria-hidden': 'true' })]);
+          type: 'button', role: 'switch', 'aria-checked': active, className: 'settings-participation-toggle',
+          'aria-label': `ASAP participation for ${label(organization)}`
+        }, [status, node('span', { className: 'settings-participation-track', 'aria-hidden': 'true' })]);
         listen(action, 'click', () => setOrganizationActive(organization, !active, action));
         item.append(action);
+      } else {
+        item.append(status);
       }
-      return item;
-    };
-    for (const library of libraries) dom.organizations.append(organizationRow(library));
+      dom.organizations.append(item);
+    }
     if (!libraries.length) {
       dom.organizations.append(node('li', { className: 'settings-empty', text: 'No eligible library organizations are synchronized.' }));
-    }
-
-    const organizationsById = new Map(state.organizations.map(organization => [organization.id, organization]));
-    const groups = new Map(), unassociated = [];
-    for (const organization of byDisplayLabel(state.organizations.filter(item => !isLibraryOrganization(item)), label)) {
-      const visited = new Set([organization.id]), parents = [];
-      let parentId = organization.parentOrganizationId, library = null;
-      while (parentId !== null && !visited.has(parentId)) {
-        visited.add(parentId);
-        const parent = organizationsById.get(parentId);
-        if (!parent) break;
-        if (isLibraryOrganization(parent)) {
-          library = parent;
-          break;
-        }
-        parents.unshift(parent);
-        parentId = parent.parentOrganizationId;
-      }
-      if (!library) {
-        unassociated.push(organizationRow(organization));
-        continue;
-      }
-      if (!groups.has(library.id)) groups.set(library.id, { library, rows: [] });
-      groups.get(library.id).rows.push(organizationRow(organization, parents));
-    }
-    const appendReferenceGroup = (title, rows, libraryId) => {
-      const headingId = `settings-reference-group-${libraryId || 'other'}`;
-      dom.referenceOrganizations.append(node('section', {
-        className: 'settings-organization-reference-group', 'aria-labelledby': headingId,
-        'data-library-organization-id': libraryId || 'other'
-      }, [
-        node('h4', { id: headingId, text: title }),
-        node('ul', { className: 'settings-list' }, rows)
-      ]));
-    };
-    for (const group of byDisplayLabel([...groups.values()], group => label(group.library), group => group.library.id)) {
-      appendReferenceGroup(label(group.library), group.rows, group.library.id);
-    }
-    if (unassociated.length) appendReferenceGroup('Other / unassociated organizations', unassociated);
-    if (!groups.size && !unassociated.length) {
-      dom.referenceOrganizations.append(node('p', { className: 'settings-empty', text: 'No other synchronized organizations.' }));
     }
   }
 
@@ -1970,6 +1954,12 @@ export function createSettingsController({
     for (const heading of root.querySelectorAll('[data-settings-group]')) {
       markCustomized(heading, groups.has(heading.dataset.settingsGroup));
     }
+    for (const heading of root.querySelectorAll('[data-settings-owned-group]')) {
+      const fieldset = heading.closest('.settings-fieldset');
+      const ownedCustomFieldRules = heading.id === 'format-rules-heading' && state.data?.stored?.formatRules?.length;
+      markCustomized(heading, Boolean(state.data && !isSystem() &&
+        (ownedCustomFieldRules || fieldset.querySelector('.settings-use-system, .settings-owned-item'))));
+    }
 
     delete dom.clearLogo.dataset.settingsResetKey;
     if (groups.has('branding') && hasSavedLibraryLogo()) {
@@ -1981,8 +1971,9 @@ export function createSettingsController({
     for (const target of dom.form.querySelectorAll('[data-settings-reset-key]')) {
       const { settingsResetKey: key, settingsResetLabel: label } = target.dataset;
       if (!resetControl(target) || savedResetEntries.has(key)) continue;
+      const legend = target.closest('.settings-fieldset')?.querySelector(':scope > legend');
       const heading = target.closest('.settings-template, .settings-template-row')?.querySelector('.settings-template-title') ||
-        target.closest('.settings-fieldset')?.querySelector(':scope > legend');
+        legend?.querySelector('[data-settings-owned-group]') || legend;
       if (!heading?.querySelector(':scope > .settings-customized')) continue;
       const panel = target.closest('[data-settings-panel-content]').dataset.settingsPanelContent;
       const qualifier = heading.querySelector('[data-template-name-qualifier]')?.textContent || '';
@@ -2107,7 +2098,8 @@ export function createSettingsController({
 
     dom.version.value = data.version || '';
     setSystemFields(systemSettings);
-    setPolarisFields(configuredSystem.polaris || stored.polaris);
+    const polaris = configuredSystem.polaris || stored.polaris;
+    setPolarisFields(polaris);
     for (const [key, id, kind] of WORKFLOW_FIELDS) writeControl(document.getElementById(id), property(workflow, key));
     renderCrossLibraryHelp();
     const tomSelect = document.getElementById('excluded-promotion-toms');
@@ -2130,6 +2122,7 @@ export function createSettingsController({
     renderPostmarkTokenStatus();
     setCollections(data);
     renderPublicLinks(data);
+    renderOverview(data, systemSettings, polaris);
     writeControl(document.getElementById('branding-alt'), property(effective, 'logoAltText'));
     setTemplates(data);
     placeholders.populate(data.templatePlaceholders, data.staffTemplateDefinitions);
@@ -2930,7 +2923,8 @@ export function createSettingsController({
   }
 
   async function testPolaris() {
-    if (disposed || !state.staff || !state.visible || !root.isConnected || state.pendingMutation || state.awaitingReload || polarisTest) return;
+    if (disposed || !state.staff || !state.visible || !root.isConnected || !isSystem() ||
+        state.pendingMutation || state.awaitingReload || polarisTest) return;
     if (isDirty() && !await confirmSettings('Test saved Polaris configuration?',
       'Test the saved Polaris configuration and discard current unsaved edits?', 'Discard edits and test', 'danger')) return;
     if (polarisTest) return;
@@ -2961,12 +2955,13 @@ export function createSettingsController({
         setPolarisFeedback(dom.polarisResult, unavailable ? 'Polaris is unavailable.' : 'The Polaris connection test could not be completed.', 'error');
       }
     } finally {
-      if (polarisTest === operation) { polarisTest = null; if (!disposed) dom.testPolaris.disabled = false; }
+      if (polarisTest === operation) { polarisTest = null; if (!disposed) dom.testPolaris.disabled = !isSystem(); }
       reads.finish('administration-polaris-test', operation.token);
     }
   }
 
   async function syncOrganizations() {
+    if (!isSystem()) return;
     const mutation = beginSettingsMutation('administration-settings-organization-sync', null);
     if (!mutation) return;
     dom.syncOrganizations.disabled = true;
@@ -3001,7 +2996,7 @@ export function createSettingsController({
     } finally {
       finishSettingsMutation(mutation);
       if (isSettingsContextCurrent(mutation.context)) {
-        dom.syncOrganizations.disabled = false;
+        dom.syncOrganizations.disabled = !isSystem();
         updateDirtyState();
       }
     }
@@ -3039,6 +3034,9 @@ export function createSettingsController({
       recordCommitted(mutation, committedMessage, String(organization.id));
       onOrganizationCatalogCommitted(mutation.owner, { id: organization.id, active });
       if (!isSettingsOperationCurrent(mutation)) return;
+      state.organizations = state.organizations.map(row => row.id === organization.id
+        ? { ...row, isActive: active, version: response.data.version } : row);
+      renderOrganizations();
       const refreshed = await load({ silent: true, owner: mutation });
       if (isSettingsOperationCurrent(mutation)) notify(refreshed
         ? committedMessage
@@ -3060,7 +3058,7 @@ export function createSettingsController({
         const focused = document.activeElement;
         if (ownsFocus && !focusMoved && state.visible && state.activePanel === 'polaris' && isSystem() &&
             (focused === action || focused === document.body || focused === document.documentElement)) {
-          const updatedAction = dom.organizations.querySelector(`[data-organization-id="${organization.id}"] button`);
+          const updatedAction = dom.organizations.querySelector(`[data-organization-id="${organization.id}"] [role="switch"]`);
           const target = state.awaitingReload ? dom.refresh : updatedAction || dom.organizationCatalog;
           if (target?.isConnected && !target.matches(':disabled') && !target.closest('[hidden], [inert]') &&
               !(dom.form.contains(target) && dom.form.inert)) target.focus();
@@ -3148,7 +3146,10 @@ export function createSettingsController({
     dom.staffCreateForm.disabled = dom.staffCreateForm.hidden || name !== 'staff';
     for (const record of staffRows.values()) record.sync();
     if (name === 'patron') patronPlaceholders.refresh();
-    if (name === 'templates') placeholders.refresh();
+    if (name === 'templates') {
+      renderSenderSummary();
+      placeholders.refresh();
+    }
     if (name === 'workflow') suggestionLimitPlaceholders.refresh();
     const panel = dom.panels.find(item => item.dataset.settingsPanelContent === name);
     panel?.focus({ preventScroll: true });
@@ -3256,6 +3257,9 @@ export function createSettingsController({
     if (disposed || state.bound) return;
     state.bound = true;
     listen(dom.form, 'submit', saveSettings);
+    listen(dom.senderAddress, 'invalid', () => {
+      if (state.visible && state.data && state.activePanel !== 'smtp') activatePanel('smtp', true);
+    });
     // Preserve the resolved footer position while pointer focus enters it.
     // Otherwise leaving a focused editor switches static -> sticky between
     // pointerdown and pointerup, moving the action away from the pointer.
@@ -3284,11 +3288,6 @@ export function createSettingsController({
       if (!field || field.dataset.systemOnly === 'true') return;
       const section = field.dataset.settingSection, key = field.dataset.settingKey;
       state.scalarIntents.set(`${section}.${key}`, 'pin');
-      if (section === 'email') {
-        for (const sibling of root.querySelectorAll(`[data-setting-section="email"][data-setting-key="${key}"]`)) {
-          const input = fieldInput(sibling); writeControl(input, value); state.scalarDisplays.set(input.id, value);
-        }
-      }
       refreshScalarStatus(section, key);
     };
     listen(dom.form, 'input', trackInheritanceEdit, true);
@@ -3323,7 +3322,7 @@ export function createSettingsController({
     }
     listen(dom.useCurrentStaffUrl, 'click', () => {
       if (!currentStaffUrlSuggestion || disposed || !state.visible || state.staff?.role !== 'super_admin' ||
-          !isSystem() || state.activePanel !== 'start' || !state.data || state.loading || state.saving ||
+          !isSystem() || state.activePanel !== 'staff' || !state.data || state.loading || state.saving ||
           state.pendingMutation || state.awaitingReload || state.outcomeUncertain || dom.form.inert ||
           dom.useCurrentStaffUrl.matches(':disabled') || dom.systemStaffUrl.matches(':disabled')) return;
       const alreadyCurrent = dom.systemStaffUrl.value === currentStaffUrlSuggestion;
@@ -3333,11 +3332,17 @@ export function createSettingsController({
       renderCurrentStaffUrlSuggestion(alreadyCurrent ? 'unchanged' : 'applied');
     });
     listen(dom.scope, 'change', changeScope);
-    listen(dom.manageParticipation, 'click', () => {
-      if (!state.visible || state.staff?.role !== 'super_admin' || !isSystem() ||
-          state.loading || state.pendingMutation || state.awaitingReload || dom.form.inert) return;
-      if (activatePanel('polaris', true)) dom.organizationCatalog.focus();
-    });
+    for (const button of root.querySelectorAll('[data-settings-target]')) {
+      const target = root.querySelector(`#${button.dataset.settingsTarget}`);
+      const panel = target.closest('[data-settings-panel-content]');
+      listen(button, 'click', () => {
+        if (!state.visible || !state.data || state.loading || state.pendingMutation || state.awaitingReload ||
+            dom.form.inert || button.matches(':disabled')) return;
+        if (activatePanel(panel.dataset.settingsPanelContent, true)) {
+          focusSettingControl(target.matches(':disabled') ? panel : target);
+        }
+      });
+    }
     listen(dom.switchSystem, 'click', async () => {
       if (state.staff?.role !== 'super_admin') return;
       dom.scope.value = 'system';
@@ -3447,22 +3452,6 @@ export function createSettingsController({
       if (event.target.checked) dom.postmarkToken.value = '';
       renderPostmarkTokenStatus();
     });
-    for (const [sourceId, targetId] of [
-      ['email-from-address', 'email-template-from-address'],
-      ['email-from-name', 'email-template-from-name']
-    ]) {
-      const source = document.getElementById(sourceId);
-      const target = document.getElementById(targetId);
-      const key = sourceId === 'email-from-address' ? 'fromAddress' : 'fromName';
-      listen(source, 'input', () => {
-        target.value = source.value;
-        updateDirtyState();
-      });
-      listen(target, 'input', () => {
-        source.value = target.value;
-        updateDirtyState();
-      });
-    }
   }
 
   function isReady() {

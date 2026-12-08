@@ -2960,8 +2960,8 @@ public sealed partial class PatronJourneyTests
                 Assert.IsTrue(report.RootElement.GetProperty("postedEditorPayload").GetBoolean());
                 Assert.IsTrue(report.RootElement.GetProperty("systemParticipationRoundTrip").GetBoolean());
                 Assert.IsTrue(report.RootElement.GetProperty("participationNavigationPreservedDraft").GetBoolean());
-                Assert.IsTrue(report.RootElement.GetProperty("organizationParentGrouping").GetBoolean());
-                Assert.IsTrue(report.RootElement.GetProperty("organizationSyncRegrouped").GetBoolean());
+                Assert.IsTrue(report.RootElement.GetProperty("organizationReferenceCatalogPreserved").GetBoolean());
+                Assert.IsTrue(report.RootElement.GetProperty("organizationSyncPreservedReferences").GetBoolean());
                 Assert.IsTrue(report.RootElement.GetProperty("participationLibraryControlsDisabled").GetBoolean());
                 Assert.IsTrue(report.RootElement.GetProperty("unrelatedSystemSavePreservedParticipation").GetBoolean());
                 Assert.IsTrue(report.RootElement.GetProperty("systemPatronCodesRoundTrip").GetBoolean());

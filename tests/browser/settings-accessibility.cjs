@@ -371,6 +371,12 @@ async function runSourceComponents(artifacts) {
           { searchCode: 'ebk', description: 'eBook' }, { searchCode: 'aeb', description: 'eAudiobook' }
         ] : [] } });
         if (url.pathname === '/api/asap/staff/polaris/patron-codes') return route.fulfill({ json: { data: [] } });
+        if (url.pathname === '/api/asap/staff/email-operations/test-context') {
+          const organizationId = Number(url.searchParams.get('organizationId'));
+          return route.fulfill({ json: { code: 'ok', data: { organizationId, configurationVersion: 'a'.repeat(64),
+            scopeName: organizationId === 1 ? 'System' : 'Library Two', fromAddress: 'fixture@example.org',
+            fromName: 'Fixture', recipient: 'reviewer@example.org', deliveryMode: 'file', state: 'ready' } } });
+        }
         if (url.pathname === '/api/asap/staff/users') {
           if (route.request().method() !== 'GET') { writes.push({ staff: route.request().postDataJSON() }); return route.fulfill({ status: 400, json: { message: 'Unexpected staff mutation in the presentation fixture.' } }); }
           return route.fulfill({ json: { canAssignSuperAdmin: true, users: [
@@ -398,6 +404,7 @@ async function runSourceComponents(artifacts) {
       await page.evaluate(async () => {
         document.getElementById('workspace').hidden = false; document.getElementById('queue-view').hidden = true;
         document.getElementById('settings-view').hidden = false;
+        document.getElementById('app-status').textContent = '';
         const { createSettingsController } = await import('/staff/js/settings.js');
         window.accessibilitySettings = createSettingsController({ root: document.getElementById('settings-view'),
           tab: document.getElementById('settings-view-tab'), announce() {},
@@ -451,6 +458,43 @@ async function runSourceComponents(artifacts) {
       assert.equal(await firstTab.getAttribute('aria-selected'), 'true');
       await page.keyboard.press('Enter'); assert.equal(await page.locator('#settings-nav-polaris').getAttribute('aria-selected'), 'true');
       await firstTab.click();
+      const overview = page.locator('#settings-start [data-settings-target]');
+      assert.equal(await overview.count(), 6);
+      for (const shortcut of await overview.all()) {
+        const target = await shortcut.getAttribute('data-settings-target');
+        await shortcut.press('Enter');
+        assert.equal(await page.evaluate(() => document.activeElement.id), target);
+        assert.equal(await page.locator('#settings-scope').inputValue(), 'system');
+        assert.equal(await page.locator('#settings-save').isDisabled(), true);
+        await firstTab.click();
+      }
+      if (configuration.name === 'desktop') {
+        await page.locator('#settings-nav-smtp').click();
+        const sender = page.locator('#email-from-name');
+        await sender.fill('Fixture sender draft');
+        await page.locator('#settings-nav-templates').click();
+        assert.match(await page.locator('#email-template-sender').textContent(), /^Unsaved sender draft: Fixture sender draft/);
+        await page.locator('#settings-templates [data-settings-target="settings-sender"]').press('Enter');
+        assert.equal(await sender.inputValue(), 'Fixture sender draft');
+        await sender.fill('Fixture');
+        await page.locator('#settings-nav-templates').click();
+        assert.match(await page.locator('#email-template-sender').textContent(), /^Saved sender: Fixture <fixture@example.org>/);
+        await page.locator('#settings-nav-smtp').click();
+        const address = page.locator('#email-from-address');
+        await address.fill('invalid sender');
+        await page.locator('#settings-nav-templates').click();
+        await page.locator('#settings-save').click();
+        assert.equal(await address.evaluate(node => node === document.activeElement), true,
+          'Native validation reveals and focuses the sole From address editor.');
+        assert.equal(writes.length, 0);
+        await address.fill('fixture@example.org');
+      }
+      for (const name of ['start', 'polaris', 'smtp', 'staff', 'workflow', 'patron', 'templates']) {
+        await page.locator(`#settings-nav-${name}`).click();
+        await page.evaluate(() => window.scrollTo(0, 0));
+        await scan(`consolidated-${name}`);
+        await captureView(`consolidated-${name}`);
+      }
       if (configuration.name === 'desktop') {
         for (const [width, orientation, display] of [[760, 'horizontal', 'flex'], [1280, 'vertical', 'grid']]) {
           await page.setViewportSize({ width, height: 900 });
@@ -612,11 +656,17 @@ async function runSourceComponents(artifacts) {
       }
       await page.evaluate(() => window.accessibilitySettings.discardDraft());
       assert.equal(await page.locator('#settings-save').isDisabled(), true, 'Discard retires the source fixture draft.');
-      await firstTab.click();
-      for (const name of ['LEAP BIB record URL pattern', 'LEAP patron record URL pattern', 'Nonparticipating-library message', 'Misconfigured system message']) {
-        assert.equal(await page.getByRole('textbox', { name, exact: true }).count(), 1, 'Visible field names omit their associated help.');
+      for (const [panel, names] of [
+        ['polaris', ['LEAP BIB record URL pattern', 'LEAP patron record URL pattern']],
+        ['patron', ['Nonparticipating-library message', 'Misconfigured system message']]
+      ]) {
+        await page.locator(`#settings-nav-${panel}`).click();
+        for (const name of names) {
+          assert.equal(await page.getByRole('textbox', { name, exact: true }).count(), 1, 'Visible field names omit their associated help.');
+        }
       }
-      for (const selector of ['#system-staff-url', '#leap-bib-url-pattern']) {
+      for (const [panel, selector] of [['staff', '#system-staff-url'], ['polaris', '#leap-bib-url-pattern']]) {
+        await page.locator(`#settings-nav-${panel}`).click();
         const result = await contrast(page, selector, true); receipt.contrasts.push({ selector, ...result });
         assert.ok(result.ratios.every(value => value >= 3), `${selector}: ${JSON.stringify(result)}`);
       }

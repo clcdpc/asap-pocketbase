@@ -4406,18 +4406,21 @@ async function runCurrentStaffPreferenceRevisions(browser, args, axeSource, repo
 
 async function runSettingsLayout(browser, args, axeSource, report) {
   const sections = [
-    { name: 'start', pairs: [['leap-bib-url-pattern', 'leap-patron-url-pattern']], wide: ['system-staff-url'] },
-    { name: 'polaris', pairs: [['polaris-access-id', 'polaris-api-key'], ['polaris-admin-user', 'polaris-admin-pass'], ['polaris-workstation-id', 'polaris-system-user-id']], wide: ['polaris-host', 'polaris-domain'] },
-    { name: 'smtp', pairs: [['email-from-address', 'email-from-name']], wide: ['email-postmark-token', 'email-clear-postmark-token'] },
-    { name: 'staff', pairs: [['staff-add-role', 'staff-add-organization']], wide: ['staff-add-email'] },
-    { name: 'patron', pairs: [['patron-barcode-label', 'patron-pin-label']], wide: ['patron-page-title'] },
-    { name: 'workflow', pairs: [
-      ['outstanding-timeout-enabled', 'outstanding-timeout-days'],
-      ['outstanding-timeout-send-email', 'outstanding-timeout-rejection-template-id'],
-      ['hold-pickup-timeout-enabled', 'hold-pickup-timeout-days'],
-      ['pending-hold-timeout-enabled', 'pending-hold-timeout-days'],
-      ['additional-copy-timeout-enabled', 'additional-copy-timeout-days']
-    ], wide: [] }
+    { name: 'start', rows: [] },
+    { name: 'polaris', rows: [
+      ['polaris-host', 'polaris-access-id', 'polaris-api-key'],
+      ['polaris-domain', 'polaris-admin-user', 'polaris-admin-pass'],
+      ['polaris-workstation-id', 'polaris-system-user-id'],
+      ['leap-bib-url-pattern', 'leap-patron-url-pattern']
+    ] },
+    { name: 'smtp', rows: [['email-from-address', 'email-from-name']] },
+    { name: 'staff', rows: [['staff-add-email', 'staff-add-role', 'staff-add-organization']] },
+    { name: 'patron', rows: [
+      ['patron-page-title', 'patron-barcode-label', 'patron-pin-label'], ['patron-login-prompt', 'patron-login-note'],
+      ['patron-ebook-message', 'patron-eaudiobook-message'], ['ui-system-not-enabled-msg', 'ui-misconfigured-msg']
+    ] },
+    { name: 'workflow', rows: [['outstanding-timeout-send-email', 'outstanding-timeout-rejection-template-id']] },
+    { name: 'templates', rows: [] }
   ];
   for (const [name, viewport] of [['desktop', { width: 1280, height: 900 }], ['mobile', { width: 390, height: 844 }]]) {
     const { context, traffic } = await createContext(browser, viewport, args.baseOrigin, args.superIdentity);
@@ -4487,7 +4490,10 @@ async function runSettingsLayout(browser, args, axeSource, report) {
           await page.locator('#settings-refresh').click();
           await page.locator('#settings-refresh:not([disabled])').waitFor();
           assert.equal(await page.locator('#settings-message').textContent(), '', 'Recovery clears its own transient loading state');
+          assert.equal(await page.locator('#settings-start :is(input, textarea, select)').count(), 0);
+        }
 
+        if (section.name === 'patron') {
           const draft = page.locator('#ui-misconfigured-msg');
           const original = await draft.inputValue();
           await draft.fill(`${original} Layout draft`);
@@ -4502,15 +4508,14 @@ async function runSettingsLayout(browser, args, axeSource, report) {
             'First dirtiness preserves natural editor focus before any test scrolling or axe.');
           assert.equal(await page.locator('#settings-save').isDisabled(), false);
           assert.equal(await page.locator('#settings-discard').isVisible(), true);
-          await page.evaluate(() => window.scrollTo(0, document.documentElement.scrollHeight));
-          const contentReachable = await page.locator('#settings-start input:not(:disabled), #settings-start textarea:not(:disabled)').last()
-            .evaluate(control => {
+          await draft.evaluate(control => control.scrollIntoView({ block: 'end' }));
+          const contentReachable = await draft.evaluate(control => {
               const bounds = control.getBoundingClientRect();
               const bar = document.querySelector('.settings-save-bar').getBoundingClientRect();
               return bounds.bottom <= bar.top && document.elementFromPoint(
                 bounds.left + bounds.width / 2, bounds.top + bounds.height / 2) === control;
             });
-          assert.equal(contentReachable, true, 'The last Settings control must remain reachable above the attention bar');
+          assert.equal(contentReachable, true, 'The relocated message remains reachable above the attention bar');
           await scan(page, axeSource, args.artifactRoot, report, name, 'settings-attention-save-bar');
           await draft.fill(original);
           assert.equal(await page.locator('.settings-save-bar.attention').count(), 0);
@@ -4518,67 +4523,35 @@ async function runSettingsLayout(browser, args, axeSource, report) {
           assert.equal(await page.locator('#settings-save').isDisabled(), true);
           assert.equal(await page.locator('#settings-discard').isHidden(), true);
         }
-        const layout = await page.evaluate(section => {
-          const bounds = (id, fullWidth = false) => {
-            const label = document.getElementById(id).closest('.settings-field');
-            const item = fullWidth ? label.closest('.settings-grid > .wide') : label;
-            const grid = label.closest('.settings-grid');
-            const rect = item.getBoundingClientRect();
-            const gridRect = grid.getBoundingClientRect();
-            return { id, top: rect.top, left: rect.left, right: rect.right, bottom: rect.bottom,
-              width: rect.width, gridWidth: gridRect.width, gridLeft: gridRect.left, gridRight: gridRect.right,
-              controls: fullWidth ? [...item.querySelectorAll('input, textarea, select, button')].map(control => {
-                const bounds = control.getBoundingClientRect();
-                return { id: control.id, left: bounds.left, right: bounds.right, top: bounds.top,
-                  bottom: bounds.bottom, width: bounds.width, height: bounds.height };
-              }).filter(control => control.width > 0 && control.height > 0) : [],
-              partners: fullWidth ? [...grid.children].filter(sibling => {
-                if (sibling === item) return false;
-                const bounds = sibling.getBoundingClientRect();
-                return bounds.width > 0 && bounds.height > 0 &&
-                  Math.min(rect.bottom, bounds.bottom) - Math.max(rect.top, bounds.top) > 1;
-              }).length : 0 };
-          };
-          return { pairs: section.pairs.map(pair => pair.map(id => bounds(id))),
-            wide: section.wide.map(id => bounds(id, true)),
-            staffUrlLabel: section.name === 'start' ? bounds('system-staff-url') : null };
-        }, section);
-        for (const [first, second] of layout.pairs) {
-          if (name === 'desktop') {
-            assert.ok(Math.abs(first.top - second.top) < 1 && first.right < second.left,
-              `${section.name} should place related controls together in DOM order`);
-          } else {
-            assert.ok(first.bottom <= second.top && Math.abs(first.left - second.left) < 1,
-              `${section.name} should collapse related controls into one column`);
+        const rows = await page.evaluate(ids => ids.map(row => row.map(id =>
+          document.getElementById(id).closest('.settings-field').getBoundingClientRect().toJSON())), section.rows);
+        for (const row of rows) {
+          for (const [index, first] of row.slice(0, -1).entries()) {
+            const second = row[index + 1];
+            if (name === 'desktop') {
+              assert.ok(Math.min(first.bottom, second.bottom) > Math.max(first.top, second.top) && first.right < second.left,
+                `${section.name} places related controls in one row in DOM order.`);
+            } else {
+              assert.ok(first.bottom <= second.top && Math.abs(first.left - second.left) < 1,
+                `${section.name} stacks related controls in DOM order.`);
+            }
           }
         }
-        for (const field of layout.wide) {
-          assert.ok(Math.abs(field.width - field.gridWidth) < 1 &&
-            Math.abs(field.left - field.gridLeft) < 1 && Math.abs(field.right - field.gridRight) < 1 &&
-            field.partners === 0, `${section.name} full-width field has an arbitrary partner`);
-          for (const control of field.controls) {
-            assert.ok(control.left >= field.left - 1 && control.right <= field.right + 1 &&
-              control.top >= field.top - 1 && control.bottom <= field.bottom + 1,
-              `${section.name} ${control.id} must stay inside its full-width group`);
-          }
-        }
-        if (section.name === 'start') {
-          const group = layout.wide.find(field => field.id === 'system-staff-url');
-          const label = layout.staffUrlLabel;
-          const input = group.controls.find(control => control.id === 'system-staff-url');
-          const action = group.controls.find(control => control.id === 'use-current-staff-url');
-          assert.ok(input && action, 'Staff URL and Use current address must both be visible within the wide group');
-          assert.ok(Math.abs(label.left - input.left) < 1 && Math.abs(label.right - input.right) < 1 &&
-            Math.abs(label.bottom - input.bottom) < 1, 'Staff URL input must fill and end its labeled field');
+        if (section.name === 'staff') {
+          const input = await page.locator('#system-staff-url').boundingBox();
+          const action = await page.locator('#use-current-staff-url').boundingBox();
+          assert.ok(input && action);
           if (name === 'desktop') {
-            assert.ok(label.right < action.left && Math.abs(input.bottom - action.bottom) < 1,
-              'Use current address must sit beside and bottom-align with the Staff URL input');
+            assert.ok(input.x + input.width < action.x && Math.abs(input.y + input.height - action.y - action.height) < 1);
           } else {
-            assert.ok(label.bottom <= action.top && Math.abs(label.left - action.left) < 1,
-              'Use current address must stack below and align left with the Staff URL field on mobile');
+            assert.ok(input.y + input.height <= action.y && Math.abs(input.x - action.x) < 1);
           }
         }
         if (section.name === 'polaris') {
+          if (name === 'desktop') {
+            const columns = row => row.map(({ left, right }) => [left, right]);
+            assert.deepEqual(columns(rows[0]), columns(rows[1]), 'Polaris API and staff credentials use the same columns.');
+          }
           await page.locator('#polaris-host').focus();
           for (const id of ['polaris-access-id', 'polaris-api-key', 'polaris-domain', 'polaris-admin-user',
             'polaris-admin-pass', 'polaris-workstation-id', 'polaris-system-user-id']) {
