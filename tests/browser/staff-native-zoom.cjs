@@ -384,7 +384,7 @@ module.exports = async function verifyStaffNativeZoom({ baseURL, artifacts, head
           selection: [node.selectionStart, node.selectionEnd], scrollTop: node.scrollTop, scrollLeft: node.scrollLeft,
           textFitsWithoutWrapping: lines.every(line => measure.measureText(line).width <=
             node.clientWidth - parseFloat(style.paddingLeft) - parseFloat(style.paddingRight)),
-          stickyBar: { ...bar, position: getComputedStyle(barNode).position,
+          footer: { ...bar,
             fieldOverlapFraction: overlapWidth * overlapHeight / (field.width * field.height) },
           viewport: { width: innerWidth, height: innerHeight, devicePixelRatio, scale: visualViewport.scale,
             htmlZoom: getComputedStyle(document.documentElement).zoom, bodyZoom: getComputedStyle(document.body).zoom } };
@@ -497,13 +497,14 @@ module.exports.verifyRoster = async function verifyStaffRosterNativeZoom({ baseU
           const hit = document.elementFromPoint(x, y);
           const style = getComputedStyle(control), outlineExtent = control.matches(':focus-visible')
             ? Math.max(0, (parseFloat(style.outlineWidth) || 0) + (parseFloat(style.outlineOffset) || 0)) : 0;
-          const footer = document.querySelector('.settings-save-bar');
-          const bottom = getComputedStyle(footer).position === 'sticky' ? Math.min(innerHeight, footer.getBoundingClientRect().top) : innerHeight;
+          const pane = control.closest('#settings-scroll');
+          const clip = getComputedStyle(pane).overflowY === 'auto' ? pane.getBoundingClientRect() : null;
+          const top = Math.max(0, clip?.top ?? 0), bottom = Math.min(innerHeight, clip?.bottom ?? innerHeight);
           return { active: control === document.activeElement, inViewport: x >= 0 && x < innerWidth && y >= 0 && y < innerHeight,
             unobscured: hit === control || control.contains(hit), center: { x, y },
             bounds: { left: bounds.left, right: bounds.right, top: bounds.top, bottom: bounds.bottom },
-            outlineExtent, fullVerticalRequired: bounds.height + outlineExtent * 2 <= bottom,
-            fullVertical: bounds.top - outlineExtent >= 0 && bounds.bottom + outlineExtent <= bottom,
+            outlineExtent, fullVerticalRequired: bounds.height + outlineExtent * 2 <= bottom - top,
+            fullVertical: bounds.top - outlineExtent >= top && bounds.bottom + outlineExtent <= bottom,
             hit: hit ? { tag: hit.localName, id: hit.id, className: String(hit.className) } : null };
         });
         const session = await context.newCDPSession(page), metrics = await session.send('Page.getLayoutMetrics');

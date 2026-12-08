@@ -44,9 +44,10 @@ export function exampleTemplateText(text, templateKey, usage, advertised = PLACE
 }
 
 export function createEmailTemplatePlaceholders({ root, panel, listen, captureContext, isContextCurrent, isActive, renderEmail,
-  onReveal = () => {}, onValidationError = () => {}, onBodyInserted = () => {} }) {
+  onReveal = () => {}, onValidationError = () => {} }) {
   const document = root.ownerDocument;
   const view = document.defaultView;
+  const scroller = root.querySelector('#settings-scroll');
   const cards = new WeakMap();
   let advertised = [];
   let staffDefinitions = new Map();
@@ -120,28 +121,12 @@ export function createEmailTemplatePlaceholders({ root, panel, listen, captureCo
     notice?.clear();
   }
 
-  function revealFocusedControl(control, context, sequence, focusOwner = control) {
+  function revealFocusedControl(control, context, sequence) {
     if (restoringEditorFocus || sequence !== focusSequence || !isContextCurrent(context) || !isActive() ||
-        document.activeElement !== focusOwner || !root.isConnected || !control.isConnected ||
+        document.activeElement !== control || !root.isConnected || !control.isConnected ||
         !panel.contains(control) || control.closest('[hidden], [inert]') ||
         root.querySelector('#settings-form')?.inert || control.disabled || control.matches(':disabled')) return;
-    const bar = root.querySelector('.settings-save-bar.attention');
-    const viewport = view.visualViewport;
-    const top = (viewport?.offsetTop || 0) + 6;
-    const viewportBottom = (viewport?.offsetTop || 0) + (viewport?.height || view.innerHeight) - 6;
-    const field = control.getBoundingClientRect();
-    if (!field.width || !field.height) return;
-    const footer = bar && view.getComputedStyle(bar).position === 'sticky' ? bar.getBoundingClientRect() : null;
-    const bottom = footer?.height && footer.top < viewportBottom && footer.bottom > top
-      ? Math.min(viewportBottom, footer.top - 6) : viewportBottom;
-    // At native 400%, Body plus its picker heading can exceed the viewport.
-    // Opening reveals the editor's center while retaining its trigger above it
-    // for Escape. Actual editor focus/ordinary typing reveals the full field.
-    const revealBottom = focusOwner !== control &&
-      field.height + focusOwner.getBoundingClientRect().height + 12 > bottom - top
-      ? (field.top + field.bottom) / 2 : field.bottom;
-    const scroll = field.top < top ? field.top - top : Math.max(0, revealBottom - bottom);
-    if (scroll) view.scrollBy({ top: scroll, behavior: 'instant' });
+    control.scrollIntoView?.({ block: 'nearest', inline: 'nearest' });
   }
 
   function setExpanded(card, expanded) {
@@ -293,13 +278,14 @@ export function createEmailTemplatePlaceholders({ root, panel, listen, captureCo
       if (opened?.entry === entry) { clear(); return; }
       clear();
       if (!editable(entry) || !supported(card).length) { refreshCard(card); return; }
-      revealFocusedControl(control, captureContext(), focusSequence, trigger);
+      control.parentElement.scrollIntoView?.({ block: 'nearest', inline: 'nearest' });
+      trigger.scrollIntoView?.({ block: 'nearest', inline: 'nearest' });
       const start = control.selectionStart ?? control.value.length, end = control.selectionEnd ?? control.value.length;
       const prior = entry.scrollBeforeBlur;
       const scroll = document.activeElement !== control && prior && isContextCurrent(prior.context) &&
         prior.value === control.value && prior.start === start && prior.end === end ? prior : control;
       opened = { entry, context: captureContext(), ...identity(card.owner),
-        pageX: view.scrollX, pageY: view.scrollY,
+        pageX: view.scrollX, pageY: view.scrollY, settingsTop: scroller.scrollTop,
         anchorScrollTop: control.scrollTop, anchorScrollLeft: control.scrollLeft,
         scrollTop: scroll.scrollTop, scrollLeft: scroll.scrollLeft,
         value: control.value,
@@ -332,7 +318,6 @@ export function createEmailTemplatePlaceholders({ root, panel, listen, captureCo
       } finally {
         restoringEditorFocus = false;
       }
-      if (role === 'body') onBodyInserted(control);
       status.textContent = `${token} inserted into ${target.name} ${role === 'body' ? 'Body' : 'Subject'}.`;
     });
     listen(popup, 'toggle', event => { if (event.newState === 'closed' && opened?.entry === entry) clear(); });
@@ -466,14 +451,6 @@ export function createEmailTemplatePlaceholders({ root, panel, listen, captureCo
       card.validationContext = null;
     }
     refreshCard(card);
-    if (!restoringEditorFocus && event.target.matches('input, textarea, select')) {
-      const sequence = ++focusSequence, context = captureContext();
-      // Updating the collapsed excerpt can grow the header above a focused
-      // Body at native zoom. Reveal that ordinary edit after the layout settles;
-      // placeholder restoration deliberately retains its exact page scroll.
-      revealFocusedControl(event.target, context, sequence);
-      view.requestAnimationFrame?.(() => revealFocusedControl(event.target, context, sequence));
-    }
   });
   listen(panel, 'change', () => refreshCards());
   listen(document, 'focusin', event => {
@@ -491,7 +468,7 @@ export function createEmailTemplatePlaceholders({ root, panel, listen, captureCo
   listen(document, 'keydown', event => {
     if (event.key !== 'Escape' || !opened) return;
     const trigger = opened.entry.trigger;
-    event.preventDefault(); event.stopPropagation(); clear(); trigger.focus({ preventScroll: true });
+    event.preventDefault(); event.stopPropagation(); clear(); trigger.focus();
   });
   // invalid does not bubble; capture it before native validation tries to focus a hidden editor.
   listen(panel, 'invalid', event => {
@@ -506,6 +483,7 @@ export function createEmailTemplatePlaceholders({ root, panel, listen, captureCo
     // ancestor movement still dismisses it and returns focus to the trigger.
     if ((event.target === view || event.target === document) &&
         view.scrollX === saved.pageX && view.scrollY === saved.pageY) return;
+    if (event.target === scroller && scroller.scrollTop === saved.settingsTop) return;
     if (event.target === saved.entry.control && saved.entry.control.scrollTop === saved.anchorScrollTop &&
         saved.entry.control.scrollLeft === saved.anchorScrollLeft) return;
     if (event.target === saved.entry.control) saved.entry.scrollBeforeBlur = null;

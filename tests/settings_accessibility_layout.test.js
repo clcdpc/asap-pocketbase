@@ -285,8 +285,12 @@ const { JSDOM } = require('jsdom');
     assert.match(css, /\.settings-timeouts\s*\{\s*container-type:\s*inline-size;/);
     assert.match(css, /@container\s*\(max-width:\s*40rem\)[^]*?\.settings-timeouts\s*>\s*\.settings-grid,/,
       'Timeouts respond to their actual available width at CSS zoom.');
-    assert.match(css, /\.settings-save-bar\s*\{\s*position:\s*static;/);
-    assert.match(css, /\.settings-save-bar\.attention\s*\{\s*position:\s*sticky;\s*bottom:\s*0;/);
+    const scroll = document.querySelector('#settings-scroll');
+    assert.equal(scroll.nextElementSibling, document.querySelector('.settings-save-bar'));
+    for (const button of scroll.nextElementSibling.querySelectorAll('button')) {
+      assert.equal(button.form, document.querySelector('#settings-form'));
+    }
+    assert.ok([...document.querySelectorAll('[data-settings-panel-content]')].every(panel => scroll.contains(panel)));
     assert.match(css, /@media[^{}]*max-width:\s*760px[^]*?\.settings-grid\s*\{\s*grid-template-columns:\s*1fr;/);
     assert.match(css, /\.settings-timeout-rule,\s*\.settings-timeout-subgroup\s*\{\s*grid-template-columns:\s*minmax\(0,\s*1fr\);/);
     assert.match(css, /\.settings-timeout-rule\s+\.settings-field:not\(\.check-field\)\s*>\s*:is\(input,\s*select\)\s*\{\s*box-sizing:\s*border-box;\s*min-width:\s*0;\s*width:\s*100%;\s*max-width:\s*100%;/);

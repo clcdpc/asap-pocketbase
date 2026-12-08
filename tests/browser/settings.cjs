@@ -1020,10 +1020,14 @@ async function runCampaign2Editor(page, axeSource, args, report, saveSettings, r
     assert.equal(await purchase.inputValue(), draftBeforeScroll, 'Field scrolling never inserts into the draft.');
     await openPicker(purchase);
     await titleButton().focus();
-    const scrollBefore = await purchase.evaluate(element => ({ page: scrollY, field: element.scrollTop }));
+    const scrollBefore = await purchase.evaluate(element => ({
+      page: scrollY, settings: element.closest('#settings-scroll').scrollTop, field: element.scrollTop
+    }));
     assert.equal(scrollBefore.field, 80, 'Reopening the settled picker preserves the field scroll position.');
     await page.keyboard.press('Enter');
-    assert.deepEqual(await purchase.evaluate(element => ({ page: scrollY, field: element.scrollTop })), scrollBefore,
+    assert.deepEqual(await purchase.evaluate(element => ({
+      page: scrollY, settings: element.closest('#settings-scroll').scrollTop, field: element.scrollTop
+    })), scrollBefore,
       'Insertion restores focus without scrolling the page or multiline editor.');
     await reload('system');
 
@@ -2917,8 +2921,8 @@ async function main() {
     assert.equal(submittedRule.customFields[dynamicKey].mode, 'required');
     assert.equal(submittedRule.customFields[dynamicKey].labelOverride, 'Browser choice');
     await page.locator('#settings-message').filter({ hasText: /^Settings saved\.$/ }).waitFor();
-    assert.equal(await page.locator('.settings-save-bar').evaluate(bar => getComputedStyle(bar).position), 'static',
-      'A successful save returns the footer to the form flow.');
+    assert.equal(await page.locator('#settings-save-title').textContent(), 'No unsaved changes');
+    assert.equal(await page.locator('#settings-discard').isHidden(), true);
     await page.reload({ waitUntil: 'networkidle' });
     await waitForSettingsReady('2');
     await page.locator('#settings-nav-workflow').click();

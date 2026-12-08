@@ -138,7 +138,7 @@ export function createPatronTextPlaceholders({ root, panel, listen, captureConte
   listen(document, 'keydown', event => {
     if (event.key !== 'Escape' || !opened) return;
     const trigger = opened.entry.trigger;
-    event.preventDefault(); event.stopPropagation(); clear(); trigger.focus({ preventScroll: true });
+    event.preventDefault(); event.stopPropagation(); clear(); trigger.focus();
   });
   listen(document, 'focusin', event => {
     if (opened && event.target !== opened.entry.trigger && !opened.entry.popup.contains(event.target)) clear();

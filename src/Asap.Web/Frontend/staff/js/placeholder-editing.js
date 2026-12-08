@@ -6,6 +6,7 @@ export function insertPlaceholderText(control, token, start, end, scrollPosition
   const expected = `${before.slice(0, start)}${token}${before.slice(end)}`;
   const { scrollTop, scrollLeft } = scrollPosition;
   const pageX = view.scrollX, pageY = view.scrollY;
+  const scroller = control.closest('#settings-scroll'), settingsTop = scroller?.scrollTop;
   control.focus({ preventScroll: true });
   control.setSelectionRange(start, end);
   // A single-line editor may reset its horizontal view on blur. Begin its
@@ -44,33 +45,5 @@ export function insertPlaceholderText(control, token, start, end, scrollPosition
     else if (caret > control.scrollLeft + width) control.scrollLeft = caret - width;
   }
   if (view.scrollX !== pageX || view.scrollY !== pageY) view.scrollTo({ left: pageX, top: pageY, behavior: 'instant' });
-}
-
-export function revealTextareaCaret(control, bounds) {
-  const document = control.ownerDocument;
-  const style = document.defaultView.getComputedStyle(control);
-  // A textarea exposes the caret offset but no rectangle. Measure the same wrapping in a hidden text range.
-  const mirror = document.createElement('div');
-  Object.assign(mirror.style, {
-    position: 'fixed', inset: '0 auto auto 0', visibility: 'hidden', boxSizing: 'border-box',
-    width: `${control.clientWidth}px`, padding: style.padding, font: style.font,
-    whiteSpace: style.whiteSpace, overflowWrap: style.overflowWrap, wordBreak: style.wordBreak,
-    letterSpacing: style.letterSpacing, tabSize: style.tabSize, direction: style.direction
-  });
-  const value = control.value;
-  mirror.textContent = !value || value.endsWith('\n') ? value + '\u200b' : value;
-  document.body.append(mirror);
-  const range = document.createRange();
-  range.setStart(mirror.firstChild, control.selectionEnd);
-  range.collapse(true);
-  const rect = range.getBoundingClientRect();
-  const height = parseFloat(style.lineHeight) || rect.height;
-  const lineTop = rect.top - mirror.getBoundingClientRect().top - (height - rect.height) / 2;
-  mirror.remove();
-
-  const offset = lineTop - control.scrollTop;
-  const scroll = offset < 0 ? offset : Math.max(0, offset + height - control.clientHeight);
-  if (scroll) control.scrollTop += scroll;
-  const top = bounds.top + control.clientTop + lineTop - control.scrollTop;
-  return { top, bottom: top + height };
+  if (scroller && scroller.scrollTop !== settingsTop) scroller.scrollTop = settingsTop;
 }

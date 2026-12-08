@@ -6,7 +6,7 @@ import { actorKey } from './session-identity.js';
 import { unconfirmedResponseError } from './mutation-outcome.js';
 import { createEmailTemplatePlaceholders } from './email-template-placeholders.js';
 import { createPatronTextPlaceholders } from './patron-text-placeholders.js';
-import { insertPlaceholderText, revealTextareaCaret } from './placeholder-editing.js';
+import { insertPlaceholderText } from './placeholder-editing.js';
 import { createEmailTestController } from './email-test.js';
 import { confirmAction, controlSnapshot } from './confirmation.js';
 import { byDisplayLabel } from './display-order.js';
@@ -224,6 +224,28 @@ function templateEffectiveRows(data, organizationId) {
   }).concat(library.filter(row => row.isCustom));
 }
 
+export function bindSettingsScrolling(root, signal) {
+  if (!window.ResizeObserver) return;
+  const sidebar = root.querySelector('.settings-sidebar');
+  const footer = root.querySelector('.settings-save-bar');
+  const observer = new window.ResizeObserver(() => {
+    if (!root.getClientRects().length) return;
+    // Keep enough room to edit a multiline field. In short windows the same
+    // form and footer flow into the document and remain reachable by scrolling.
+    const stickyNavigation = window.getComputedStyle(sidebar).position === 'sticky' ? sidebar.offsetHeight + 28 : 0;
+    const height = root.clientHeight - footer.offsetHeight;
+    const bounded = height >= Math.max(160, stickyNavigation);
+    if (bounded === root.classList.contains('bounded')) return;
+    root.classList.toggle('bounded', bounded);
+    const focus = root.ownerDocument.activeElement;
+    if (root.contains(focus)) focus.scrollIntoView({ block: 'nearest', inline: 'nearest' });
+  });
+  observer.observe(root);
+  observer.observe(sidebar);
+  observer.observe(footer, { box: 'border-box' });
+  signal.addEventListener('abort', () => observer.disconnect(), { once: true });
+}
+
 export function createSettingsController({
   root,
   tab,
@@ -254,6 +276,7 @@ export function createSettingsController({
     clearPostmarkToken: root.querySelector('#email-clear-postmark-token'),
     postmarkTokenStatus: root.querySelector('#email-token-status'),
     form: root.querySelector('#settings-form'),
+    scroller: root.querySelector('#settings-scroll'),
     version: root.querySelector('#settings-version'),
     nav: [...root.querySelectorAll('#settings-nav [data-settings-panel]')],
     panels: [...root.querySelectorAll('[data-settings-panel-content]')],
@@ -386,8 +409,7 @@ export function createSettingsController({
   let pendingInheritanceNotice = null;
   let templateValidationTarget = null;
   let staffEmailValidationNotice = null;
-  let settingsFocusSequence = 0;
-  let spaceAboveFooter = null;
+  let staffFocusSequence = 0;
 
   function releaseLogoDraft() {
     if (logoDraftUrl) URL.revokeObjectURL(logoDraftUrl);
@@ -522,7 +544,6 @@ export function createSettingsController({
     root, panel: root.querySelector('#settings-templates'), listen,
     renderEmail: (body, signal) => authorizedJson('/api/asap/staff/settings/email-preview', { method: 'POST', body, signal }),
     onReveal: () => activatePanel('templates'),
-    onBodyInserted: control => queueSettingsReveal(control, { afterBodyInsertion: true }),
     onValidationError: (control, message) => {
       if (templateValidationTarget) templateValidationTarget = { control, message };
     },
@@ -680,7 +701,7 @@ export function createSettingsController({
       event.preventDefault();
       event.stopPropagation();
       clear();
-      trigger.focus({ preventScroll: true });
+      trigger.focus();
     });
     listen(view, 'resize', clear);
     listen(view, 'blur', clear);
@@ -828,7 +849,6 @@ export function createSettingsController({
     }
     if (target && !target.matches('input, select, textarea, button, [tabindex]')) target.setAttribute('tabindex', '-1');
     focusSettingControl(target);
-    queueSettingsReveal(target);
     if (typeof notice.clearNavigation === 'function') notice.clearNavigation();
     notice.clearNavigation = announce(`Showing ${destination.label} in ${settingsPanelLabels.get(destination.panel)}. ${destination.recovery ? `${destination.recovery} ` : ''}Unsaved changes are preserved.`);
   }
@@ -897,7 +917,7 @@ export function createSettingsController({
     placeholders.clear();
     suggestionLimitPlaceholders.clear();
     state.pendingMutation = operation;
-    dom.form.inert = true;
+    dom.saveBar.inert = dom.form.inert = true;
     dom.form.setAttribute('aria-busy', 'true');
     dom.refresh.disabled = false;
   }
@@ -906,7 +926,7 @@ export function createSettingsController({
     if (state.pendingMutation !== operation) return;
     state.pendingMutation = null;
     if (!isSettingsContextCurrent(operation.context)) return;
-    dom.form.inert = state.awaitingReload;
+    dom.saveBar.inert = dom.form.inert = state.awaitingReload;
     dom.form.removeAttribute('aria-busy');
     dom.refresh.disabled = false;
     restoreCommonAuthorsFocus();
@@ -1066,54 +1086,18 @@ export function createSettingsController({
     if (isSettingsContextCurrent(notice.context)) notice.clear();
   }
 
-  function syncSaveFooter() {
-    const height = dom.saveBar.classList.contains('attention') ? dom.saveBar.getBoundingClientRect().height : 0;
-    const viewportHeight = window.visualViewport?.height || window.innerHeight;
-    // Leave room for two standard Settings controls and their focus outlines.
-    const available = viewportHeight - height;
-    const nextSpace = height > 0 && available >= 96 ? available : null;
-    dom.saveBar.classList.toggle('in-flow', height > 0 && nextSpace === null);
-    const needsReveal = nextSpace !== null && (spaceAboveFooter === null || nextSpace < spaceAboveFooter);
-    spaceAboveFooter = nextSpace;
-    if (needsReveal) queueSettingsReveal(document.activeElement, { footerOnly: true });
-  }
-
-  function revealSettingsControl(control, context, sequence, { footerOnly, afterBodyInsertion }) {
-    // Keep a pressed target still while allowing focus reveal after a click rerenders a control.
-    if (sequence !== settingsFocusSequence || !isSettingsContextCurrent(context) || !state.visible ||
-        state.pendingMutation || state.loading || dom.form.hidden || dom.form.inert || document.activeElement !== control ||
-        !dom.form.contains(control) || dom.saveBar.contains(control) || control.id === 'patron-code-picker' ||
-        control.matches(':disabled, :active') || control.closest('[hidden], [inert], [popover]')) return;
-    const bounds = control.getBoundingClientRect(), style = window.getComputedStyle(control);
-    if (!bounds.width || !bounds.height) return;
-    const clearance = Math.max(6, (parseFloat(style.outlineWidth) || 0) + (parseFloat(style.outlineOffset) || 0)) + 1;
-    const viewport = window.visualViewport, viewportTop = viewport?.offsetTop || 0;
-    const top = viewportTop + clearance, viewportBottom = viewportTop + (viewport?.height || window.innerHeight);
-    const footer = spaceAboveFooter === null ? null : dom.saveBar.getBoundingClientRect();
-    const footerTop = footer?.bottom > viewportTop ? footer.top : viewportBottom;
-    const bottom = Math.min(viewportBottom, footerTop) - clearance;
-    const footerOverlaps = footerTop < viewportBottom && bounds.bottom > bottom && bounds.top < viewportBottom &&
-      bounds.bottom > viewportTop;
-    const pointerAction = control.matches('button, a, summary') && !control.matches(':focus-visible');
-    const fits = bounds.height <= bottom - top;
-    const alignCaret = afterBodyInsertion && !fits && footerTop < viewportBottom;
-    if (!alignCaret && !footerOverlaps && (footerOnly || pointerAction || state.activePanel !== 'staff')) return;
-    if (!fits && footerTop >= viewportBottom) return;
-    const caret = alignCaret ? revealTextareaCaret(control, bounds) : null;
-    const center = (bounds.top + bounds.bottom) / 2;
-    const start = caret?.top ?? (fits ? bounds.top : center), end = caret?.bottom ?? (fits ? bounds.bottom : center);
-    const limitTop = caret ? viewportTop + 1 : top, limitBottom = caret ? footerTop - 1 : bottom;
-    const scroll = start < limitTop ? start - limitTop : Math.max(0, end - limitBottom);
-    if (scroll) window.scrollBy({ top: scroll, behavior: 'instant' });
-  }
-
-  function queueSettingsReveal(control, options = {}) {
-    if (!control?.matches?.('input, select, textarea, button, a[href], summary') || !dom.form.contains(control)) return;
-    const staffPanel = state.activePanel === 'staff';
-    if (!staffPanel && spaceAboveFooter === null) return;
-    const context = captureSettingsContext(), sequence = ++settingsFocusSequence;
-    const reveal = () => revealSettingsControl(control, context, sequence, options);
-    if (!options.footerOnly && staffPanel) reveal();
+  function queueStaffReveal(control) {
+    if (!control?.matches?.('input, select, textarea, button') || !control.closest('#settings-staff')) return;
+    const context = captureSettingsContext(), sequence = ++staffFocusSequence;
+    const reveal = () => {
+      if (sequence !== staffFocusSequence || !isSettingsContextCurrent(context) || !state.visible || state.activePanel !== 'staff' ||
+          state.pendingMutation || state.loading || dom.form.inert || document.activeElement !== control ||
+          control.matches(':disabled, :active') || control.closest('[hidden], [inert]')) return;
+      // Leave the pointer target in place until its native click can complete.
+      if (control.matches('button:not(:focus-visible)')) return;
+      control.scrollIntoView?.({ block: 'nearest', inline: 'nearest' });
+    };
+    reveal();
     window.requestAnimationFrame?.(reveal);
   }
 
@@ -1181,7 +1165,6 @@ export function createSettingsController({
     const dirty = isDirty();
     const settingsDirty = hasSettingsDraft();
     const needsAttention = dirty || state.conflict || state.awaitingReload || state.outcomeUncertain || state.saving;
-    const attentionChanged = needsAttention !== dom.saveBar.classList.contains('attention');
     dom.saveBar.classList.toggle('attention', needsAttention);
     dom.save.disabled = !settingsDirty || state.conflict || state.awaitingReload || state.saving || (isSystem() && !state.organizationsReady);
     const brandingLocked = state.conflict || state.awaitingReload || Boolean(state.pendingMutation);
@@ -1209,7 +1192,6 @@ export function createSettingsController({
     dom.resetIndividual.disabled = !canChooseReset();
     for (const row of staffRows.values()) row.sync();
     emailTest.sync();
-    if (attentionChanged) syncSaveFooter();
   }
 
   function draftChanged(event) {
@@ -1766,7 +1748,7 @@ export function createSettingsController({
         save.disabled = (!dirty && syncHelp.hidden) || record.conflict || state.awaitingReload || Boolean(state.pendingMutation);
         cancel.disabled = !dirty && !record.conflict;
         if (returnToFilter) dom.staffShowInactive.focus();
-        else if (showDraftBadge && editor.contains(document.activeElement)) queueSettingsReveal(document.activeElement);
+        else if (showDraftBadge && editor.contains(document.activeElement)) queueStaffReveal(document.activeElement);
       },
       reset() {
         retireStaffEmailValidation(email);
@@ -2278,7 +2260,7 @@ export function createSettingsController({
         catalogChanged: review?.outcome === 'uncertain' &&
           ['administration-settings-organization-sync', 'administration-settings-participation'].includes(review.slot) });
       dom.form.hidden = false;
-      dom.form.inert = Boolean(state.pendingMutation || state.awaitingReload);
+      dom.saveBar.inert = dom.form.inert = Boolean(state.pendingMutation || state.awaitingReload);
       restoreCommonAuthorsFocus();
       patronPlaceholders.refresh();
       if (wasHidden) dom.panels.find(item => item.dataset.settingsPanelContent === state.activePanel)?.focus({ preventScroll: true });
@@ -2340,7 +2322,7 @@ export function createSettingsController({
       if (review?.slot === 'administration-staff-mutation') {
         state.unconfirmedMutation = null; state.outcomeUncertain = false; state.awaitingReload = false; state.awaitingReloadMutation = null;
       }
-      dom.form.inert = Boolean(state.pendingMutation || state.awaitingReload);
+      dom.saveBar.inert = dom.form.inert = Boolean(state.pendingMutation || state.awaitingReload);
       if (options.discard) resetStaffCreateDraft();
       renderStaffUsers({ discard: options.discard === true });
       updateDirtyState();
@@ -3146,7 +3128,7 @@ export function createSettingsController({
         populateScopeOptions();
         state.conflict = false;
         populate(data);
-        renderStaffUsers(); dom.form.hidden = false; dom.form.inert = state.awaitingReload; dom.refresh.disabled = false;
+        renderStaffUsers(); dom.form.hidden = false; dom.saveBar.inert = dom.form.inert = state.awaitingReload; dom.refresh.disabled = false;
         restoreCommonAuthorsFocus();
         onRefreshed(operation.context.owner, { kind: 'settings', scope });
       } };
@@ -3159,7 +3141,8 @@ export function createSettingsController({
   function activatePanel(name, updateUrl = false) {
     if (disposed || !dom.nav.some(button => button.dataset.settingsPanel === name) ||
         !state.staff || state.staff.role === 'staff') return false;
-    if (name !== state.activePanel) {
+    const changed = name !== state.activePanel;
+    if (changed) {
       if (!emailTest.retainForDeparture()) return false;
       closeResetChooser();
       if (commonAuthorsResetReveal) {
@@ -3177,6 +3160,7 @@ export function createSettingsController({
       button.tabIndex = active ? 0 : -1;
     }
     for (const panel of dom.panels) panel.hidden = panel.dataset.settingsPanelContent !== name;
+    if (changed) dom.scroller.scrollTop = 0;
     dom.staffCreateForm.disabled = dom.staffCreateForm.hidden || name !== 'staff';
     for (const record of staffRows.values()) record.sync();
     if (name === 'patron') patronPlaceholders.refresh();
@@ -3232,7 +3216,7 @@ export function createSettingsController({
       cancelSettingsOperations();
       pendingCommonAuthorsFocus = false;
       state.pendingMutation = null; state.saving = false; state.conflict = false; state.outcomeUncertain = false; state.awaitingReload = false; state.awaitingReloadMutation = null; state.unconfirmedMutation = null;
-      dom.form.inert = false; dom.form.removeAttribute('aria-busy');
+      dom.saveBar.inert = dom.form.inert = false; dom.form.removeAttribute('aria-busy');
       releaseLogoDraft();
       copyGeneration += 1;
       state.data = null;
@@ -3288,11 +3272,7 @@ export function createSettingsController({
     if (disposed || state.bound) return;
     state.bound = true;
     listen(dom.form, 'submit', saveSettings);
-    const footerObserver = window.ResizeObserver ? new window.ResizeObserver(syncSaveFooter) : null;
-    footerObserver?.observe(dom.saveBar, { box: 'border-box' });
-    events.signal.addEventListener('abort', () => footerObserver?.disconnect(), { once: true });
-    listen(window, 'resize', syncSaveFooter);
-    listen(window.visualViewport, 'resize', syncSaveFooter);
+    bindSettingsScrolling(root, events.signal);
     const trackInheritanceEdit = event => {
       const control = event.target;
       if (isSystem() || !state.data || !control.matches('input, textarea, select') || control.disabled) return;
@@ -3321,11 +3301,11 @@ export function createSettingsController({
     listen(dom.form, 'change', trackInheritanceEdit, true);
     listen(dom.form, 'input', draftChanged);
     listen(dom.form, 'change', draftChanged);
-    listen(dom.form, 'focusin', event => queueSettingsReveal(event.target));
+    listen(dom.form, 'focusin', event => queueStaffReveal(event.target));
     listen(root, 'keydown', event => {
-      // Keyboard use can reveal focus on a pointer-focused control without a
+      // Keyboard use can reveal focus on a pointer-focused button without a
       // new focusin event. Recheck after its native activation and layout.
-      if (event.target.matches?.('button, summary')) queueSettingsReveal(event.target);
+      if (event.target.matches?.('button')) queueStaffReveal(event.target);
     });
     listen(dom.form, 'input', event => {
       const notice = staffEmailValidationNotice;

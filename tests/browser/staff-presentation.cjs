@@ -6,7 +6,7 @@ const fs = require('node:fs/promises');
 const path = require('node:path');
 const { chromium } = require('playwright');
 const { providerGeometry } = require('../acceptance/helpers/workflow-settings.cjs');
-const { runSourceComponents } = require('./settings-accessibility.cjs');
+const { runSourceComponents, settingsLayout, assertBoundedSettings } = require('./settings-accessibility.cjs');
 const settingsSpacingRecorder = require('./settings-spacing.cjs');
 const materialFormatsLayout = require('./material-formats-layout.cjs');
 const [baseURL, artifacts, staffId, tenantId, email] = process.argv.slice(2);
@@ -972,9 +972,13 @@ async function verifyPolarisSettings(page, width, scope, scan, report) {
             const save = page.locator('#settings-save');
             const footer = page.locator('.settings-save-bar');
             assert.equal(await save.isDisabled(), true, 'Clean Settings disables Save.');
-            await page.locator('#suggestion-limit-message').fill('Sticky footer draft');
-            assert.equal(await footer.evaluate(node => getComputedStyle(node).position), 'sticky');
-            await page.evaluate(() => window.scrollBy({ top: 180, behavior: 'instant' }));
+            await page.locator('#suggestion-limit-message').fill('Settings footer draft');
+            const before = await settingsLayout(page);
+            assertBoundedSettings(before);
+            await page.locator('#settings-scroll').evaluate(pane => { pane.scrollTop += 180; });
+            const after = await settingsLayout(page);
+            assert.ok(after.settingsY > before.settingsY, 'The Settings content scrolls.');
+            assert.deepEqual(after.footer, before.footer, 'Scrolling the content leaves the footer in place.');
             const reachable = await footer.locator('#settings-discard, #settings-save').evaluateAll(buttons =>
               buttons.map(button => {
                 const { x, y, width, height } = button.getBoundingClientRect();
