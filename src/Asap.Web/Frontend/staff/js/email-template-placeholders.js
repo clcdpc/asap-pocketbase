@@ -451,6 +451,11 @@ export function createEmailTemplatePlaceholders({ root, panel, listen, captureCo
       card.validationContext = null;
     }
     refreshCard(card);
+    if (!restoringEditorFocus && event.target.matches('input[type="text"]')) {
+      const sequence = ++focusSequence, context = captureContext();
+      // A single-line edit can move the caret horizontally while its row is clipped.
+      view.requestAnimationFrame?.(() => revealFocusedControl(event.target, context, sequence));
+    }
   });
   listen(panel, 'change', () => refreshCards());
   listen(document, 'focusin', event => {

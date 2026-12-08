@@ -820,6 +820,7 @@ async function runSourceComponents(artifacts) {
           after = await control.evaluate(node => [scrollX, scrollY, node.scrollTop, node.scrollLeft]);
         } else {
           before = await control.evaluate(node => [scrollX, scrollY, node.scrollTop, node.scrollLeft]);
+          await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
           const beforeGeometry = await focusProof(control);
           assert.equal(beforeGeometry.caret?.visible, true, JSON.stringify(beforeGeometry));
           await page.keyboard.press('Shift+Tab');
@@ -849,6 +850,7 @@ async function runSourceComponents(artifacts) {
           assert.equal((await focusProof(control)).caret?.visible, true);
           horizontal = { before: beforeGeometry, after: afterGeometry, pageBefore, clampAfter, replacementScreenshot };
           await control.fill(value); await control.press('End');
+          await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
           const endBefore = await control.evaluate(node => ({ scrollLeft: node.scrollLeft, max: node.scrollWidth - node.clientWidth }));
           assert.equal((await focusProof(control)).caret?.visible, true);
           await page.keyboard.press('Shift+Tab'); await page.keyboard.press('Enter');
