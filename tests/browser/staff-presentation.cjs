@@ -480,7 +480,7 @@ async function verifyPolarisSettings(page, width, scope, scan, report) {
         await page.locator('#settings-nav-workflow').click();
         const measureHeading = async buttonId => {
           const geometry = await page.locator(buttonId).evaluate(button => {
-            const label = button.parentElement.querySelector('strong, [data-settings-owned-group]');
+            const label = button.parentElement.querySelector('strong, [data-settings-owned-group], #external-search-provider-help');
             const a = label.getBoundingClientRect(), b = button.getBoundingClientRect();
             return { horizontal: b.left - a.right, vertical: b.top - a.bottom, outlineOffset: getComputedStyle(button).outlineOffset };
           });
