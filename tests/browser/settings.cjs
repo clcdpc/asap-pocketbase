@@ -10,7 +10,7 @@ const { runLibraryFormatRuleDrafts } = require('./settings-format-rule-drafts.cj
 const { verifyEmailTemplateCards } = require('./email-template-cards.cjs');
 const { verifyInheritanceInteractions } = require('./settings-inheritance-interactions.cjs');
 const { verifySettingsDraftBlockers } = require('./settings-draft-blockers.cjs');
-const { contrast } = require('./settings-accessibility.cjs');
+const { contrast, focusProof, settingsLayout } = require('./settings-accessibility.cjs');
 const settingsSpacingRecorder = require('./settings-spacing.cjs');
 
 function parseArguments(argv) {
@@ -770,6 +770,62 @@ async function runPatronTextRefinements(page, axeSource, args, report, saveSetti
   await page.setViewportSize({ width: 1280, height: 900 });
   await page.locator('#settings-nav-templates').click();
   report.patronTextRoundTrip = true;
+}
+
+async function verifySettingsKeyboardReturn(page, scope, ready) {
+  const viewport = page.viewportSize();
+  await page.setViewportSize({ width: 390, height: 844 });
+  const category = page.locator('#settings-nav-workflow');
+  const panel = page.locator('#settings-workflow');
+  await category.click();
+  await page.locator('#patron-code-picker').focus();
+  const scrolled = await settingsLayout(page);
+  assert.ok(scrolled.bounded && scrolled.settingsY > 0, JSON.stringify(scrolled));
+
+  await page.locator('#profile-button').press('Enter');
+  await page.locator('#profile-view:not([hidden])').waitFor();
+  await page.locator('#settings-view-tab').press('Enter');
+  await ready(scope);
+  assert.equal(await panel.evaluate(node => document.activeElement === node), true);
+  assert.equal(await category.getAttribute('aria-selected'), 'true');
+  const heading = await focusProof(panel.getByRole('heading', { name: 'Workflow', exact: true }));
+  const navigation = await focusProof(category);
+  assert.ok(heading.fullVertical && heading.unobscured && navigation.fullVertical && navigation.unobscured,
+    'Returning to Workflow reveals its heading and category tab: ' + JSON.stringify({ heading, navigation }));
+  assert.equal((await settingsLayout(page)).settingsY, 0);
+  await page.setViewportSize(viewport);
+}
+
+async function verifyDirtyTemplateCaret(page) {
+  const viewport = page.viewportSize();
+  await page.setViewportSize({ width: 390, height: 717 });
+  await page.locator('#settings-nav-templates').click();
+  await page.locator('[data-template-key="suggestion_submitted"] [data-template-toggle]').press('Enter');
+  const body = page.locator('#email-submit-body');
+  await body.fill(Array.from({ length: 7 }, (_, index) => `Line ${index + 1}`).join('\n'));
+  await page.keyboard.press('Control+End');
+  await page.keyboard.type(' typed');
+  const draft = await body.inputValue();
+  const layout = await settingsLayout(page);
+  assert.ok(layout.bounded, JSON.stringify(layout));
+  assert.equal((await focusProof(body)).caret?.visible, true);
+
+  await page.keyboard.press('Shift+Tab');
+  const trigger = page.locator('[aria-controls="email-submit-body-placeholders"]');
+  assert.equal(await trigger.evaluate(node => document.activeElement === node), true);
+  await page.keyboard.press('Enter');
+  await page.locator('#email-submit-body-placeholders [data-placeholder-key="title"]').press('Enter');
+  const result = await focusProof(body);
+  assert.ok(result.active && result.caret?.visible, 'Insertion returns focus to a visible caret: ' + JSON.stringify(result));
+  const inserted = draft + '{{title}}';
+  assert.equal(await body.inputValue(), inserted);
+  assert.deepEqual(await body.evaluate(node => [node.selectionStart, node.selectionEnd]), [inserted.length, inserted.length]);
+  await page.keyboard.press('Control+Z');
+  assert.equal(await body.inputValue(), draft);
+  await page.keyboard.press('Control+Shift+Z');
+  assert.equal(await body.inputValue(), inserted);
+  await discardSettingsDraft(page);
+  await page.setViewportSize(viewport);
 }
 
 async function runCampaign2Editor(page, axeSource, args, report, saveSettings, ready) {
@@ -2436,6 +2492,8 @@ async function main() {
         assert.match(await chooser.textContent(), /This library has no saved individual overrides to reset/);
         await chooser.getByRole('button', { name: 'Close' }).click();
         assert.equal(await trigger.evaluate(node => document.activeElement === node), true);
+        await verifySettingsKeyboardReturn(page, initialScope, waitForSettingsReady);
+        await verifyDirtyTemplateCaret(page);
         assert.equal(postedPayloads.length, 0);
       }
       await runCampaign2Editor(page, axeSource, args, report, saveSettings, waitForSettingsReady);

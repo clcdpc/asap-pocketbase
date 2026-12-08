@@ -3497,6 +3497,7 @@ export function createSettingsController({
 
   async function activate(panel = state.activePanel) {
     if (disposed || !state.staff || state.staff.role === 'staff') return;
+    if (!state.visible) dom.scroller.scrollTop = 0;
     state.visible = true;
     activatePanel(panel);
     populateScopeOptions();

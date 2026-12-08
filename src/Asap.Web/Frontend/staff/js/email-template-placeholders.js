@@ -267,23 +267,34 @@ export function createEmailTemplatePlaceholders({ root, panel, listen, captureCo
     oldLabel.replaceWith(field);
     field.append(heading, control);
     const entry = { card, control, trigger, popup, role };
-    listen(control, 'blur', () => {
+    listen(control, 'blur', event => {
       // blur runs before Chromium resets a single-line input's scrollLeft;
       // focusout runs after that reset. Keep this view owned by the same draft.
-      entry.scrollBeforeBlur = control.localName === 'input' && editable(entry) ? { context: captureContext(), value: control.value,
-        start: control.selectionStart, end: control.selectionEnd, scrollTop: control.scrollTop, scrollLeft: control.scrollLeft } : null;
+      const settingsTop = role === 'body' && event.relatedTarget === trigger && root.classList.contains('bounded')
+        ? scroller.scrollTop : null;
+      entry.scrollBeforeBlur = (control.localName === 'input' || settingsTop !== null) && editable(entry)
+        ? { context: captureContext(), value: control.value, start: control.selectionStart, end: control.selectionEnd,
+          scrollTop: control.scrollTop, scrollLeft: control.scrollLeft, settingsTop }
+        : null;
     });
     listen(control, 'input', () => { entry.scrollBeforeBlur = null; });
     listen(trigger, 'click', () => {
       if (opened?.entry === entry) { clear(); return; }
       clear();
       if (!editable(entry) || !supported(card).length) { refreshCard(card); return; }
-      control.parentElement.scrollIntoView?.({ block: 'nearest', inline: 'nearest' });
-      trigger.scrollIntoView?.({ block: 'nearest', inline: 'nearest' });
       const start = control.selectionStart ?? control.value.length, end = control.selectionEnd ?? control.value.length;
       const prior = entry.scrollBeforeBlur;
       const scroll = document.activeElement !== control && prior && isContextCurrent(prior.context) &&
         prior.value === control.value && prior.start === start && prior.end === end ? prior : control;
+      if (role === 'body' && root.classList.contains('bounded')) {
+        // Focusing the trigger can move the pane away from the editing line.
+        if (scroll.settingsTop != null) scroller.scrollTop = scroll.settingsTop;
+        else control.scrollIntoView?.({ block: 'nearest', inline: 'nearest' });
+        entry.scrollBeforeBlur = null;
+      } else {
+        control.parentElement.scrollIntoView?.({ block: 'nearest', inline: 'nearest' });
+        trigger.scrollIntoView?.({ block: 'nearest', inline: 'nearest' });
+      }
       opened = { entry, context: captureContext(), ...identity(card.owner),
         pageX: view.scrollX, pageY: view.scrollY, settingsTop: scroller.scrollTop,
         anchorScrollTop: control.scrollTop, anchorScrollLeft: control.scrollLeft,
