@@ -22,6 +22,7 @@ module.exports = function settingsSpacingRecorder(page, artifactRoot) {
     await Promise.all(pending);
     const geometry = await page.evaluate(() => {
       const visible = node => node && !node.closest('[hidden]') && !node.classList.contains('sr-only') &&
+        !node.closest('details:not([open]) > :not(summary)') &&
         node.getClientRects().length > 0 && node.getBoundingClientRect().height > 0;
       const name = node => node.id || node.dataset.settingKey || node.dataset.templateKey ||
         node.dataset.organizationId || node.dataset.ruleCode || node.className || node.localName;
