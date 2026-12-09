@@ -156,7 +156,7 @@ const { JSDOM } = require('jsdom');
     delete document.execCommand;
     open(body);
 
-    const sender = document.getElementById('email-template-from-name');
+    const sender = document.querySelector('#settings-templates [data-settings-target="settings-sender-heading"]');
     const scroller = document.getElementById('settings-scroll');
     const originalFrame = window.requestAnimationFrame;
     const revealFrames = [], reveals = [];
@@ -228,7 +228,7 @@ const { JSDOM } = require('jsdom');
       trigger(body).click();
       const staleButton = popup(body).querySelector('[data-placeholder-key="title"]');
       staleButton.focus();
-      if (failure === 'unrelated') document.getElementById('email-template-from-name').focus();
+      if (failure === 'unrelated') sender.focus();
       if (failure === 'outside') document.getElementById('request-search').focus();
       if (failure === 'blur') { staleButton.blur(); staleButton.focus(); }
       if (failure === 'window-blur') window.dispatchEvent(new window.Event('blur'));
@@ -295,7 +295,7 @@ const { JSDOM } = require('jsdom');
     assert.equal(owner(subject).querySelector('.settings-template-details').hidden, false, 'Native invalid also reveals its mounted field.');
     subject.required = false;
     const senderInvalid = new window.Event('invalid', { cancelable: true });
-    document.getElementById('email-template-from-address').dispatchEvent(senderInvalid);
+    document.getElementById('email-from-address').dispatchEvent(senderInvalid);
     assert.equal(senderInvalid.defaultPrevented, false, 'Sender validation keeps its native error/focus behavior.');
     let retiredNotices = 0;
     helper.showError(subject, 'Scoped Subject error');

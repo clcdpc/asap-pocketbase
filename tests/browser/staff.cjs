@@ -3353,6 +3353,173 @@ async function runOwnershipTransfers(browser, args, axeSource, report) {
   } finally { await context.close(); }
 }
 
+async function verifyCrossPanelSettingsValidation(page, writeCount) {
+  const save = page.locator('#settings-save');
+  const leap = page.locator('#leap-bib-url-pattern'), sender = page.locator('#email-from-address');
+  const limit = page.locator('#suggestion-limit'), message = page.locator('#suggestion-limit-message');
+  const staffTab = page.locator('#settings-nav-staff'), workflowTab = page.locator('#settings-nav-workflow');
+  const staffUrl = page.locator('#system-staff-url'), staffEmail = page.locator('#staff-add-email');
+  const staffRow = page.locator('#settings-staff-users-list .settings-staff-row:not(.inactive)').first();
+  const savedStaffUrl = await staffUrl.inputValue();
+  const staffUrlDraft = new URL(savedStaffUrl.endsWith('/') ? '/staff' : '/staff/', page.url()).href;
+  const saved = [await leap.inputValue(), await sender.inputValue(), await limit.inputValue(), await message.inputValue()];
+  const draft = 'Keep this other Settings edit through validation.';
+  const before = writeCount();
+  const expectInvalid = async (panel, field, action = () => save.click()) => {
+    await action();
+    assert.equal(await page.locator(`#settings-nav-${panel}`).getAttribute('aria-selected'), 'true');
+    assert.equal(await field.evaluate(node => {
+      const bounds = node.getBoundingClientRect();
+      const hit = document.elementFromPoint(bounds.left + bounds.width / 2, bounds.top + bounds.height / 2);
+      return document.activeElement === node && hit === node;
+    }), true, 'The invalid field receives focus in the viewport.');
+    const reason = await field.evaluate(node => node.validationMessage);
+    assert.ok(reason && (await page.locator('#settings-message.error').innerText()).includes(reason));
+    assert.equal(await message.inputValue(), draft);
+    assert.equal(writeCount(), before, 'Invalid Settings cannot dispatch a mutation.');
+  };
+  const expectStaffBlocker = async (email, label, submit) => {
+    const emailDraft = await email.inputValue();
+    await submit();
+    await page.locator('#settings-message.warning').filter({ hasText: '1 unsaved draft is blocking this action.' }).waitFor();
+    const recovery = page.locator('#settings-draft-blockers').getByRole('button', { name: label });
+    assert.equal(await recovery.evaluate(node => node === document.activeElement), true);
+    await page.keyboard.press('Enter');
+    assert.equal(await staffTab.getAttribute('aria-selected'), 'true');
+    assert.equal(await email.evaluate(node => node === document.activeElement && node.willValidate && node.validity.typeMismatch), true);
+    assert.equal(await email.inputValue(), emailDraft);
+    assert.equal(await staffUrl.inputValue(), staffUrlDraft);
+    assert.equal(await message.inputValue(), draft);
+    assert.equal(writeCount(), before, 'A competing roster draft blocks all writes.');
+  };
+  const expectInvalidStaffEmail = async (email, submit) => {
+    await submit();
+    assert.equal(await email.evaluate(node => node === document.activeElement && node.validity.typeMismatch), true,
+      'The staff editor still uses its own native validation.');
+    assert.equal(writeCount(), before);
+  };
+
+  await leap.fill('not-a-url');
+  await page.locator('#settings-nav-smtp').click();
+  await sender.fill('not-an-email');
+  await workflowTab.click();
+  await limit.fill('0');
+  await message.fill(draft);
+  await staffTab.click();
+  await staffRow.waitFor();
+  await staffUrl.fill(staffUrlDraft);
+  await page.locator('#staff-add-toggle').click();
+  await staffEmail.fill('independent-staff-draft');
+  await expectInvalid('polaris', leap);
+  await expectInvalid('polaris', leap, () => leap.press('Enter'));
+  await leap.fill(saved[0]);
+  await expectInvalid('smtp', sender);
+  await sender.fill(saved[1]);
+  await expectInvalid('workflow', limit);
+  await limit.fill(saved[2]);
+  await staffTab.click();
+  await expectStaffBlocker(staffEmail, /New staff-account draft/, () => save.click());
+  await expectStaffBlocker(staffEmail, /New staff-account draft/, () => staffEmail.press('Enter'));
+  await workflowTab.click();
+  await expectStaffBlocker(staffEmail, /New staff-account draft/, () => save.click());
+  await expectInvalidStaffEmail(staffEmail, () => page.locator('#staff-add-submit').click());
+  await page.locator('#staff-add-cancel').click();
+
+  const rowEmail = staffRow.getByLabel(/^Email address/);
+  await staffRow.locator('.settings-staff-summary').click();
+  await rowEmail.fill('invalid-roster-email');
+  await expectStaffBlocker(rowEmail, /Staff-account edits/, () => save.click());
+  await expectInvalidStaffEmail(rowEmail, () => staffRow.getByRole('button', { name: 'Save changes' }).press('Enter'));
+  await staffRow.getByRole('button', { name: 'Cancel', exact: true }).click();
+
+  const disabledDays = page.locator('#hold-pickup-timeout-days');
+  assert.equal(await disabledDays.isDisabled(), true);
+  const savedMin = await disabledDays.getAttribute('min');
+  // An inapplicable dependent field must remain outside native validation.
+  await disabledDays.evaluate(node => { node.min = '999999'; });
+  const saveDraft = async (workflowMessage, url) => {
+    const accepted = page.waitForResponse(response => response.request().method() === 'POST' &&
+      new URL(response.url()).pathname === '/api/asap/staff/settings');
+    await save.click();
+    const response = await accepted;
+    assert.equal(response.status(), 200, await response.text());
+    const payload = response.request().postDataJSON();
+    assert.equal(payload.workflow.suggestionLimitMessage, workflowMessage);
+    assert.equal(payload.systemSettings.staffUrl, url || null);
+    await page.locator('#settings-message.success').filter({ hasText: /^Settings saved\.$/ }).waitFor();
+    assert.equal(await message.inputValue(), workflowMessage);
+    assert.equal(await staffUrl.inputValue(), url);
+  };
+  await saveDraft(draft, staffUrlDraft);
+  assert.equal(writeCount(), before + 1);
+  await disabledDays.evaluate((node, min) => node.setAttribute('min', min), savedMin);
+  await staffUrl.fill(savedStaffUrl);
+  await workflowTab.click();
+  await message.fill(saved[3]);
+  await saveDraft(saved[3], savedStaffUrl);
+}
+
+async function verifySettingsClipboardIsolation(page, writeCount) {
+  await page.evaluate(() => {
+    const writeText = navigator.clipboard.writeText;
+    navigator.clipboard.writeText = () => new Promise(resolve => {
+      window.finishPatronCopy = () => {
+        navigator.clipboard.writeText = writeText;
+        delete window.finishPatronCopy;
+        resolve();
+      };
+    });
+  });
+  await page.locator('#copy-patron-iframe').press('Enter');
+  assert.equal(await page.evaluate(() => typeof window.finishPatronCopy), 'function');
+  await page.locator('#settings-nav-workflow').click();
+  const limit = page.locator('#suggestion-limit'), message = page.locator('#suggestion-limit-message');
+  const save = page.locator('#settings-save'), feedback = page.locator('#settings-message.error');
+  const savedLimit = await limit.inputValue(), savedMessage = await message.inputValue();
+  const draft = 'Keep this Workflow draft while the clipboard is pending.';
+  const writes = writeCount();
+  await limit.fill('0');
+  await message.fill(draft);
+  await save.click();
+  assert.equal(await limit.evaluate(node => document.activeElement === node && !node.validity.valid), true);
+  await feedback.filter({ hasText: 'Correct Weekly suggestion limit in Workflow.' }).waitFor();
+  await message.focus();
+  await message.evaluate(node => node.setSelectionRange(3, 17, 'backward'));
+
+  const snapshot = () => page.evaluate(async () => {
+    await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+    const get = id => document.getElementById(id);
+    const banner = get('app-status'), scroller = get('settings-scroll'), editor = get('suggestion-limit-message');
+    const box = node => node.getBoundingClientRect().toJSON();
+    return {
+      feedback: get('settings-message').textContent,
+      banner: { text: banner.textContent, className: banner.className, position: getComputedStyle(banner).position, box: box(banner) },
+      layout: [box(get('settings-view')), box(scroller), box(get('settings-save').closest('.settings-save-bar')), box(editor)],
+      scroll: [scrollX, scrollY, scroller.scrollLeft, scroller.scrollTop],
+      focus: document.activeElement.id,
+      selection: [editor.selectionStart, editor.selectionEnd, editor.selectionDirection],
+      draft: [get('suggestion-limit').value, editor.value],
+      clipboard: get('patron-copy-status').textContent
+    };
+  });
+  const before = await snapshot();
+  assert.equal(before.banner.text, before.feedback);
+  assert.equal(before.banner.className, 'status-message error');
+  assert.equal(before.banner.position, 'static');
+  assert.ok(before.banner.box.height > 0, 'The real application banner occupies space above Settings.');
+  assert.equal(before.focus, 'suggestion-limit-message');
+  assert.deepEqual(before.selection, [3, 17, 'backward']);
+  assert.deepEqual(before.draft, ['0', draft]);
+  assert.equal(writeCount(), writes, 'The weekly limit blocks the first Save.');
+  await page.evaluate(() => window.finishPatronCopy());
+  assert.deepEqual(await snapshot(), before, 'A late copy cannot change validation, the banner, Settings layout, or the active editor.');
+  await save.click();
+  assert.equal(await limit.evaluate(node => document.activeElement === node && !node.validity.valid), true);
+  assert.equal(writeCount(), writes, 'The weekly limit still blocks Save after the clipboard completes.');
+  await limit.fill(savedLimit);
+  await message.fill(savedMessage);
+}
+
 async function runNavigationSupport(browser, args, axeSource, report) {
   const { context, traffic } = await createContext(
     browser, { width: 1280, height: 900 }, args.baseOrigin, args.superIdentity);
@@ -3499,6 +3666,12 @@ async function runNavigationSupport(browser, args, axeSource, report) {
       await page.unroute('**/api/asap/config?libraryOrgId=999999', inactiveConfig);
     }
 
+    await page.goto(`${args.baseOrigin}/staff/?stage=settings&settingsScope=system#settings-polaris`,
+      { waitUntil: 'networkidle' });
+    await page.locator('#leap-bib-url-pattern').waitFor({ state: 'visible' });
+    await verifyCrossPanelSettingsValidation(page, () => navigationWrites);
+    report.settingsNativeValidation = true;
+
     await page.goto(`${args.baseOrigin}/staff/?stage=settings&settingsScope=2#settings-smtp`,
       { waitUntil: 'networkidle' });
     await page.locator('#settings-smtp').waitFor({ state: 'visible' });
@@ -3532,7 +3705,8 @@ async function runNavigationSupport(browser, args, axeSource, report) {
     await page.locator('#patron-copy-status').filter({ hasText: /copied\./ }).waitFor();
     assert.equal(await page.evaluate(() => window.__copiedPatronText),
       await page.locator('#patron-loader-markup').inputValue());
-    await page.locator('#settings-nav-workflow').click();
+    await verifySettingsClipboardIsolation(page, () => navigationWrites);
+    report.settingsClipboardIsolation = true;
 
     while (await page.locator('#patron-codes-editor button').count()) await page.locator('#patron-codes-editor button').first().click();
     await page.locator('#patron-code-picker').fill('Adult');
@@ -3558,34 +3732,45 @@ async function runNavigationSupport(browser, args, axeSource, report) {
     });
     const writesBeforePreview = navigationWrites;
     const selectedLogo = await page.locator('#branding-logo').inputValue();
-    const previewSpacing = await recordBrandingSpacing('supplemental-branding-visible-preview');
-    const visiblePreview = await page.locator('#branding-preview').evaluate(image => {
-      const source = document.getElementById('branding-preview-source'), grid = image.nextElementSibling;
-      const bounds = element => {
-        const box = element.getBoundingClientRect();
-        return { top: box.top, bottom: box.bottom, left: box.left, right: box.right, width: box.width, height: box.height };
-      };
-      const scale = parseFloat(getComputedStyle(document.documentElement).zoom) || 1;
-      return { source: bounds(source), image: bounds(image), grid: bounds(grid),
-        sourceToPreviewGap: (bounds(image).top - bounds(source).bottom) / scale,
-        previewToGridGap: (bounds(grid).top - bounds(image).bottom) / scale,
-        sourceLabel: source.textContent, sourceProtocol: new URL(image.currentSrc).protocol,
-        loaded: image.complete, naturalWidth: image.naturalWidth, naturalHeight: image.naturalHeight,
-        followingGrid: grid.classList.contains('settings-grid') };
-    });
-    report.brandingVisiblePreview = { scope: previewSpacing.scope, ...visiblePreview,
-      screenshot: 'branding-unsaved-visible-preview.png', spacingReceipt: 'branding-preview-spacing/settings-spacing.json' };
-    await page.screenshot({ path: path.join(args.artifactRoot, report.brandingVisiblePreview.screenshot), fullPage: true });
-    await fs.writeFile(path.join(brandingSpacingRoot, 'visible-preview.json'), JSON.stringify(report.brandingVisiblePreview, null, 2));
-    assert.equal(previewSpacing.scope, '2');
-    assert.equal(visiblePreview.loaded, true); assert.equal(visiblePreview.sourceProtocol, 'blob:');
-    assert.equal(visiblePreview.naturalWidth, 160); assert.equal(visiblePreview.naturalHeight, 48);
-    assert.ok(visiblePreview.image.width >= 128 && visiblePreview.image.height >= 38, 'The loaded Branding preview is visibly sized.');
-    assert.equal(visiblePreview.followingGrid, true);
-    for (const gap of [visiblePreview.sourceToPreviewGap, visiblePreview.previewToGridGap]) {
-      assert.ok(gap >= 11.8 && gap <= 12.2, `Visible Branding preview keeps its 12px gaps: ${JSON.stringify(visiblePreview)}`);
+    report.brandingVisiblePreview = [];
+    for (const [layout, width] of [['columns', 1280], ['stacked', 390]]) {
+      await page.setViewportSize({ width, height: 900 });
+      const previewSpacing = await recordBrandingSpacing(`supplemental-branding-visible-preview-${layout}`);
+      const visible = await page.locator('#branding-preview').evaluate(image => {
+        const layout = image.closest('.settings-branding-layout');
+        const controls = layout.querySelector(':scope > div');
+        const source = controls.querySelector('#branding-preview-source');
+        const bounds = element => element.getBoundingClientRect().toJSON();
+        return { layout: bounds(layout), image: bounds(image), controls: bounds(controls), source: bounds(source),
+          grid: bounds(controls.querySelector('.settings-grid')), sourceLabel: source.textContent,
+          sourceProtocol: new URL(image.currentSrc).protocol, loaded: image.complete,
+          naturalWidth: image.naturalWidth, naturalHeight: image.naturalHeight };
+      });
+      const screenshot = `branding-unsaved-visible-preview-${layout}.png`;
+      report.brandingVisiblePreview.push({ mode: layout, scope: previewSpacing.scope, ...visible,
+        screenshot, spacingReceipt: 'branding-preview-spacing/settings-spacing.json' });
+      await page.screenshot({ path: path.join(args.artifactRoot, screenshot), fullPage: true });
+      assert.equal(previewSpacing.scope, '2');
+      assert.equal(visible.loaded, true); assert.equal(visible.sourceProtocol, 'blob:');
+      assert.equal(visible.naturalWidth, 160); assert.equal(visible.naturalHeight, 48);
+      assert.match(visible.sourceLabel, /Unsaved image preview/);
+      assert.ok(visible.image.width >= 128 && visible.image.height >= 38, 'The loaded Branding preview is visibly sized.');
+      assert.ok(visible.source.bottom <= visible.grid.top, 'Preview information stays above the editing controls.');
+      for (const box of [visible.image, visible.controls, visible.source, visible.grid]) {
+        assert.ok(box.left >= visible.layout.left && box.right <= visible.layout.right,
+          `Branding stays inside the layout at ${width}px: ${JSON.stringify(visible)}`);
+      }
+      if (layout === 'columns') {
+        assert.ok(visible.image.right < visible.controls.left && Math.abs(visible.image.top - visible.controls.top) < 1,
+          'The preview and controls share the top of adjacent columns.');
+      } else {
+        assert.ok(visible.image.bottom < visible.controls.top && Math.abs(visible.image.left - visible.controls.left) < 1,
+          'The preview stacks above the aligned controls on a narrow screen.');
+      }
+      assert.equal(await page.locator('#branding-logo').inputValue(), selectedLogo);
     }
-    assert.equal(await page.locator('#branding-logo').inputValue(), selectedLogo);
+    await fs.writeFile(path.join(brandingSpacingRoot, 'visible-preview.json'), JSON.stringify(report.brandingVisiblePreview, null, 2));
+    await page.setViewportSize({ width: 1280, height: 900 });
     assert.equal(navigationWrites, writesBeforePreview, 'Capturing the visible preview never writes an API.');
     let prematureSettingsSaves = 0;
     const unexpectedSettingsSave = route => {
@@ -4412,18 +4597,21 @@ async function runCurrentStaffPreferenceRevisions(browser, args, axeSource, repo
 
 async function runSettingsLayout(browser, args, axeSource, report) {
   const sections = [
-    { name: 'start', pairs: [['leap-bib-url-pattern', 'leap-patron-url-pattern']], wide: ['system-staff-url'] },
-    { name: 'polaris', pairs: [['polaris-access-id', 'polaris-api-key'], ['polaris-admin-user', 'polaris-admin-pass'], ['polaris-workstation-id', 'polaris-system-user-id']], wide: ['polaris-host', 'polaris-domain'] },
-    { name: 'smtp', pairs: [['email-from-address', 'email-from-name']], wide: ['email-postmark-token', 'email-clear-postmark-token'] },
-    { name: 'staff', pairs: [['staff-add-role', 'staff-add-organization']], wide: ['staff-add-email'] },
-    { name: 'patron', pairs: [['patron-barcode-label', 'patron-pin-label']], wide: ['patron-page-title'] },
-    { name: 'workflow', pairs: [
-      ['outstanding-timeout-enabled', 'outstanding-timeout-days'],
-      ['outstanding-timeout-send-email', 'outstanding-timeout-rejection-template-id'],
-      ['hold-pickup-timeout-enabled', 'hold-pickup-timeout-days'],
-      ['pending-hold-timeout-enabled', 'pending-hold-timeout-days'],
-      ['additional-copy-timeout-enabled', 'additional-copy-timeout-days']
-    ], wide: [] }
+    { name: 'start', rows: [] },
+    { name: 'polaris', rows: [
+      ['polaris-host', 'polaris-access-id', 'polaris-api-key'],
+      ['polaris-domain', 'polaris-admin-user', 'polaris-admin-pass'],
+      ['polaris-workstation-id', 'polaris-system-user-id'],
+      ['leap-bib-url-pattern', 'leap-patron-url-pattern']
+    ] },
+    { name: 'smtp', rows: [['email-from-address', 'email-from-name']] },
+    { name: 'staff', rows: [['staff-add-email', 'staff-add-role', 'staff-add-organization']] },
+    { name: 'patron', rows: [
+      ['patron-page-title', 'patron-barcode-label', 'patron-pin-label'], ['patron-login-prompt', 'patron-login-note'],
+      ['patron-ebook-message', 'patron-eaudiobook-message'], ['ui-system-not-enabled-msg', 'ui-misconfigured-msg']
+    ] },
+    { name: 'workflow', rows: [['outstanding-timeout-send-email', 'outstanding-timeout-rejection-template-id']] },
+    { name: 'templates', rows: [] }
   ];
   for (const [name, viewport] of [['desktop', { width: 1280, height: 900 }], ['mobile', { width: 390, height: 844 }]]) {
     const { context, traffic } = await createContext(browser, viewport, args.baseOrigin, args.superIdentity);
@@ -4493,7 +4681,10 @@ async function runSettingsLayout(browser, args, axeSource, report) {
           await page.locator('#settings-refresh').click();
           await page.locator('#settings-refresh:not([disabled])').waitFor();
           assert.equal(await page.locator('#settings-message').textContent(), '', 'Recovery clears its own transient loading state');
+          assert.equal(await page.locator('#settings-start :is(input, textarea, select)').count(), 0);
+        }
 
+        if (section.name === 'patron') {
           const draft = page.locator('#ui-misconfigured-msg');
           const otherField = page.locator('#ui-system-not-enabled-msg');
           const original = await draft.inputValue();
@@ -4530,18 +4721,17 @@ async function runSettingsLayout(browser, args, axeSource, report) {
           assert.equal(await host.evaluate(node => node === document.activeElement), true);
           assert.deepEqual(afterScroll.footer, beforeScroll.footer, 'The footer stays at the workspace bottom while content scrolls.');
           await page.setViewportSize(viewport);
-          await page.locator('#settings-nav-start').click();
+          await page.locator('#settings-nav-patron').click();
           assert.equal(await draft.inputValue(), draftValue);
 
-          await page.locator('#settings-scroll').evaluate(pane => { pane.scrollTop = pane.scrollHeight; });
-          const contentReachable = await page.locator('#settings-start input:not(:disabled), #settings-start textarea:not(:disabled)').last()
-            .evaluate(control => {
-              const bounds = control.getBoundingClientRect();
-              const bar = document.querySelector('.settings-save-bar').getBoundingClientRect();
-              return bounds.bottom <= bar.top && document.elementFromPoint(
-                bounds.left + bounds.width / 2, bounds.top + bounds.height / 2) === control;
-            });
-          assert.equal(contentReachable, true, 'The last Settings control must remain reachable above the attention bar');
+          await draft.evaluate(control => control.scrollIntoView({ block: 'end' }));
+          const contentReachable = await draft.evaluate(control => {
+            const bounds = control.getBoundingClientRect();
+            const bar = document.querySelector('.settings-save-bar').getBoundingClientRect();
+            return bounds.bottom <= bar.top && document.elementFromPoint(
+              bounds.left + bounds.width / 2, bounds.top + bounds.height / 2) === control;
+          });
+          assert.equal(contentReachable, true, 'The relocated message remains reachable above the attention bar');
           await scan(page, axeSource, args.artifactRoot, report, name, 'settings-attention-save-bar');
           await draft.fill(original);
           assert.equal(await page.locator('.settings-save-bar.attention').count(), 0);
@@ -4549,67 +4739,35 @@ async function runSettingsLayout(browser, args, axeSource, report) {
           assert.equal(await page.locator('#settings-save').isDisabled(), true);
           assert.equal(await page.locator('#settings-discard').isHidden(), true);
         }
-        const layout = await page.evaluate(section => {
-          const bounds = (id, fullWidth = false) => {
-            const label = document.getElementById(id).closest('.settings-field');
-            const item = fullWidth ? label.closest('.settings-grid > .wide') : label;
-            const grid = label.closest('.settings-grid');
-            const rect = item.getBoundingClientRect();
-            const gridRect = grid.getBoundingClientRect();
-            return { id, top: rect.top, left: rect.left, right: rect.right, bottom: rect.bottom,
-              width: rect.width, gridWidth: gridRect.width, gridLeft: gridRect.left, gridRight: gridRect.right,
-              controls: fullWidth ? [...item.querySelectorAll('input, textarea, select, button')].map(control => {
-                const bounds = control.getBoundingClientRect();
-                return { id: control.id, left: bounds.left, right: bounds.right, top: bounds.top,
-                  bottom: bounds.bottom, width: bounds.width, height: bounds.height };
-              }).filter(control => control.width > 0 && control.height > 0) : [],
-              partners: fullWidth ? [...grid.children].filter(sibling => {
-                if (sibling === item) return false;
-                const bounds = sibling.getBoundingClientRect();
-                return bounds.width > 0 && bounds.height > 0 &&
-                  Math.min(rect.bottom, bounds.bottom) - Math.max(rect.top, bounds.top) > 1;
-              }).length : 0 };
-          };
-          return { pairs: section.pairs.map(pair => pair.map(id => bounds(id))),
-            wide: section.wide.map(id => bounds(id, true)),
-            staffUrlLabel: section.name === 'start' ? bounds('system-staff-url') : null };
-        }, section);
-        for (const [first, second] of layout.pairs) {
-          if (name === 'desktop') {
-            assert.ok(Math.abs(first.top - second.top) < 1 && first.right < second.left,
-              `${section.name} should place related controls together in DOM order`);
-          } else {
-            assert.ok(first.bottom <= second.top && Math.abs(first.left - second.left) < 1,
-              `${section.name} should collapse related controls into one column`);
+        const rows = await page.evaluate(ids => ids.map(row => row.map(id =>
+          document.getElementById(id).closest('.settings-field').getBoundingClientRect().toJSON())), section.rows);
+        for (const row of rows) {
+          for (const [index, first] of row.slice(0, -1).entries()) {
+            const second = row[index + 1];
+            if (name === 'desktop') {
+              assert.ok(Math.min(first.bottom, second.bottom) > Math.max(first.top, second.top) && first.right < second.left,
+                `${section.name} places related controls in one row in DOM order.`);
+            } else {
+              assert.ok(first.bottom <= second.top && Math.abs(first.left - second.left) < 1,
+                `${section.name} stacks related controls in DOM order.`);
+            }
           }
         }
-        for (const field of layout.wide) {
-          assert.ok(Math.abs(field.width - field.gridWidth) < 1 &&
-            Math.abs(field.left - field.gridLeft) < 1 && Math.abs(field.right - field.gridRight) < 1 &&
-            field.partners === 0, `${section.name} full-width field has an arbitrary partner`);
-          for (const control of field.controls) {
-            assert.ok(control.left >= field.left - 1 && control.right <= field.right + 1 &&
-              control.top >= field.top - 1 && control.bottom <= field.bottom + 1,
-              `${section.name} ${control.id} must stay inside its full-width group`);
-          }
-        }
-        if (section.name === 'start') {
-          const group = layout.wide.find(field => field.id === 'system-staff-url');
-          const label = layout.staffUrlLabel;
-          const input = group.controls.find(control => control.id === 'system-staff-url');
-          const action = group.controls.find(control => control.id === 'use-current-staff-url');
-          assert.ok(input && action, 'Staff URL and Use current address must both be visible within the wide group');
-          assert.ok(Math.abs(label.left - input.left) < 1 && Math.abs(label.right - input.right) < 1 &&
-            Math.abs(label.bottom - input.bottom) < 1, 'Staff URL input must fill and end its labeled field');
+        if (section.name === 'staff') {
+          const input = await page.locator('#system-staff-url').boundingBox();
+          const action = await page.locator('#use-current-staff-url').boundingBox();
+          assert.ok(input && action);
           if (name === 'desktop') {
-            assert.ok(label.right < action.left && Math.abs(input.bottom - action.bottom) < 1,
-              'Use current address must sit beside and bottom-align with the Staff URL input');
+            assert.ok(input.x + input.width < action.x && Math.abs(input.y + input.height - action.y - action.height) < 1);
           } else {
-            assert.ok(label.bottom <= action.top && Math.abs(label.left - action.left) < 1,
-              'Use current address must stack below and align left with the Staff URL field on mobile');
+            assert.ok(input.y + input.height <= action.y && Math.abs(input.x - action.x) < 1);
           }
         }
         if (section.name === 'polaris') {
+          if (name === 'desktop') {
+            const columns = row => row.map(({ left, right }) => [left, right]);
+            assert.deepEqual(columns(rows[0]), columns(rows[1]), 'Polaris API and staff credentials use the same columns.');
+          }
           await page.locator('#polaris-host').focus();
           for (const id of ['polaris-access-id', 'polaris-api-key', 'polaris-domain', 'polaris-admin-user',
             'polaris-admin-pass', 'polaris-workstation-id', 'polaris-system-user-id']) {
@@ -4658,16 +4816,19 @@ async function runOperationalCatalogCommits(browser, args, axeSource, report) {
     const organizations = await context.request.get(`${args.baseOrigin}/api/asap/staff/organizations`);
     const library = (await organizations.json()).data.find(item => item.id === 2);
     assert.equal(library.isActive, true);
-    await page.locator(`#settings-organization-catalog [data-organization-id="${library.id}"]`).waitFor();
+    const participation = page.locator(`#settings-organization-catalog [data-organization-id="${library.id}"]`).getByRole('switch');
+    await participation.waitFor();
     await page.waitForFunction(() => !document.querySelector('#settings-form').hasAttribute('aria-busy') && !document.querySelector('#settings-form').inert);
+    assert.equal(await participation.getAttribute('aria-checked'), 'true');
     // The participation change starts an authoritative title read while Settings is still active.
     const failQueue = route => route.fulfill({ status: 503, contentType: 'application/json',
       json: { message: 'Forced unavailable queue after confirmed participation change' } });
     await page.route(`**${titleQueuePath}`, failQueue);
     await page.route('**/api/asap/staff/additional-copies?*', failQueue);
-    await decideConfirmation(page, () => page.getByRole('button', { name: `Deactivate ${library.name}`, exact: true }).click(), dialog => dialog.accept());
+    await decideConfirmation(page, () => participation.click(), dialog => dialog.accept());
     await page.locator('#settings-message').filter({ hasText: `${library.name} deactivated.` }).waitFor();
     await page.waitForFunction(() => !document.querySelector('#settings-form').hasAttribute('aria-busy'));
+    assert.equal(await participation.getAttribute('aria-checked'), 'false');
     assert.equal(await page.locator('#request-grid .request-title-link').count(), 0);
     assert.equal(await page.locator('#additional-copy-grid .grid-open').count(), 0);
     assert.equal(await page.locator('#operations-scope').inputValue(), 'all');
@@ -4692,11 +4853,13 @@ async function runOperationalCatalogCommits(browser, args, axeSource, report) {
     await page.unroute('**/api/asap/staff/additional-copies?*', failQueue);
     await page.locator('[data-view="settings"]').click();
     await page.getByRole('tab', { name: 'Polaris', exact: true }).click();
-    await page.locator(`#settings-organization-catalog [data-organization-id="${library.id}"]`).waitFor();
+    await participation.waitFor();
     await page.waitForFunction(() => !document.querySelector('#settings-form').hasAttribute('aria-busy') && !document.querySelector('#settings-form').inert);
-    await decideConfirmation(page, () => page.getByRole('button', { name: `Activate ${library.name}`, exact: true }).click(), dialog => dialog.accept());
+    assert.equal(await participation.getAttribute('aria-checked'), 'false');
+    await decideConfirmation(page, () => participation.click(), dialog => dialog.accept());
     await page.locator('#settings-message').filter({ hasText: `${library.name} activated.` }).waitFor();
     await page.waitForFunction(() => !document.querySelector('#settings-form').hasAttribute('aria-busy'));
+    assert.equal(await participation.getAttribute('aria-checked'), 'true');
     await page.locator('[data-view="queue"]').click();
     await page.locator('#library-scope option[value="2"]').waitFor({ state: 'attached' });
     await page.locator('#library-scope').selectOption('2');
@@ -4831,7 +4994,7 @@ async function main() {
     await runSettingsLayout(browser, args, axeSource, report);
     await runOperationalCatalogCommits(browser, args, axeSource, report);
     await runRejectionNotificationAndReopen(browser, args, axeSource, report);
-    assert.equal(report.states.length, 81, 'Expected eighty-one major staff browser states');
+    assert.equal(report.states.length, 83, 'Expected 83 major staff browser states, including Email templates at both widths');
     await fs.writeFile(
       path.join(args.artifactRoot, 'staff-browser-results.json'),
       JSON.stringify(report, null, 2),

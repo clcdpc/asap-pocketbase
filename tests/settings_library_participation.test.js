@@ -28,12 +28,14 @@ const catalog = () => [
   organization(34, 'Self parent', 3, 34)
 ];
 const flush = () => new Promise(resolve => setImmediate(resolve));
+const bexleySwitch = get => get('[data-organization-id="3"] [role="switch"]');
+const isOn = control => control.getAttribute('aria-checked') === 'true';
 async function until(predicate) {
   for (let attempt = 0; attempt < 100 && !predicate(); attempt++) await flush();
   assert.ok(predicate(), 'Expected participation state');
 }
 
-async function participationFixture(journey, { staff = actor, organizations = catalog() } = {}) {
+async function participationFixture(journey, { staff = actor, organizations = catalog(), librarySettings = {} } = {}) {
   await fixture(async ui => {
     const { createSettingsController } = await ui.load('settings');
     ui.get('#workspace').hidden = false;
@@ -54,7 +56,9 @@ async function participationFixture(journey, { staff = actor, organizations = ca
           providers: [], formats: [], templates: [], branding: { hasLogo: false } };
         const libraries = model.catalog.filter(row => row.id > 1 && row.organizationCodeId === 2);
         return response(200, { orgId: scope, version: `settings-${model.version}`,
-          organization: scope === 'system' ? null : { id: Number(scope), name: 'Scoped library', active: true },
+          organization: scope === 'system' ? null : { id: Number(scope), name: 'Scoped library',
+            active: librarySettings.active ?? libraries.find(row => row.id === Number(scope))?.isActive },
+          publicPatron: librarySettings.publicPatron, publicPatronUnavailableReason: librarySettings.unavailableReason,
           stored: { configuredSystem: configured, libraryOverride: scope === 'system' ? null : { ...configured, patron: {} },
             systemSettings: { enabledLibraryOrgIds: libraries.filter(row => row.isActive).map(row => row.id),
               libraryOrgIds: libraries.map(row => row.id) },
@@ -94,31 +98,22 @@ async function participationFixture(journey, { staff = actor, organizations = ca
   });
 }
 
-test('participation has one Polaris editor and reference groups follow authoritative ancestor chains', () =>
+test('Polaris shows one state-oriented participation control per eligible library', () =>
   participationFixture(async ({ get, dom, controller }) => {
     const document = dom.window.document;
     assert.equal(get('#settings-staff #settings-organizations-list'), null);
     assert.equal(get('#enabled-libraries-checkbox-container'), null);
     assert.equal(get('#settings-organizations-list').closest('[data-settings-panel-content]').id, 'settings-polaris');
-    assert.match(get('#settings-organization-catalog').textContent, /does not activate or deactivate the organization in Polaris/);
-    assert.match(get('#settings-reference-organizations-heading').parentElement.textContent, /not necessarily available pickup locations/);
+    assert.match(get('#settings-organization-catalog').textContent, /Changes apply to ASAP only/);
     const ids = [...document.querySelectorAll('[data-organization-id]')].map(row => Number(row.dataset.organizationId));
-    assert.equal(ids.length, catalog().length);
-    assert.deepEqual([...ids].sort((a, b) => a - b), catalog().map(row => row.id).sort((a, b) => a - b),
-      'Every synchronized record renders once, including malformed parent chains.');
-    assert.deepEqual([...get('#settings-organizations-list').children].map(row => row.dataset.organizationId), ['2', '3', '4']);
-    const groups = [...get('#settings-reference-organizations').children];
-    assert.deepEqual(groups.map(group => group.querySelector('h4').textContent),
-      ['Alexandria (ALEX)', 'Bexley (BEX)', 'Columbus (COL)', 'Other / unassociated organizations']);
-    assert.deepEqual(groups.map(group => [...group.querySelectorAll('[data-organization-id]')].map(row => row.dataset.organizationId)),
-      [['21', '22', '20'], ['25', '23'], ['24'], ['31', '32', '33', '30', '34', '1']]);
-    assert.equal(get('[data-organization-id="22"] small').textContent, 'Within: Central organization (CENT)');
-    assert.equal(get('[data-organization-id="20"] small'), null);
-    assert.equal(get('[data-organization-id="3"] .status-badge').textContent, 'Inactive');
-    assert.equal(get('#settings-reference-organizations').querySelectorAll('button').length, 0);
-    assert.equal(get('#settings-organizations-list').querySelectorAll('button').length, 3);
-    assert.ok([...get('#settings-reference-organizations').querySelectorAll('.status-badge')]
-      .every(badge => badge.textContent === 'Reference only'));
+    assert.deepEqual(ids, [2, 3, 4]);
+    assert.equal(get('#settings-reference-organizations'), null);
+    assert.equal(get('#settings-organization-catalog .status-badge'), null);
+    const switches = [...get('#settings-organizations-list').querySelectorAll('[role="switch"]')];
+    assert.deepEqual(switches.map(isOn), [true, false, true]);
+    assert.deepEqual(switches.map(control => control.textContent), ['Active', 'Inactive', 'Active']);
+    assert.deepEqual(switches.map(control => control.getAttribute('aria-label')),
+      ['ASAP participation for Alexandria (ALEX)', 'ASAP participation for Bexley (BEX)', 'ASAP participation for Columbus (COL)']);
     assert.equal(controller.isDirty(), false);
   }));
 
@@ -130,7 +125,7 @@ test('summary navigation preserves unrelated drafts and later settings saves can
     const before = get('#settings-version').value;
     get('#manage-library-participation').click();
     assert.equal(get('#settings-polaris').hidden, false);
-    assert.equal(dom.window.document.activeElement, get('#settings-organization-catalog'));
+    assert.equal(dom.window.document.activeElement, get('#settings-organization-catalog-heading'));
     assert.deepEqual(panels, ['polaris']);
     assert.equal(get('#settings-scope').value, 'system');
     assert.equal(note.value, 'Unrelated draft');
@@ -139,7 +134,7 @@ test('summary navigation preserves unrelated drafts and later settings saves can
     assert.equal(writes.length, 0, 'Navigation does not save or discard any draft.');
     assert.equal(Boolean(get('#confirmation-dialog')?.open), false);
     controller.discardDraft();
-    get('[aria-label="Activate Bexley"]').click();
+    bexleySwitch(get).click();
     await until(() => catalogs.length === 1 && !controller.hasPendingMutation());
     assert.match(get('#organizations-status-message').textContent, /^3 of 3/);
     note.value = 'Saved unrelated edit'; note.dispatchEvent(new dom.window.Event('input', { bubbles: true }));
@@ -147,7 +142,7 @@ test('summary navigation preserves unrelated drafts and later settings saves can
     await until(() => writes.length === 2 && !controller.hasPendingMutation());
     assert.equal(Object.hasOwn(writes[1].body.systemSettings, 'enabledLibraryOrgIds'), false);
     assert.equal(catalogs.length, 1, 'An unrelated settings save does not announce a participation mutation.');
-    assert.equal(get('[data-organization-id="3"] .status-badge').textContent, 'Active');
+    assert.equal(isOn(bexleySwitch(get)), true);
     assert.equal(controller.isDirty(), false);
   }));
 
@@ -155,42 +150,43 @@ test('canonical actions retain confirmation, rowversion conflicts, explicit retr
   participationFixture(async ({ get, dom, controller, writes, model, catalogs }) => {
     controller.activatePanel('polaris');
     require('./helpers/confirmation.cjs').answerConfirmations(dom.window, () => false);
-    const canceledAction = get('[aria-label="Activate Bexley"]');
+    const canceledAction = bexleySwitch(get);
     canceledAction.focus(); canceledAction.click(); await flush(); await flush();
     assert.equal(writes.length, 0);
+    assert.equal(isOn(canceledAction), false);
+    assert.equal(controller.isDirty(), false);
     assert.equal(dom.window.document.activeElement, canceledAction);
     require('./helpers/confirmation.cjs').answerConfirmations(dom.window, () => true);
     model.mutate = () => {
       model.catalog.find(row => row.id === 3).version = 'external-org-3';
       return response(409, { message: 'Participation changed elsewhere. Review current values.' });
     };
-    get('[aria-label="Activate Bexley"]').click();
+    bexleySwitch(get).click();
     await until(() => writes.length === 1 && !controller.hasPendingMutation());
     assert.deepEqual(writes[0].body, { version: 'org-3-v1' });
     assert.equal(catalogs.length, 0);
     assert.match(get('#settings-message').textContent, /changed elsewhere/);
-    assert.equal(get('[data-organization-id="3"] .status-badge').textContent, 'Inactive');
+    assert.equal(isOn(bexleySwitch(get)), false);
     model.mutate = null;
-    get('[aria-label="Activate Bexley"]').click();
+    bexleySwitch(get).click();
     await until(() => catalogs.length === 1 && !controller.hasPendingMutation());
     assert.deepEqual(writes[1].body, { version: 'external-org-3' });
-    assert.equal(get('[data-organization-id="3"] .status-badge').textContent, 'Active');
-    get('[aria-label="Deactivate Bexley"]').click();
+    assert.equal(isOn(bexleySwitch(get)), true);
+    bexleySwitch(get).click();
     await until(() => catalogs.length === 2 && !controller.hasPendingMutation());
     assert.deepEqual(writes[2].body, { version: 'external-org-3-next' });
-    assert.equal(get('[data-organization-id="3"] .status-badge').textContent, 'Inactive');
-    assert.equal(get('[data-library-organization-id="3"] [data-organization-id="23"]').dataset.organizationId, '23',
-      'Deactivation never hides a library-associated reference group.');
+    assert.equal(isOn(bexleySwitch(get)), false);
+    assert.equal(controller.isDirty(), false);
   }));
 
-test('failed sync keeps the current groups and authoritative review/success refresh regroup references', () =>
+test('failed sync keeps saved participation and successful sync refreshes library rows only', () =>
   participationFixture(async ({ get, controller, model, catalogs, refreshed }) => {
     controller.activatePanel('polaris');
-    const before = get('#settings-reference-organizations').textContent;
+    const before = get('#settings-organizations-list').textContent;
     model.sync = () => response(502, { message: 'Deterministic provider unavailable.' });
     get('#btn-sync-organizations').click();
     await until(() => controller.hasUnconfirmedOutcome() && !controller.hasPendingMutation());
-    assert.equal(get('#settings-reference-organizations').textContent, before);
+    assert.equal(get('#settings-organizations-list').textContent, before);
     assert.equal(catalogs.length, 0);
     get('#settings-refresh').click();
     await until(() => !controller.hasUnconfirmedOutcome());
@@ -202,8 +198,8 @@ test('failed sync keeps the current groups and authoritative review/success refr
     };
     get('#btn-sync-organizations').click();
     await until(() => catalogs.length === 1 && !controller.hasPendingMutation());
-    assert.equal(get('[data-library-organization-id="4"] [data-organization-id="22"]').dataset.organizationId, '22');
-    assert.equal(get('[data-library-organization-id="2"] [data-organization-id="22"]'), null);
+    assert.equal(get('[data-organization-id="22"]'), null);
+    assert.equal(isOn(get('[data-organization-id="4"] [role="switch"]')), false);
     assert.match(get('#organizations-status-message').textContent, /^1 of 3/);
     assert.match(get('#organizations-sync-result').textContent, /^Synchronized 15 organizations\.$/);
   }));
@@ -211,22 +207,23 @@ test('failed sync keeps the current groups and authoritative review/success refr
 test('participation restores its updated action focus after success/conflict and respects newer focus', () =>
   participationFixture(async ({ get, dom, controller, writes, model, catalogs }) => {
     controller.activatePanel('polaris');
-    const activate = get('[aria-label="Activate Bexley"]');
+    const activate = bexleySwitch(get);
     activate.focus(); activate.click();
     await until(() => catalogs.length === 1 && !controller.hasPendingMutation());
     assert.equal(activate.isConnected, false);
-    assert.equal(dom.window.document.activeElement, get('[aria-label="Deactivate Bexley"]'));
+    assert.equal(dom.window.document.activeElement, bexleySwitch(get));
     model.mutate = () => {
       model.catalog.find(row => row.id === 3).version = 'external-focus-version';
       return response(409, { message: 'Participation changed elsewhere.' });
     };
-    get('[aria-label="Deactivate Bexley"]').click();
+    bexleySwitch(get).click();
     await until(() => writes.length === 2 && !controller.hasPendingMutation());
-    assert.equal(dom.window.document.activeElement, get('[aria-label="Deactivate Bexley"]'),
+    assert.equal(dom.window.document.activeElement, bexleySwitch(get),
       'Conflict review focuses the replacement action without replaying the change.');
     let complete;
     model.mutate = () => new Promise(resolve => { complete = resolve; });
-    get('[aria-label="Deactivate Bexley"]').click(); await until(() => complete);
+    bexleySwitch(get).click(); await until(() => complete);
+    assert.equal(isOn(bexleySwitch(get)), true, 'The switch keeps the saved state while the request is pending.');
     get('#settings-refresh').focus();
     const row = model.catalog.find(row => row.id === 3);
     row.isActive = false; row.version = 'focus-deactivated';
@@ -243,18 +240,19 @@ test('participation focus falls back to Refresh for failed review and to the cat
       row.isActive = true; row.version = 'focus-activated'; model.failSettings = true;
       return response(200, { code: 'activated', data: { organizationId: 3, revokedPatronSessions: 0, version: row.version } });
     };
-    const action = get('[aria-label="Activate Bexley"]');
+    const action = bexleySwitch(get);
     action.focus(); action.click();
     await until(() => catalogs.length === 1 && !controller.hasPendingMutation());
     assert.equal(get('#settings-form').inert, true);
     assert.equal(dom.window.document.activeElement, get('#settings-refresh'));
+    assert.equal(isOn(bexleySwitch(get)), true, 'A confirmed write is displayed even when the follow-up read fails.');
     model.failSettings = false; get('#settings-refresh').click();
     await until(() => get('#settings-form').inert === false);
     model.mutate = () => {
       model.catalog = model.catalog.filter(row => row.id !== 3);
       return response(200, { code: 'deactivated', data: { organizationId: 3, revokedPatronSessions: 0, version: 'removed-after-commit' } });
     };
-    const deactivate = get('[aria-label="Deactivate Bexley"]');
+    const deactivate = bexleySwitch(get);
     deactivate.focus(); deactivate.click();
     await until(() => catalogs.length === 2 && !controller.hasPendingMutation());
     assert.equal(get('[data-organization-id="3"]'), null);
@@ -272,7 +270,8 @@ test('library context disables participation/navigation and never switches scope
     assert.equal(get('#settings-start').hidden, false);
     assert.equal(requests.length, before);
     controller.activatePanel('polaris');
-    for (const action of get('#settings-organizations-list').querySelectorAll('button')) {
+    assert.equal(get('#settings-organizations-list').querySelectorAll('[role="switch"]').length, 3);
+    for (const action of get('#settings-organizations-list').querySelectorAll('[role="switch"]')) {
       assert.equal(action.matches(':disabled'), true); action.click();
     }
     assert.equal(writes.length, 0);
@@ -291,7 +290,7 @@ test('late participation receipts cannot render over a replacement actor catalog
     controller.activatePanel('polaris');
     let complete;
     model.mutate = () => new Promise(resolve => { complete = resolve; });
-    get('[aria-label="Activate Bexley"]').focus(); get('[aria-label="Activate Bexley"]').click(); await until(() => complete);
+    bexleySwitch(get).focus(); bexleySwitch(get).click(); await until(() => complete);
     controller.setStaff({ ...actor, id: '21', authenticationEmail: 'replacement@example.org' });
     model.catalog = [organization(1, 'Replacement system', 1, null, true), organization(2, 'Replacement library', 2, 1, true)];
     await controller.activate('polaris');
@@ -305,13 +304,34 @@ test('late participation receipts cannot render over a replacement actor catalog
     assert.equal(dom.window.document.activeElement, currentFocus, 'A stale receipt cannot take replacement-actor focus.');
   }));
 
-test('empty eligible and reference groups explain their current state', async () => {
+test('empty participation and library-only access explain their current state', async () => {
   await participationFixture(async ({ get }) => {
     assert.match(get('#settings-organizations-list').textContent, /No eligible library organizations/);
     assert.match(get('#organizations-status-message').textContent, /No eligible libraries are synchronized/);
   }, { organizations: [organization(1, 'System', 1, null, true)] });
   await participationFixture(async ({ get }) => {
-    assert.equal(get('#settings-reference-organizations').textContent, 'No other synchronized organizations.');
-    assert.equal(get('#settings-organizations-list').querySelector('button'), null);
+    assert.match(get('#organizations-status-message').textContent, /This library is active in ASAP/);
+    assert.equal(get('#settings-organizations-list').querySelector('[role="switch"]'), null);
   }, { staff: { ...actor, role: 'admin', organizationId: 2 }, organizations: [organization(2, 'Only library', 2, 1, true)] });
+});
+
+test('both overview summaries use the accepted library Settings snapshot', async () => {
+  const staff = { ...actor, role: 'admin', organizationId: 2 };
+  for (const { catalogActive, active, publicPatron, unavailableReason, portal } of [
+    { catalogActive: true, active: false, unavailableReason: 'This library is inactive; activate it before sharing its patron URL.' },
+    { catalogActive: false, active: true, publicPatron: { url: 'https://fixture.example.org/patron/?libraryOrgId=2' },
+      portal: 'Public URL and embed markup are available for this library.' },
+    { catalogActive: true, active: true, unavailableReason: 'Set a valid system Staff URL ending in /staff/ to generate public patron links.' }
+  ]) {
+    await participationFixture(async ({ get, controller, writes }) => {
+      assert.equal(controller.isReady(), true);
+      assert.equal(get('#organizations-status-message').textContent,
+        `This library is ${active ? 'active' : 'inactive'} in ASAP. Participation is managed at System level.`);
+      assert.equal(get('#settings-overview-portal').textContent, portal || unavailableReason);
+      assert.equal(writes.length, 0);
+    }, {
+      staff, organizations: [organization(2, 'Only library', 2, 1, catalogActive)],
+      librarySettings: { active, publicPatron, unavailableReason }
+    });
+  }
 });

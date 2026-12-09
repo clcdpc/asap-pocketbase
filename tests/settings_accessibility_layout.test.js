@@ -37,9 +37,8 @@ const { JSDOM } = require('jsdom');
     assert.strictEqual(document.getElementById('settings-organizations-list').tagName, 'UL');
     const organizationCatalog = document.getElementById('settings-organization-catalog');
     assert.strictEqual(organizationCatalog.closest('[data-settings-panel-content]').id, 'settings-polaris');
-    assert.strictEqual(organizationCatalog.querySelector('legend').textContent, 'Polaris organizations and library participation');
-    assert.deepStrictEqual([...organizationCatalog.querySelectorAll('h3')].map(heading => heading.textContent),
-      ['ASAP library participation', 'Other synchronized organizations']);
+    assert.strictEqual(organizationCatalog.querySelector('legend').textContent, 'Library participation');
+    assert.strictEqual(organizationCatalog.querySelector('#settings-reference-organizations'), null);
     assert.strictEqual(organizationCatalog.getAttribute('data-system-only'), 'true');
     assert.strictEqual(document.querySelector('#settings-staff #settings-organizations-list'), null);
     assert.strictEqual(document.getElementById('enabled-libraries-checkbox-container'), null);
@@ -66,13 +65,15 @@ const { JSDOM } = require('jsdom');
     }
 
     const patronFieldsets = [...document.querySelectorAll('#settings-patron > fieldset.settings-fieldset')];
-    assert.deepStrictEqual(patronFieldsets.map(fieldset => fieldset.querySelector('legend').textContent.trim()), [
-      'Branding', 'Public patron portal', 'Patron text', 'Publication options and formats'
-    ], 'Branding is the first Patron experience section while the other sections retain their order');
-    assert.strictEqual(patronFieldsets[0].previousElementSibling, document.querySelector('#settings-patron > .settings-panel-heading'),
-      'Branding follows the Patron experience introduction immediately');
-    assert.deepStrictEqual([...patronFieldsets[0].querySelectorAll('[id]')].map(element => element.id), [
-      'branding-preview-source', 'branding-preview', 'branding-alt', 'branding-logo', 'save-branding-logo',
+    assert.deepStrictEqual(patronFieldsets.map(fieldset => {
+      const title = fieldset.querySelector('legend');
+      return (title.querySelector('[data-settings-owned-group]') || title).textContent.trim();
+    }), [
+      'Public patron portal', 'Branding', 'Patron text', 'Status labels', 'System messages',
+      'Publication options', 'Material formats', 'Custom fields', 'Format rules', 'Auto-claim rules'
+    ]);
+    assert.deepStrictEqual([...patronFieldsets[1].querySelectorAll('[id]')].map(element => element.id), [
+      'branding-preview', 'branding-preview-source', 'branding-alt', 'branding-logo', 'save-branding-logo',
       'discard-branding-draft', 'clear-branding-logo', 'branding-status'
     ], 'The complete existing Branding editor remains together in one fieldset');
 
@@ -90,7 +91,7 @@ const { JSDOM } = require('jsdom');
     assert.strictEqual(templateAudiences[0].querySelectorAll('[data-template-audience="staff"]').length, 0);
     assert.strictEqual(templateAudiences[1].querySelectorAll('[data-template-audience="patron"]').length, 0);
     assert.deepStrictEqual([...templateAudiences[1].querySelectorAll(':scope > p')].map(p => p.textContent),
-      ['Edit the emails ASAP sends to staff.']);
+      ['Staff templates use System defaults with optional library overrides.']);
     for (const editor of staffTemplates) {
       const subject = editor.querySelector('[data-template-field="subject"]');
       const body = editor.querySelector('[data-template-field="body"]');
@@ -104,28 +105,36 @@ const { JSDOM } = require('jsdom');
     const controls = scope => [...scope.querySelectorAll('input, select, textarea')].map(control => control.id);
     const fieldset = id => document.getElementById(id).closest('fieldset');
     const legend = id => fieldset(id).querySelector('legend').textContent;
-    const wide = id => assert.ok(document.getElementById(id).closest('.settings-field').classList.contains('wide'), id);
+    assert.deepStrictEqual(controls(document.getElementById('settings-start')), [], 'Getting started is read-only.');
+    const shortcuts = [...document.querySelectorAll('#settings-start [data-settings-target]')];
+    assert.equal(shortcuts.length, 6);
+    for (const shortcut of shortcuts) {
+      const target = document.getElementById(shortcut.dataset.settingsTarget);
+      assert.ok(target?.matches('h2, h3, legend') && target.closest('[data-settings-panel-content]') && target.tabIndex === -1,
+        shortcut.textContent);
+    }
     assert.deepStrictEqual(controls(document.getElementById('settings-polaris')), [
       'polaris-host', 'polaris-access-id', 'polaris-api-key', 'polaris-domain',
-      'polaris-admin-user', 'polaris-admin-pass', 'polaris-workstation-id', 'polaris-system-user-id'
+      'polaris-admin-user', 'polaris-admin-pass', 'polaris-workstation-id', 'polaris-system-user-id',
+      'leap-bib-url-pattern', 'leap-patron-url-pattern'
     ]);
     for (const [ids, name] of [
       [['polaris-host', 'polaris-access-id', 'polaris-api-key'], 'Polaris API'],
       [['polaris-domain', 'polaris-admin-user', 'polaris-admin-pass'], 'System staff account'],
-      [['polaris-workstation-id', 'polaris-system-user-id'], 'System identity']
+      [['polaris-workstation-id', 'polaris-system-user-id'], 'System identity'],
+      [['leap-bib-url-pattern', 'leap-patron-url-pattern'], 'LEAP integration']
     ]) {
       assert.deepStrictEqual(controls(fieldset(ids[0])), ids);
       assert.strictEqual(legend(ids[0]), name);
     }
-    assert.deepStrictEqual(controls(document.getElementById('settings-system-links')), [
-      'system-staff-url', 'leap-bib-url-pattern', 'leap-patron-url-pattern',
-      'patron-embed-allowed-origins', 'ui-system-not-enabled-msg', 'ui-misconfigured-msg'
-    ]);
+    assert.deepStrictEqual(controls(document.getElementById('settings-application-url')), ['system-staff-url']);
+    for (const id of ['btn-test-polaris', 'btn-sync-organizations']) {
+      assert.ok(document.getElementById(id).closest('#settings-polaris .settings-panel-heading'));
+    }
     const staffUrl = document.getElementById('system-staff-url');
     assert.strictEqual(staffUrl.closest('label').querySelector('span').textContent, 'Staff URL');
-    assert.strictEqual(staffUrl.closest('.settings-staff-url-control').classList.contains('wide'), true);
     const useCurrentAddress = document.getElementById('use-current-staff-url');
-    assert.strictEqual(useCurrentAddress.closest('#settings-system-links'), document.getElementById('settings-system-links'));
+    assert.strictEqual(useCurrentAddress.closest('#settings-application-url'), document.getElementById('settings-application-url'));
     assert.strictEqual(useCurrentAddress.type, 'button');
     assert.strictEqual(useCurrentAddress.textContent, 'Use current address');
     const staffUrlCandidate = document.getElementById('system-staff-url-candidate');
@@ -137,6 +146,9 @@ const { JSDOM } = require('jsdom');
     }
     assert.deepStrictEqual(controls(fieldset('email-from-address')), ['email-from-address', 'email-from-name']);
     assert.strictEqual(legend('email-from-address'), 'Sender identity');
+    assert.equal(document.querySelectorAll('[data-setting-section="email"][data-setting-key="fromAddress"]').length, 1);
+    assert.equal(document.querySelectorAll('[data-setting-section="email"][data-setting-key="fromName"]').length, 1);
+    assert.ok(document.querySelector('#settings-templates [data-settings-target="settings-sender-heading"]'));
     assert.deepStrictEqual(controls(fieldset('email-postmark-token')), ['email-postmark-token', 'email-clear-postmark-token']);
     assert.strictEqual(legend('email-postmark-token'), 'Postmark connection');
     assert.strictEqual(document.getElementById('email-token-status').closest('fieldset'), fieldset('email-postmark-token'));
@@ -144,7 +156,12 @@ const { JSDOM } = require('jsdom');
     assert.strictEqual(document.getElementById('email-token-status').getAttribute('role'), 'status');
     assert.strictEqual(document.getElementById('email-token-status').getAttribute('aria-live'), 'polite');
     assert.deepStrictEqual(controls(fieldset('staff-add-email')), ['staff-add-email', 'staff-add-role', 'staff-add-organization']);
+    assert.ok(document.getElementById('staff-audit-history').closest('.settings-staff-toolbar'));
     assert.deepStrictEqual(controls(fieldset('patron-page-title')).slice(0, 3), ['patron-page-title', 'patron-barcode-label', 'patron-pin-label']);
+    assert.equal(controls(fieldset('patron-manual-status-label')).length, 10);
+    assert.equal(legend('patron-manual-status-label'), 'Status labels');
+    assert.equal(legend('patron-embed-allowed-origins'), 'Public patron portal');
+    assert.equal(legend('ui-system-not-enabled-msg'), 'System messages');
     assert.strictEqual(legend('auto-promote'), 'Suggestion and eligibility');
     assert.strictEqual(legend('patron-code-picker'), 'Patron code eligibility');
     assert.deepStrictEqual(controls(fieldset('patron-code-picker')), [
@@ -202,11 +219,16 @@ const { JSDOM } = require('jsdom');
       'The selected IDs remain owned by the settings draft.');
     assert.equal(codeSummary.contains(document.getElementById('patron-code-warning')), false,
       'The conditional warning keeps its own separated stack position.');
-    const publicNotes = document.querySelector('.patron-public-notes');
-    assert.ok(publicNotes.contains(document.getElementById('patron-copy-status')));
     assert.equal(document.getElementById('patron-copy-status').getAttribute('aria-live'), 'polite');
     assert.equal(document.getElementById('patron-public-links').hidden, true,
       'Public links stay hidden until an active library has an authoritative URL.');
+    for (const id of ['patron-iframe-markup', 'patron-loader-markup']) {
+      const markup = document.getElementById(id);
+      assert.equal(markup.readOnly, true);
+      const disclosure = markup.closest('details');
+      assert.equal(disclosure.open, false);
+      assert.ok(disclosure.parentElement.querySelector('button'), 'Copy remains available with the disclosure closed.');
+    }
     assert.strictEqual(document.getElementById('common-creators-editor').closest('fieldset').querySelector('[id^="patron-code"]'), null);
     const commonCreators = fieldset('common-authors-enabled');
     const commonAuthorsEnabled = document.getElementById('common-authors-enabled');
@@ -234,11 +256,13 @@ const { JSDOM } = require('jsdom');
       assert.strictEqual(document.getElementById(id), null, `${id} is retired`);
     }
     const providerHelp = document.getElementById('external-search-provider-help');
-    assert.match(providerHelp.textContent, /URL templates: use \{\{title\}\} for the request title/);
+    assert.match(providerHelp.textContent, /Use \{\{title\}\} for the request title in URL templates/);
     assert.match(providerHelp.textContent, /https:\/\/example.com\/search\?q=\{\{title\}\}/);
     assert.ok(providerHelp.compareDocumentPosition(document.getElementById('external-search-provider-editor')) & window.Node.DOCUMENT_POSITION_FOLLOWING);
     assert.strictEqual(document.getElementById('external-search-provider-editor').contains(providerHelp), false);
     assert.strictEqual(legend('outstanding-timeout-enabled'), 'Timeouts');
+    assert.deepStrictEqual([...document.querySelectorAll('.settings-timeout-heading span')].map(heading => heading.textContent),
+      ['Automatic action', 'Enabled', 'Days']);
     assert.deepStrictEqual(controls(fieldset('outstanding-timeout-enabled')), [
       'outstanding-timeout-enabled', 'outstanding-timeout-days',
       'outstanding-timeout-send-email', 'outstanding-timeout-rejection-template-id',
@@ -262,12 +286,13 @@ const { JSDOM } = require('jsdom');
       'Send auto-rejection email', 'The email/template subgroup is named by its existing checkbox label.');
     assert.deepStrictEqual([...timeoutSubgroup.querySelectorAll('.settings-field input, .settings-field select')]
       .map(control => control.id), ['outstanding-timeout-send-email', 'outstanding-timeout-rejection-template-id']);
-    ['polaris-host', 'polaris-domain',
-      'email-postmark-token', 'email-clear-postmark-token', 'staff-add-email', 'patron-page-title'].forEach(wide);
+    for (const id of ['polaris-host', 'polaris-domain', 'staff-add-email', 'patron-page-title']) {
+      assert.ok(document.getElementById(id).closest('.settings-grid-three'), id);
+    }
     const ids = [...document.querySelectorAll('[id]')].map(element => element.id);
     assert.strictEqual(new Set(ids).size, ids.length, 'control IDs must remain unique');
     for (const control of document.querySelectorAll('#settings-view input:not([type="hidden"]), #settings-view select, #settings-view textarea')) {
-      assert.ok(control.closest('label') || document.querySelector(`label[for="${control.id}"]`), control.id);
+      assert.ok(control.closest('label') || document.querySelector(`label[for="${control.id}"]`) || control.getAttribute('aria-label'), control.id);
     }
     const css = fs.readFileSync(path.join(frontendRoot, 'staff', 'styles.css'), 'utf8');
     assert.match(css, /\.settings-callout\.settings-scope-explanation\s*\{\s*margin-bottom:\s*10px;/,
@@ -275,25 +300,20 @@ const { JSDOM } = require('jsdom');
     assert.match(css, /\.settings-domain-block\s*\{\s*display:\s*grid;\s*gap:\s*10px;\s*min-width:\s*0;/);
     assert.match(css, /\.settings-fieldset\s*>\s*\.settings-domain-block\s*\+\s*\.settings-domain-block,/,
       'Between-domain margins apply outside the existing Settings grid.');
-    assert.match(css, /#patron-public-links:not\(\[hidden\]\)\s*\{[^}]*display:\s*grid;[^}]*gap:\s*10px/);
-    assert.match(css, /#patron-public-links\s*>\s*button\s*\{\s*justify-self:\s*start;/,
-      'Copy actions remain content-sized.');
-    assert.match(css, /#patron-public-links\s+\.patron-public-notes\s*>\s*\.settings-result:not\(:empty\)\s*\{\s*margin-top:\s*10px;/,
-      'A successful copy notice outranks the Public links paragraph margin reset.');
     assert.doesNotMatch(css, /#patron-code-availability[^{}]*\{[^}]*display:\s*none/,
       'Empty picker announcements do not rely on hiding the live region.');
     assert.match(css, /\.settings-timeouts\s*\{\s*container-type:\s*inline-size;/);
-    assert.match(css, /@container\s*\(max-width:\s*40rem\)[^]*?\.settings-timeouts\s*>\s*\.settings-grid,/,
+    assert.match(css, /@container\s*\(max-width:\s*33rem\)\s*\{[^]*?\.settings-timeout-rule\s*\{\s*grid-template-columns:\s*repeat\(2,\s*minmax\(0,\s*1fr\)\)/,
       'Timeouts respond to their actual available width at CSS zoom.');
     const scroll = document.querySelector('#settings-scroll');
     assert.equal(scroll.nextElementSibling, document.querySelector('.settings-save-bar'));
-    for (const button of scroll.nextElementSibling.querySelectorAll('button')) {
+    const footerButtons = [...scroll.nextElementSibling.querySelectorAll('button')];
+    assert.equal(footerButtons.length, 4);
+    for (const button of footerButtons) {
       assert.equal(button.form, document.querySelector('#settings-form'));
     }
     assert.ok([...document.querySelectorAll('[data-settings-panel-content]')].every(panel => scroll.contains(panel)));
     assert.match(css, /@media[^{}]*max-width:\s*760px[^]*?\.settings-grid\s*\{\s*grid-template-columns:\s*1fr;/);
-    assert.match(css, /\.settings-timeout-rule,\s*\.settings-timeout-subgroup\s*\{\s*grid-template-columns:\s*minmax\(0,\s*1fr\);/);
-    assert.match(css, /\.settings-timeout-rule\s+\.settings-field:not\(\.check-field\)\s*>\s*:is\(input,\s*select\)\s*\{\s*box-sizing:\s*border-box;\s*min-width:\s*0;\s*width:\s*100%;\s*max-width:\s*100%;/);
     assert.match(css, /\.settings-common-authors-options\s*\{\s*min-width:\s*0;\s*margin:\s*0;\s*padding:\s*0;\s*border:\s*0;/);
     assert.match(css, /\.suggestion-message-editor\s*\{[^}]*grid-template-columns:\s*minmax\(0,\s*1fr\)\s+auto;/);
     assert.match(css, /\.suggestion-message-placeholder-picker\s*\{[^}]*position:\s*fixed;[^}]*max-width:\s*calc\(100vw\s*-\s*24px\)/);

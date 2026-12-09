@@ -7,7 +7,7 @@ journeys use the Testing Kestrel fixtures:
 - `patron.cjs`: 14 desktop/mobile patron states, including separate eBook and
   eAudiobook message scans at both viewport sizes, and 3 authentication/session
   race scenarios.
-- `staff.cjs`: 81 desktop/mobile staff states covering scope, recovery,
+- `staff.cjs`: 83 desktop/mobile staff states covering scope, recovery,
   queue, analytics, assignment, stale mutations, draft guards, route/history
   round trips, repeated Operations actions, keyboard workflows, current-actor
   revisions, operational catalog retirement/reactivation after Settings commits,

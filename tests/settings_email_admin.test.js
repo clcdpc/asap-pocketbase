@@ -36,6 +36,7 @@ async function flush() {
     let version = 1;
     let fromName = 'System';
     let staffUrl = 'https://staff.example.org';
+    const systemLinks = {};
     let hasToken = true;
     let excludedPromotionToms = ['ebk', 'aeb'];
     let tomsUnavailable = false;
@@ -116,7 +117,7 @@ async function flush() {
       orgId: 'system', version: `v${version}`,
       organization: { id: 1, name: 'System', active: true },
       stored: {
-        systemSettings: { staffUrl, enabledLibraryOrgIds: [2], libraryOrgIds: [2, 3] }, polaris: {},
+        systemSettings: { ...systemLinks, staffUrl, enabledLibraryOrgIds: [2], libraryOrgIds: [2, 3] }, polaris: {},
         configuredSystem: {
           workflow: { excludedPromotionToms }, patron: {}, email: { fromAddress: 'system@example.org', fromName, hasPostmarkToken: hasToken },
           publicationOptions: emptySet, commonCreators: emptySet, allowedPatronCodeIds: emptySet,
@@ -161,6 +162,7 @@ async function flush() {
           if (additional) Object.assign(additional, patch);
         }
         fromName = payload.email.fromName ?? fromName;
+        Object.assign(systemLinks, payload.systemSettings);
         if (Object.hasOwn(payload.systemSettings || {}, 'staffUrl')) staffUrl = payload.systemSettings.staffUrl;
         if (payload.email.clearPostmarkToken) hasToken = false;
         version += 1;
@@ -346,9 +348,16 @@ async function flush() {
     assert.strictEqual(appStatus.textContent, '');
     assert.strictEqual(saved.length, 0);
 
+    const senderSummary = document.getElementById('email-template-sender');
+    assert.match(senderSummary.textContent, /^Saved sender:/);
+    const senderShortcut = document.querySelector('#settings-templates [data-settings-target="settings-sender-heading"]');
+    senderShortcut.click();
+    assert.equal(document.activeElement.id, 'settings-sender-heading');
     const name = document.getElementById('email-from-name');
     name.value = 'Changed sender';
     name.dispatchEvent(new dom.window.Event('input', { bubbles: true }));
+    controller.activatePanel('templates');
+    assert.match(senderSummary.textContent, /^Unsaved sender draft: Changed sender/);
     document.getElementById('settings-form').dispatchEvent(new dom.window.Event('submit', { bubbles: true, cancelable: true }));
     document.getElementById('settings-form').dispatchEvent(new dom.window.Event('submit', { bubbles: true, cancelable: true }));
     for (let i = 0; i < 15 && saved.length < 1; i++) await flush();
@@ -413,6 +422,7 @@ async function flush() {
     assert.strictEqual(controller.hasPendingMutation(), false);
 
     controller.activatePanel('start');
+    document.querySelector('[data-settings-target="settings-application-url-heading"]').click();
     const form = document.getElementById('settings-form');
     const savedStaffUrl = staffUrlInput.value;
     form.inert = true;
@@ -437,7 +447,7 @@ async function flush() {
 
     dom.reconfigure({ url: 'https://devasap.clcohio.org:8443/staff/?stage=settings&settingsScope=system#settings-start' });
     assert.strictEqual(await controller.load({ silent: true }), true);
-    controller.activatePanel('start');
+    controller.activatePanel('staff');
     assert.strictEqual(staffUrlCandidate.textContent, `Current address candidate: ${expectedCandidate}`);
     useCurrentStaffUrl.click();
     assert.strictEqual(staffUrlInput.value, expectedCandidate);
@@ -538,7 +548,7 @@ async function flush() {
       key.dispatchEvent(new dom.window.Event('input', { bubbles: true }));
       duplicate.querySelector('.template-subject').value = 'Duplicate subject';
       duplicate.querySelector('.template-body').value = 'Duplicate body';
-      const senderDraft = document.getElementById('email-template-from-name');
+      const senderDraft = document.getElementById('email-from-name');
       senderDraft.value = 'Must not save duplicate sender';
       senderDraft.dispatchEvent(new dom.window.Event('input', { bubbles: true }));
       duplicate.querySelector('[data-template-toggle]').click();
@@ -553,6 +563,7 @@ async function flush() {
       assert.strictEqual(fromName, acceptedSender);
       assert.strictEqual(JSON.stringify(additionalTemplates), acceptedTemplates);
       assert.strictEqual(senderDraft.value, 'Must not save duplicate sender', 'Validation preserves the unsaved sibling draft.');
+      assert.match(senderSummary.textContent, /^Unsaved sender draft: Must not save duplicate sender/);
       duplicate.dataset.templateKey = `${duplicateKey}_corrected`;
       key.dispatchEvent(new dom.window.Event('input', { bubbles: true }));
       assert.strictEqual(key.hasAttribute('aria-invalid'), false);
@@ -634,6 +645,29 @@ async function flush() {
     await controller.load();
     assert.equal(toms.disabled, true);
     assert.match(document.getElementById('promotion-toms-status').textContent, /unavailable/);
+    const relocated = [
+      ['polaris', 'leap-bib-url-pattern', 'leapBibUrlPattern', 'https://leap.example.org/bibs/{{bibid}}'],
+      ['polaris', 'leap-patron-url-pattern', 'leapPatronUrlPattern', 'https://leap.example.org/patrons/{{patron-id}}'],
+      ['patron', 'patron-embed-allowed-origins', 'patronEmbedAllowedOrigins', ['https://library.example.org', 'https://*.example.org']],
+      ['patron', 'ui-system-not-enabled-msg', 'systemNotEnabledMessage', '{{library}} is inactive.'],
+      ['patron', 'ui-misconfigured-msg', 'misconfiguredMessage', 'Contact {{library}} for assistance.']
+    ];
+    for (const [panel, id, , value] of relocated) {
+      controller.activatePanel(panel);
+      const control = document.getElementById(id);
+      assert.equal(control.closest('[data-settings-panel-content]').dataset.settingsPanelContent, panel);
+      control.value = [value].flat().join('\n');
+      control.dispatchEvent(new dom.window.Event('input', { bubbles: true }));
+    }
+    assert.equal(controller.isDirty(), true);
+    form.dispatchEvent(new dom.window.Event('submit', { bubbles: true, cancelable: true }));
+    for (let attempt = 0; attempt < 30 && (controller.hasPendingMutation() || controller.isDirty()); attempt++) await flush();
+    const payload = saved.at(-1).systemSettings;
+    for (const [, id, key, value] of relocated) {
+      assert.deepStrictEqual(payload[key], value);
+      assert.equal(document.getElementById(id).value, [value].flat().join('\n'));
+    }
+    assert.equal(controller.isDirty(), false);
     dom.window.close();
     console.log('Patron and staff template placeholder separation, preview, discard, validation and save, plus System token and Staff URL editing passed');
   } finally {

@@ -79,6 +79,9 @@ async function scan(page, axeSource, artifactRoot, report, viewport, checkTimeou
         })
         .every(image => image.complete && image.naturalWidth > 0),
       timeoutControls,
+      timeoutSwitches: checkTimeoutGeometry
+        ? [...document.querySelectorAll('.settings-timeout-enabled input')].map(control => bounds(control))
+        : [],
       organizationRows
     };
   }, checkTimeoutGeometry);
@@ -109,6 +112,11 @@ async function scan(page, axeSource, artifactRoot, report, viewport, checkTimeou
         `${control.id} fits its timeout rule in ${viewport}: ${JSON.stringify(control)}`);
       assert.ok(control.control.left >= -1 && control.control.right <= layout.width + 1,
         `${control.id} fits the viewport in ${viewport}: ${JSON.stringify(control)}`);
+    }
+    for (const column of [layout.timeoutControls.filter(item => item.id.endsWith('-days')).map(item => item.control), layout.timeoutSwitches]) {
+      assert.equal(column.length, 4);
+      assert.ok(column.every(control => Math.abs(control.left - column[0].left) < 1),
+        `Timeout days and enabled controls align by column in ${viewport}.`);
     }
   }
 }
@@ -1008,8 +1016,9 @@ async function runCampaign2Editor(page, axeSource, args, report, saveSettings, r
     await invalid.evaluate(node => { node.dataset.templateKey = 'rejection:template_1'; });
     await invalid.locator('.template-subject').fill('Duplicate');
     await invalid.locator('.template-body').fill('Duplicate body');
-    await page.locator('#email-template-from-name').fill('Must roll back');
     await invalid.locator('[data-template-toggle]').click();
+    await page.getByRole('button', { name: 'Edit sender identity' }).click();
+    await page.locator('#email-from-name').fill('Must roll back');
     await page.locator('#settings-nav-workflow').click();
     const duplicatePosts = [];
     const trackDuplicatePost = request => {
@@ -1021,7 +1030,8 @@ async function runCampaign2Editor(page, axeSource, args, report, saveSettings, r
       await invalid.locator('[role="alert"]').filter({ hasText: /already used/ }).waitFor();
       assert.equal(await page.locator('#settings-templates').isVisible(), true);
       assert.equal(await invalid.locator('.template-display-name').evaluate(node => node === document.activeElement), true);
-      assert.equal(await page.locator('#email-template-from-name').inputValue(), 'Must roll back', 'Validation preserves the sender draft.');
+      assert.equal(await page.locator('#email-from-name').inputValue(), 'Must roll back', 'Validation preserves the sender draft.');
+      assert.match(await page.locator('#email-template-sender').textContent(), /^Unsaved sender draft: Must roll back/);
       assert.deepEqual(duplicatePosts, [], 'Duplicate UI validation runs before any mutation request.');
     } finally { page.off('request', trackDuplicatePost); }
     assert.deepEqual(await read('system'), beforeRejected);
@@ -1058,7 +1068,7 @@ async function runCampaign2Editor(page, axeSource, args, report, saveSettings, r
     await page.keyboard.press('Space');
     assert.equal(await submission.inputValue(), submissionBefore, 'Late events cannot reclaim the prior editor.');
     assert.equal(await purchase.inputValue(), `{{title}}${purchaseBefore}`);
-    await page.locator('#email-template-from-name').focus();
+    await page.getByRole('button', { name: 'Edit sender identity' }).focus();
     await staleTitle.evaluate(button => button.click());
     assert.equal(await purchase.inputValue(), `{{title}}${purchaseBefore}`, 'An unrelated field clears insertion ownership.');
     await openCard(page.locator('#email-hold-subject'));
@@ -2127,17 +2137,13 @@ async function runLibraryParticipation(page, axeSource, args, report, ready, pos
     if (!response.ok) throw new Error(`Organization catalog GET ${response.status}`);
     const body = await response.json(); return body.data;
   });
-  const visibleCatalog = () => page.locator('#settings-organization-catalog').evaluate(catalog => ({
-    libraries: [...catalog.querySelectorAll('#settings-organizations-list [data-organization-id]')]
-      .map(row => ({ id: Number(row.dataset.organizationId), name: row.querySelector('.settings-organization-name').textContent,
-        status: row.querySelector('.status-badge').textContent, actions: row.querySelectorAll('button').length })),
-    groups: [...catalog.querySelectorAll('[data-library-organization-id]')].map(group => ({
-      id: group.dataset.libraryOrganizationId, name: group.querySelector('h4').textContent,
-      children: [...group.querySelectorAll('[data-organization-id]')].map(row => Number(row.dataset.organizationId))
-    })),
-    recordIds: [...catalog.querySelectorAll('[data-organization-id]')].map(row => Number(row.dataset.organizationId)),
-    referenceActions: catalog.querySelectorAll('#settings-reference-organizations button').length
-  }));
+  const visibleCatalog = () => page.locator('#settings-organization-catalog [data-organization-id]').evaluateAll(rows =>
+    rows.map(row => {
+      const control = row.querySelector('[role="switch"]');
+      return { id: Number(row.dataset.organizationId), name: row.querySelector('.settings-organization-name').textContent,
+        status: control.textContent, checked: control.getAttribute('aria-checked'), actions: row.querySelectorAll('button').length };
+    }));
+  const participation = id => page.locator(`#settings-organizations-list [data-organization-id="${id}"] [role="switch"]`);
   const settled = () => page.waitForFunction(() => {
     const form = document.getElementById('settings-form'); return !form.inert && !form.hasAttribute('aria-busy');
   });
@@ -2146,17 +2152,19 @@ async function runLibraryParticipation(page, axeSource, args, report, ready, pos
     const path = `/api/asap/staff/organizations/${id}/${active ? 'activate' : 'deactivate'}`;
     const responsePromise = page.waitForResponse(candidate => candidate.request().method() === 'POST' &&
       new URL(candidate.url()).pathname === path);
-    await decideConfirmation(page, () => page.locator(`#settings-organizations-list [data-organization-id="${id}"] button`).click(),
+    const originalState = await participation(id).getAttribute('aria-checked');
+    await decideConfirmation(page, () => participation(id).click(),
       async dialog => {
         assert.match(dialog.message(), /participation/);
+        assert.equal(await participation(id).getAttribute('aria-checked'), originalState,
+          'The switch still represents the last accepted state during confirmation.');
         await dialog.accept();
       });
     const response = await responsePromise;
     assert.equal(response.status(), expectedStatus, await response.text());
     assert.deepEqual(response.request().postDataJSON(), { version: version || current.version });
     await settled();
-    assert.equal(await page.locator(`#settings-organizations-list [data-organization-id="${id}"] button`)
-      .evaluate(button => button === document.activeElement), true,
+    assert.equal(await participation(id).evaluate(button => button === document.activeElement), true,
     `The updated library ${id} participation action retains focus after HTTP ${expectedStatus}.`);
     return response;
   };
@@ -2165,38 +2173,19 @@ async function runLibraryParticipation(page, axeSource, args, report, ready, pos
   const order = (left, right) => left.localeCompare(right, undefined, { sensitivity: 'base', numeric: true });
   const catalogOrder = (left, right) => order(label(left), label(right)) || left.id - right.id;
   const ownedLibraries = new Set([2, 3, 4, 5, 6, 7]);
-  const ownedReferences = new Set([1, 101, ...Array.from({ length: 11 }, (_, index) => 81001 + index)]);
   const assertCatalog = (displayed, accepted) => {
-    const byId = new Map(accepted.map(row => [row.id, row]));
-    assert.deepEqual([...displayed.recordIds].sort((a, b) => a - b), accepted.map(row => row.id).sort((a, b) => a - b),
-      'The Polaris catalog renders every SQL record exactly once.');
-    assert.deepEqual(displayed.libraries, accepted.filter(isLibrary).sort(catalogOrder).map(row => ({
-      id: row.id, name: label(row), status: row.isActive ? 'Active' : 'Inactive', actions: 1
+    assert.deepEqual(displayed, accepted.filter(isLibrary).sort(catalogOrder).map(row => ({
+      id: row.id, name: label(row), status: row.isActive ? 'Active' : 'Inactive', checked: String(row.isActive), actions: 1
     })));
-    assert.equal(displayed.referenceActions, 0);
-    assert.equal(new Set(displayed.groups.map(group => group.id)).size, displayed.groups.length);
-    assert.equal(displayed.groups.at(-1).id, 'other', 'Unassociated records appear in the final group.');
-    assert.equal(displayed.groups.at(-1).name, 'Other / unassociated organizations');
-    const associated = displayed.groups.filter(group => group.id !== 'other');
-    assert.deepEqual(associated.map(group => group.id), [...associated]
-      .sort((left, right) => catalogOrder(byId.get(Number(left.id)), byId.get(Number(right.id))))
-      .map(group => group.id), 'All parent-library groups are alphabetical, including records retained by earlier journeys.');
-    for (const group of displayed.groups) {
-      if (group.id !== 'other') {
-        const library = byId.get(Number(group.id));
-        assert.equal(isLibrary(library), true);
-        assert.equal(group.name, label(library));
-      }
-      assert.ok(group.children.every(id => !isLibrary(byId.get(id))), 'Reference groups contain only reference records.');
-      assert.deepEqual(group.children, [...group.children].sort((left, right) => catalogOrder(byId.get(left), byId.get(right))),
-        `Every record in ${group.name} is alphabetical.`);
-    }
   };
-  const assertOwnedGroups = (displayed, expected) => {
-    for (const [libraryId, ids] of expected) {
-      assert.deepEqual(displayed.groups.find(group => group.id === libraryId)?.children.filter(id => ownedReferences.has(id)), ids,
-        `Issue 433 fixture records retain their exact membership and ordering in group ${libraryId}.`);
-    }
+  const assertReferenceParents = (accepted, servicesParent) => {
+    const parents = new Map([[1, null], [101, 2], [81001, 5], [81002, servicesParent], [81003, 81002],
+      [81004, 6], [81005, 6], [81006, 7], [81007, 89999], [81008, 81009], [81009, 81008],
+      [81010, 81010], [81011, 81008]]);
+    const references = accepted.filter(row => parents.has(row.id)).sort((a, b) => a.id - b.id);
+    assert.ok(references.every(row => !isLibrary(row)));
+    assert.deepEqual(references.map(row => [row.id, row.parentOrganizationId]), [...parents],
+      'The organization API retains all reference records and their direct parent relationships.');
   };
   const assertSummary = async accepted => {
     const libraries = accepted.filter(isLibrary), active = libraries.filter(row => row.isActive).length;
@@ -2206,8 +2195,7 @@ async function runLibraryParticipation(page, axeSource, args, report, ready, pos
   try {
     await page.locator('#settings-nav-start').click();
     assert.equal(await page.locator('#enabled-libraries-checkbox-container').count(), 0);
-    assert.equal(await page.locator('#manage-library-participation').evaluate(button =>
-      button.closest('fieldset').querySelectorAll('input').length), 0);
+    assert.equal(await page.locator('#settings-start :is(input, select, textarea)').count(), 0);
     assert.equal(await page.locator('#settings-staff #settings-organizations-list').count(), 0);
     assert.equal(await page.locator('#settings-organizations-list').count(), 1);
     await assertSummary(await readCatalog());
@@ -2216,21 +2204,23 @@ async function runLibraryParticipation(page, axeSource, args, report, ready, pos
     await scan(page, axeSource, args.artifactRoot, report, 'participation-summary-system-desktop');
     assert.equal(writes.length, systemSummaryWrites, 'Capturing the system summary does not submit any changes.');
     assert.equal(await page.locator('#settings-save').isDisabled(), true);
+    await page.getByRole('button', { name: 'Staff URL settings' }).click();
     const originalUrl = await page.locator('#system-staff-url').inputValue();
     const draftUrl = 'https://draft.example.org/staff/participation';
     await page.locator('#system-staff-url').fill(draftUrl);
+    await page.locator('#settings-nav-start').click();
     const beforeWrites = writes.length, beforeSettingsPosts = postedPayloads.length;
     await page.getByRole('button', { name: 'Manage library participation', exact: true }).focus();
     await page.keyboard.press('Enter');
     assert.equal(await page.locator('#settings-polaris').isVisible(), true);
-    assert.equal(await page.locator('#settings-organization-catalog').evaluate(node => node === document.activeElement), true);
+    assert.equal(await page.locator('#settings-organization-catalog-heading').evaluate(node => node === document.activeElement), true);
     assert.equal(await page.locator('#system-staff-url').inputValue(), draftUrl);
     assert.equal(await page.locator('#settings-save').isEnabled(), true);
     assert.equal(await page.locator('#settings-scope').inputValue(), 'system');
     assert.equal(await page.locator('#confirmation-dialog[open]').count(), 0);
     assert.equal(writes.length, beforeWrites);
     assert.equal(postedPayloads.length, beforeSettingsPosts);
-    await page.locator('#settings-nav-start').click();
+    await page.locator('#settings-nav-staff').click();
     await page.locator('#system-staff-url').fill(originalUrl);
     assert.equal(await page.locator('#settings-save').isDisabled(), true);
     report.participationNavigationPreservedDraft = true;
@@ -2238,24 +2228,16 @@ async function runLibraryParticipation(page, axeSource, args, report, ready, pos
     await page.locator('#settings-nav-polaris').click();
     const catalog = await readCatalog(), initial = await visibleCatalog();
     assertCatalog(initial, catalog);
-    assertOwnedGroups(initial, [
-      ['5', [81002, 81003, 81001]], ['6', [81005, 81004]], ['7', [81006]], ['2', [101]],
-      ['other', [81008, 81009, 81011, 81007, 81010, 1]]
-    ]);
-    assert.deepEqual(['5', '6', '7'].map(id => initial.groups.find(group => group.id === id).name),
-      ['Alexandria (ALEX)', 'Bexley (BEX)', 'Columbus (COL)']);
-    for (const id of [5, 6, 7]) assert.equal(initial.libraries.find(row => row.id === id).status, 'Inactive');
-    assert.equal(await page.locator('[data-organization-id="81003"] .settings-organization-parent').textContent(),
-      'Within: Alexandria services (SERV)');
+    assertReferenceParents(catalog, 5);
+    for (const id of [5, 6, 7]) assert.equal(initial.find(row => row.id === id).status, 'Inactive');
     const descriptions = await page.locator('#settings-organization-catalog').textContent();
-    assert.match(descriptions, /ASAP only; it does not activate or deactivate the organization in Polaris/);
-    assert.match(descriptions, /not necessarily available pickup locations/);
+    assert.match(descriptions, /Changes apply to ASAP only/);
     await page.setViewportSize({ width: 1280, height: 900 });
     await scan(page, axeSource, args.artifactRoot, report, 'organizations-system-desktop');
     await page.setViewportSize({ width: 390, height: 844 });
     await scan(page, axeSource, args.artifactRoot, report, 'organizations-system-mobile');
     await page.setViewportSize({ width: 1280, height: 900 });
-    report.organizationParentGrouping = true;
+    report.organizationReferenceCatalogPreserved = true;
 
     const failSync = route => route.fulfill({ status: 502, contentType: 'application/json',
       body: JSON.stringify({ code: 'polaris_unavailable', message: 'Deterministic organization provider unavailable.' }) });
@@ -2274,20 +2256,20 @@ async function runLibraryParticipation(page, axeSource, args, report, ready, pos
     const synchronized = await visibleCatalog();
     const synchronizedCatalog = await readCatalog();
     assertCatalog(synchronized, synchronizedCatalog);
-    assertOwnedGroups(synchronized, [
-      ['5', [81001]], ['6', [81005, 81004]], ['7', [81002, 81006, 81003]], ['2', [101]],
-      ['other', [81008, 81009, 81011, 81007, 81010, 1]]
-    ]);
-    assert.deepEqual([...synchronized.recordIds].sort((a, b) => a - b), [...initial.recordIds].sort((a, b) => a - b));
+    assertReferenceParents(synchronizedCatalog, 7);
+    assert.deepEqual(synchronizedCatalog.map(row => row.id).sort((a, b) => a - b),
+      catalog.map(row => row.id).sort((a, b) => a - b));
     assert.ok(synchronizedCatalog.filter(row => ownedLibraries.has(row.id)).every(row => !row.isActive));
     await assertSummary(synchronizedCatalog);
-    report.organizationSyncRegrouped = true;
+    report.organizationSyncPreservedReferences = true;
 
     const canceledCount = writes.length;
-    await decideConfirmation(page, () => page.locator('[data-organization-id="3"] button').click(), dialog => dialog.dismiss());
+    const beforeCancel = await participation(3).getAttribute('aria-checked');
+    await decideConfirmation(page, () => participation(3).press('Space'), dialog => dialog.dismiss());
     await settled();
     assert.equal(writes.length, canceledCount, 'Cancel does not send a participation POST.');
-    assert.equal(await page.locator('[data-organization-id="3"] button').evaluate(button => button === document.activeElement), true,
+    assert.equal(await participation(3).getAttribute('aria-checked'), beforeCancel);
+    assert.equal(await participation(3).evaluate(button => button === document.activeElement), true,
       'Cancel returns focus to the unchanged participation action.');
     await action(2, true);
     const stale = (await readCatalog()).find(row => row.id === 3);
@@ -2302,9 +2284,9 @@ async function runLibraryParticipation(page, axeSource, args, report, ready, pos
     assert.equal(external.status, 200);
     const conflict = await action(3, true, 409, stale.version);
     assert.equal((await conflict.json()).code, 'stale_version');
-    assert.equal(await page.locator('[data-organization-id="3"] .status-badge').textContent(), 'Active');
+    assert.equal(await participation(3).getAttribute('aria-checked'), 'true');
     await action(3, false);
-    assert.equal(await page.locator('[data-organization-id="3"] .status-badge').textContent(), 'Inactive');
+    assert.equal(await participation(3).getAttribute('aria-checked'), 'false');
     await action(3, true);
     const current = await readCatalog();
     assert.deepEqual(current.filter(row => ownedLibraries.has(row.id) && row.isActive).map(row => row.id).sort(), [2, 3]);
@@ -2321,14 +2303,14 @@ async function runLibraryParticipation(page, axeSource, args, report, ready, pos
     await page.locator('#manage-library-participation').evaluate(button => button.click());
     assert.equal(await page.locator('#settings-scope').inputValue(), '2');
     assert.equal(await page.locator('#settings-start').isVisible(), true);
-    await assertSummary(await readCatalog());
+    assert.match(await page.locator('#organizations-status-message').textContent(), /^This library is active in ASAP/);
     const librarySummaryWrites = writes.length;
     await page.setViewportSize({ width: 390, height: 844 });
     await scan(page, axeSource, args.artifactRoot, report, 'participation-summary-library-mobile');
     assert.equal(writes.length, librarySummaryWrites, 'Capturing the library summary does not submit any changes.');
     assert.equal(await page.locator('#settings-save').isDisabled(), true);
     await page.locator('#settings-nav-polaris').click();
-    for (const button of await page.locator('#settings-organizations-list button').all()) assert.equal(await button.isDisabled(), true);
+    for (const control of await page.locator('#settings-organizations-list [role="switch"]').all()) assert.equal(await control.isDisabled(), true);
     await scan(page, axeSource, args.artifactRoot, report, 'organizations-library-mobile');
     await page.setViewportSize({ width: 1280, height: 900 });
     await page.locator('#settings-scope').selectOption('system'); await ready('system');
@@ -2359,8 +2341,8 @@ async function main() {
   const pageErrors = [];
   const report = { states: [], externalRequests: 0, pageErrors, postedEditorPayload: false,
     systemParticipationRoundTrip: false, unrelatedSystemSavePreservedParticipation: false,
-    participationNavigationPreservedDraft: false, organizationParentGrouping: false,
-    organizationSyncRegrouped: false, participationLibraryControlsDisabled: false,
+    participationNavigationPreservedDraft: false, organizationReferenceCatalogPreserved: false,
+    organizationSyncPreservedReferences: false, participationLibraryControlsDisabled: false,
     systemPatronCodesRoundTrip: false, systemUnrelatedSavePreservedPatronCodes: false,
     libraryPatronCodesRoundTrip: false, libraryUnrelatedSavePreservedPatronCodes: false,
     libraryAutoClaimRuleBigintRoundTrip: false, libraryUnrelatedSavePreservedAutoClaimRules: false,
@@ -2740,13 +2722,23 @@ async function main() {
       await keyboardToggle(page.locator(`#${parentId}`));
       assert.equal(await daysInput.isDisabled(), false, `${parentId} re-enables its days input.`);
     }
+    const timeoutNotice = page.locator('#settings-message');
+    const timeoutMessage = page.locator('#suggestion-limit-message');
+    const savedTimeoutMessage = await timeoutMessage.inputValue();
+    const beforeInvalidTimeout = postedPayloads.length;
+    for (const days of [outstandingDaysInput, holdDaysInput, pendingDaysInput, additionalDaysInput]) await days.fill('0');
+    await page.locator('#settings-save').click();
+    await timeoutNotice.filter({ hasText: /Correct Unreviewed suggestion days/ }).waitFor();
+    assert.equal(postedPayloads.length, beforeInvalidTimeout, 'Enabled timeout rules prevent saving invalid Days.');
     for (const id of timeoutParentIds) await page.locator(`#${id}`).uncheck();
+    assert.equal(await timeoutNotice.innerText(), '', 'Disabling the invalid rule clears its validation feedback.');
     assert.equal(await outstandingDaysInput.isDisabled(), true);
     assert.equal(await outstandingEmailInput.isDisabled(), true);
     assert.equal(await rejectionTemplateInput.isDisabled(), true);
     assert.equal(await holdDaysInput.isDisabled(), true);
     assert.equal(await pendingDaysInput.isDisabled(), true);
     assert.equal(await additionalDaysInput.isDisabled(), true);
+    await timeoutMessage.fill('System timeout change with an unrelated draft');
     const disabledTimeoutPayload = await saveSettings();
     for (const [key, expected] of Object.entries({
       outstandingTimeoutEnabled: false,
@@ -2758,11 +2750,13 @@ async function main() {
       pendingHoldTimeoutEnabled: false,
       pendingHoldTimeoutDays: undefined,
       additionalCopyTimeoutEnabled: false,
-      additionalCopyTimeoutDays: undefined
+      additionalCopyTimeoutDays: undefined,
+      suggestionLimitMessage: 'System timeout change with an unrelated draft'
     })) assert.equal(disabledTimeoutPayload.workflow[key], expected, `${key} is changed explicitly or preserved by omission while disabled.`);
     await page.reload({ waitUntil: 'networkidle' });
     await waitForSettingsReady('system');
     await page.locator('#settings-nav-workflow').click();
+    assert.equal(await timeoutMessage.inputValue(), 'System timeout change with an unrelated draft');
     for (const [id, value] of [
       ['outstanding-timeout-days', '43'], ['outstanding-timeout-send-email', true],
       ['outstanding-timeout-rejection-template-id', testTemplateId], ['hold-pickup-timeout-days', '9'],
@@ -2783,10 +2777,13 @@ async function main() {
       ...systemTimeoutSnapshot,
       outstandingTimeoutEnabled: true,
       holdPickupTimeoutEnabled: true,
+      holdPickupTimeoutDays: testTimeouts.holdPickupTimeoutDays,
       pendingHoldTimeoutEnabled: true,
+      pendingHoldTimeoutDays: testTimeouts.pendingHoldTimeoutDays,
       additionalCopyTimeoutEnabled: true
     };
     await setTimeoutSnapshot(preservedSystemTimeouts);
+    await timeoutMessage.fill(savedTimeoutMessage);
     await saveSettings();
     await page.setViewportSize({ width: 1280, height: 900 });
     await scan(page, axeSource, args.artifactRoot, report, 'system-desktop', true);
@@ -2814,7 +2811,7 @@ async function main() {
     assert.deepEqual(await reloadedSystemCodes.evaluateAll(chips => chips.map(chip => chip.dataset.codeId)), ['1', '2', '3']);
     report.systemPatronCodesRoundTrip = true;
 
-    await page.locator('#settings-nav-start').click();
+    await page.locator('#settings-nav-patron').click();
     await page.locator('#patron-embed-allowed-origins').fill('https://*.DOMAIN.EXAMPLE');
     const unrelatedPayload = await saveSettings();
     assert.deepEqual(unrelatedPayload.systemSettings.patronEmbedAllowedOrigins, ['https://*.DOMAIN.EXAMPLE']);
@@ -2830,10 +2827,11 @@ async function main() {
       'Unrelated system saves never transmit the visual credential masks.');
     await page.reload({ waitUntil: 'networkidle' });
     await waitForSettingsReady('system');
+    await page.locator('#settings-nav-patron').click();
     assert.equal(await page.locator('#patron-embed-allowed-origins').inputValue(), 'https://*.domain.example');
     for (const id of ['2', '3', '4']) {
-      assert.equal(await page.locator(`#settings-organizations-list [data-organization-id="${id}"] .status-badge`).textContent(),
-        id === '4' ? 'Inactive' : 'Active',
+      assert.equal(await page.locator(`#settings-organizations-list [data-organization-id="${id}"] [role="switch"]`).getAttribute('aria-checked'),
+        String(id !== '4'),
         `The unrelated save changed library ${id} participation.`);
     }
     await page.locator('#settings-nav-workflow').click();
@@ -3131,6 +3129,34 @@ async function main() {
     assert.equal(await libraryTimeoutControl('outstandingTimeoutSendEmail').isChecked(), true);
     assert.equal(await libraryTimeoutControl('outstandingTimeoutRejectionTemplateId').inputValue(), testTemplateId);
 
+    const libraryPickupDays = libraryTimeoutControl('holdPickupTimeoutDays');
+    const libraryPickupEnabled = libraryTimeoutControl('holdPickupTimeoutEnabled');
+    assert.equal(await libraryPickupDays.inputValue(), '9');
+    await libraryPickupDays.fill('0');
+    const beforeInvalidLibraryTimeout = postedPayloads.length;
+    await page.locator('#settings-save').click();
+    await timeoutNotice.filter({ hasText: /Correct Unpicked hold days/ }).waitFor();
+    assert.equal(postedPayloads.length, beforeInvalidLibraryTimeout);
+    await libraryPickupEnabled.uncheck();
+    assert.equal(await timeoutNotice.innerText(), '');
+    const libraryPendingEnabled = libraryTimeoutControl('pendingHoldTimeoutEnabled');
+    await libraryPendingEnabled.check();
+    await setLibraryTimeoutValue('pendingHoldTimeoutDays', '18');
+    const disabledLibraryTimeoutPayload = await saveSettings();
+    assert.equal(disabledLibraryTimeoutPayload.workflow.holdPickupTimeoutEnabled, false);
+    assert.equal(Object.hasOwn(disabledLibraryTimeoutPayload.workflow, 'holdPickupTimeoutDays'), false);
+    assert.equal(disabledLibraryTimeoutPayload.workflow.pendingHoldTimeoutDays, 18);
+    assert.equal(await libraryPickupDays.isDisabled(), true);
+    assert.equal(await libraryPickupDays.inputValue(), '9');
+    assert.equal(await librarySetting(libraryTimeoutOverride('holdPickupTimeoutDays')), false,
+      'Abandoning invalid Days does not store a Library override.');
+    assert.equal(await libraryTimeoutControl('pendingHoldTimeoutDays').inputValue(), '18');
+    await useSystemValue(page, libraryTimeoutOverride('holdPickupTimeoutEnabled'));
+    assert.equal(await libraryPickupDays.isDisabled(), false);
+    assert.equal(await libraryPickupDays.inputValue(), '9');
+    await useSystemValue(page, libraryTimeoutOverride('pendingHoldTimeoutDays'));
+    await libraryPendingEnabled.uncheck();
+
     await useSystemValue(page, libraryTimeoutOverride('outstandingTimeoutEnabled'));
     assert.equal(await libraryTimeoutControl('outstandingTimeoutEnabled').isChecked(), true,
       'Removing the explicit false override displays the inherited true System parent.');
@@ -3154,6 +3180,10 @@ async function main() {
     assert.equal(resetLibraryTimeoutPayload.workflow.outstandingTimeoutSendEmail, undefined);
     assert.equal(resetLibraryTimeoutPayload.workflow.outstandingTimeoutRejectionTemplateId, undefined,
       'Resetting the parent keeps the independently owned nonblank template choice.');
+    assert.equal(resetLibraryTimeoutPayload.workflow.holdPickupTimeoutEnabled, null);
+    assert.equal(resetLibraryTimeoutPayload.workflow.pendingHoldTimeoutEnabled, false);
+    assert.equal(resetLibraryTimeoutPayload.workflow.pendingHoldTimeoutDays, null,
+      'An explicit Days reset is persisted even with its timeout off.');
     await page.reload({ waitUntil: 'networkidle' });
     await waitForSettingsReady('2');
     await page.locator('#settings-nav-workflow').click();
@@ -3166,6 +3196,12 @@ async function main() {
     assert.equal(await libraryTimeoutControl('outstandingTimeoutSendEmail').isDisabled(), false);
     assert.equal(await libraryTimeoutControl('outstandingTimeoutRejectionTemplateId').inputValue(), testTemplateId);
     assert.equal(await libraryTimeoutControl('outstandingTimeoutRejectionTemplateId').isDisabled(), false);
+    assert.equal(await libraryPickupDays.isDisabled(), false);
+    assert.equal(await libraryPickupDays.inputValue(), '9');
+    assert.equal(await librarySetting(libraryTimeoutOverride('holdPickupTimeoutDays')), false);
+    assert.equal(await libraryTimeoutControl('pendingHoldTimeoutDays').isDisabled(), true);
+    assert.equal(await libraryTimeoutControl('pendingHoldTimeoutDays').inputValue(), '17');
+    assert.equal(await librarySetting(libraryTimeoutOverride('pendingHoldTimeoutDays')), false);
 
     await libraryTimeoutControl('outstandingTimeoutEnabled').uncheck();
     await useSystemValue(page, libraryTimeoutOverride('outstandingTimeoutEnabled'));

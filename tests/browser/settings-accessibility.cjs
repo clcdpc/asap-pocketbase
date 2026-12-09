@@ -12,12 +12,21 @@ const rejectedLoginNote = 'Bring a favorite book.';
 const loginNoteError = 'Include a library card reminder in the Login note.';
 const keys = ['suggestion_submitted', 'purchase_approved', 'already_owned', 'hold_placed', 'rejected'];
 const frontend = path.resolve(__dirname, '../../src/Asap.Web/Frontend');
+const organizations = [
+  { id: 1, name: 'System', organizationCodeId: 1, parentOrganizationId: null, isActive: true, version: 'org1' },
+  { id: 2, name: 'Library Two', organizationCodeId: 2, parentOrganizationId: 1, isActive: true, version: 'org2' },
+  ...Array.from({ length: 25 }, (_, index) => ({
+    id: index + 3, name: `Test Library ${index + 3}`, organizationCodeId: 2, parentOrganizationId: 1,
+    isActive: false, version: `org${index + 3}`
+  }))
+];
 
 function settingsData(scope) {
   const empty = { exists: false, values: [] };
   const templates = keys.map((templateKey, index) => ({ id: String(index + 1), organizationId: 1,
     templateKey, subject: sourceText, body: sourceText, enabled: true, version: 'template-v1' }));
-  const configured = { workflow: { suggestionLimitMessage: sourceText, commonAuthorsEnabled: true, excludedPromotionToms: ['aeb', 'ebk'],
+  const configured = { workflow: { suggestionLimitMessage: sourceText, holdPickupTimeoutDays: 14,
+      commonAuthorsEnabled: true, excludedPromotionToms: ['aeb', 'ebk'],
       commonAuthorsLabel: 'Common creators', commonAuthorsHelp: 'Select creators', commonAuthorsMessage: 'Creator guidance' },
     patron: { successMessage: sourceText },
     email: { fromAddress: 'fixture@example.org', fromName: 'Fixture' },
@@ -25,14 +34,19 @@ function settingsData(scope) {
     commonCreators: { exists: true, values: ['Fixture creator one', `A long fixture creator name ${'catalog label '.repeat(10)}`] },
     allowedPatronCodeIds: empty,
     providers: [], formats: [], templates: [], branding: { hasLogo: false, altText: 'Fixture' } };
-  return { orgId: scope, version: 'settings-v1', organization: scope === 'system' ? null : { id: 2, name: 'Library Two' },
-    stored: { systemSettings: { enabledLibraryOrgIds: [2], libraryOrgIds: [2] }, polaris: {},
+  return { orgId: scope, version: 'settings-v1', organization: scope === 'system' ? null : { id: 2, name: 'Library Two', active: true },
+    stored: { systemSettings: { enabledLibraryOrgIds: [2], libraryOrgIds: organizations.slice(1).map(row => row.id) }, polaris: {},
       configuredSystem: configured, libraryOverride: scope === 'system' ? null : {
         publicationOptions: empty, commonCreators: { exists: false, values: [] }, allowedPatronCodeIds: empty,
         providers: [], formats: [], templates: []
       },
       origins: [], providers: [], formats: [], customFields: [], formatRules: [], autoClaimRules: [], templates },
     effective: { formats: [], externalSearchProviders: [], customFields: [], logoAltText: 'Fixture' },
+    publicPatron: scope === 'system' ? null : {
+      url: 'https://fixture.example.org/patron/?libraryOrgId=2',
+      iframe: '<iframe src="https://fixture.example.org/patron/?libraryOrgId=2">\n</iframe>',
+      autoResize: '<script src="https://fixture.example.org/patron/embed.js"></script>'
+    },
     emails: configured.email, templatePlaceholders: ['name', 'title', 'author', 'format', 'barcode', 'firstName', 'lastName'],
     patronCodeChoices: [], autoClaimStaff: [] };
 }
@@ -95,6 +109,70 @@ function assertBoundedSettings(layout) {
     Math.abs(layout.innerHeight - layout.footer.bottom) <= 1, JSON.stringify(layout));
   assert.ok(!layout.status || layout.status.bottom <= layout.pane.top + 1,
     'A global status message stays above the Settings workspace and its footer.');
+}
+
+async function verifyOverviewShortcuts(page, scope, bounded) {
+  const start = page.locator('#settings-nav-start');
+  const overview = page.locator('#settings-start');
+  const system = scope === 'system';
+  const layout = await settingsLayout(page);
+  if (bounded !== undefined) assert.equal(layout.bounded, bounded, JSON.stringify(layout));
+  if (!layout.bounded) assert.equal(layout.pageScrolls, true);
+  const assertRevealed = async control => {
+    const proof = await focusProof(control);
+    assert.ok(proof.fullVertical && proof.unobscured, JSON.stringify(proof));
+    return proof;
+  };
+  const activate = async (shortcut, panel, heading) => {
+    await shortcut.press('Enter');
+    const proof = await assertRevealed(page.locator(`#${heading}`));
+    assert.ok(proof.active && proof.focusVisible && proof.outlineWidth >= 2, JSON.stringify(proof));
+    assert.equal(await page.locator(`#settings-nav-${panel}`).getAttribute('aria-selected'), 'true');
+    assert.equal(await page.locator('#settings-scope').inputValue(), scope);
+    assert.equal(await page.locator('#settings-save').isDisabled(), true);
+  };
+
+  await start.click();
+  assert.equal(await overview.locator('[data-settings-target]').count(), 6);
+  for (const [name, panel, heading] of [
+    ['Staff URL settings', 'staff', 'settings-application-url-heading'],
+    ['Polaris settings', 'polaris', 'settings-polaris-heading'],
+    ['Manage library participation', 'polaris', 'settings-organization-catalog-heading'],
+    ['Postmark settings', 'smtp', 'settings-postmark-connection-heading'],
+    ['View staff roster', 'staff', 'staff-roster-heading'],
+    ['Public portal settings', 'patron', 'settings-public-patron-heading']
+  ]) {
+    const shortcut = overview.getByRole('button', { name, exact: true });
+    if (!system && name === 'Manage library participation') {
+      assert.equal(await shortcut.isDisabled(), true);
+      continue;
+    }
+    await activate(shortcut, panel, heading);
+    if (name === 'Polaris settings') {
+      for (const id of ['btn-test-polaris', 'btn-sync-organizations']) {
+        const action = page.locator(`#${id}`);
+        await assertRevealed(action);
+        assert.equal(await action.isEnabled(), system);
+      }
+    }
+    if (name === 'Manage library participation') {
+      const switches = page.locator('#settings-organizations-list').getByRole('switch');
+      assert.equal(await switches.count(), 26);
+      await assertRevealed(switches.first());
+    }
+    if (!system && (name === 'Staff URL settings' || name === 'Postmark settings')) {
+      const notice = page.locator(`#${heading}`).locator('xpath=../preceding-sibling::*[1]');
+      assert.equal(await notice.evaluate(node => node.matches('.settings-scope-explanation')), true);
+      const proof = await focusProof(notice);
+      assert.ok(proof.unobscured && proof.bounds.top >= proof.limits.top - 1 &&
+        proof.bounds.bottom <= proof.limits.bottom + 1, JSON.stringify(proof));
+    }
+    await start.click();
+  }
+
+  await page.locator('#settings-nav-templates').click();
+  await activate(page.getByRole('button', { name: 'Edit sender identity' }), 'smtp', 'settings-sender-heading');
+  await start.click();
 }
 
 async function clampedHorizontalMaximum(control) {
@@ -615,6 +693,196 @@ async function verifyShortFooterOutcomes(page, pointerClick, scan, writes) {
   await page.setViewportSize(viewport);
 }
 
+async function verifyPatronClipboard(page, prove, beforeLibraryRead) {
+  const patronTab = page.locator('#settings-nav-patron');
+  const iframeButton = page.locator('#copy-patron-iframe');
+  const loaderButton = page.locator('#copy-patron-loader');
+  const iframe = page.locator('#patron-iframe-markup');
+  const loader = page.locator('#patron-loader-markup');
+  const copyStatus = page.locator('#patron-copy-status');
+  const settingsMessage = page.locator('#settings-message');
+  const logoAlt = page.locator('#branding-alt');
+  const loaderCopied = 'Auto-resizing loader markup copied.';
+  const openIframe = 'Iframe markup could not be copied. Open the markup, then select the text and copy it manually.';
+  const closeDisclosure = control => control.locator('..').locator('summary').press('Space');
+  const assertSelected = async control => {
+    await prove(control);
+    assert.equal(await control.evaluate(input => input.readOnly && input.value.length > 0 &&
+      input.selectionStart === 0 && input.selectionEnd === input.value.length), true);
+  };
+
+  await patronTab.click();
+  const previousMessage = await settingsMessage.textContent();
+  await page.evaluate(() => Object.defineProperty(navigator, 'clipboard', {
+    configurable: true, value: { writeText: async () => { throw new Error('Clipboard denied'); } }
+  }));
+  for (const [suffix, field, label] of [
+    ['iframe', 'patron-iframe-markup', 'Iframe markup'],
+    ['loader', 'patron-loader-markup', 'Auto-resizing loader markup'],
+    ['public-url', 'patron-public-url', 'Patron URL']
+  ]) {
+    const control = page.locator('#' + field);
+    if (suffix !== 'public-url') assert.equal(await control.isHidden(), true);
+    await page.locator('#copy-patron-' + suffix).click();
+    await copyStatus.filter({ hasText: label + ' could not be copied. Select the text and copy it manually.' }).waitFor();
+    assert.equal(await settingsMessage.textContent(), previousMessage);
+    await assertSelected(control);
+    if (suffix !== 'public-url') await closeDisclosure(control);
+  }
+  await page.evaluate(() => { navigator.clipboard.writeText = async text => { window.copiedText = text; }; });
+  await loaderButton.click();
+  await copyStatus.filter({ hasText: loaderCopied }).waitFor();
+  assert.equal(await page.evaluate(() => window.copiedText), await loader.inputValue());
+  assert.equal(await loader.isHidden(), true);
+  assert.equal(await settingsMessage.textContent(), previousMessage);
+
+  await page.evaluate(() => {
+    window.clipboardAttempts = [];
+    navigator.clipboard.writeText = () => new Promise((resolve, reject) => window.clipboardAttempts.push({ resolve, reject }));
+  });
+  const copy = async button => {
+    await button.press('Enter');
+    return page.evaluate(() => window.clipboardAttempts.length - 1);
+  };
+  const finishCopy = (index, success = false) => page.evaluate(({ index, success }) => {
+    const { resolve, reject } = window.clipboardAttempts[index];
+    if (success) resolve();
+    else reject(new Error('Clipboard denied'));
+  }, { index, success });
+  const copyState = () => page.evaluate(() => ({
+    focused: document.activeElement.id,
+    disclosureOpen: document.getElementById('patron-iframe-markup').closest('details').open,
+    loaderOpen: document.getElementById('patron-loader-markup').closest('details').open,
+    markupSelection: ['patron-iframe-markup', 'patron-loader-markup'].map(id => {
+      const control = document.getElementById(id);
+      return [control.selectionStart, control.selectionEnd];
+    }),
+    feedback: document.getElementById('patron-copy-status').textContent,
+    settingsMessage: document.getElementById('settings-message').textContent,
+    scroll: [scrollY, document.getElementById('settings-scroll').scrollTop]
+  }));
+  const focusedCopy = await copy(iframeButton);
+  assert.equal((await copyState()).focused, 'copy-patron-iframe');
+  await finishCopy(focusedCopy);
+  assert.equal(await copyStatus.textContent(), 'Iframe markup could not be copied. Select the text and copy it manually.');
+  await assertSelected(iframe);
+  await closeDisclosure(iframe);
+
+  const unfocusedCopy = await copy(iframeButton);
+  await logoAlt.fill('Keep this Branding draft');
+  const selection = () => logoAlt.evaluate(input => [input.value, input.selectionStart, input.selectionEnd, input.selectionDirection]);
+  await logoAlt.evaluate(input => input.setSelectionRange(4, 17, 'backward'));
+  const editorDraft = await selection();
+  const beforeDenial = await copyState();
+  assert.equal(beforeDenial.focused, 'branding-alt');
+  assert.equal(beforeDenial.disclosureOpen, false);
+  const editorTop = () => logoAlt.evaluate(input => input.getBoundingClientRect().top);
+  const beforeTop = await editorTop();
+  await finishCopy(unfocusedCopy);
+  assert.deepEqual(await copyState(), { ...beforeDenial, feedback: openIframe });
+  assert.equal(await editorTop(), beforeTop, 'The feedback leaves the editor in the same place.');
+  assert.deepEqual(await selection(), editorDraft, 'The clipboard failure preserves the Branding draft and selection.');
+  await page.evaluate(() => window.accessibilitySettings.discardDraft());
+
+  const returnedFocus = await copy(iframeButton);
+  await logoAlt.focus();
+  await iframeButton.focus();
+  const returned = await copyState();
+  assert.equal(returned.focused, 'copy-patron-iframe');
+  await finishCopy(returnedFocus);
+  assert.deepEqual(await copyState(), { ...returned, feedback: openIframe }, 'Returning focus cannot reclaim an attempt.');
+
+  await logoAlt.focus();
+  await iframeButton.evaluate(button => button.click());
+  const copyStartedElsewhere = await page.evaluate(() => window.clipboardAttempts.length - 1);
+  assert.equal((await copyState()).focused, 'branding-alt');
+  await iframeButton.focus();
+  const acquiredFocus = await copyState();
+  await finishCopy(copyStartedElsewhere);
+  assert.deepEqual(await copyState(), { ...acquiredFocus, feedback: openIframe }, 'Focus acquired after copying cannot own fallback.');
+
+  const unavailableCopy = await copy(iframeButton);
+  await iframe.evaluate(control => { control.disabled = true; });
+  const unavailable = await copyState();
+  await finishCopy(unavailableCopy);
+  assert.deepEqual(await copyState(), { ...unavailable, feedback: openIframe }, 'An unavailable destination cannot receive fallback focus.');
+  await iframe.evaluate(control => { control.disabled = false; });
+
+  const olderFailure = await copy(iframeButton);
+  await finishCopy(await copy(loaderButton), true);
+  const newerSuccess = await copyState();
+  assert.equal(newerSuccess.feedback, loaderCopied);
+  assert.equal(newerSuccess.settingsMessage, previousMessage);
+  assert.equal(newerSuccess.loaderOpen, false);
+  await finishCopy(olderFailure);
+  assert.deepEqual(await copyState(), newerSuccess, 'The older failure cannot replace success or open markup.');
+
+  const olderSuccess = await copy(iframeButton);
+  await finishCopy(await copy(loaderButton));
+  await assertSelected(loader);
+  const newerFailure = await copyState();
+  assert.equal(newerFailure.feedback, 'Auto-resizing loader markup could not be copied. Select the text and copy it manually.');
+  await finishCopy(olderSuccess, true);
+  assert.deepEqual(await copyState(), newerFailure, 'The older success cannot replace failure or change selection.');
+  await closeDisclosure(loader);
+
+  const superseded = await copy(iframeButton);
+  const pendingNewerCopy = await copy(loaderButton);
+  const pendingState = await copyState();
+  await finishCopy(superseded, true);
+  assert.deepEqual(await copyState(), pendingState, 'The older success is ignored even while the newer copy is pending.');
+  await finishCopy(pendingNewerCopy, true);
+  assert.equal(await copyStatus.textContent(), loaderCopied);
+
+  const assertRetiredCopy = async (context, leave, success = false) => {
+    await patronTab.click();
+    const attempt = await copy(iframeButton);
+    await leave();
+    const departed = await copyState();
+    await finishCopy(attempt, success);
+    assert.deepEqual(await copyState(), departed, `The clipboard completion is ignored after ${context}.`);
+  };
+  const workflowTab = page.locator('#settings-nav-workflow');
+  await assertRetiredCopy('leaving Patron experience', () => workflowTab.click(), true);
+  await assertRetiredCopy('leaving and returning to Patron experience', async () => {
+    await workflowTab.click();
+    await patronTab.click();
+    await iframeButton.focus();
+  });
+  await assertRetiredCopy('leaving and reopening Settings', () => page.evaluate(async () => {
+    if (!window.accessibilitySettings.suspend()) throw new Error('Could not leave the Settings view.');
+    await window.accessibilitySettings.activate('patron');
+  }));
+  const readHeld = Promise.withResolvers();
+  const readStarted = Promise.withResolvers();
+  beforeLibraryRead(() => { readStarted.resolve(); return readHeld.promise; });
+  try {
+    await assertRetiredCopy('starting a reload before new values arrive', async () => {
+      await page.evaluate(() => { window.clipboardReload = window.accessibilitySettings.load({ silent: true }); });
+      await readStarted.promise;
+    }, true);
+  } finally {
+    beforeLibraryRead(null);
+    readHeld.resolve();
+  }
+  assert.equal(await page.evaluate(() => window.clipboardReload), true);
+  await assertRetiredCopy('repopulating public links', () => page.evaluate(() => window.accessibilitySettings.discardDraft()));
+  await assertRetiredCopy('changing scope', async () => {
+    await page.locator('#settings-scope').selectOption('system');
+    await page.waitForFunction(() => window.accessibilitySettings.currentScope() === 'system' && window.accessibilitySettings.isReady());
+  });
+  await page.locator('#settings-scope').selectOption('2');
+  await page.waitForFunction(() => window.accessibilitySettings.currentScope() === '2' && window.accessibilitySettings.isReady());
+  assert.equal(await page.locator('#settings-save').isDisabled(), true);
+  await assertRetiredCopy('replacing the actor', () => page.evaluate(async () => {
+    window.accessibilitySettings.setStaff({ id: '2', role: 'super_admin', organizationId: 1 });
+    await window.accessibilitySettings.activate('patron');
+  }), true);
+  await page.locator('#settings-scope').selectOption('2');
+  await page.waitForFunction(() => window.accessibilitySettings.currentScope() === '2' && window.accessibilitySettings.isReady());
+  await assertRetiredCopy('disposing Settings', () => page.evaluate(() => window.accessibilitySettings.dispose()));
+}
+
 async function runSourceComponents(artifacts) {
   await fs.mkdir(artifacts, { recursive: true });
   const axe = await fs.readFile(require.resolve('axe-core/axe.min.js'), 'utf8');
@@ -634,6 +902,7 @@ async function runSourceComponents(artifacts) {
     const errors = [], external = [], writes = [];
     let tomChoicesAvailable = true, shortFooterFixtures = false;
     let savedPatronOverrides, libraryVersion = 'settings-v1';
+    let rosterRead, releaseRosterRead, beforeLibraryRead;
     try {
       await context.route('**/*', async route => {
         const url = new URL(route.request().url());
@@ -658,6 +927,7 @@ async function runSourceComponents(artifacts) {
             data.stored.templates[0].body = shortTemplateBody;
           }
           if (data.orgId === '2') {
+            if (beforeLibraryRead) await beforeLibraryRead();
             if (savedPatronOverrides) data.stored.libraryOverride.patron = savedPatronOverrides;
             data.version = libraryVersion;
           }
@@ -673,16 +943,20 @@ async function runSourceComponents(artifacts) {
           libraryVersion = 'settings-v3';
           return route.fulfill({ json: { code: 'reset', data: { orgId: '2', version: libraryVersion } } });
         }
-        if (url.pathname === '/api/asap/staff/organizations') return route.fulfill({ json: { data: [
-          { id: 1, name: 'System', organizationCodeId: 1, parentOrganizationId: null, isActive: true, version: 'org1' },
-          { id: 2, name: 'Library Two', organizationCodeId: 2, parentOrganizationId: 1, isActive: true, version: 'org2' }
-        ] } });
+        if (url.pathname === '/api/asap/staff/organizations') return route.fulfill({ json: { data: organizations } });
         if (url.pathname === '/api/asap/staff/polaris/promotion-toms') return route.fulfill({ json: { data: tomChoicesAvailable ? [
           { searchCode: 'ebk', description: 'eBook' }, { searchCode: 'aeb', description: 'eAudiobook' }
         ] : [] } });
         if (url.pathname === '/api/asap/staff/polaris/patron-codes') return route.fulfill({ json: { data: [] } });
+        if (url.pathname === '/api/asap/staff/email-operations/test-context') {
+          const organizationId = Number(url.searchParams.get('organizationId'));
+          return route.fulfill({ json: { code: 'ok', data: { organizationId, configurationVersion: 'a'.repeat(64),
+            scopeName: organizationId === 1 ? 'System' : 'Library Two', fromAddress: 'fixture@example.org',
+            fromName: 'Fixture', recipient: 'reviewer@example.org', deliveryMode: 'file', state: 'ready' } } });
+        }
         if (url.pathname === '/api/asap/staff/users') {
           if (route.request().method() !== 'GET') { writes.push({ staff: route.request().postDataJSON() }); return route.fulfill({ status: 400, json: { message: 'Unexpected staff mutation in the presentation fixture.' } }); }
+          if (rosterRead) await rosterRead;
           return route.fulfill({ json: { canAssignSuperAdmin: true, users: [
           { id: '20', displayName: 'Fixture Staff', userPrincipalName: 'fixture@example.org', notificationEmail: 'fixture@example.org',
             role: 'staff', organizationId: 2, active: true, version: 'user-v1' }
@@ -764,6 +1038,65 @@ async function runSourceComponents(artifacts) {
       assert.equal(await firstTab.getAttribute('aria-selected'), 'true');
       await page.keyboard.press('Enter'); assert.equal(await page.locator('#settings-nav-polaris').getAttribute('aria-selected'), 'true');
       await firstTab.click();
+      const verifyShortcuts = async scope => {
+        await verifyOverviewShortcuts(page, scope, configuration.zoom === 1 ? true : undefined);
+        if (configuration.name !== 'mobile') return;
+        const viewport = page.viewportSize();
+        await page.setViewportSize({ width: 390, height: 325 });
+        await page.waitForFunction(() => !document.getElementById('settings-view').classList.contains('bounded'));
+        await verifyOverviewShortcuts(page, scope, false);
+        await page.setViewportSize(viewport);
+        await page.waitForFunction(() => document.getElementById('settings-view').classList.contains('bounded'));
+      };
+      await verifyShortcuts('system');
+      if (configuration.name === 'desktop') {
+        await page.locator('#settings-nav-smtp').click();
+        const sender = page.locator('#email-from-name');
+        await sender.fill('Fixture sender draft');
+        await page.locator('#settings-nav-templates').click();
+        assert.match(await page.locator('#email-template-sender').textContent(), /^Unsaved sender draft: Fixture sender draft/);
+        await page.getByRole('button', { name: 'Edit sender identity' }).press('Enter');
+        assert.equal(await sender.inputValue(), 'Fixture sender draft');
+        await sender.fill('Fixture');
+        await page.locator('#settings-nav-templates').click();
+        assert.match(await page.locator('#email-template-sender').textContent(), /^Saved sender: Fixture <fixture@example.org>/);
+        await page.locator('#settings-nav-smtp').click();
+        const address = page.locator('#email-from-address');
+        await address.fill('invalid sender');
+        await page.locator('#settings-nav-templates').click();
+        await page.locator('#settings-save').click();
+        assert.equal(await address.evaluate(node => node === document.activeElement), true,
+          'Native validation reveals and focuses the sole From address editor.');
+        assert.equal(writes.length, 0);
+        const senderNotice = await page.locator('#settings-message').innerText();
+        await page.locator('#settings-nav-workflow').click();
+        const pickup = page.locator('#hold-pickup-timeout-enabled');
+        const days = page.locator('#hold-pickup-timeout-days');
+        await pickup.check();
+        await pickup.uncheck();
+        assert.equal(await page.locator('#settings-message').innerText(), senderNotice,
+          'Disabling a timeout preserves validation feedback for the sender.');
+        await page.locator('#settings-nav-smtp').click();
+        await address.fill('fixture@example.org');
+        await page.locator('#settings-nav-workflow').click();
+        await pickup.check();
+        await days.fill('');
+        await days.press('-');
+        assert.equal(await days.evaluate(input => input.validity.badInput), true);
+        await page.locator('#settings-save').click();
+        assert.match(await page.locator('#settings-message').innerText(), /Correct Unpicked hold days/);
+        assert.equal(writes.length, 0);
+        await pickup.uncheck();
+        assert.equal(await days.inputValue(), '14', 'Turning off the rule restores its saved Days after malformed input.');
+        assert.equal(await page.locator('#settings-message').innerText(), '');
+        assert.equal(await page.locator('#settings-save').isDisabled(), true);
+      }
+      for (const name of ['start', 'polaris', 'smtp', 'staff', 'workflow', 'patron', 'templates']) {
+        await page.locator(`#settings-nav-${name}`).click();
+        await page.evaluate(() => window.scrollTo(0, 0));
+        await scan(`consolidated-${name}`);
+        await captureView(`consolidated-${name}`);
+      }
       if (configuration.name === 'desktop') {
         for (const [width, orientation, display] of [[760, 'horizontal', 'flex'], [1280, 'vertical', 'grid']]) {
           await page.setViewportSize({ width, height: 900 });
@@ -773,6 +1106,21 @@ async function runSourceComponents(artifacts) {
       }
       await page.locator('#settings-nav-workflow').click();
       await page.locator('#settings-workflow').waitFor({ state: 'visible' });
+      for (const rule of ['outstanding', 'hold-pickup', 'pending-hold', 'additional-copy']) {
+        const enabled = page.locator('#' + rule + '-timeout-enabled');
+        const days = page.locator('#' + rule + '-timeout-days');
+        assert.equal(await days.isDisabled(), true);
+        await enabled.focus();
+        await page.keyboard.press('Space');
+        await page.keyboard.press('Tab');
+        await prove(days);
+        const daysBounds = await days.boundingBox();
+        const enabledBounds = await enabled.boundingBox();
+        assert.ok(enabledBounds.x + enabledBounds.width < daysBounds.x, 'Enabled appears before Days in the same row.');
+        await page.keyboard.press('Shift+Tab');
+        await prove(enabled);
+        await page.keyboard.press('Space');
+      }
       const promotionToms = page.getByRole('listbox', { name: 'Excluded TOMs for automatic promotion' });
       await page.locator('#auto-promote').focus();
       await page.keyboard.press('Tab');
@@ -927,11 +1275,17 @@ async function runSourceComponents(artifacts) {
       }
       await page.evaluate(() => window.accessibilitySettings.discardDraft());
       assert.equal(await page.locator('#settings-save').isDisabled(), true, 'Discard retires the source fixture draft.');
-      await firstTab.click();
-      for (const name of ['LEAP BIB record URL pattern', 'LEAP patron record URL pattern', 'Nonparticipating-library message', 'Misconfigured system message']) {
-        assert.equal(await page.getByRole('textbox', { name, exact: true }).count(), 1, 'Visible field names omit their associated help.');
+      for (const [panel, names] of [
+        ['polaris', ['LEAP BIB record URL pattern', 'LEAP patron record URL pattern']],
+        ['patron', ['Nonparticipating-library message', 'Misconfigured system message']]
+      ]) {
+        await page.locator(`#settings-nav-${panel}`).click();
+        for (const name of names) {
+          assert.equal(await page.getByRole('textbox', { name, exact: true }).count(), 1, 'Visible field names omit their associated help.');
+        }
       }
-      for (const selector of ['#system-staff-url', '#leap-bib-url-pattern']) {
+      for (const [panel, selector] of [['staff', '#system-staff-url'], ['polaris', '#leap-bib-url-pattern']]) {
+        await page.locator(`#settings-nav-${panel}`).click();
         const result = await contrast(page, selector, true); receipt.contrasts.push({ selector, ...result });
         assert.ok(result.ratios.every(value => value >= 3), `${selector}: ${JSON.stringify(result)}`);
       }
@@ -1076,10 +1430,37 @@ async function runSourceComponents(artifacts) {
       assert.deepEqual(afterInsertion.page, beforeInsertion.page, 'Insertion preserves the current Settings view.');
       await scan('direct-body-picker-insertion');
       await page.evaluate(() => window.accessibilitySettings.discardDraft());
+      if (configuration.name === 'native-200-wrapped') {
+        rosterRead = new Promise(resolve => { releaseRosterRead = resolve; });
+      }
       await page.locator('#settings-nav-staff').click();
       const row = page.locator('.settings-staff-row'); await row.waitFor();
-      await row.locator('.settings-staff-summary').press('Enter'); await page.keyboard.press('Tab');
+      if (rosterRead) {
+        await page.locator('#staff-access-status').filter({ hasText: /Loading staff access/ }).waitFor();
+        const wrapped = await page.locator('.settings-staff-toolbar').evaluate(toolbar => {
+          const heading = toolbar.querySelector('h3').getBoundingClientRect();
+          const actions = toolbar.querySelector('.settings-inline-actions').getBoundingClientRect();
+          const bounds = toolbar.getBoundingClientRect();
+          return actions.top >= heading.bottom && actions.left >= bounds.left && actions.right <= bounds.right;
+        });
+        assert.equal(wrapped, true, 'The roster actions wrap inside the narrow native viewport.');
+      }
+      const rowSummary = row.locator('.settings-staff-summary');
+      await rowSummary.press('Shift+Tab');
+      await prove(page.locator('#staff-audit-history'));
+      await page.keyboard.press('Tab');
+      await prove(rowSummary);
+      await page.keyboard.press('Enter'); await page.keyboard.press('Tab');
       const email = row.locator('input[type="email"]'); await page.keyboard.type('x'); await prove(email);
+      if (rosterRead) {
+        const draftEmail = await email.inputValue();
+        assert.notEqual(draftEmail, 'fixture@example.org');
+        releaseRosterRead();
+        await page.locator('#staff-access-status').filter({ hasText: /Edits changed during roster reload/ }).waitFor();
+        await prove(email);
+        assert.equal(await email.inputValue(), draftEmail, 'The late roster read retains the first edit.');
+        receipt.lateRosterReadFocus = receipt.focus.at(-1);
+      }
       await scan('first-dirty-staff-email');
       if (configuration.name === 'mobile') {
         const revealed = await settingsLayout(page);
@@ -1113,7 +1494,7 @@ async function runSourceComponents(artifacts) {
         assert.equal((await settingsLayout(page)).settingsY, manualScroll, 'Later typing preserves the user’s Settings scroll.');
       }
       for (let index = 0; index < 6; index++) { await page.keyboard.press('Tab'); await prove(page.locator(':focus')); }
-      await page.keyboard.press('Tab'); await prove(page.locator('#staff-audit-history'));
+      await page.keyboard.press('Tab'); await prove(page.locator('#settings-discard'));
       await page.keyboard.press('Shift+Tab'); await prove(row.getByRole('button', { name: 'Save changes', exact: true }));
       await page.keyboard.press('Shift+Tab');
       assert.equal(await row.getByRole('button', { name: 'Cancel', exact: true }).evaluate(node => node === document.activeElement), true);
@@ -1253,6 +1634,7 @@ async function runSourceComponents(artifacts) {
       shortFooterFixtures = configuration.name === 'mobile';
       await page.locator('#settings-scope').selectOption('2');
       await page.waitForFunction(() => window.accessibilitySettings.currentScope() === '2' && window.accessibilitySettings.isReady());
+      if (configuration.zoom === 1) await verifyShortcuts('2');
       if (shortFooterFixtures) {
         await verifyShortFooterFocus(page, prove, scan);
         assert.equal(writes.length, 1, 'The short-viewport keyboard checks do not save drafts.');
@@ -1313,6 +1695,10 @@ async function runSourceComponents(artifacts) {
         browser: navigator.userAgent }));
       Object.assign(receipt, layout); assert.equal(layout.overflow, false); assert.equal(layout.images, true);
       assert.equal(layout.scale, 1); assert.equal(layout.htmlZoom, '1'); assert.equal(layout.bodyZoom, '1'); assert.deepEqual(layout.violations, []);
+      if (configuration.name === 'desktop' || configuration.name === 'mobile') {
+        await verifyPatronClipboard(page, prove, callback => { beforeLibraryRead = callback; });
+        receipt.clipboardOwnership = true;
+      }
       assert.deepEqual(errors, []); assert.deepEqual(external, []); states.push(receipt);
       await fs.writeFile(path.join(artifacts, `${configuration.name}.json`), JSON.stringify(receipt, null, 2));
     } catch (error) {
@@ -1328,7 +1714,7 @@ async function runSourceComponents(artifacts) {
       }
       await fs.writeFile(path.join(artifacts, `${configuration.name}-failure.json`), JSON.stringify(diagnostic, null, 2));
       throw error;
-    } finally { await context.close(); }
+    } finally { releaseRosterRead?.(); await context.close(); }
   }
   return states;
 }

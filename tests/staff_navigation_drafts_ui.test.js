@@ -26,6 +26,7 @@ const libraryOrganization = (id, name, isActive = true) => ({ id, name, abbrevia
   organizationCodeId: 2, parentOrganizationId: 1, isActive, version: `org-${id}-v1` });
 const defaultOrganizations = [systemOrganization, libraryOrganization(2, 'Library A'), libraryOrganization(3, 'Library B')];
 const organizationCatalog = libraries => [systemOrganization, ...libraries];
+const participationSwitch = (ui, id) => ui.get(`#settings-organizations-list [data-organization-id="${id}"] [role="switch"]`);
 function settingsSnapshot(organizationId, organizations = defaultOrganizations) {
   const system = organizationId === 'system';
   const organization = system ? null : organizations.find(item => String(item.id) === String(organizationId));
@@ -3620,8 +3621,9 @@ for (const copy of [false, true]) {
         ui.get('#operations-scope').value = '2'; ui.get('#operations-scope').dispatchEvent(new ui.dom.window.Event('change'));
         await settle();
         ui.get('[data-view="settings"]').click();
-        await until(() => ui.get('[aria-label="Deactivate Library A"]'), 'participation controls');
-        ui.allowDiscard(); ui.get('[aria-label="Deactivate Library A"]').click();
+        await until(() => participationSwitch(ui, 2)?.getAttribute('aria-checked') === 'true', 'active participation control');
+        ui.get('#settings-nav-polaris').click();
+        ui.allowDiscard(); participationSwitch(ui, 2).click();
         await until(() => committed && !ui.get('#settings-refresh').disabled &&
           /deactivated/.test(ui.get('#settings-message').textContent), 'participation commit settled');
         assert.equal(ui.get(`${grid} .grid-open`), null, 'commit immediately retires invalid rows');
@@ -3671,9 +3673,11 @@ for (const action of ['activation', 'sync']) {
       await until(() => ui.get('#request-grid .grid-open'), 'initial operational queue');
       assert.equal(ui.get('#library-scope option[value="3"]'), null);
       ui.get('[data-view="settings"]').click();
-      await until(() => ui.get('[aria-label="Activate New Library B"]'), 'inactive library listed in Settings');
+      await until(() => participationSwitch(ui, 3)?.getAttribute('aria-checked') === 'false', 'inactive library listed in Settings');
+      ui.get('#settings-nav-polaris').click();
       ui.allowDiscard();
-      ui.get(action === 'activation' ? '[aria-label="Activate New Library B"]' : '#btn-sync-organizations').click();
+      const control = action === 'activation' ? participationSwitch(ui, 3) : ui.get('#btn-sync-organizations');
+      control.click();
       await until(() => committed && !ui.get('#settings-form').hasAttribute('aria-busy'), 'catalog change settled');
       ui.get('[data-view="queue"]').click();
       await until(() => !ui.get('#queue-view').hidden && ui.get('#library-scope option[value="3"]'), 'Requests entered with reviewed library choices');
@@ -3707,9 +3711,10 @@ for (const invalid of [
         }
       });
       if (invalid.action === 'activation') {
-        await until(() => ui.get('[aria-label="Activate Library B"]'), 'inactive organization action available');
+        await until(() => participationSwitch(ui, 3)?.getAttribute('aria-checked') === 'false', 'inactive participation control');
+        ui.get('#settings-nav-polaris').click();
         ui.allowDiscard();
-        ui.get('[aria-label="Activate Library B"]').click();
+        participationSwitch(ui, 3).click();
       } else {
         await until(() => !ui.get('#settings-form').hidden, 'system settings loaded');
         ui.get('#btn-sync-organizations').click();
@@ -3736,8 +3741,12 @@ for (const invalid of [
         'the invalid acknowledgement retains the global recovery barrier');
       assert.equal(ui.get('#settings-form').inert, true,
         'the settings editor stays inert until authoritative reload');
-      if (invalid.action === 'activation') ui.get('[aria-label="Activate Library B"]').click();
-      else ui.get('#btn-sync-organizations').click();
+      if (invalid.action === 'activation') {
+        assert.equal(participationSwitch(ui, 3).getAttribute('aria-checked'), 'false');
+        participationSwitch(ui, 3).click();
+      } else {
+        ui.get('#btn-sync-organizations').click();
+      }
       await settle();
       assert.equal(mutations, 1, 'an unconfirmed organization mutation is never blindly replayed');
     }, { organizations: organizationCatalog([
@@ -3805,7 +3814,7 @@ test('authoritative projections: canonical participation retires the selected li
     await until(() => ui.get('#request-grid .grid-open'), 'pre-save operational rows');
     ui.get('[data-view="settings"]').click(); await until(() => !ui.get('#settings-form').hidden, 'system Settings loaded');
     ui.get('#settings-nav-polaris').click();
-    ui.allowDiscard(); ui.get('[aria-label="Deactivate Library A"]').click();
+    ui.allowDiscard(); participationSwitch(ui, 2).click();
     await until(() => committed && !ui.get('#settings-form').hasAttribute('aria-busy'), 'canonical participation committed');
     assert.equal(ui.get('#request-grid .grid-open'), null);
     assert.equal(ui.get('#library-scope option[value="2"]'), null);

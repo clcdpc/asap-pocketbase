@@ -100,10 +100,11 @@ async function verifyPolarisSettings(page, width, scope, scan, report) {
         'Polaris operation feedback has no duplicate visible global notice');
     }
   };
-  const geometry = () => page.locator('.settings-polaris-actions').evaluate(group => {
+  const geometry = () => page.locator('#settings-polaris > .settings-panel-heading').evaluate(group => {
     const rect = node => { const r = node.getBoundingClientRect(); return { top: r.top, bottom: r.bottom, left: r.left, right: r.right, height: r.height }; };
     return { group: rect(group), buttons: [...group.querySelectorAll('button')].map(rect),
-      feedback: rect(group.querySelector('.settings-polaris-feedback')), liveOutsideForm: !document.getElementById('polaris-action-announcement').closest('form'),
+      title: rect(group.querySelector('h2')), feedback: rect(group.nextElementSibling),
+      liveOutsideForm: !document.getElementById('polaris-action-announcement').closest('form'),
       livePosition: getComputedStyle(document.getElementById('polaris-action-announcement')).position };
   });
   try {
@@ -135,7 +136,7 @@ async function verifyPolarisSettings(page, width, scope, scan, report) {
     assert.equal(Object.hasOwn(posted.at(-1).polaris, 'adminPassword'), false);
     await reload();
     const emptyGeometry = await geometry();
-    await page.locator('#polaris-system-user-id').focus(); await page.keyboard.press('Tab');
+    await page.locator('#settings-nav-polaris').focus(); await page.keyboard.press('Tab');
     assert.equal(await page.evaluate(() => document.activeElement.id), 'btn-test-polaris');
     assert.equal(await page.locator('#btn-test-polaris').evaluate(button => button.matches(':focus-visible')), true);
     await page.keyboard.press('Tab');
@@ -149,16 +150,14 @@ async function verifyPolarisSettings(page, width, scope, scan, report) {
     await local('#polaris-test-result', 'Connected; 3 organizations available.');
     const connectedGeometry = await geometry();
     assert.equal(connectedGeometry.liveOutsideForm, true); assert.equal(connectedGeometry.livePosition, 'absolute');
+    assert.equal(emptyGeometry.feedback.height, 0, 'Empty Polaris feedback occupies no space.');
+    assert.ok(connectedGeometry.feedback.top >= connectedGeometry.group.bottom, 'Polaris feedback sits below the heading.');
+    assert.ok(Math.abs(connectedGeometry.buttons[0].left - emptyGeometry.buttons[0].left) < 1, 'Feedback keeps the heading actions in place.');
     if (width > 760) {
-      const { group, buttons, feedback } = connectedGeometry;
-      assert.ok(Math.abs(feedback.right - group.right) < 1, 'Polaris action/result group is right aligned');
-      assert.ok(buttons[0].right < buttons[1].left && buttons[1].right < feedback.left, 'feedback follows both buttons');
-      for (const button of buttons) {
-        assert.ok(Math.abs((button.top + button.bottom - feedback.top - feedback.bottom) / 2) < 1, 'feedback and buttons are vertically centered');
-      }
-      assert.ok(Math.abs(buttons[0].left - emptyGeometry.buttons[0].left) < 1, 'feedback has reserved space before it arrives');
-    } else {
-      assert.ok(connectedGeometry.feedback.top >= connectedGeometry.buttons.at(-1).bottom, 'mobile feedback wraps below the buttons');
+      const { group, buttons, title } = connectedGeometry;
+      assert.ok(Math.abs(buttons[1].right - group.right) < 1, 'Polaris heading actions are right aligned.');
+      assert.ok(title.right < buttons[0].left && buttons[0].right < buttons[1].left, 'The heading and actions share one wide row.');
+      assert.ok(buttons[0].top < title.bottom && title.top < buttons[0].bottom, 'Heading and action centers share the same row.');
     }
     await scan('settings-polaris-connected');
     testReply = 'failure'; await page.locator('#btn-test-polaris:not([disabled])').click();
@@ -481,7 +480,7 @@ async function verifyPolarisSettings(page, width, scope, scan, report) {
         await page.locator('#settings-nav-workflow').click();
         const measureHeading = async buttonId => {
           const geometry = await page.locator(buttonId).evaluate(button => {
-            const label = button.parentElement.querySelector('strong');
+            const label = button.parentElement.querySelector('strong, [data-settings-owned-group], #external-search-provider-help');
             const a = label.getBoundingClientRect(), b = button.getBoundingClientRect();
             return { horizontal: b.left - a.right, vertical: b.top - a.bottom, outlineOffset: getComputedStyle(button).outlineOffset };
           });
@@ -721,8 +720,9 @@ async function verifyPolarisSettings(page, width, scope, scan, report) {
                   assert.equal(await page.getByRole('checkbox', { name: 'Let patrons decline automatic holds', exact: true }).isVisible(), true);
                 }
                 if (panel === 'smtp') {
-                  const testEmail = page.getByRole('group', { name: 'Test email', exact: true });
-                  assert.equal(await testEmail.getByText('Send a test using the saved email settings.', { exact: true }).isVisible(), true);
+                  const testEmail = page.locator('#settings-smtp > .settings-panel-heading');
+                  assert.equal(await testEmail.getByText('Test emails use saved email settings.', { exact: true }).isVisible(), true);
+                  assert.equal(await testEmail.getByRole('button', { name: 'Send test email', exact: true }).isVisible(), true);
                 }
                 await auditSpacing(state);
                 if (panel === 'workflow' && ['desktop', '390', 'css-200'].includes(config.name)) {
@@ -769,17 +769,31 @@ async function verifyPolarisSettings(page, width, scope, scan, report) {
                     await context.grantPermissions(['clipboard-read', 'clipboard-write'], { origin: new URL(baseURL).origin });
                     const expectedUrl = 'https://presentation.example.test/patron/?libraryOrgId=383091';
                     assert.equal(await page.locator('#patron-public-url').inputValue(), expectedUrl);
+                    assert.equal(await page.locator('#patron-embed-allowed-origins').isVisible(), false);
+                    assert.equal(await page.locator('#patron-embed-policy-help').isVisible(), true);
                     for (const [button, field, label] of [
                       ['copy-patron-public-url', 'patron-public-url', 'Patron URL'],
                       ['copy-patron-iframe', 'patron-iframe-markup', 'Iframe markup'],
                       ['copy-patron-loader', 'patron-loader-markup', 'Auto-resizing loader markup']
                     ]) {
                       const expected = await page.locator(`#${field}`).inputValue();
+                      if (field !== 'patron-public-url') assert.equal(await page.locator(`#${field}`).isVisible(), false);
                       await page.locator(`#${button}`).click();
                       await page.locator('#patron-copy-status').filter({ hasText: `${label} copied.` }).waitFor();
                       assert.equal((await page.evaluate(() => navigator.clipboard.readText())).replace(/\r\n/g, '\n'),
                         expected.replace(/\r\n/g, '\n'), 'Clipboard preserves the exact markup apart from native line endings.');
                       await auditSpacing(`${state}-${button}`);
+                      if (field !== 'patron-public-url') {
+                        const markup = page.locator(`#${field}`);
+                        assert.equal(await markup.isHidden(), true, 'Successful copy leaves the disclosure closed.');
+                        const disclosure = markup.locator('..').locator('summary');
+                        await disclosure.press('Space');
+                        assert.equal(await markup.isVisible(), true);
+                        assert.equal(await markup.evaluate(node => node.readOnly), true);
+                        assert.equal(await markup.inputValue(), expected);
+                        await auditSpacing(`${state}-${field}-expanded`);
+                        await disclosure.press('Space');
+                      }
                       report.publicLinks.push({ scope, button, copied: true });
                     }
                   }
@@ -845,7 +859,7 @@ async function verifyPolarisSettings(page, width, scope, scan, report) {
             assert.deepEqual(await draftStatus(), draftBefore, 'The audit restores each deliberate draft through its normal owner.');
             assert.equal(apiWrites.length, writesBefore, 'Spacing, copy and deliberate discarded drafts never write an API.');
           }
-          await page.locator('#settings-nav-start').click();
+          await page.locator('#settings-nav-staff').click();
           const staffUrlInput = page.locator('#system-staff-url');
           const useCurrentAddress = page.getByRole('button', { name: 'Use current address', exact: true });
           const staffUrlPreview = page.locator('#system-staff-url-candidate');
@@ -1016,21 +1030,25 @@ async function verifyPolarisSettings(page, width, scope, scan, report) {
                 width: bounds.width, height: bounds.height };
             };
             return {
-              legends: fieldsets.map(fieldset => fieldset.querySelector('legend').textContent.trim()),
+              legends: fieldsets.map(fieldset => {
+                const legend = fieldset.querySelector('legend');
+                return (legend.querySelector('[data-settings-owned-group]') || legend).firstChild.textContent.trim();
+              }),
               intro: rect(intro), fieldsets: fieldsets.map(rect),
-              brandingIds: [...fieldsets[0].querySelectorAll('[id]')].map(node => node.id),
+              brandingIds: [...document.getElementById('branding-preview').closest('fieldset').querySelectorAll('[id]')].map(node => node.id),
               viewportWidth: innerWidth, scrollWidth: document.documentElement.scrollWidth
             };
           });
           assert.deepEqual(brandingPlacement.legends, [
-            'Branding', 'Public patron portal', 'Patron text', 'Publication options and formats'
-          ], `${width}px/${scope}: Branding is first and the other Patron sections retain their order`);
+            'Public patron portal', 'Branding', 'Patron text', 'Status labels', 'System messages',
+            'Publication options', 'Material formats', 'Custom fields', 'Format rules', 'Auto-claim rules'
+          ], `${width}px/${scope}: Patron experience groups keep their heading order`);
           assert.deepEqual(brandingPlacement.brandingIds, [
-            'branding-preview-source', 'branding-preview', 'branding-alt', 'branding-logo', 'save-branding-logo',
+            'branding-preview', 'branding-preview-source', 'branding-alt', 'branding-logo', 'save-branding-logo',
             'discard-branding-draft', 'clear-branding-logo', 'branding-status'
           ], `${width}px/${scope}: preview, inputs, actions, and feedback remain together`);
           assert.ok(brandingPlacement.fieldsets[0].top >= brandingPlacement.intro.bottom,
-            `${width}px/${scope}: Branding follows the Patron experience introduction`);
+            `${width}px/${scope}: Public patron portal follows the Patron experience heading`);
           for (let index = 1; index < brandingPlacement.fieldsets.length; index++) {
             assert.ok(brandingPlacement.fieldsets[index].top >= brandingPlacement.fieldsets[index - 1].bottom,
               `${width}px/${scope}: Patron fieldsets retain visual DOM order`);
@@ -1038,15 +1056,15 @@ async function verifyPolarisSettings(page, width, scope, scan, report) {
           assert.ok(brandingPlacement.scrollWidth <= brandingPlacement.viewportWidth,
             `${width}px/${scope}: Branding placement has no horizontal page overflow`);
           await page.keyboard.press('Tab');
-          const brandingFocus = await page.evaluate(() => {
-            const first = document.querySelector('#settings-patron > fieldset.settings-fieldset');
-            return { insideBranding: first.contains(document.activeElement), visible: document.activeElement.matches(':focus-visible'),
+          const portalFocus = await page.evaluate(() => {
+            const first = document.getElementById('settings-public-patron');
+            return { insidePortal: first.contains(document.activeElement), visible: document.activeElement.matches(':focus-visible'),
               id: document.activeElement.id };
           });
-          assert.equal(brandingFocus.insideBranding, true, `${width}px/${scope}: keyboard focus enters Branding first`);
-          assert.equal(brandingFocus.visible, true, `${width}px/${scope}: first Branding control has visible keyboard focus`);
+          assert.equal(portalFocus.insidePortal, true, `${width}px/${scope}: keyboard focus enters the public portal first`);
+          assert.equal(portalFocus.visible, true, `${width}px/${scope}: first portal control has visible keyboard focus`);
           report.brandingPlacements.push({ width, scope, legends: brandingPlacement.legends,
-            fieldsetBounds: brandingPlacement.fieldsets, focusedControl: brandingFocus.id });
+            fieldsetBounds: brandingPlacement.fieldsets, focusedControl: portalFocus.id });
           await scan(`settings-branding-${scope}`);
           for (const buttonId of ['#add-publication-option', '#add-material-format', '#add-custom-field', '#add-format-rule', '#add-auto-claim-rule']) {
             if (await page.locator(buttonId).isVisible()) await measureHeading(buttonId);

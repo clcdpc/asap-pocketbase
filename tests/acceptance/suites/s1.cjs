@@ -231,7 +231,7 @@ const scenarios = [
       await rows.first().getByRole('button', { name: 'Delete', exact: true }).click();
       const help = t.page.locator('#external-search-provider-help');
       await help.scrollIntoViewIfNeeded();
-      assert.match(await help.innerText(), /URL templates: use \{\{title\}\}/);
+      assert.match(await help.innerText(), /\{\{title\}\} for the request title/);
       assert.match(await help.innerText(), /https:\/\/example.com\/search\?q=\{\{title\}\}/);
       assert.equal(await help.isVisible(), true);
       await evidence(t, t.id + '-empty', '#external-search-provider-help');

@@ -96,6 +96,8 @@ async function waitFor(predicate) {
   assert.ok(predicate(), 'Timed out waiting for expected UI state');
 }
 
+const otherScopeError = 'Library Three settings could not be loaded.';
+
 function openRow(row) {
   assert.equal(row.hidden, false, 'Reveal an inactive account before opening its editor.');
   const disclosure = row.querySelector('.settings-staff-summary');
@@ -746,7 +748,9 @@ async function setupController(settingsModule, frontendRoot, staff, fetchHandler
       const filtered = await setupController(settingsModule, frontendRoot, actor, async (url, options = {}) => {
         if (url.endsWith('/session')) return response(200, { authenticated: true, antiforgeryToken: 'test-token' });
         if (url.includes('/settings?')) {
-          const data = settingsData(new URL(url, 'http://localhost').searchParams.get('orgId'));
+          const scope = new URL(url, 'http://localhost').searchParams.get('orgId');
+          if (scope === '3') return response(503, { message: otherScopeError });
+          const data = settingsData(scope);
           data.stored.systemSettings.libraryOrgIds = [2, 3, 4];
           data.stored.systemSettings.enabledLibraryOrgIds = [2, 3, 4];
           return response(200, data);
@@ -870,9 +874,10 @@ async function setupController(settingsModule, frontendRoot, staff, fetchHandler
       }
       edit(self.querySelector('input[type="email"]'), 'replacement.actor@example.org');
       button(self, 'Save changes').click(); await flush();
-      document.getElementById('copy-patron-public-url').click(); await flush();
+      assert.match(document.getElementById('settings-message').textContent, /unsaved draft is blocking this action/);
+      assert.equal(await filtered.controller.prepareScope('3'), null);
       const newerNotice = document.getElementById('settings-message').textContent;
-      assert.match(newerNotice, /copied|could not be copied/);
+      assert.equal(newerNotice, otherScopeError);
       button(other, 'Cancel').click();
       assert.equal(document.getElementById('settings-message').textContent, newerNotice,
         'Recovering a blocked draft clears only its owned notice, preserving a newer unrelated notice.');
@@ -1142,6 +1147,7 @@ async function setupController(settingsModule, frontendRoot, staff, fetchHandler
         let roster = [staffUser(81), staffUser(82)];
         let rosterReads = 0, announcement = '', announcementGeneration = 0;
         const feedback = await setupController(settingsModule, frontendRoot, superStaff, async (url, options = {}) => {
+          if (url.endsWith('/settings?orgId=3')) return response(503, { message: otherScopeError });
           if (url.includes('/settings?')) return response(200, settingsData('system'));
           if (url.endsWith('/organizations')) return response(200, { data: [
             { id: 1, name: 'System', organizationCodeId: 1, parentOrganizationId: null, isActive: true, version: 'o1' },
@@ -1172,9 +1178,9 @@ async function setupController(settingsModule, frontendRoot, staff, fetchHandler
         assert.match(document.getElementById('settings-message').textContent, /unsaved draft is blocking this action/);
         let newerNotice = '';
         if (newer) {
-          document.getElementById('copy-patron-public-url').click(); await flush();
+          assert.equal(await feedback.controller.prepareScope('3'), null);
           newerNotice = document.getElementById('settings-message').textContent;
-          assert.match(newerNotice, /copied|could not be copied/);
+          assert.equal(newerNotice, otherScopeError);
         }
         // An accepted roster can lose an account after an external scope or
         // eligibility change. Confirmed discard must retire its feedback owner.

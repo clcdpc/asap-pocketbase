@@ -178,7 +178,7 @@ async function verifyCustomizationDiscovery(page, args, report, ready, scan, sav
   const card = page.locator(`[data-template-key="${key}"]`);
   const subject = card.locator('[data-template-field="subject"]'), body = card.locator('[data-template-field="body"]');
   const resetSubject = card.locator('[data-template-status="subject"] .settings-use-system');
-  const patronGroup = page.locator('[data-settings-group="patronText"]');
+  const patronGroup = page.locator('#patron-text-heading');
   const senderGroup = page.locator('#settings-smtp [data-settings-group="sender"]');
   const currentTitle = page.locator('#patron-page-title');
   const badge = '.settings-customized';
@@ -315,7 +315,7 @@ async function verifyCustomizationDiscovery(page, args, report, ready, scan, sav
     assert.doesNotMatch(await option.textContent(), /\(Customized\)/);
     await nav('patron');
     assert.equal(await patronGroup.locator(badge).count(), 0);
-    assert.equal(await page.locator('[data-settings-group="publicationAndFormats"]').locator(badge).count(), 1);
+    assert.ok(await page.locator('.settings-collection-legend').locator(badge).count() > 0);
     assert.match(await option.textContent(), / \(Customized\)$/, 'Library-owned records retain the section indicator.');
     report.customizationDiscovery = true;
   } finally {
