@@ -191,7 +191,8 @@ async function verifyCustomizationDiscovery(page, args, report, ready, scan, sav
   };
   await post({
     patron: { pageTitle: system.systemValues.patron.pageTitle },
-    workflow: { commonAuthorsEnabled: false, commonAuthorsList: [], autoPromote: false },
+    workflow: { commonAuthorsEnabled: false, commonAuthorsList: [], autoPromote: false,
+      outstandingTimeoutEnabled: false, outstandingTimeoutSendEmail: true },
     email: { fromName: 'Library sender' },
     templates: [template({ subject: librarySubject, body: libraryBody })]
   }, scope);
@@ -220,7 +221,8 @@ async function verifyCustomizationDiscovery(page, args, report, ready, scan, sav
     assert.equal(await choice('Purchase reminder → Subject').count(), 1);
     assert.equal(await choice('Purchase reminder → Message body').count(), 1);
     assert.equal(await choice('Common creators → Common creator list').count(), 1);
-    assert.equal(await choice('Suggestion and eligibility → Automatically promote approved purchases when an eligible catalog match is found').count(), 1);
+    assert.equal(await choice('Automatic purchase promotion → Enable automatic purchase promotion').count(), 1);
+    assert.equal(await choice('Timeout rules → Send auto-rejection email').count(), 1);
     assert.equal(await dialog.getByRole('button', { name: /Owned format|Owned reset witness/ }).count(), 0);
     assert.equal(await active(dialog.getByRole('button', { name: 'Close' })), true);
     await page.setViewportSize({ width: 320, height: 800 });
@@ -251,6 +253,23 @@ async function verifyCustomizationDiscovery(page, args, report, ready, scan, sav
     await page.setViewportSize({ width: 1280, height: 900 });
     await choose('Purchase reminder → Subject');
     assert.equal(await subject.inputValue(), librarySubject);
+
+    await nav('workflow');
+    const timeout = page.locator('#outstanding-timeout-email');
+    const sendEmail = timeout.getByLabel('Send auto-rejection email');
+    assert.match(await timeout.locator('summary').innerText(), /Customized/);
+    assert.equal(await sendEmail.isHidden(), true);
+    await choose('Timeout rules → Send auto-rejection email');
+    const resetEmail = timeout.locator('[data-setting-key="outstandingTimeoutSendEmail"] .settings-use-system');
+    assert.equal(await active(resetEmail), true);
+    assert.equal(await sendEmail.isDisabled(), true);
+    assert.equal(await sendEmail.isChecked(), true);
+    await resetEmail.press('Enter');
+    assert.match(await timeout.locator('summary').innerText(), /Unsaved changes/);
+    await choose('Timeout rules → Send auto-rejection email (reset pending)');
+    assert.equal(await active(timeout.locator('[data-settings-reset-key="workflow.outstandingTimeoutSendEmail"]')), true);
+    assert.deepEqual(writes, []);
+    await discard();
 
     await choose('Common creators → Common creator list');
     const creatorReset = page.locator('#common-creators-inherit-field .settings-use-system');
@@ -322,7 +341,8 @@ async function verifyCustomizationDiscovery(page, args, report, ready, scan, sav
   } finally {
     page.off('request', record);
     await post({ templates: [template({ subject: original.subject })] });
-    await post({ workflow: { commonAuthorsEnabled: null, commonAuthorsList: null, autoPromote: null },
+    await post({ workflow: { commonAuthorsEnabled: null, commonAuthorsList: null, autoPromote: null,
+      outstandingTimeoutEnabled: null, outstandingTimeoutSendEmail: null },
       templates: [template({ reset: true })] }, scope);
     if (report.customizationDiscovery) await reload();
   }

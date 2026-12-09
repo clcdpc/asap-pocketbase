@@ -175,7 +175,6 @@ function writeControl(control, value) {
 
 function controlValue(control) {
   if (control.type === 'checkbox') return control.checked;
-  if (control.type === 'select-multiple') return Array.from(control.selectedOptions, option => option.value);
   return control.value;
 }
 
@@ -285,6 +284,12 @@ export function createSettingsController({
     draftBlockers: root.querySelector('#settings-draft-blockers'),
     commonAuthorsEnabled: root.querySelector('#common-authors-enabled'),
     commonAuthorsOptions: root.querySelector('#common-authors-options'),
+    promotionToms: root.querySelector('#excluded-promotion-toms'),
+    promotionTomOptions: root.querySelector('#promotion-tom-options'),
+    promotionTomSearch: root.querySelector('#promotion-toms-search'),
+    promotionTomCount: root.querySelector('#promotion-toms-count'),
+    promotionTomEmpty: root.querySelector('#promotion-toms-no-matches'),
+    outstandingTimeoutEmail: root.querySelector('#outstanding-timeout-email'),
     scopeField: root.querySelector('#settings-scope-field'),
     scope: root.querySelector('#settings-scope'),
     systemStaffUrl: root.querySelector('#system-staff-url'),
@@ -837,6 +842,10 @@ export function createSettingsController({
       openSettingEditor(field.control);
       return field.control;
     } }));
+    if (promotionTomsChanged(baseline)) {
+      destinations.push({ key: dom.promotionToms.id, panel: 'workflow', label: 'Excluded material types',
+        reveal: () => dom.promotionToms.querySelector('legend') });
+    }
     if (state.scalarIntents.has(LOGO_RESET_KEY)) {
       destinations.push({ key: LOGO_RESET_KEY, panel: 'patron', label: 'Logo image',
         reveal: () => dom.brandingStatus });
@@ -1241,7 +1250,7 @@ export function createSettingsController({
 
   function snapshotDrafts() {
     return ownershipSnapshot() + JSON.stringify([...dom.form.querySelectorAll('input, select, textarea')]
-      .filter(control => control.id !== 'patron-code-picker' && control !== dom.staffShowInactive)
+      .filter(control => control.id !== 'patron-code-picker' && control !== dom.staffShowInactive && control !== dom.promotionTomSearch)
       .map(control => [controlValue(control), control.checked]));
   }
 
@@ -1285,7 +1294,7 @@ export function createSettingsController({
   }
 
   function draftChanged(event) {
-    if (event?.target === dom.staffShowInactive) return;
+    if (event?.target === dom.staffShowInactive || event?.target === dom.promotionTomSearch) return;
     if (settingsValidationNotice && event?.target === settingsValidationNotice.control && event.target.validity.valid) {
       clearSettingsValidation();
     }
@@ -1317,6 +1326,48 @@ export function createSettingsController({
     return field.querySelector('input, textarea, select');
   }
 
+  function renderPromotionToms(choices, saved) {
+    const loaded = Array.isArray(saved);
+    const selected = loaded ? saved : [];
+    const labels = new Map((choices || []).map(tom => [tom.searchCode, tom.description]));
+    for (const code of selected) {
+      if (!labels.has(code)) labels.set(code, `${code} (saved code, description unavailable)`);
+    }
+    dom.promotionTomOptions.replaceChildren(...Array.from(labels, ([code, description]) => node('li', {}, [
+      node('label', { className: 'settings-field check-field' }, [
+        node('input', { type: 'checkbox', id: `promotion-tom-${code}`, value: code, checked: selected.includes(code) }),
+        node('span', { text: description || code })
+      ])
+    ])));
+    dom.promotionToms.disabled = !isSystem() || !choices?.length || !loaded;
+    dom.promotionTomSearch.value = '';
+    dom.promotionTomEmpty.hidden = true;
+    renderPromotionTomCount();
+    root.querySelector('#promotion-toms-summary').textContent = 'Exclusions are managed at System level.' +
+      (loaded ? ` ${selected.length} selected.` : '');
+    root.querySelector('#promotion-toms-status').textContent = !choices?.length
+      ? 'Polaris TOM choices are unavailable. Reload settings to retry.'
+      : !loaded ? 'Saved exclusions are unavailable. Reload settings to retry.' : '';
+  }
+
+  function renderPromotionTomCount() {
+    dom.promotionTomCount.textContent = `· ${dom.promotionTomOptions.querySelectorAll('input:checked').length} selected`;
+  }
+
+  function filterPromotionToms() {
+    const query = dom.promotionTomSearch.value.trim().toLowerCase();
+    for (const item of dom.promotionTomOptions.children) {
+      const input = item.querySelector('input');
+      item.hidden = !item.textContent.toLowerCase().includes(query) && !input.value.toLowerCase().includes(query);
+    }
+    dom.promotionTomEmpty.hidden = Boolean(dom.promotionTomOptions.querySelector('li:not([hidden])'));
+  }
+
+  function promotionTomsChanged(baseline) {
+    return !dom.promotionToms.disabled && [...dom.promotionTomOptions.querySelectorAll('input')]
+      .some(input => baseline.get(input.id) !== input.checked);
+  }
+
   function applyTimeoutDependencies() {
     const outstandingEnabled = document.getElementById('outstanding-timeout-enabled').checked;
     const sendEmailEnabled = document.getElementById('outstanding-timeout-send-email').checked;
@@ -1346,6 +1397,25 @@ export function createSettingsController({
       control.disabled = !ruleEnabled;
       if (control.disabled && settingsValidationNotice?.control === control) clearSettingsValidation();
     }
+    renderTimeoutEmail(outstandingEnabled, sendEmailEnabled);
+  }
+
+  function renderTimeoutEmail(enabled, sendEmail) {
+    const details = dom.outstandingTimeoutEmail, summary = details.querySelector('summary');
+    const fields = [...details.querySelectorAll('[data-setting-key]')];
+    const pending = fields.map(field => {
+      const control = fieldInput(field);
+      if (!isSystem()) return state.scalarIntents.has(`workflow.${field.dataset.settingKey}`);
+      const saved = state.baselineSnapshot.find(([id]) => id === control.id);
+      return Boolean(saved && saved[1] !== controlValue(control));
+    });
+    const owned = fields.map(field => !isSystem() && hasRawOverride('workflow', field.dataset.settingKey));
+    summary.querySelector('span').textContent = pending.includes(true) ? '· Unsaved changes'
+      : owned.includes(true) ? '· Customized' : '';
+    if (enabled || summary.hidden) details.open = enabled;
+    summary.hidden = enabled;
+    details.hidden = !enabled && !pending.includes(true) && !owned.includes(true);
+    fields[1].hidden = !sendEmail && !pending[1] && !owned[1];
   }
 
   function commonAuthorsFocusTarget() {
@@ -2169,6 +2239,7 @@ export function createSettingsController({
     }
     const hiddenRule = status.closest('.settings-inheritance-field[hidden]');
     if (hiddenRule?.querySelector('[data-rule-property="message"]')) hiddenRule.hidden = false;
+    if (dom.outstandingTimeoutEmail.contains(status)) dom.outstandingTimeoutEmail.open = true;
     const button = resetControl(status);
     const target = button || (status === dom.clearLogo ? dom.brandingStatus : status);
     if (!button) target.tabIndex = -1;
@@ -2218,20 +2289,7 @@ export function createSettingsController({
     setPolarisFields(polaris);
     for (const [key, id, kind] of WORKFLOW_FIELDS) writeControl(document.getElementById(id), property(workflow, key));
     renderCrossLibraryHelp();
-    const tomSelect = document.getElementById('excluded-promotion-toms');
-    const savedToms = systemWorkflow.excludedPromotionToms;
-    const choices = new Map((data.promotionToms || []).map(tom => [tom.searchCode, tom.description]));
-    for (const code of savedToms || []) {
-      if (!choices.has(code)) choices.set(code, `${code} (saved code, description unavailable)`);
-    }
-    tomSelect.replaceChildren(...Array.from(choices, ([value, text]) => {
-      const option = node('option', { value, text });
-      option.selected = savedToms?.includes(value) === true;
-      return option;
-    }));
-    tomSelect.disabled = !isSystem() || !data.promotionToms?.length || !Array.isArray(savedToms);
-    document.getElementById('promotion-toms-status').textContent = !data.promotionToms?.length
-      ? 'Polaris TOM choices are unavailable. Reload settings to retry.' : '';
+    renderPromotionToms(data.promotionToms, systemWorkflow.excludedPromotionToms);
     setScopedFields(patron, PATRON_FIELDS);
     setSender(email);
     acceptedPostmarkToken = property(configuredSystem.email, 'hasPostmarkToken') === true;
@@ -2244,6 +2302,7 @@ export function createSettingsController({
     placeholders.populate(data.templatePlaceholders, data.staffTemplateDefinitions);
     setRejectionTemplateOptions(data, workflow);
 
+    dom.outstandingTimeoutEmail.open = false;
     configureScopedFields();
     syncCommonAuthorsOptions(commonAuthorsOptionsHadFocus);
     patronPlaceholders.refresh();
@@ -2258,6 +2317,8 @@ export function createSettingsController({
     renderStaffUsers({ discard: true });
     dom.scope.value = state.scope;
     state.baselineSnapshot = snapshotForm(dom.form);
+    renderTimeoutEmail(document.getElementById('outstanding-timeout-enabled').checked,
+      document.getElementById('outstanding-timeout-send-email').checked);
     state.baselineOwnership = ownershipSnapshot();
     updateDirtyState();
   }
@@ -2731,11 +2792,8 @@ export function createSettingsController({
       if (state.scalarIntents.has(LOGO_RESET_KEY) && hasSavedLibraryLogo()) branding.clearLogo = true;
     }
 
-    const tomSelect = document.getElementById('excluded-promotion-toms');
-    if (isSystem() && !tomSelect.disabled) {
-      const selected = controlValue(tomSelect);
-      const baseline = state.baselineSnapshot.find(item => item[0] === tomSelect.id)?.[1];
-      if (!sameSnapshot(selected, baseline)) workflow.excludedPromotionToms = selected;
+    if (isSystem() && promotionTomsChanged(new Map(state.baselineSnapshot))) {
+      workflow.excludedPromotionToms = [...dom.promotionTomOptions.querySelectorAll('input:checked')].map(input => input.value);
     }
     payload.workflow = workflow;
     payload.patron = patron;
@@ -3450,6 +3508,8 @@ export function createSettingsController({
     syncTabOrientation();
     if (compactNavigation) listen(compactNavigation, 'change', syncTabOrientation);
     listen(dom.commonAuthorsEnabled, 'change', () => syncCommonAuthorsOptions());
+    listen(dom.promotionTomSearch, 'input', filterPromotionToms);
+    listen(dom.promotionTomOptions, 'change', renderPromotionTomCount);
     for (const id of [
       'outstanding-timeout-enabled', 'outstanding-timeout-send-email',
       'hold-pickup-timeout-enabled', 'pending-hold-timeout-enabled', 'additional-copy-timeout-enabled'

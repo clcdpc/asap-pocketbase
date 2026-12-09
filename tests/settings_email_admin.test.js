@@ -631,21 +631,38 @@ async function flush() {
     assert.strictEqual(controller.isDirty(), false);
 
     const toms = document.getElementById('excluded-promotion-toms');
-    assert.equal(toms.labels[0].textContent, 'Excluded TOMs for automatic promotion');
-    assert.equal(toms.multiple, true);
-    assert.deepEqual(Array.from(toms.selectedOptions, opt => opt.textContent), ['eBook', 'eAudiobook']);
-    for (const selection of [['ebk', 'bks'], []]) {
-      for (const opt of toms.options) opt.selected = selection.includes(opt.value);
-      toms.dispatchEvent(new dom.window.Event('change', { bubbles: true }));
+    const search = document.getElementById('promotion-toms-search');
+    const count = document.getElementById('promotion-toms-count');
+    const selectedToms = () => [...toms.querySelectorAll('input:checked')].map(input => input.value);
+    excludedPromotionToms.push('dvd');
+    await controller.load();
+    assert.deepEqual(selectedToms(), ['ebk', 'aeb', 'dvd']);
+    assert.match(toms.querySelector('label:has([value="dvd"])').textContent, /description unavailable/);
+    search.value = 'EBOOK';
+    search.dispatchEvent(new dom.window.Event('input', { bubbles: true }));
+    assert.equal(toms.querySelectorAll('li:not([hidden])').length, 1);
+    assert.match(count.textContent, /3 selected/);
+    assert.deepEqual(selectedToms(), ['ebk', 'aeb', 'dvd']);
+    assert.equal(controller.isDirty(), false);
+    search.value = '';
+    search.dispatchEvent(new dom.window.Event('input', { bubbles: true }));
+    assert.equal(toms.querySelectorAll('li:not([hidden])').length, 4);
+    for (const selection of [['ebk', 'bks', 'dvd'], []]) {
+      for (const input of toms.querySelectorAll('input[type="checkbox"]')) {
+        input.checked = selection.includes(input.value);
+        input.dispatchEvent(new dom.window.Event('change', { bubbles: true }));
+      }
       assert.equal(controller.isDirty(), true);
       document.getElementById('settings-form').dispatchEvent(new dom.window.Event('submit', { bubbles: true, cancelable: true }));
       for (let attempt = 0; attempt < 30 && (controller.hasPendingMutation() || controller.isDirty()); attempt++) await flush();
       assert.deepEqual(saved.at(-1).workflow.excludedPromotionToms, selection);
-      assert.deepEqual(Array.from(toms.selectedOptions, opt => opt.value), selection);
+      assert.deepEqual(selectedToms(), selection);
     }
     tomsUnavailable = true;
+    excludedPromotionToms = ['dvd'];
     await controller.load();
     assert.equal(toms.disabled, true);
+    assert.deepEqual(selectedToms(), ['dvd']);
     assert.match(document.getElementById('promotion-toms-status').textContent, /unavailable/);
     const relocated = [
       ['polaris', 'leap-bib-url-pattern', 'leapBibUrlPattern', 'https://leap.example.org/bibs/{{bibid}}'],

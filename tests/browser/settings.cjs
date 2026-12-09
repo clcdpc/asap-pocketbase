@@ -2694,14 +2694,18 @@ async function main() {
     assert.equal(await outstandingDaysInput.isDisabled(), true);
     assert.equal(await outstandingEmailInput.isDisabled(), true);
     assert.equal(await rejectionTemplateInput.isDisabled(), true);
+    assert.equal(await outstandingEmailInput.isHidden(), true);
+    assert.equal(await rejectionTemplateInput.isHidden(), true);
     assert.equal(await outstandingDaysInput.inputValue(), '43');
     assert.equal(await outstandingEmailInput.isChecked(), true);
     assert.equal(await rejectionTemplateInput.inputValue(), testTemplateId);
     await keyboardToggle(page.locator('#outstanding-timeout-enabled'));
     assert.equal(await outstandingDaysInput.isDisabled(), false);
     assert.equal(await outstandingEmailInput.isDisabled(), false);
+    assert.equal(await rejectionTemplateInput.isVisible(), true);
     await keyboardToggle(outstandingEmailInput);
     assert.equal(await rejectionTemplateInput.isDisabled(), true);
+    assert.equal(await rejectionTemplateInput.isHidden(), true);
     assert.equal(await rejectionTemplateInput.inputValue(), testTemplateId);
     const emailOffTimeoutPayload = await saveSettings();
     assert.equal(emailOffTimeoutPayload.workflow.outstandingTimeoutEnabled, undefined, 'The unchanged main flag is preserved by omission.');

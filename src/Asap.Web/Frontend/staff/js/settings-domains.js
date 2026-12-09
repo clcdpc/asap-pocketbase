@@ -701,10 +701,10 @@ export function createSettingsDomainEditors({ root, onChange = () => {}, onRetry
       label.before(wrapper); wrapper.append(label);
     }
     const previous = wrapper.querySelector(':scope > .settings-inheritance');
-    const comparison = status.querySelector('details.settings-system-comparison');
+    const comparison = status?.querySelector('details.settings-system-comparison');
     if (comparison) comparison.open = Boolean(previous?.querySelector('details.settings-system-comparison')?.open);
     previous?.remove();
-    wrapper.append(status);
+    if (status) wrapper.append(status);
   }
 
   function watchControl(control, changed) {
@@ -1237,7 +1237,7 @@ export function createSettingsDomainEditors({ root, onChange = () => {}, onRetry
         field('Label', element('input', { type: 'text', value: value.label || '', 'data-domain-editable': 'true' })),
         field('URL template', element('input', { type: 'url', value: value.urlTemplate || '', 'data-domain-editable': 'true' })),
         element('label', { className: 'settings-domain-check' }, [enabled, element('span', { text: 'Enabled' })]),
-        actions(index, values.length, (from, offset) => reorder('providers', from, offset), from => remove('providers', from))
+        state.system ? actions(index, values.length, (from, offset) => reorder('providers', from, offset), from => remove('providers', from)) : null
       ]);
       dom.providers.append(row);
       if (!state.system) {
@@ -1248,7 +1248,8 @@ export function createSettingsDomainEditors({ root, onChange = () => {}, onRetry
           const intent = providerIntents.get(id);
           const current = readProviders().find(item => item.id === id);
           const compare = item => [property(item, 'label'), property(item, 'urlTemplate'), property(item, 'isEnabled')];
-          row.append(inheritanceStatus({ owned: itemOwned(accepted, intent, ['label', 'urlTemplate', 'isEnabled']),
+          const owned = itemOwned(accepted, intent, ['label', 'urlTemplate', 'isEnabled']);
+          row.append(inheritanceStatus({ owned,
             value: compare(current), systemValue: compare(inherited), pending: Boolean(intent), label: value.label || value.key, showComparison: false,
             resetKey: `provider:${id}`, resetLabel: `${value.label || inherited?.label} → Entire provider`,
             onReset: () => {
@@ -1259,7 +1260,12 @@ export function createSettingsDomainEditors({ root, onChange = () => {}, onRetry
             } }));
           for (const [position, [key, fieldLabel]] of [['label', 'Label'], ['urlTemplate', 'URL template'], ['isEnabled', 'Enabled']].entries()) {
             const control = row.querySelectorAll('input')[position], local = intent?.fields?.[key];
-            const status = inheritanceStatus({ owned: intent?.reset ? false : local ? local === 'pin' : property(accepted, key) !== null && property(accepted, key) !== undefined,
+            const savedOverride = property(accepted, key) !== null && property(accepted, key) !== undefined;
+            if (!owned && !local && !(intent?.reset && savedOverride)) {
+              controlStatus(control, null);
+              continue;
+            }
+            const status = inheritanceStatus({ owned: intent?.reset ? false : local ? local === 'pin' : savedOverride,
               value: key === 'isEnabled' ? control.checked : control.value, systemValue: property(inherited, key), pending: Boolean(intent?.reset || local),
               resetKey: `provider:${id}:${key}`, resetLabel: `${value.label || inherited?.label} → ${fieldLabel}`,
               label: `${value.label || value.key} ${key}`, onReset: () => {
@@ -1276,8 +1282,6 @@ export function createSettingsDomainEditors({ root, onChange = () => {}, onRetry
           pinItem(providerIntents, id, ['label', 'urlTemplate', 'isEnabled'][position]); refresh();
         }));
         refresh();
-        // Provider ordering and creation belong to System; nullable overrides own content only.
-        for (const button of row.querySelectorAll('.settings-row-actions button')) button.disabled = true;
       }
     }
   }
@@ -2159,11 +2163,16 @@ export function createSettingsDomainEditors({ root, onChange = () => {}, onRetry
     const focusedAction = document.activeElement?.getAttribute('aria-label');
     const publicationAction = name === 'publication' ? document.activeElement?.dataset.rowAction : null;
     const formatAction = name === 'formats' ? document.activeElement?.dataset.rowAction : null;
+    const providerAction = name === 'providers' ? document.activeElement?.dataset.rowAction : null;
     renderDomain(name, values);
     if (name === 'publication') focusPublicationRow(next, publicationAction);
     if (name === 'formats') {
       const row = dom.formats.querySelectorAll('[data-domain-row]')[next];
       (row?.querySelector(`[data-row-action="${formatAction}"]:not(:disabled)`) || row?.querySelector('[data-material-field="label"]'))?.focus();
+    }
+    if (providerAction) {
+      const row = dom.providers.querySelectorAll('[data-domain-row]')[next];
+      (row?.querySelector(`[data-row-action="${providerAction}"]:not(:disabled)`) || row?.querySelector('input'))?.focus();
     }
     if (name === 'fields') {
       renderRules(rules);
@@ -2184,6 +2193,10 @@ export function createSettingsDomainEditors({ root, onChange = () => {}, onRetry
     }
     renderDomain(name, values);
     if (name === 'publication') focusPublicationRow(Math.min(index, values.length - 1));
+    if (name === 'providers') {
+      const row = dom.providers.querySelectorAll('[data-domain-row]')[Math.min(index, values.length - 1)];
+      (row?.querySelector('input') || addButtons.providers)?.focus();
+    }
     if (name === 'templates') {
       const rows = dom.templates.querySelectorAll('[data-domain-row]');
       (rows[Math.min(index, rows.length - 1)]?.querySelector('[data-template-toggle]') || addButtons.templates)?.focus();

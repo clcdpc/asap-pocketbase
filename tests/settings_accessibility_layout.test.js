@@ -162,7 +162,10 @@ const { JSDOM } = require('jsdom');
     assert.equal(legend('patron-manual-status-label'), 'Status labels');
     assert.equal(legend('patron-embed-allowed-origins'), 'Public patron portal');
     assert.equal(legend('ui-system-not-enabled-msg'), 'System messages');
-    assert.strictEqual(legend('auto-promote'), 'Suggestion and eligibility');
+    assert.strictEqual(legend('suggestion-limit'), 'Submission eligibility and limits');
+    assert.ok(fieldset('suggestion-limit').contains(document.getElementById('patron-code-picker')));
+    assert.ok(fieldset('suggestion-limit').contains(document.getElementById('allow-any-registered-card-login')));
+    assert.strictEqual(legend('auto-promote'), 'Automatic purchase promotion');
     assert.strictEqual(legend('patron-code-picker'), 'Patron code eligibility');
     assert.deepStrictEqual(controls(fieldset('patron-code-picker')), [
       'patron-code-eligibility-enabled', 'patron-code-picker',
@@ -260,7 +263,7 @@ const { JSDOM } = require('jsdom');
     assert.match(providerHelp.textContent, /https:\/\/example.com\/search\?q=\{\{title\}\}/);
     assert.ok(providerHelp.compareDocumentPosition(document.getElementById('external-search-provider-editor')) & window.Node.DOCUMENT_POSITION_FOLLOWING);
     assert.strictEqual(document.getElementById('external-search-provider-editor').contains(providerHelp), false);
-    assert.strictEqual(legend('outstanding-timeout-enabled'), 'Timeouts');
+    assert.strictEqual(legend('outstanding-timeout-enabled'), 'Timeout rules');
     assert.deepStrictEqual([...document.querySelectorAll('.settings-timeout-heading span')].map(heading => heading.textContent),
       ['Automatic action', 'Enabled', 'Days']);
     assert.deepStrictEqual(controls(fieldset('outstanding-timeout-enabled')), [
@@ -268,7 +271,8 @@ const { JSDOM } = require('jsdom');
       'outstanding-timeout-send-email', 'outstanding-timeout-rejection-template-id',
       'hold-pickup-timeout-enabled', 'hold-pickup-timeout-days',
       'pending-hold-timeout-enabled', 'pending-hold-timeout-days',
-      'additional-copy-timeout-enabled', 'additional-copy-timeout-days'
+      'additional-copy-timeout-enabled', 'additional-copy-timeout-days',
+      'allow-patron-autohold-opt-out'
     ]);
     const timeoutRules = [...document.querySelectorAll('.settings-timeout-rule')];
     assert.deepStrictEqual(timeoutRules.map(rule => rule.dataset.timeoutRule), [

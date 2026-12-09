@@ -367,17 +367,16 @@ async function contrast(page, selector, boundary = false) {
 }
 
 async function verifyPromotionTomLayout(page, scan, captureView, setChoicesAvailable) {
-  const select = page.locator('#excluded-promotion-toms');
+  const checklist = page.locator('#excluded-promotion-toms');
+  const search = page.getByRole('searchbox', { name: 'Search material types' });
   const status = page.locator('#promotion-toms-status');
   const scopePicker = page.locator('#settings-scope');
-  const measure = () => select.evaluate(control => {
-    const field = control.closest('.settings-field');
-    const grid = field.closest('.settings-grid');
-    field.scrollIntoView({ block: 'center' });
-    const gridTop = grid.getBoundingClientRect().top;
+  const measure = () => status.evaluate(control => {
+    const help = document.getElementById('promotion-toms-help');
+    help.scrollIntoView({ block: 'center' });
     const bounds = node => {
       const rect = node.getBoundingClientRect();
-      return { top: rect.top - gridTop, bottom: rect.bottom - gridTop,
+      return { top: rect.top, bottom: rect.bottom,
         left: rect.left, right: rect.right, height: rect.height };
     };
     const paragraph = id => {
@@ -391,10 +390,7 @@ async function verifyPromotionTomLayout(page, scan, captureView, setChoicesAvail
         line.left >= box.left - 1 && line.right <= box.right + 1 &&
         document.elementFromPoint((line.left + line.right) / 2, (line.top + line.bottom) / 2) === node) };
     };
-    return { help: paragraph('promotion-toms-help'), status: paragraph('promotion-toms-status'),
-      field: bounds(field), nearby: ['allow-patron-autohold-opt-out', 'auto-promote']
-        .map(id => bounds(document.getElementById(id).closest('.settings-field'))),
-      nextGap: bounds(document.getElementById('patron-code-eligibility')).top - bounds(field).bottom };
+    return { help: paragraph(help.id), status: paragraph(control.id) };
   });
   const reload = async available => {
     setChoicesAvailable(available);
@@ -415,7 +411,7 @@ async function verifyPromotionTomLayout(page, scan, captureView, setChoicesAvail
       await page.waitForFunction(value => window.accessibilitySettings.currentScope() === value &&
         window.accessibilitySettings.isReady(), scope);
     }
-    assert.equal(await select.getAttribute('aria-describedby'), 'promotion-toms-help promotion-toms-status');
+    assert.equal(await checklist.getAttribute('aria-describedby'), 'promotion-toms-help promotion-toms-status');
     assert.equal(await status.getAttribute('role'), 'status');
     await reload(false);
     const unavailable = await measure();
@@ -425,7 +421,9 @@ async function verifyPromotionTomLayout(page, scan, captureView, setChoicesAvail
     assert.ok(unavailable.help.lines > 0 && unavailable.status.lines > 0);
     assert.ok(unavailable.help.readable && unavailable.status.readable, `${name}: every text line must be visible`);
     if (width === 390) assert.ok(unavailable.help.lines > 1 && unavailable.status.lines > 1, `${name}: both paragraphs wrap`);
-    assert.equal(await select.isDisabled(), true);
+    assert.equal(await page.locator('#promotion-toms-search').isDisabled(), true);
+    assert.equal(await checklist.isVisible(), scope === 'system');
+    if (scope !== 'system') assert.match(await page.locator('#promotion-toms-summary').innerText(), /System level.*2 selected/);
     await scan(`${name}-unavailable`);
 
     await reload(true);
@@ -433,11 +431,8 @@ async function verifyPromotionTomLayout(page, scan, captureView, setChoicesAvail
     const availableImage = await captureView(`${name}-available`);
     assert.equal(await status.textContent(), '');
     assert.equal(available.status.height, 0);
-    assert.ok(Math.abs(available.field.bottom - available.help.bottom) <= 1, `${name}: empty status leaves no extra space`);
     assert.ok(available.help.lines > 0 && available.help.readable);
-    assert.deepEqual(available.nearby, unavailable.nearby, `${name}: adjacent controls stay aligned`);
-    assert.ok(available.nextGap >= 0 && Math.abs(available.nextGap - unavailable.nextGap) <= 1);
-    assert.equal(await select.isDisabled(), scope !== 'system');
+    assert.equal(await search.isVisible(), scope === 'system');
     await scan(`${name}-available`);
     results.push({ name, width, height, colorScheme, scope, available, availableImage, unavailable, unavailableImage });
   }
@@ -1127,11 +1122,27 @@ async function runSourceComponents(artifacts) {
         await prove(enabled);
         await page.keyboard.press('Space');
       }
-      const promotionToms = page.getByRole('listbox', { name: 'Excluded TOMs for automatic promotion' });
+      const promotionToms = page.locator('#excluded-promotion-toms');
+      const searchToms = promotionToms.getByRole('searchbox', { name: 'Search material types' });
+      const ebook = promotionToms.getByRole('checkbox', { name: 'eBook', exact: true });
       await page.locator('#auto-promote').focus();
       await page.keyboard.press('Tab');
-      assert.equal(await promotionToms.evaluate(node => node === document.activeElement), true);
-      assert.deepEqual(await promotionToms.evaluate(node => Array.from(node.selectedOptions, opt => opt.textContent)), ['eBook', 'eAudiobook']);
+      await prove(searchToms);
+      assert.equal(await promotionToms.getByRole('checkbox', { checked: true }).count(), 2);
+      await searchToms.fill('EBOOK');
+      assert.equal(await promotionToms.getByRole('checkbox').count(), 1);
+      assert.equal(await ebook.isChecked(), true);
+      assert.equal(await page.locator('#promotion-toms-count').textContent(), '· 2 selected');
+      assert.equal(await page.locator('#settings-save').isDisabled(), true);
+      await page.keyboard.press('Tab');
+      await prove(ebook);
+      await page.keyboard.press('Space');
+      assert.equal(await page.locator('#promotion-toms-count').textContent(), '· 1 selected');
+      assert.equal(await page.locator('#settings-save').isEnabled(), true);
+      await page.keyboard.press('Space');
+      await searchToms.fill('');
+      assert.equal(await promotionToms.getByRole('checkbox', { checked: true }).count(), 2);
+      assert.equal(await page.locator('#settings-save').isDisabled(), true);
       if (configuration.name === 'desktop') {
         receipt.promotionTomLayout = await verifyPromotionTomLayout(page, scan, captureView, value => { tomChoicesAvailable = value; });
       }
@@ -1686,7 +1697,8 @@ async function runSourceComponents(artifacts) {
         assert.equal(await note.inputValue(), '');
       }
       await firstTab.click();
-      assert.equal(await page.locator('#excluded-promotion-toms').isDisabled(), true);
+      assert.equal(await page.locator('#promotion-toms-search').isDisabled(), true);
+      assert.equal(await page.locator('#excluded-promotion-toms').isHidden(), true);
       assert.equal(await page.locator('#manage-library-participation').innerText(), 'Open System participation settings');
       const summary = await contrast(page, '#organizations-status-message'); receipt.contrasts.push({ selector: '#organizations-status-message', ...summary });
       assert.ok(summary.ratios[0] >= 4.5, JSON.stringify(summary));
