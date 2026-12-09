@@ -364,6 +364,83 @@ async function verifyTemplateResetOnlyDrafts(page, args, report, saveSettings, r
   }
 }
 
+async function verifyRejectionEmailRecovery(page, library, staffId, ready) {
+  const workflow = page.locator('#settings-nav-workflow');
+  const row = page.locator(`.settings-staff-row[data-staff-id="${staffId}"]`);
+  const rosterToggle = row.locator('.settings-staff-summary');
+  const staffName = row.getByLabel(/^Display name/);
+  const staffSave = row.getByRole('button', { name: 'Save changes', exact: true });
+  const timeout = page.locator('#outstanding-timeout-enabled');
+  const email = page.locator('#outstanding-timeout-email');
+  const summary = email.locator('summary');
+  const send = email.locator('#outstanding-timeout-send-email');
+  const template = email.locator('#outstanding-timeout-rejection-template-id');
+  const ownership = template.locator('..').locator('.settings-inheritance-status');
+  const writes = [];
+  const record = request => { if (!isReadRequest(request)) writes.push(request.url()); };
+  const recover = async (scope, label, control, target) => {
+    await page.locator('#settings-nav-staff').click();
+    await row.waitFor();
+    await page.locator('#staff-refresh:not([disabled])').waitFor();
+    if (await rosterToggle.getAttribute('aria-expanded') === 'false') await rosterToggle.click();
+    await staffName.fill('Staff draft competing with rejection email');
+    assert.equal(await staffSave.isEnabled(), true);
+    await staffSave.press('Enter');
+    await page.getByRole('button', { name: `Go to Workflow — ${label}`, exact: true }).press('Enter');
+    assert.equal(await email.evaluate(node => node.open), true);
+    assert.equal(await control.isVisible(), true);
+    const focus = await focusProof(target);
+    assert.ok(focus.active && focus.focusVisible && focus.unobscured, JSON.stringify(focus));
+    assert.match(await page.locator('#app-status').textContent(), /Showing .*Unsaved changes are preserved/);
+    assert.equal(await staffName.inputValue(), 'Staff draft competing with rejection email');
+    assert.equal(await page.locator('#settings-scope').inputValue(), scope);
+    assert.equal(await page.locator('#settings-save').isEnabled(), true);
+    assert.deepEqual(writes, []);
+  };
+  const scope = page.locator('#settings-scope');
+  page.on('request', record);
+  try {
+    await workflow.click();
+    await timeout.check();
+    await send.check();
+    const templateId = await template.locator('option').filter({ hasText: 'Reset lineage witness' }).getAttribute('value');
+    await template.selectOption(templateId);
+    await timeout.uncheck();
+    assert.equal(await email.evaluate(node => node.open), false);
+    await recover(library, 'Rejection template', template, summary);
+    assert.equal(await timeout.isChecked(), false);
+    assert.equal(await send.isDisabled(), true);
+    assert.equal(await send.isChecked(), true);
+    assert.equal(await template.inputValue(), templateId);
+    assert.equal(await template.isDisabled(), true);
+    assert.equal(await ownership.innerText(), 'Library setting · Unsaved');
+    await timeout.check();
+    await send.uncheck();
+    await recover(library, 'Rejection template', template, send);
+    assert.equal(await send.isChecked(), false);
+    assert.equal(await template.isDisabled(), true);
+    assert.equal(await template.inputValue(), templateId);
+    assert.equal(await ownership.innerText(), 'Library setting · Unsaved');
+    await discardSettingsDraft(page);
+    await scope.selectOption('system'); await ready('system');
+
+    await timeout.check();
+    const pendingSend = !await send.isChecked();
+    await send.setChecked(pendingSend);
+    await recover('system', 'Send auto-rejection email', send, send);
+    await timeout.uncheck();
+    assert.equal(await email.evaluate(node => node.open), false);
+    await recover('system', 'Send auto-rejection email', send, summary);
+    assert.equal(await timeout.isChecked(), false);
+    assert.equal(await send.isDisabled(), true);
+    assert.equal(await send.isChecked(), pendingSend);
+    assert.equal(await email.locator('.settings-inheritance-status').count(), 0);
+    await discardSettingsDraft(page);
+    await scope.selectOption(library); await ready(library);
+    assert.deepEqual(writes, []);
+  } finally { page.off('request', record); }
+}
+
 async function runLibraryOverrideMetadataEditor(page, args, report, saveSettings, waitForSettingsReady) {
   await verifyTemplateResetOnlyDrafts(page, args, report, saveSettings, waitForSettingsReady);
   const read = (scope = args.scopeId) => page.evaluate(async scope => {
@@ -2555,6 +2632,14 @@ async function main() {
     if (args.mode === 'library-metadata') {
       await verifySettingsDraftBlockers(page, args, report, waitForSettingsReady,
         name => scan(page, axeSource, args.artifactRoot, report, name, false, false));
+      await verifyRejectionEmailRecovery(page, args.scopeId, report.draftBlockers.staffIds[0], waitForSettingsReady);
+      report.rejectionEmailRecovery = true;
+      await page.locator('#settings-nav-templates').click();
+      for (const [suffix, subject] of [['a', 'Library duplicate A'], ['b', 'Library duplicate B']]) {
+        const card = page.locator(`[data-template-key="rejection:audit_duplicate_${suffix}_${args.formatCode}"]`);
+        assert.equal(await card.locator('.settings-template-subject-excerpt').innerText(), `Subject: ${subject}`);
+        await verifyTemplateSummary(page, card, `Duplicate rejection (${subject}) · Customized`);
+      }
       await verifyInheritanceInteractions(page, args, report, waitForSettingsReady,
         name => scan(page, axeSource, args.artifactRoot, report, name, false, false), saveSettings);
       await runLibraryOverrideMetadataEditor(page, args, report, saveSettings, waitForSettingsReady);
