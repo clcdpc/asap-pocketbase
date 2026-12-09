@@ -3357,6 +3357,10 @@ async function verifyCrossPanelSettingsValidation(page, writeCount) {
   const save = page.locator('#settings-save');
   const leap = page.locator('#leap-bib-url-pattern'), sender = page.locator('#email-from-address');
   const limit = page.locator('#suggestion-limit'), message = page.locator('#suggestion-limit-message');
+  const staffTab = page.locator('#settings-nav-staff'), workflowTab = page.locator('#settings-nav-workflow');
+  const staffUrl = page.locator('#system-staff-url'), staffEmail = page.locator('#staff-add-email');
+  const savedStaffUrl = await staffUrl.inputValue();
+  const staffUrlDraft = new URL(savedStaffUrl.endsWith('/') ? '/staff' : '/staff/', page.url()).href;
   const saved = [await leap.inputValue(), await sender.inputValue(), await limit.inputValue(), await message.inputValue()];
   const draft = 'Keep this other Settings edit through validation.';
   const before = writeCount();
@@ -3373,16 +3377,36 @@ async function verifyCrossPanelSettingsValidation(page, writeCount) {
     assert.equal(await message.inputValue(), draft);
     assert.equal(writeCount(), before, 'Invalid Settings cannot dispatch a mutation.');
   };
+  const expectStaffBlocker = async (email, label, submit) => {
+    const emailDraft = await email.inputValue();
+    await submit();
+    await page.locator('#settings-message.warning').filter({ hasText: '1 unsaved draft is blocking this action.' }).waitFor();
+    const recovery = page.locator('#settings-draft-blockers').getByRole('button', { name: label });
+    assert.equal(await recovery.evaluate(node => node === document.activeElement), true);
+    await page.keyboard.press('Enter');
+    assert.equal(await staffTab.getAttribute('aria-selected'), 'true');
+    assert.equal(await email.evaluate(node => node === document.activeElement && node.willValidate && node.validity.typeMismatch), true);
+    assert.equal(await email.inputValue(), emailDraft);
+    assert.equal(await staffUrl.inputValue(), staffUrlDraft);
+    assert.equal(await message.inputValue(), draft);
+    assert.equal(writeCount(), before, 'A competing roster draft blocks all writes.');
+  };
+  const expectInvalidStaffEmail = async (email, submit) => {
+    await submit();
+    assert.equal(await email.evaluate(node => node === document.activeElement && node.validity.typeMismatch), true,
+      'The staff editor still uses its own native validation.');
+    assert.equal(writeCount(), before);
+  };
 
   await leap.fill('not-a-url');
   await page.locator('#settings-nav-smtp').click();
   await sender.fill('not-an-email');
-  await page.locator('#settings-nav-workflow').click();
+  await workflowTab.click();
   await limit.fill('0');
   await message.fill(draft);
-  await page.locator('#settings-nav-staff').click();
+  await staffTab.click();
+  await staffUrl.fill(staffUrlDraft);
   await page.locator('#staff-add-toggle').click();
-  const staffEmail = page.locator('#staff-add-email');
   await staffEmail.fill('independent-staff-draft');
   await expectInvalid('polaris', leap);
   await expectInvalid('polaris', leap, () => leap.press('Enter'));
@@ -3391,36 +3415,47 @@ async function verifyCrossPanelSettingsValidation(page, writeCount) {
   await sender.fill(saved[1]);
   await expectInvalid('workflow', limit);
   await limit.fill(saved[2]);
-  await save.click();
-  await page.locator('#settings-draft-blockers button').filter({ hasText: 'New staff-account draft' }).click();
-  assert.equal(await staffEmail.inputValue(), 'independent-staff-draft');
-  await page.locator('#staff-add-submit').click();
-  assert.equal(await staffEmail.evaluate(node => document.activeElement === node && node.validity.typeMismatch), true,
-    'The staff editor still uses its own native validation.');
-  assert.equal(writeCount(), before);
+  await staffTab.click();
+  await expectStaffBlocker(staffEmail, /New staff-account draft/, () => save.click());
+  await expectStaffBlocker(staffEmail, /New staff-account draft/, () => staffEmail.press('Enter'));
+  await workflowTab.click();
+  await expectStaffBlocker(staffEmail, /New staff-account draft/, () => save.click());
+  await expectInvalidStaffEmail(staffEmail, () => page.locator('#staff-add-submit').click());
   await page.locator('#staff-add-cancel').click();
+
+  const staffRow = page.locator('#settings-staff-users-list .settings-staff-row:not(.inactive)').first();
+  const rowEmail = staffRow.getByLabel(/^Email address/);
+  await staffRow.locator('.settings-staff-summary').click();
+  await rowEmail.fill('invalid-roster-email');
+  await expectStaffBlocker(rowEmail, /Staff-account edits/, () => save.click());
+  await expectInvalidStaffEmail(rowEmail, () => staffRow.getByRole('button', { name: 'Save changes' }).press('Enter'));
+  await staffRow.getByRole('button', { name: 'Cancel', exact: true }).click();
 
   const disabledDays = page.locator('#hold-pickup-timeout-days');
   assert.equal(await disabledDays.isDisabled(), true);
   const savedMin = await disabledDays.getAttribute('min');
   // An inapplicable dependent field must remain outside native validation.
   await disabledDays.evaluate(node => { node.min = '999999'; });
-  const saveMessage = async value => {
+  const saveDraft = async (workflowMessage, url) => {
     const accepted = page.waitForResponse(response => response.request().method() === 'POST' &&
       new URL(response.url()).pathname === '/api/asap/staff/settings');
     await save.click();
     const response = await accepted;
     assert.equal(response.status(), 200, await response.text());
-    assert.equal(response.request().postDataJSON().workflow.suggestionLimitMessage, value);
+    const payload = response.request().postDataJSON();
+    assert.equal(payload.workflow.suggestionLimitMessage, workflowMessage);
+    assert.equal(payload.systemSettings.staffUrl, url || null);
     await page.locator('#settings-message.success').filter({ hasText: /^Settings saved\.$/ }).waitFor();
-    assert.equal(await message.inputValue(), value);
+    assert.equal(await message.inputValue(), workflowMessage);
+    assert.equal(await staffUrl.inputValue(), url);
   };
-  await saveMessage(draft);
+  await saveDraft(draft, staffUrlDraft);
   assert.equal(writeCount(), before + 1);
   await disabledDays.evaluate((node, min) => node.setAttribute('min', min), savedMin);
-  await page.locator('#settings-nav-workflow').click();
+  await staffUrl.fill(savedStaffUrl);
+  await workflowTab.click();
   await message.fill(saved[3]);
-  await saveMessage(saved[3]);
+  await saveDraft(saved[3], savedStaffUrl);
 }
 
 async function verifySettingsClipboardIsolation(page, writeCount) {

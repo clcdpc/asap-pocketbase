@@ -2774,20 +2774,18 @@ export function createSettingsController({
     settingsValidationNotice = null;
   }
 
-  function revealInvalidSetting(event) {
-    if (!state.visible || !state.data || state.pendingMutation || dom.form.inert) return;
-    // Check in form order before native submission validates every control.
+  function revealInvalidSetting() {
+    // Roster editors validate on their own actions.
     const control = [...dom.form.elements].find(field => field.willValidate && !field.validity.valid &&
       !field.closest('[data-settings-ignore="true"], [inert]'));
-    if (!control) return;
-    event.preventDefault();
+    if (!control) return false;
     const panel = control.closest('[data-settings-panel-content]').dataset.settingsPanelContent;
     const section = settingsPanelLabels.get(panel);
     const label = settingsFields.find(field => field.control === control)?.label ||
       control.labels?.[0]?.textContent.trim() || 'the highlighted setting';
     if (state.activePanel !== panel && !activatePanel(panel, true)) {
       notify(`Resolve the email test recovery notice before opening ${section} to correct ${label}.`, 'error');
-      return;
+      return true;
     }
     openSettingEditor(control);
     const disclosure = control.closest('details');
@@ -2795,11 +2793,14 @@ export function createSettingsController({
     settingsValidationNotice = { control, clear: notify(`Correct ${label} in ${section}. ${control.validationMessage}`, 'error') };
     focusSettingControl(control);
     control.reportValidity();
+    return true;
   }
 
   async function saveSettings(event) {
     event?.preventDefault();
-    if (!state.data || !isDirty() || state.conflict || state.awaitingReload || state.saving || state.pendingMutation) return;
+    if (!state.visible || !state.data || !isDirty() || state.conflict || state.awaitingReload ||
+        state.saving || state.pendingMutation || dom.form.inert) return;
+    if (revealInvalidSetting()) return;
     if (isSystem() && !state.organizationsReady) {
       notifyFooterOutcome('The organization list is unavailable or incomplete. Reload settings before saving.', 'error');
       return;
@@ -3515,7 +3516,6 @@ export function createSettingsController({
       if (!await confirmSettings('Discard settings changes?', 'Discard unsaved settings changes?', 'Discard changes', 'danger')) return;
       await load({ silent: true });
     });
-    listen(dom.save, 'click', revealInvalidSetting);
     listen(dom.reset, 'click', resetSettings);
     listen(dom.resetIndividual, 'click', openResetChooser);
     listen(dom.closeResetChooser, 'click', () => closeResetChooser(true));
