@@ -192,6 +192,7 @@ async function flush() {
         savingRefreshes.push({
           dirty: controller.isDirty(),
           title: document.getElementById('settings-save-title').textContent,
+          scope: document.getElementById('settings-save-scope').textContent,
           attention: document.querySelector('.settings-save-bar').classList.contains('attention'),
           saveDisabled: document.getElementById('settings-save').disabled,
           discardHidden: document.getElementById('settings-discard').hidden,
@@ -214,14 +215,16 @@ async function flush() {
     const save = document.getElementById('settings-save');
     const discard = document.getElementById('settings-discard');
     const reset = document.getElementById('settings-reset');
+    const resetTrigger = document.getElementById('settings-reset-trigger');
     const individual = document.getElementById('settings-reset-individual');
     const chooser = document.getElementById('settings-reset-chooser');
     const patronBadge = () => document.querySelector('#patron-text-heading .settings-customized');
     assert.strictEqual(saveBar.classList.contains('attention'), false);
     assert.strictEqual(save.disabled, true, document.getElementById('settings-message').textContent);
     assert.strictEqual(discard.hidden, true);
-    assert.strictEqual(reset.hidden, false);
+    assert.strictEqual(resetTrigger.hidden, false);
     assert.strictEqual(reset.disabled, false);
+    resetTrigger.click();
     individual.click();
     assert.match(chooser.textContent, /no saved individual overrides/);
     chooser.querySelector('[data-dialog-close]').click();
@@ -233,7 +236,8 @@ async function flush() {
     assert.strictEqual(saveDetail.textContent, '');
     assert.strictEqual(discard.hidden, false);
     assert.strictEqual(patronBadge(), null, 'A new draft does not mark the group as customized.');
-    assert.strictEqual(reset.hidden, false);
+    assert.strictEqual(resetTrigger.hidden, false);
+    assert.strictEqual(document.getElementById('settings-save-scope').textContent, 'Library Two');
     assert.strictEqual(reset.disabled, false);
     document.getElementById('settings-form').dispatchEvent(new dom.window.Event('submit', {
       bubbles: true,
@@ -250,7 +254,7 @@ async function flush() {
     assert.strictEqual(saveDetail.textContent, '');
     assert.strictEqual(controller.isDirty(), false);
     assert.deepStrictEqual(savingRefreshes, [{
-      dirty: false, title: 'No unsaved changes', attention: true,
+      dirty: false, title: 'Saving settings…', scope: 'Library Two', attention: true,
       saveDisabled: true, discardHidden: true, resetDisabled: true
     }], 'an active save must retain attention after reload clears dirty and awaiting-reload state');
     assert.strictEqual(saveBar.classList.contains('attention'), false);
@@ -258,6 +262,7 @@ async function flush() {
     assert.strictEqual(reset.hidden, false);
     assert.strictEqual(reset.disabled, false);
     assert.ok(patronBadge(), 'The accepted reload shows customization.');
+    resetTrigger.click();
     individual.click();
     assert.strictEqual(chooser.querySelector('[data-reset-choice]').textContent, 'Patron text → Login note');
     chooser.querySelector('[data-dialog-close]').click();
@@ -434,6 +439,7 @@ async function flush() {
             bubbles: true, cancelable: true
           }));
         } else {
+          document.getElementById('settings-reset-trigger').click();
           document.getElementById('settings-reset').click();
         }
 
@@ -572,6 +578,7 @@ async function flush() {
     assert.strictEqual(document.querySelector('#patron-text-heading .settings-customized'), null);
     assert.strictEqual(document.querySelector('#settings-scope option[value="2"]').textContent, 'Library Two');
     const laterTrigger = document.getElementById('settings-reset-individual');
+    document.getElementById('settings-reset-trigger').click();
     laterTrigger.click();
     const laterChooser = document.getElementById('settings-reset-chooser');
     assert.match(laterChooser.textContent, /no saved individual overrides/);

@@ -358,6 +358,7 @@ async function flush() {
         document.getElementById('settings-form').dispatchEvent(
           new dom.window.Event('submit', { bubbles: true, cancelable: true }));
       } else if (mutation === 'reset') {
+        document.getElementById('settings-reset-trigger').click();
         document.getElementById('settings-reset').click();
       } else {
         if (mutation.startsWith('logo')) {
@@ -435,7 +436,8 @@ async function flush() {
         `${mutation} attention clears after confirmed reload`);
       assert.strictEqual(document.getElementById('settings-save').disabled, true);
       assert.strictEqual(document.getElementById('settings-discard').hidden, true);
-      assert.strictEqual(document.getElementById('settings-reset').disabled, false);
+      assert.strictEqual(document.getElementById('settings-reset-trigger').hidden, mutation === 'system-clear');
+      assert.strictEqual(document.getElementById('settings-reset').disabled, mutation === 'system-clear');
       if (mutation === 'reset') {
         scope.value = 'system';
         scope.dispatchEvent(new dom.window.Event('change', { bubbles: true }));

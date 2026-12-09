@@ -432,7 +432,8 @@ async function flush() {
     useCurrentStaffUrl.click();
     assert.strictEqual(staffUrlInput.value, expectedCandidate);
     assert.strictEqual(staffUrlCandidate.textContent,
-      `Staff URL draft updated to ${expectedCandidate}. Save settings to persist it.`);
+      'Staff URL draft updated. Save settings to persist it.');
+    assert.strictEqual(useCurrentStaffUrl.hidden, true);
     assert.strictEqual(controller.isDirty(), true, 'Applying the candidate follows the normal draft path.');
     assert.strictEqual(document.getElementById('settings-save').disabled, false);
     await flush(); await flush();
@@ -448,10 +449,11 @@ async function flush() {
     dom.reconfigure({ url: 'https://devasap.clcohio.org:8443/staff/?stage=settings&settingsScope=system#settings-start' });
     assert.strictEqual(await controller.load({ silent: true }), true);
     controller.activatePanel('staff');
-    assert.strictEqual(staffUrlCandidate.textContent, `Current address candidate: ${expectedCandidate}`);
+    assert.strictEqual(staffUrlCandidate.textContent, 'Staff URL matches the current address.');
+    assert.strictEqual(useCurrentStaffUrl.hidden, true);
     useCurrentStaffUrl.click();
     assert.strictEqual(staffUrlInput.value, expectedCandidate);
-    assert.strictEqual(staffUrlCandidate.textContent, `Staff URL already matches the current address: ${expectedCandidate}.`);
+    assert.strictEqual(staffUrlCandidate.textContent, 'Staff URL matches the current address.');
     assert.strictEqual(controller.isDirty(), false, 'Applying the already-saved candidate does not create a false draft.');
     assert.strictEqual(document.getElementById('settings-save').disabled, true,
       'An already-saved candidate does not request a redundant save.');

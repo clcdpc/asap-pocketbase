@@ -348,18 +348,13 @@
         </div>
 
         <div id="settings-draft-blockers" class="settings-draft-blockers settings-callout" hidden></div>
-        <div id="settings-system-context" class="settings-callout" hidden>
-          <strong id="settings-library-context-title"></strong>
-          <p id="settings-library-context-guidance">Change settings marked System only at System level.</p>
-          <button id="settings-switch-system" class="secondary-button" type="button" hidden>Switch to System level</button>
-        </div>
         <!-- Polaris mutations make the form inert; keep their live announcements outside it. -->
         <p id="polaris-action-announcement" class="sr-only" role="status" aria-live="polite" aria-atomic="true"></p>
         <div class="settings-layout">
           <aside class="settings-sidebar" aria-label="Settings sections">
             <nav id="settings-nav" class="settings-nav" role="tablist" aria-label="Settings categories" aria-orientation="vertical">
               <button id="settings-nav-start" type="button" role="tab" aria-selected="true" aria-controls="settings-start" data-settings-panel="start">Getting started</button>
-              <button id="settings-nav-polaris" type="button" role="tab" aria-selected="false" aria-controls="settings-polaris" data-settings-panel="polaris" data-settings-system-only="true">Polaris</button>
+              <button id="settings-nav-polaris" type="button" role="tab" aria-selected="false" aria-controls="settings-polaris" data-settings-panel="polaris">Polaris</button>
               <button id="settings-nav-smtp" type="button" role="tab" aria-selected="false" aria-controls="settings-smtp" data-settings-panel="smtp">Email / Postmark</button>
               <button id="settings-nav-staff" type="button" role="tab" aria-selected="false" aria-controls="settings-staff" data-settings-panel="staff">Staff access</button>
               <button id="settings-nav-workflow" type="button" role="tab" aria-selected="false" aria-controls="settings-workflow" data-settings-panel="workflow">Workflow</button>
@@ -376,14 +371,14 @@
                 <h2>Getting started</h2>
               </div>
               <ul class="settings-overview">
-                <li><div><strong>Application URL</strong><p id="settings-overview-staff-url"></p></div>
-                  <button class="secondary-button" type="button" data-settings-target="settings-application-url-heading">Staff URL settings</button></li>
+                <li><div><strong>Staff URL</strong><p id="settings-overview-staff-url"></p></div>
+                  <button class="secondary-button" type="button" data-settings-target="settings-application-url-heading" data-settings-system-shortcut>Staff URL settings</button></li>
                 <li><div><strong>Polaris</strong><p id="settings-overview-polaris"></p></div>
                   <button class="secondary-button" type="button" data-settings-target="settings-polaris-heading">Polaris settings</button></li>
                 <li><div><strong>Library participation</strong><p id="organizations-status-message" role="status" aria-live="polite"></p></div>
-                  <button id="manage-library-participation" class="secondary-button" type="button" data-settings-target="settings-organization-catalog-heading" aria-controls="settings-organization-catalog">Manage library participation</button></li>
+                  <button id="manage-library-participation" class="secondary-button" type="button" data-settings-target="settings-organization-catalog-heading" data-settings-system-shortcut aria-controls="settings-organization-catalog">Manage library participation</button></li>
                 <li><div><strong>Postmark</strong><p id="settings-overview-postmark"></p></div>
-                  <button class="secondary-button" type="button" data-settings-target="settings-postmark-connection-heading">Postmark settings</button></li>
+                  <button class="secondary-button" type="button" data-settings-target="settings-postmark-heading">Postmark settings</button></li>
                 <li><div><strong>Staff access</strong><p>Manage staff accounts and library roles for this scope.</p></div>
                   <button class="secondary-button" type="button" data-settings-target="staff-roster-heading">View staff roster</button></li>
                 <li><div><strong>Patron portal</strong><p id="settings-overview-portal"></p></div>
@@ -394,12 +389,20 @@
             <section id="settings-polaris" class="settings-panel" role="tabpanel" tabindex="-1" data-settings-panel-content="polaris" aria-labelledby="settings-nav-polaris" hidden>
               <div class="settings-panel-heading settings-heading-actions">
                 <h2 id="settings-polaris-heading" tabindex="-1">Polaris</h2>
-                <div class="settings-inline-actions">
+                <div class="settings-inline-actions" data-settings-system-editor>
                   <button id="btn-test-polaris" class="secondary-button" type="button"><i class="fa fa-plug" aria-hidden="true"></i> Test connection</button>
                   <button id="btn-sync-organizations" class="secondary-button" type="button"><i class="fa fa-refresh" aria-hidden="true"></i> Sync organizations</button>
                 </div>
               </div>
-              <div class="settings-operation-feedback">
+              <div class="settings-managed-summary" data-settings-library-summary hidden>
+                <p>Polaris connection, staff account, identity, LEAP URLs and organization sync are managed at System level.</p>
+                <p id="polaris-library-participation"></p>
+                <div class="settings-inline-actions">
+                  <button class="secondary-button" type="button" data-settings-target="settings-polaris-heading" data-settings-system-shortcut>Open System Polaris settings</button>
+                  <button class="secondary-button" type="button" data-settings-target="settings-organization-catalog-heading" data-settings-system-shortcut>Open System participation settings</button>
+                </div>
+              </div>
+              <div class="settings-operation-feedback" data-settings-system-editor>
                 <p id="polaris-test-result" class="settings-result"></p>
                 <p id="organizations-sync-result" class="settings-result"></p>
               </div>
@@ -441,22 +444,22 @@
               </fieldset>
               <fieldset id="settings-organization-catalog" class="settings-fieldset" data-system-only="true" data-settings-ignore="true" tabindex="-1">
                 <legend id="settings-organization-catalog-heading" tabindex="-1">Library participation</legend>
-                <p class="field-help">Active libraries participate in ASAP. Changes apply to ASAP only.</p>
+                <p class="settings-participation-count" id="settings-participation-count"></p>
+                <p class="field-help">Participation changes save immediately and apply to ASAP only.</p>
                 <ul id="settings-organizations-list" class="settings-list" aria-live="polite"></ul>
               </fieldset>
             </section>
 
             <section id="settings-smtp" class="settings-panel" role="tabpanel" tabindex="-1" data-settings-panel-content="smtp" aria-labelledby="settings-nav-smtp" hidden>
               <div id="settings-email-test" class="settings-panel-heading settings-email-test" data-settings-ignore="true">
-                <div class="settings-heading-actions">
-                  <h2>Email / Postmark</h2>
-                  <div class="settings-inline-actions">
-                    <button data-email-test="send" class="secondary-button" type="button" aria-describedby="settings-email-test-help">Send test email</button>
-                    <button data-email-test="operations" class="secondary-button" type="button">View email operations</button>
-                  </div>
-                </div>
+                <h2 id="settings-postmark-heading" tabindex="-1">Email / Postmark</h2>
                 <p id="settings-email-test-help">Test emails use saved email settings.</p>
                 <div data-email-test="context"></div>
+                <div class="settings-inline-actions">
+                  <button data-email-test="send" class="secondary-button" type="button" aria-describedby="settings-email-test-help settings-email-test-delivery">Send test email</button>
+                  <span id="settings-email-test-delivery" data-email-test="delivery" hidden></span>
+                  <button data-email-test="operations" class="secondary-button" type="button">View email operations</button>
+                </div>
                 <p data-email-test="result" class="settings-result" role="status" aria-live="polite" hidden></p>
               </div>
               <fieldset id="settings-sender" class="settings-fieldset">
@@ -466,6 +469,11 @@
                   <label class="settings-field" data-setting-section="email" data-setting-key="fromName"><span>From name</span><input id="email-from-name" type="text"></label>
                 </div>
               </fieldset>
+              <div class="settings-managed-summary" data-settings-library-summary hidden>
+                <h3>Postmark connection</h3>
+                <p id="settings-postmark-summary"></p>
+                <button class="secondary-button" type="button" data-settings-target="settings-postmark-connection-heading" data-settings-system-shortcut>Open System Postmark settings</button>
+              </div>
               <fieldset id="settings-postmark-connection" class="settings-fieldset" data-system-only="true">
                 <legend id="settings-postmark-connection-heading" tabindex="-1">Postmark connection</legend>
                 <div class="settings-token-row">
@@ -481,7 +489,7 @@
                 <h2>Staff access</h2>
               </div>
               <fieldset id="settings-application-url" class="settings-fieldset" data-system-only="true">
-                <legend id="settings-application-url-heading" tabindex="-1">Application URL</legend>
+                <legend id="settings-application-url-heading" tabindex="-1">Staff URL</legend>
                 <div class="settings-staff-url-control">
                   <label class="settings-field" data-setting-section="systemSettings" data-setting-key="staffUrl" data-system-only="true">
                     <span>Staff URL</span><input id="system-staff-url" type="url" autocomplete="url">
@@ -499,8 +507,8 @@
                   </div>
                   <div class="settings-inline-actions">
                     <button id="staff-add-toggle" class="primary-button" type="button" aria-expanded="false" aria-controls="staff-add-form"><i class="fa fa-user-plus" aria-hidden="true"></i> Add staff</button>
-                    <button id="staff-refresh" class="secondary-button" type="button"><i class="fa fa-refresh" aria-hidden="true"></i> Refresh roster</button>
-                    <button id="staff-audit-history" class="secondary-button" type="button"><i class="fa fa-history" aria-hidden="true"></i> View staff audit history</button>
+                    <button id="staff-refresh" class="secondary-button settings-quiet-button" type="button"><i class="fa fa-refresh" aria-hidden="true"></i> Refresh roster</button>
+                    <button id="staff-audit-history" class="secondary-button settings-quiet-button" type="button"><i class="fa fa-history" aria-hidden="true"></i> View staff audit history</button>
                   </div>
                 </div>
                 <fieldset id="staff-add-form" class="settings-staff-create" aria-labelledby="staff-add-heading" hidden disabled>
@@ -516,8 +524,12 @@
                 </div>
                 </fieldset>
                 <p id="staff-access-status" class="settings-result" role="status" aria-live="polite"></p>
-                <div class="settings-staff-columns settings-staff-column-headings" aria-hidden="true"><span>Staff member</span><span>Role</span><span>Library</span><span>Status</span><span></span></div>
+                <div class="settings-staff-columns settings-staff-column-headings" aria-hidden="true"><span>Staff member</span><span>Role</span><span class="settings-staff-library">Library</span><span>Status</span><span></span></div>
                 <div id="settings-staff-users-list" class="settings-staff-list"></div>
+              </div>
+              <div class="settings-managed-summary" data-settings-library-summary hidden>
+                <p>The Staff URL is managed at System level.</p>
+                <button id="settings-switch-system" class="secondary-button" type="button" data-settings-target="settings-application-url-heading" data-settings-system-shortcut>Open System Staff URL settings</button>
               </div>
             </section>
 
@@ -680,9 +692,12 @@
                   </div>
                 </div>
                 <p id="patron-copy-status" class="settings-result" role="status" aria-live="polite"><span></span></p>
-                <p id="patron-embed-policy-help" class="field-help" hidden>External embeds require the embedding site's origin in the System allowed-origin policy.</p>
+                <div class="settings-managed-summary" data-settings-library-summary hidden>
+                  <p id="patron-embed-policy-help">External embeds require the embedding site's origin in the System allowed-origin policy.</p>
+                  <button class="secondary-button" type="button" data-settings-target="patron-embed-origins-label" data-settings-system-shortcut>Open System embed settings</button>
+                </div>
                 <div id="patron-embed-origins-field" class="settings-field" data-setting-section="systemSettings" data-setting-key="patronEmbedAllowedOrigins" data-system-only="true">
-                  <label for="patron-embed-allowed-origins">Allowed patron embed origins <span class="settings-scope-badge">System only</span></label>
+                  <label id="patron-embed-origins-label" for="patron-embed-allowed-origins" tabindex="-1">Allowed patron embed origins</label>
                   <textarea id="patron-embed-allowed-origins" rows="3" aria-describedby="patron-embed-origins-help"></textarea>
                   <small id="patron-embed-origins-help" class="field-help">Enter one embedding-site origin per line, such as https://library.example.org or https://*.example.org. Use origins without page paths.</small>
                 </div>
@@ -740,8 +755,12 @@
                   <label class="settings-field" data-setting-section="patron" data-setting-key="silentStatusLabel"><span>Silent status</span><input id="patron-silent-status-label" type="text"></label>
                 </div>
               </fieldset>
+              <div class="settings-managed-summary" data-settings-library-summary hidden>
+                <p>Messages for nonparticipating libraries and unavailable portals are managed at System level.</p>
+                <button class="secondary-button" type="button" data-settings-target="settings-system-messages-heading" data-settings-system-shortcut>Open System messages</button>
+              </div>
               <fieldset class="settings-fieldset" data-system-only="true">
-                <legend>System messages</legend>
+                <legend id="settings-system-messages-heading" tabindex="-1">System messages</legend>
                 <div class="settings-grid">
                   <div class="settings-field" data-setting-section="systemSettings" data-setting-key="systemNotEnabledMessage" data-system-only="true">
                     <label for="ui-system-not-enabled-msg">Nonparticipating-library message</label><textarea id="ui-system-not-enabled-msg" rows="3" aria-describedby="ui-system-not-enabled-help"></textarea>
@@ -885,6 +904,16 @@
             </section>
 
           </form>
+          <dialog id="settings-reset-actions" aria-labelledby="settings-reset-actions-title">
+            <header class="dialog-header">
+              <h2 id="settings-reset-actions-title">Reset library settings</h2>
+              <button class="secondary-button" type="button" data-dialog-close autofocus>Close</button>
+            </header>
+            <div class="dialog-body settings-inline-actions">
+              <button id="settings-reset-individual" class="secondary-button" type="button">Reset an individual setting…</button>
+              <button id="settings-reset" class="secondary-button" type="button">Reset all inherited overrides…</button>
+            </div>
+          </dialog>
           <dialog id="settings-reset-chooser" aria-labelledby="settings-reset-chooser-title">
             <header class="dialog-header">
               <h2 id="settings-reset-chooser-title">Reset an individual setting</h2>
@@ -896,13 +925,13 @@
         </div>
         <div class="settings-save-bar">
           <div>
+            <span id="settings-save-scope"></span>
             <strong id="settings-save-title">No unsaved changes</strong>
             <span id="settings-save-detail"></span>
           </div>
           <div class="form-actions settings-inline-actions">
             <button id="settings-discard" class="secondary-button" type="button" form="settings-form" hidden>Discard changes</button>
-            <button id="settings-reset" class="danger-button" type="button" form="settings-form" hidden><i class="fa fa-refresh" aria-hidden="true"></i> Reset inherited overrides</button>
-            <button id="settings-reset-individual" class="secondary-button" type="button" form="settings-form" hidden>Reset an individual setting</button>
+            <button id="settings-reset-trigger" class="secondary-button settings-quiet-button" type="button" aria-haspopup="dialog" aria-controls="settings-reset-actions" hidden>Reset…</button>
             <button id="settings-save" class="primary-button" type="submit" form="settings-form"><i class="fa fa-save" aria-hidden="true"></i> Save settings</button>
           </div>
         </div>

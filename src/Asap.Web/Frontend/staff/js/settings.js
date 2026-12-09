@@ -305,6 +305,9 @@ export function createSettingsController({
     saveBar: root.querySelector('.settings-save-bar'),
     save: root.querySelector('#settings-save'),
     discard: root.querySelector('#settings-discard'),
+    resetTrigger: root.querySelector('#settings-reset-trigger'),
+    resetActions: root.querySelector('#settings-reset-actions'),
+    closeResetActions: root.querySelector('#settings-reset-actions [data-dialog-close]'),
     reset: root.querySelector('#settings-reset'),
     resetIndividual: root.querySelector('#settings-reset-individual'),
     resetChooser: root.querySelector('#settings-reset-chooser'),
@@ -339,8 +342,6 @@ export function createSettingsController({
     brandingStatus: root.querySelector('#branding-status'),
     brandingPreview: root.querySelector('#branding-preview'),
     brandingPreviewSource: root.querySelector('#branding-preview-source'),
-    systemContext: root.querySelector('#settings-system-context'),
-    switchSystem: root.querySelector('#settings-switch-system'),
     publicLinks: root.querySelector('#patron-public-links'),
     publicStatus: root.querySelector('#patron-public-url-status'),
     publicUrl: root.querySelector('#patron-public-url'),
@@ -351,6 +352,7 @@ export function createSettingsController({
     crossLibraryLogin: root.querySelector('#allow-any-registered-card-login'),
     crossLibraryHelp: root.querySelector('#cross-library-login-help'),
     crossLibraryUrl: root.querySelector('#cross-library-public-url'),
+    saveScope: root.querySelector('#settings-save-scope'),
     saveTitle: root.querySelector('#settings-save-title'),
     saveDetail: root.querySelector('#settings-save-detail')
   };
@@ -464,12 +466,15 @@ export function createSettingsController({
   }
 
   function renderOverview(data, systemSettings, polaris) {
-    root.querySelector('#settings-overview-staff-url').textContent = clean(systemSettings.staffUrl) || 'No Staff URL saved.';
+    root.querySelector('#settings-overview-staff-url').textContent = isSystem()
+      ? clean(systemSettings.staffUrl) || 'No Staff URL saved.' : 'Managed at System level.';
     root.querySelector('#settings-overview-polaris').textContent = clean(polaris?.host)
-      ? 'Polaris host saved. Test the connection at System level.'
-      : 'No Polaris host saved. Connection settings are managed at System level.';
+      ? 'Polaris host saved.' : 'No Polaris host saved.';
     root.querySelector('#settings-overview-postmark').textContent = acceptedPostmarkToken
       ? 'A protected System Postmark token is saved.' : 'No System Postmark token saved.';
+    root.querySelector('#settings-postmark-summary').textContent = acceptedPostmarkToken
+      ? 'A Postmark token is saved at System level.'
+      : 'No Postmark token is available in the saved System configuration.';
     root.querySelector('#settings-overview-portal').textContent = dom.publicUrl.value
       ? 'Public URL and embed markup are available for this library.'
       : stringValue(data.publicPatronUnavailableReason);
@@ -655,14 +660,15 @@ export function createSettingsController({
   }
 
   function renderCurrentStaffUrlSuggestion(result = '') {
-    currentStaffUrlSuggestion = buildCurrentStaffUrlSuggestion();
+    const candidate = buildCurrentStaffUrlSuggestion();
+    const current = URL.canParse(dom.systemStaffUrl.value) ? new URL(dom.systemStaffUrl.value).href : '';
+    const matches = candidate && (current === candidate || current === candidate.slice(0, -1));
+    currentStaffUrlSuggestion = matches ? null : candidate;
     dom.useCurrentStaffUrl.hidden = !currentStaffUrlSuggestion;
-    dom.staffUrlCandidate.textContent = currentStaffUrlSuggestion
-      ? result === 'applied'
-        ? `Staff URL draft updated to ${currentStaffUrlSuggestion}. Save settings to persist it.`
-        : result === 'unchanged'
-          ? `Staff URL already matches the current address: ${currentStaffUrlSuggestion}.`
-          : `Current address candidate: ${currentStaffUrlSuggestion}`
+    dom.staffUrlCandidate.textContent = result === 'applied'
+      ? 'Staff URL draft updated. Save settings to persist it.'
+      : matches ? 'Staff URL matches the current address.'
+      : candidate ? `Current address candidate: ${candidate}`
       : 'Current address unavailable. Use HTTPS or HTTP on localhost, 127.0.0.1, or [::1].';
   }
 
@@ -1009,6 +1015,7 @@ export function createSettingsController({
 
   function cancelSettingsOperations() {
     retireCopyAttempt();
+    closeResetActions();
     closeResetChooser();
     state.scalarIntents.delete(LOGO_RESET_KEY);
     clearBlockedDraftNotice();
@@ -1256,7 +1263,8 @@ export function createSettingsController({
     dom.discard.hidden = !dirty;
     dom.saveTitle.textContent = state.outcomeUncertain ? 'Outcome uncertain; reload needed'
       : state.conflict ? 'Conflict; edits retained'
-      : state.awaitingReload ? 'Saved; reload needed' : dirty ? 'Unsaved changes' : 'No unsaved changes';
+      : state.awaitingReload ? 'Saved; reload needed'
+      : state.saving ? 'Saving settings…' : dirty ? 'Unsaved changes' : 'No unsaved changes';
     dom.saveDetail.textContent = state.outcomeUncertain
       ? 'The request may have committed. Reload current settings before retrying.'
       : state.conflict
@@ -1268,10 +1276,10 @@ export function createSettingsController({
       : dirty && !settingsDirty
       ? 'Save changes in each staff editor, or cancel the edits.'
       : '';
-    dom.reset.hidden = isSystem();
-    dom.reset.disabled = state.conflict || state.awaitingReload || Boolean(state.pendingMutation);
-    dom.resetIndividual.hidden = isSystem();
+    dom.resetTrigger.hidden = isSystem();
+    dom.reset.disabled = !canResetAll();
     dom.resetIndividual.disabled = !canChooseReset();
+    dom.resetTrigger.disabled = dom.reset.disabled && dom.resetIndividual.disabled;
     for (const row of staffRows.values()) row.sync();
     emailTest.sync();
   }
@@ -1448,9 +1456,8 @@ export function createSettingsController({
     const system = isSystem();
     dom.testPolaris.disabled = !system || Boolean(polarisTest);
     dom.syncOrganizations.disabled = !system || state.pendingMutation?.slot === 'administration-settings-organization-sync';
-    dom.manageParticipation.disabled = !system;
+    dom.manageParticipation.textContent = system ? 'Manage library participation' : 'Open System participation settings';
     root.querySelector('#patron-embed-origins-field').hidden = !system;
-    root.querySelector('#patron-embed-policy-help').hidden = system;
     document.getElementById('email-clear-postmark-token').disabled = !system;
     for (const field of root.querySelectorAll('[data-setting-section][data-setting-key]')) {
       const section = field.dataset.settingSection;
@@ -1472,26 +1479,12 @@ export function createSettingsController({
     }
     for (const fieldset of root.querySelectorAll('fieldset[data-system-only="true"]')) {
       fieldset.disabled = !system;
-      const legend = fieldset.querySelector('legend');
-      if (legend && !legend.querySelector('.settings-scope-badge')) {
-        legend.append(node('span', { className: 'settings-scope-badge', text: 'System only' }));
-      }
-      let explanation = fieldset.previousElementSibling;
-      if (!explanation?.classList.contains('settings-scope-explanation')) {
-        explanation = node('p', { className: 'settings-callout settings-scope-explanation' });
-        fieldset.before(explanation);
-      }
-      explanation.hidden = system;
-      explanation.textContent = `System-level setting: ${legend?.firstChild?.textContent.trim() || 'These settings'} applies to all libraries and cannot be changed for ${state.data?.organization?.name || 'this library'}. ` +
-        (state.staff?.role === 'super_admin' ? 'Use Switch to System level above to edit it.' : 'These settings are managed centrally.');
+      fieldset.hidden = !system;
     }
-    for (const button of dom.nav.filter(button => button.dataset.settingsSystemOnly === 'true')) {
-      let badge = button.querySelector('.settings-scope-badge');
-      if (!badge) {
-        badge = node('span', { className: 'settings-scope-badge', text: 'System only' });
-        button.append(badge);
-      }
-      badge.hidden = system;
+    for (const editor of root.querySelectorAll('[data-settings-system-editor]')) editor.hidden = !system;
+    for (const summary of root.querySelectorAll('[data-settings-library-summary]')) summary.hidden = system;
+    for (const shortcut of root.querySelectorAll('[data-settings-system-shortcut]')) {
+      shortcut.hidden = !system && state.staff?.role !== 'super_admin';
     }
     applyTimeoutDependencies();
   }
@@ -1677,14 +1670,18 @@ export function createSettingsController({
     const label = organization => `${organization.name}${organization.abbreviation ? ` (${organization.abbreviation})` : ''}`;
     const libraries = byDisplayLabel(state.organizations.filter(isLibraryOrganization), label);
     const activeCount = libraries.filter(organization => organization.isActive).length;
+    root.querySelector('#settings-participation-count').textContent =
+      `${activeCount} of ${libraries.length} libraries active`;
     const systemSummary = libraries.length
       ? `${activeCount} of ${libraries.length} synchronized libraries active in ASAP; ${libraries.length - activeCount} inactive.`
       : 'No eligible libraries are synchronized. Sync organizations in Polaris to load library participation.';
     const libraryActive = state.data?.organization?.active;
+    const librarySummary = typeof libraryActive === 'boolean'
+      ? `This library is ${libraryActive ? 'active' : 'inactive'} in ASAP.`
+      : 'Library participation status is unavailable.';
+    root.querySelector('#polaris-library-participation').textContent = librarySummary;
     dom.organizationStatus.textContent = isSystem() ? systemSummary
-      : typeof libraryActive === 'boolean'
-        ? `This library is ${libraryActive ? 'active' : 'inactive'} in ASAP. Participation is managed at System level.`
-        : 'Library participation status is unavailable.';
+      : `${librarySummary} Participation is managed at System level.`;
     for (const organization of libraries) {
       const active = organization.isActive;
       const status = node('span', { text: active ? 'Active' : 'Inactive' });
@@ -1972,6 +1969,10 @@ export function createSettingsController({
 
   function updateStaffVisibility() {
     for (const record of staffRows.values()) record.sync();
+    const libraryId = scopedStaffOrganizationId();
+    const singleLibrary = state.organizations.some(row => String(row.id) === libraryId && isLibraryOrganization(row)) &&
+      [...staffRows.values()].every(({ user }) => user.role !== 'super_admin' && String(user.organizationId) === libraryId);
+    dom.staffUsers.closest('.settings-staff-roster').classList.toggle('single-library', singleLibrary);
     const active = state.staffUsers.filter(user => property(user, 'active') !== false).length;
     const inactive = state.staffUsers.length - active;
     dom.staffCounts.textContent = state.staffAccessLoaded
@@ -2087,11 +2088,25 @@ export function createSettingsController({
       !state.conflict && !state.loading && !state.awaitingReload && !state.outcomeUncertain && !state.pendingMutation;
   }
 
+  function canResetAll() {
+    return !isSystem() && Boolean(state.data) && !state.conflict && !state.awaitingReload && !state.pendingMutation;
+  }
+
+  function restoreResetFocus() {
+    if (state.visible) (dom.resetTrigger.disabled || dom.saveBar.inert ? dom.refresh : dom.resetTrigger).focus();
+  }
+
+  function closeResetActions(restoreFocus = false) {
+    if (!dom.resetActions.open) return;
+    dom.resetActions.close();
+    if (restoreFocus) restoreResetFocus();
+  }
+
   function closeResetChooser(restoreFocus = false) {
     resetChooserOwner = null;
     if (dom.resetChooser.open) dom.resetChooser.close();
     dom.resetChoices.replaceChildren();
-    if (restoreFocus && state.visible && canChooseReset()) dom.resetIndividual.focus();
+    if (restoreFocus) restoreResetFocus();
   }
 
   function currentResetTargets() {
@@ -2144,7 +2159,7 @@ export function createSettingsController({
     }
     closeResetChooser();
     if (entry.panel !== state.activePanel && !activatePanel(entry.panel, true)) {
-      dom.resetIndividual.focus();
+      restoreResetFocus();
       return;
     }
     openSettingEditor(status);
@@ -2180,7 +2195,6 @@ export function createSettingsController({
     const configuredSystem = object(stored.configuredSystem);
     const libraryOverride = object(stored.libraryOverride);
     const systemSettings = object(stored.systemSettings);
-    renderCurrentStaffUrlSuggestion();
     const effective = object(data.effective);
     const effectivePatron = object(data.ui_text || effective);
     const systemWorkflow = { ...mergeConfigured(configuredSystem.workflow, null), ...data.systemValues?.workflow,
@@ -2199,6 +2213,7 @@ export function createSettingsController({
 
     dom.version.value = data.version || '';
     setSystemFields(systemSettings);
+    renderCurrentStaffUrlSuggestion();
     const polaris = configuredSystem.polaris || stored.polaris;
     setPolarisFields(polaris);
     for (const [key, id, kind] of WORKFLOW_FIELDS) writeControl(document.getElementById(id), property(workflow, key));
@@ -2233,9 +2248,7 @@ export function createSettingsController({
     syncCommonAuthorsOptions(commonAuthorsOptionsHadFocus);
     patronPlaceholders.refresh();
     suggestionLimitPlaceholders.refresh();
-    dom.systemContext.hidden = isSystem();
-    root.querySelector('#settings-library-context-title').textContent = `Editing ${data.organization?.name || 'this library'} settings`;
-    dom.switchSystem.hidden = state.staff?.role !== 'super_admin';
+    dom.saveScope.textContent = isSystem() ? 'System level' : data.organization?.name || scopedStaffLabel();
     dom.clearLogo.textContent = isSystem() ? 'Clear system image' : 'Clear image (use inherited image)';
     renderSavedCustomizations();
     updateScopeOptionLabels();
@@ -2830,7 +2843,7 @@ export function createSettingsController({
     const mutation = beginSettingsMutation('administration-settings-save', settingsDraft);
     if (!mutation) return;
     state.saving = true;
-    dom.save.disabled = true;
+    updateDirtyState();
     notify('Saving settings...');
     let committed = false;
     let deletedFormatCount = 0;
@@ -2926,10 +2939,10 @@ export function createSettingsController({
   }
 
   async function resetSettings() {
-    if (isSystem() || !state.data || state.conflict || state.awaitingReload || state.pendingMutation) return;
-    if (!await confirmSettings('Reset inherited overrides?',
+    if (!canResetAll()) return;
+    if (!await confirmSettings(`Reset all inherited overrides for ${dom.saveScope.textContent}?`,
       `${isDirty() ? 'Discard unsaved settings changes and reset' : 'Reset'} this library's inherited overrides to the current system values? Library-owned custom fields, formats, rejection templates, auto-claim rules and their history are preserved.`,
-      'Reset inherited overrides', 'danger')) return;
+      'Reset all inherited overrides', 'danger')) return;
     const mutation = beginSettingsMutation('administration-settings-reset', settingsDraft);
     if (!mutation) return;
     let committed = false;
@@ -2968,7 +2981,13 @@ export function createSettingsController({
       }
     } finally {
       finishSettingsMutation(mutation);
-      if (isSettingsContextCurrent(mutation.context)) updateDirtyState();
+      if (isSettingsContextCurrent(mutation.context)) {
+        updateDirtyState();
+        if (state.visible && (document.activeElement === document.body || document.activeElement === dom.resetTrigger)) {
+          if (root.classList.contains('bounded')) restoreResetFocus();
+          else dom.refresh.focus();
+        }
+      }
     }
   }
 
@@ -3197,7 +3216,7 @@ export function createSettingsController({
     }
   }
 
-  async function changeScope() {
+  async function changeScope(reveal) {
     const next = dom.scope.value;
     if (next === state.scope) return;
     if (state.pendingMutation) {
@@ -3216,7 +3235,8 @@ export function createSettingsController({
     const target = await prepareScope(next);
     if (!target?.isCurrent() || !await departure.revalidate() || !target.isCurrent() || !departure.commit()) return false;
     target.accept(); onScopeChange?.(next);
-    if (state.activePanel === 'staff') await loadStaffAccess({ silent: true });
+    if (reveal) reveal();
+    else if (state.activePanel === 'staff') await loadStaffAccess({ silent: true });
     return true;
   }
 
@@ -3259,6 +3279,7 @@ export function createSettingsController({
     if (changed) {
       if (!emailTest.retainForDeparture()) return false;
       if (state.activePanel === 'patron') retireCopyAttempt();
+      closeResetActions();
       closeResetChooser();
       if (commonAuthorsResetReveal) {
         commonAuthorsResetReveal = false;
@@ -3435,39 +3456,39 @@ export function createSettingsController({
     ]) {
       listen(document.getElementById(id), 'change', applyTimeoutDependencies);
     }
+    listen(dom.systemStaffUrl, 'input', () => renderCurrentStaffUrlSuggestion());
+    listen(dom.systemStaffUrl, 'change', () => renderCurrentStaffUrlSuggestion());
     listen(dom.useCurrentStaffUrl, 'click', () => {
       if (!currentStaffUrlSuggestion || disposed || !state.visible || state.staff?.role !== 'super_admin' ||
           !isSystem() || state.activePanel !== 'staff' || !state.data || state.loading || state.saving ||
           state.pendingMutation || state.awaitingReload || state.outcomeUncertain || dom.form.inert ||
           dom.useCurrentStaffUrl.matches(':disabled') || dom.systemStaffUrl.matches(':disabled')) return;
-      const alreadyCurrent = dom.systemStaffUrl.value === currentStaffUrlSuggestion;
       dom.systemStaffUrl.value = currentStaffUrlSuggestion;
+      dom.systemStaffUrl.focus();
       dom.systemStaffUrl.dispatchEvent(new window.Event('input', { bubbles: true }));
       dom.systemStaffUrl.dispatchEvent(new window.Event('change', { bubbles: true }));
-      renderCurrentStaffUrlSuggestion(alreadyCurrent ? 'unchanged' : 'applied');
+      renderCurrentStaffUrlSuggestion('applied');
     });
-    listen(dom.scope, 'change', changeScope);
+    listen(dom.scope, 'change', () => changeScope());
     for (const button of root.querySelectorAll('[data-settings-target]')) {
       const target = root.querySelector(`#${button.dataset.settingsTarget}`);
       const panel = target.closest('[data-settings-panel-content]');
-      listen(button, 'click', () => {
-        if (!state.visible || !state.data || state.loading || state.pendingMutation || state.awaitingReload ||
-            dom.form.inert || button.matches(':disabled')) return;
+      const reveal = () => {
         if (activatePanel(panel.dataset.settingsPanelContent, true)) {
           target.focus({ preventScroll: true });
-          const explanation = target.closest('fieldset:disabled')?.previousElementSibling;
-          const showExplanation = explanation?.matches('.settings-scope-explanation:not([hidden])');
-          if (showExplanation) explanation.scrollIntoView?.({ block: 'start', inline: 'nearest', behavior: 'instant' });
-          target.scrollIntoView?.({ block: showExplanation ? 'nearest' : 'start', inline: 'nearest', behavior: 'instant' });
+          target.scrollIntoView?.({ block: 'start', inline: 'nearest', behavior: 'instant' });
         }
+      };
+      listen(button, 'click', () => {
+        if (!state.visible || !state.data || state.loading || state.pendingMutation || state.awaitingReload ||
+            dom.form.inert || button.matches(':disabled') || button.closest('[hidden]')) return;
+        if (button.hasAttribute('data-settings-system-shortcut') && !isSystem()) {
+          if (state.staff?.role !== 'super_admin') return;
+          dom.scope.value = 'system';
+          void changeScope(reveal);
+        } else reveal();
       });
     }
-    listen(dom.switchSystem, 'click', async () => {
-      if (state.staff?.role !== 'super_admin') return;
-      dom.scope.value = 'system';
-      await changeScope();
-      if (!disposed && state.visible && dom.scope.isConnected) dom.scope.focus();
-    });
     for (const [buttonId, control, label] of [
       ['copy-patron-public-url', dom.publicUrl, 'Patron URL'],
       ['copy-patron-iframe', dom.iframeMarkup, 'Iframe markup'],
@@ -3522,8 +3543,26 @@ export function createSettingsController({
       if (!await confirmSettings('Discard settings changes?', 'Discard unsaved settings changes?', 'Discard changes', 'danger')) return;
       await load({ silent: true });
     });
-    listen(dom.reset, 'click', resetSettings);
-    listen(dom.resetIndividual, 'click', openResetChooser);
+    listen(dom.resetTrigger, 'click', () => {
+      if (state.visible && !dom.resetTrigger.disabled && !dom.resetTrigger.hidden && !dom.saveBar.inert) {
+        dom.resetActions.showModal();
+      }
+    });
+    listen(dom.closeResetActions, 'click', () => closeResetActions(true));
+    listen(dom.resetActions, 'cancel', event => {
+      event.preventDefault();
+      closeResetActions(true);
+    });
+    listen(dom.reset, 'click', () => {
+      if (!dom.resetActions.open) return;
+      closeResetActions(true);
+      void resetSettings();
+    });
+    listen(dom.resetIndividual, 'click', () => {
+      if (!dom.resetActions.open) return;
+      closeResetActions(true);
+      openResetChooser();
+    });
     listen(dom.closeResetChooser, 'click', () => closeResetChooser(true));
     listen(dom.resetChooser, 'cancel', event => {
       event.preventDefault();
@@ -3597,6 +3636,7 @@ export function createSettingsController({
     if (disposed) return false;
     if (state.pendingMutation || state.outcomeUncertain) return false;
     retireCopyAttempt();
+    closeResetActions();
     closeResetChooser();
     state.visible = false;
     clearGlobalNotification?.();

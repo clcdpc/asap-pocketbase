@@ -341,20 +341,12 @@ async function verifyStaffAppearance({ page, baseURL, library, staffIds, scan, r
       await tab('settings', '#settings-view'); await page.locator('#settings-nav-staff').click(); await settingsReady();
       assert.equal(await display.inputValue(), savedName); assert.equal(await secondDisplay.inputValue(), savedSecondName);
 
-      // Every Settings section shares the same shell; exercise disabled system
-      // fields in library context and the final compact/picker/template controls.
       for (const section of width === 1280 ? ['polaris', 'smtp', 'workflow', 'patron', 'templates'] : ['workflow', 'templates']) {
         await page.locator(`#settings-nav-${section}`).click();
-        const disabledSamples = section === 'polaris' ? {
-          disabledControls: [], help: ['#settings-polaris .settings-scope-explanation', '#polaris-api-key-status'],
-          disabledActions: ['#btn-test-polaris', '#btn-sync-organizations']
-        } : section === 'patron' ? {
-          disabledControls: ['#ui-system-not-enabled-msg', '#ui-misconfigured-msg'],
-          help: ['#ui-system-not-enabled-help', '#ui-misconfigured-help'], disabledActions: []
-        } : { disabledControls: [], help: [], disabledActions: [] };
-        await check(`settings-${section}`, { surfaces: [`#settings-${section} :is(.settings-fieldset, .settings-template-card)`],
-          text: [`#settings-${section} .settings-panel-heading h2`, ...disabledSamples.help], controls: ['#settings-scope'],
-          disabledControls: disabledSamples.disabledControls, disabledActions: disabledSamples.disabledActions }, disabledSamples.help.length > 0);
+        const summary = `#settings-${section} .settings-managed-summary p`;
+        const help = ['polaris', 'smtp', 'patron'].includes(section) ? [summary] : [];
+        await check(`settings-${section}`, { surfaces: [`#settings-${section} :is(.settings-fieldset, .settings-template-card, .settings-managed-summary)`],
+          text: [`#settings-${section} .settings-panel-heading h2`, ...help], controls: ['#settings-scope'] }, help.length > 0);
       }
       await page.locator('.settings-template-toggle').first().click();
       await page.locator('.template-placeholder-trigger').first().click();

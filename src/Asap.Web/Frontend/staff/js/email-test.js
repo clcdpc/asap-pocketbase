@@ -131,7 +131,7 @@ export function emailTestStatusMessage(row) {
 // persisted operation is never POSTed again after an uncertain acknowledgement.
 export function createEmailTestController({ root, context, request = authorizedJson, onOperations = () => {},
   onSubmitted = () => {}, onObservation = () => {}, focusRecovery = () => {}, pollInterval = 2000, observationLimit = 60000, acknowledgementDuration = 6000 }) {
-  const dom = Object.fromEntries(['context', 'send', 'retire', 'history', 'result', 'operations']
+  const dom = Object.fromEntries(['context', 'send', 'retire', 'history', 'result', 'operations', 'delivery']
     .map(name => [name, root.querySelector(`[data-email-test="${name}"]`)]));
   const events = new window.AbortController();
   let generation = 0, key = null, saved = null, record = null, loading = false, submitting = false;
@@ -290,15 +290,22 @@ export function createEmailTestController({ root, context, request = authorizedJ
   }
   function renderSaved() {
     dom.context.replaceChildren();
+    const live = saved?.deliveryMode === 'postmark' && (!dom.delivery || saved.state === 'ready');
+    const mode = live ? 'Live email via Postmark'
+      : saved?.deliveryMode === 'file' ? 'Local capture; no mailbox delivery'
+        : 'Non-delivery or unavailable transport';
+    if (dom.delivery) {
+      dom.delivery.hidden = !saved;
+      dom.delivery.textContent = saved ? mode : '';
+      dom.delivery.classList.toggle('settings-email-test-live', live);
+    }
     if (!saved) return;
     const fields = [
       ['Settings scope', `${saved.scopeName} (${saved.organizationId})`],
       ['From', saved.fromAddress ? `${saved.fromName ? `${saved.fromName} ` : ''}<${saved.fromAddress}>` : 'Not configured'],
-      ['Send to', saved.recipient || 'No primary notification email'],
-      ['Delivery mode', saved.deliveryMode === 'postmark' ? 'Live email via Postmark'
-        : saved.deliveryMode === 'file' ? 'Local capture; no mailbox delivery'
-          : 'Non-delivery or unavailable transport']
+      ['Send to', saved.recipient || 'No primary notification email']
     ];
+    if (!dom.delivery) fields.push(['Delivery mode', mode]);
     const list = element('dl');
     for (const [label, value] of fields) list.append(element('dt', { text: label }), element('dd', { text: value }));
     dom.context.append(list);

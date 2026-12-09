@@ -3040,7 +3040,10 @@ for (const commit of ['library save', 'system save', 'library reset']) {
       await ui.closeDetail();
       ui.get('[data-view="settings"]').click(); await settle();
       ui.allowDiscard();
-      if (commit === 'library reset') ui.get('#settings-reset').click();
+      if (commit === 'library reset') {
+        ui.get('#settings-reset-trigger').click();
+        ui.get('#settings-reset').click();
+      }
       else {
         if (commit === 'library save') {
 
@@ -4381,6 +4384,7 @@ test('inherited reset combines discard and reset and rejects a newer Settings dr
     require('./helpers/confirmation.cjs').answerConfirmations(ui.dom.window, () => null);
 
     ui.edit('#patron-login-note', 'Draft before reset');
+    ui.get('#settings-reset-trigger').click();
     ui.get('#settings-reset').click();
     await until(() => ui.get('#confirmation-dialog')?.open, 'combined reset displayed');
     const decision = ui.get('#confirmation-dialog');

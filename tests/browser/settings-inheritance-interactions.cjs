@@ -148,10 +148,11 @@ exports.verifyInheritanceInteractions = async (page, args, report, ready, scan, 
 };
 
 function resetChooser(page) {
-  const trigger = page.locator('#settings-reset-individual'), dialog = page.locator('#settings-reset-chooser');
+  const trigger = page.locator('#settings-reset-trigger'), dialog = page.locator('#settings-reset-chooser');
   const choice = label => dialog.getByRole('button', { name: label, exact: true });
   const open = async () => {
     await trigger.press('Enter');
+    await page.locator('#settings-reset-individual').press('Enter');
     await dialog.waitFor();
   };
   const choose = async label => {

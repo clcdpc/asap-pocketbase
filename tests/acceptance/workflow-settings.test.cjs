@@ -58,7 +58,7 @@ test('system and inherited patron-code pickers fit their scroll region at native
     footer.classList.add('attention');
     root.querySelector('#settings-save-title').textContent = 'Unsaved changes';
     root.querySelector('#settings-discard').hidden = false;
-    root.querySelector('#settings-reset').hidden = false;
+    root.querySelector('#settings-reset-trigger').hidden = false;
     bindSettingsScrolling(root, new AbortController().signal);
   });
   const input = page.locator('#patron-code-picker');

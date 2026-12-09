@@ -89,6 +89,9 @@ async function participationFixture(journey, { staff = actor, organizations = ca
     };
     const controller = createSettingsController({ root: ui.get('#settings-view'), tab: ui.get('#settings-view-tab'),
       announce: () => {}, onPanelChange: panel => panels.push(panel),
+      prepareDeparture: async () => model.departure === false ? null : {
+        revalidate: async () => true, commit: () => true
+      },
       onCommitted: (...args) => commits.push(args), onOrganizationCatalogCommitted: (...args) => catalogs.push(args),
       onRefreshed: (...args) => refreshed.push(args) });
     try {
@@ -104,7 +107,9 @@ test('Polaris shows one state-oriented participation control per eligible librar
     assert.equal(get('#settings-staff #settings-organizations-list'), null);
     assert.equal(get('#enabled-libraries-checkbox-container'), null);
     assert.equal(get('#settings-organizations-list').closest('[data-settings-panel-content]').id, 'settings-polaris');
-    assert.match(get('#settings-organization-catalog').textContent, /Changes apply to ASAP only/);
+    assert.match(get('#settings-organization-catalog').textContent, /Participation changes save immediately and apply to ASAP only/);
+    assert.equal(get('#settings-participation-count').textContent, '2 of 3 libraries active');
+    assert.equal(get('#settings-save-scope').textContent, 'System level');
     const ids = [...document.querySelectorAll('[data-organization-id]')].map(row => Number(row.dataset.organizationId));
     assert.deepEqual(ids, [2, 3, 4]);
     assert.equal(get('#settings-reference-organizations'), null);
@@ -137,6 +142,8 @@ test('summary navigation preserves unrelated drafts and later settings saves can
     bexleySwitch(get).click();
     await until(() => catalogs.length === 1 && !controller.hasPendingMutation());
     assert.match(get('#organizations-status-message').textContent, /^3 of 3/);
+    assert.equal(get('#settings-participation-count').textContent, '3 of 3 libraries active');
+    assert.deepEqual([...get('#settings-organizations-list').children].map(row => row.dataset.organizationId), ['2', '3', '4']);
     note.value = 'Saved unrelated edit'; note.dispatchEvent(new dom.window.Event('input', { bubbles: true }));
     get('#settings-form').dispatchEvent(new dom.window.Event('submit', { bubbles: true, cancelable: true }));
     await until(() => writes.length === 2 && !controller.hasPendingMutation());
@@ -259,30 +266,51 @@ test('participation focus falls back to Refresh for failed review and to the cat
     assert.equal(dom.window.document.activeElement, get('#settings-organization-catalog'));
   }));
 
-test('library context disables participation/navigation and never switches scope or submits system keys', () =>
-  participationFixture(async ({ get, dom, controller, writes, requests }) => {
-    const target = await controller.prepareScope('3'); target.accept();
+test('library participation uses accepted scope, preserves drafts on cancelled and failed switches, and omits System keys', () =>
+  participationFixture(async ({ get, dom, controller, model, writes, requests }) => {
+    const target = await controller.prepareScope('3');
+    assert.equal(get('#settings-save-scope').textContent, 'System level');
+    target.accept();
     controller.activatePanel('start');
-    assert.equal(get('#manage-library-participation').matches(':disabled'), true);
+    const scope = get('#settings-save-scope');
+    assert.equal(scope.textContent, 'Scoped library');
+    const shortcut = get('#manage-library-participation');
+    assert.equal(shortcut.textContent, 'Open System participation settings');
+    const note = get('#patron-login-note');
+    note.value = 'Library-only draft'; note.dispatchEvent(new dom.window.Event('input', { bubbles: true }));
     const before = requests.length;
-    get('#manage-library-participation').click();
+    model.departure = false;
+    shortcut.focus(); shortcut.click(); await flush();
     assert.equal(get('#settings-scope').value, '3');
     assert.equal(get('#settings-start').hidden, false);
     assert.equal(requests.length, before);
+    assert.equal(dom.window.document.activeElement, shortcut);
+    model.departure = true; model.failSettings = true;
+    shortcut.click();
+    await until(() => get('#settings-message').textContent.includes('Current settings are unavailable'));
+    assert.equal(get('#settings-start').hidden, false);
+    assert.equal(dom.window.document.activeElement, shortcut);
+    assert.equal(scope.textContent, 'Scoped library');
+    assert.equal(note.value, 'Library-only draft');
+    model.failSettings = false;
     controller.activatePanel('polaris');
+    assert.equal(get('#settings-organization-catalog').hidden, true);
+    assert.match(get('#polaris-library-participation').textContent, /inactive in ASAP/);
     assert.equal(get('#settings-organizations-list').querySelectorAll('[role="switch"]').length, 3);
     for (const action of get('#settings-organizations-list').querySelectorAll('[role="switch"]')) {
       assert.equal(action.matches(':disabled'), true); action.click();
     }
     assert.equal(writes.length, 0);
     controller.activatePanel('patron');
-    const note = get('#patron-login-note');
     assert.equal(note.disabled, false);
-    note.value = 'Library-only draft'; note.dispatchEvent(new dom.window.Event('input', { bubbles: true }));
     get('#settings-form').dispatchEvent(new dom.window.Event('submit', { bubbles: true, cancelable: true }));
     await until(() => writes.length === 1 && !controller.hasPendingMutation());
     assert.equal(Object.hasOwn(writes[0].body, 'systemSettings'), false);
     assert.equal(Object.hasOwn(writes[0].body, 'polaris'), false);
+    controller.activatePanel('start');
+    shortcut.click();
+    await until(() => scope.textContent === 'System level');
+    assert.equal(dom.window.document.activeElement, get('#settings-organization-catalog-heading'));
   }));
 
 test('late participation receipts cannot render over a replacement actor catalog', () =>
@@ -311,6 +339,8 @@ test('empty participation and library-only access explain their current state', 
   }, { organizations: [organization(1, 'System', 1, null, true)] });
   await participationFixture(async ({ get }) => {
     assert.match(get('#organizations-status-message').textContent, /This library is active in ASAP/);
+    assert.equal(get('#manage-library-participation').hidden, true);
+    assert.equal(get('#settings-polaris [data-settings-system-shortcut]').hidden, true);
     assert.equal(get('#settings-organizations-list').querySelector('[role="switch"]'), null);
   }, { staff: { ...actor, role: 'admin', organizationId: 2 }, organizations: [organization(2, 'Only library', 2, 1, true)] });
 });

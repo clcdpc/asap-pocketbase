@@ -123,12 +123,13 @@ async function verifyOverviewShortcuts(page, scope, bounded) {
     assert.ok(proof.fullVertical && proof.unobscured, JSON.stringify(proof));
     return proof;
   };
-  const activate = async (shortcut, panel, heading) => {
+  const activate = async (shortcut, panel, heading, expectedScope = scope) => {
     await shortcut.press('Enter');
+    await page.waitForFunction(id => document.activeElement.id === id, heading);
     const proof = await assertRevealed(page.locator(`#${heading}`));
     assert.ok(proof.active && proof.focusVisible && proof.outlineWidth >= 2, JSON.stringify(proof));
     assert.equal(await page.locator(`#settings-nav-${panel}`).getAttribute('aria-selected'), 'true');
-    assert.equal(await page.locator('#settings-scope').inputValue(), scope);
+    assert.equal(await page.locator('#settings-scope').inputValue(), expectedScope);
     assert.equal(await page.locator('#settings-save').isDisabled(), true);
   };
 
@@ -137,35 +138,32 @@ async function verifyOverviewShortcuts(page, scope, bounded) {
   for (const [name, panel, heading] of [
     ['Staff URL settings', 'staff', 'settings-application-url-heading'],
     ['Polaris settings', 'polaris', 'settings-polaris-heading'],
-    ['Manage library participation', 'polaris', 'settings-organization-catalog-heading'],
-    ['Postmark settings', 'smtp', 'settings-postmark-connection-heading'],
+    [system ? 'Manage library participation' : 'Open System participation settings', 'polaris', 'settings-organization-catalog-heading'],
+    ['Postmark settings', 'smtp', 'settings-postmark-heading'],
     ['View staff roster', 'staff', 'staff-roster-heading'],
     ['Public portal settings', 'patron', 'settings-public-patron-heading']
   ]) {
     const shortcut = overview.getByRole('button', { name, exact: true });
-    if (!system && name === 'Manage library participation') {
-      assert.equal(await shortcut.isDisabled(), true);
-      continue;
-    }
-    await activate(shortcut, panel, heading);
+    const switchesScope = !system && ['Staff URL settings', 'Open System participation settings'].includes(name);
+    await activate(shortcut, panel, heading, switchesScope ? 'system' : scope);
     if (name === 'Polaris settings') {
       for (const id of ['btn-test-polaris', 'btn-sync-organizations']) {
         const action = page.locator(`#${id}`);
-        await assertRevealed(action);
-        assert.equal(await action.isEnabled(), system);
+        if (system) await assertRevealed(action);
+        assert.equal(await action.isVisible(), system);
       }
+      if (!system) await assertRevealed(page.locator('#polaris-library-participation'));
     }
-    if (name === 'Manage library participation') {
+    if (heading === 'settings-organization-catalog-heading') {
       const switches = page.locator('#settings-organizations-list').getByRole('switch');
       assert.equal(await switches.count(), 26);
+      await assertRevealed(page.locator('#settings-participation-count'));
+      await assertRevealed(page.locator('#settings-participation-count + p'));
       await assertRevealed(switches.first());
     }
-    if (!system && (name === 'Staff URL settings' || name === 'Postmark settings')) {
-      const notice = page.locator(`#${heading}`).locator('xpath=../preceding-sibling::*[1]');
-      assert.equal(await notice.evaluate(node => node.matches('.settings-scope-explanation')), true);
-      const proof = await focusProof(notice);
-      assert.ok(proof.unobscured && proof.bounds.top >= proof.limits.top - 1 &&
-        proof.bounds.bottom <= proof.limits.bottom + 1, JSON.stringify(proof));
+    if (switchesScope) {
+      await page.locator('#settings-scope').selectOption(scope);
+      await page.waitForFunction(scope => window.accessibilitySettings.currentScope() === scope, scope);
     }
     await start.click();
   }
@@ -653,10 +651,14 @@ async function verifyShortFooterOutcomes(page, pointerClick, scan, writes) {
   await scan('short-viewport-save-success');
 
   const reset = async () => {
+    await pointerClick(page.locator('#settings-reset-trigger'));
     const [response] = await Promise.all([
       page.waitForResponse(response => new URL(response.url()).pathname === '/api/asap/staff/settings/reset' &&
         response.request().method() === 'POST'),
-      decideConfirmation(page, () => pointerClick(page.locator('#settings-reset')), dialog => dialog.accept())
+      decideConfirmation(page, () => pointerClick(page.locator('#settings-reset')), async dialog => {
+        assert.match(await page.locator('#confirmation-title').innerText(), /Library Two/);
+        await dialog.accept();
+      })
     ]);
     assert.equal(new URL(response.url()).searchParams.get('organizationId'), '2');
     return response;
@@ -671,6 +673,9 @@ async function verifyShortFooterOutcomes(page, pointerClick, scan, writes) {
   assert.equal(await loginNote.inputValue(), inheritedLoginNote);
   assert.equal(await formNote.inputValue(), '');
   assert.equal(await save.isDisabled(), true);
+  const refresh = page.locator('#settings-refresh');
+  await assertVisibleWithoutScrolling(refresh);
+  assert.equal(await refresh.evaluate(node => node === document.activeElement), true);
   await scan('short-viewport-reset-success');
 
   await loginNote.fill(correctedLoginNote);
@@ -923,6 +928,7 @@ async function runSourceComponents(artifacts) {
           }
           const data = settingsData(url.searchParams.get('orgId'));
           if (shortFooterFixtures) {
+            if (data.organization) data.organization.name = 'Library Two ' + 'LongLibraryName'.repeat(6);
             data.stored.configuredSystem.patron.loginNote = inheritedLoginNote;
             data.stored.templates[0].body = shortTemplateBody;
           }
@@ -1636,6 +1642,11 @@ async function runSourceComponents(artifacts) {
       await page.waitForFunction(() => window.accessibilitySettings.currentScope() === '2' && window.accessibilitySettings.isReady());
       if (configuration.zoom === 1) await verifyShortcuts('2');
       if (shortFooterFixtures) {
+        await page.setViewportSize({ width: 320, height: 844 });
+        assert.match(await page.locator('#settings-save-scope').textContent(), /LongLibraryName/);
+        await page.locator('#settings-save-scope').evaluate(node => node.scrollIntoView({ block: 'nearest' }));
+        await scan('library-footer-long-name-reflow');
+        await page.setViewportSize({ width: 390, height: 844 });
         await verifyShortFooterFocus(page, prove, scan);
         assert.equal(writes.length, 1, 'The short-viewport keyboard checks do not save drafts.');
         await verifyShortFooterOutcomes(page, pointerClick, scan, writes);
@@ -1664,20 +1675,25 @@ async function runSourceComponents(artifacts) {
         assert.equal((await prove(note)).caret?.visible, true);
         assert.equal(await note.inputValue(), 'x');
         receipt.libraryFooterResize = { clean, short, tall, shortAgain };
-        assert.equal(await page.locator('#settings-reset').isEnabled(), true);
+        const resetTrigger = page.locator('#settings-reset-trigger');
+        await resetTrigger.press('Enter');
+        assert.equal(await page.locator('#settings-reset').isVisible(), true);
         assert.equal(await page.locator('#settings-reset-individual').isEnabled(), true);
+        await page.keyboard.press('Escape');
+        await prove(resetTrigger);
         await decideConfirmation(page, () => page.locator('#settings-discard').click(), dialog => dialog.accept());
         await page.waitForFunction(() => document.getElementById('settings-save-title').textContent === 'No unsaved changes');
         assert.equal(await note.inputValue(), '');
       }
       await firstTab.click();
       assert.equal(await page.locator('#excluded-promotion-toms').isDisabled(), true);
-      assert.equal(await page.locator('#manage-library-participation').isDisabled(), true);
+      assert.equal(await page.locator('#manage-library-participation').innerText(), 'Open System participation settings');
       const summary = await contrast(page, '#organizations-status-message'); receipt.contrasts.push({ selector: '#organizations-status-message', ...summary });
       assert.ok(summary.ratios[0] >= 4.5, JSON.stringify(summary));
       await page.locator('#settings-nav-polaris').click();
       assert.equal(await page.locator('#polaris-host').isDisabled(), true);
-      for (const selector of ['#polaris-api-key-status', '#polaris-admin-pass-status']) {
+      assert.equal(await page.locator('#polaris-host').isHidden(), true);
+      for (const selector of ['#settings-polaris .settings-managed-summary p:first-child', '#polaris-library-participation']) {
         const result = await contrast(page, selector); receipt.contrasts.push({ selector, ...result });
         assert.ok(result.ratios[0] >= 4.5, `${selector}: ${JSON.stringify(result)}`);
       }

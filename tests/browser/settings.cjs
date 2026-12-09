@@ -908,22 +908,21 @@ async function runCampaign2Editor(page, axeSource, args, report, saveSettings, r
     await openPicker(control);
   };
   const assertLibraryContext = async () => {
-    assert.match(await page.locator('#settings-system-context').textContent(), /Campaign 2 library/);
-    assert.equal(await page.locator('#settings-library-context-guidance').innerText(), 'Change settings marked System only at System level.');
-    assert.equal(await page.locator('#settings-nav-polaris .settings-scope-badge').isVisible(), true);
+    assert.match(await page.locator('#settings-save-scope').textContent(), /Campaign 2 library/);
     await page.locator('#settings-nav-polaris').click();
-    assert.match(await page.locator('#settings-polaris .settings-scope-explanation').first().textContent(), /Campaign 2 library/);
+    assert.match(await page.locator('#settings-polaris .settings-managed-summary').innerText(), /managed at System level/);
     assert.equal(await page.locator('#polaris-host').isDisabled(), true);
+    assert.equal(await page.locator('#polaris-host').isHidden(), true);
     await page.locator('#settings-nav-smtp').click();
     assert.equal(await page.locator('#email-postmark-token').isDisabled(), true);
+    assert.equal(await page.locator('#email-postmark-token').isHidden(), true);
     assert.equal(await page.locator('#email-clear-postmark-token').isDisabled(), true);
     assert.equal(await page.locator('[data-setting-key="postmarkToken"] .settings-override-toggle').count(), 0);
-    assert.equal(await page.locator('#settings-nav-smtp .settings-scope-badge').count(), 0);
   };
 
   if (args.mode === 'campaign2-library-admin') {
     await assertLibraryContext();
-    assert.equal(await page.locator('#settings-switch-system').isVisible(), false);
+    assert.equal(await page.locator('[data-settings-system-shortcut]:visible').count(), 0);
     assert.equal(await page.locator('#settings-scope-field').isVisible(), false);
     await page.locator('#settings-nav-templates').click();
     const inherited = await row('rejection:template_1');
@@ -1147,14 +1146,23 @@ async function runCampaign2Editor(page, axeSource, args, report, saveSettings, r
     // draft untouched, acceptance switches and discards only after consent.
     await openCard(inherited);
     await inherited.locator('.template-subject').fill('Unsaved library draft');
-    await decideConfirmation(page, () => page.locator('#settings-switch-system').click(), dialog => dialog.dismiss());
+    await page.locator('#settings-nav-smtp').click();
+    const systemPostmark = page.getByRole('button', { name: 'Open System Postmark settings' });
+    const libraryName = await page.locator('#settings-save-scope').innerText();
+    await decideConfirmation(page, () => systemPostmark.press('Enter'), dialog => dialog.dismiss());
     assert.equal(await page.locator('#settings-scope').inputValue(), library);
+    assert.equal(await page.locator('#settings-save-scope').innerText(), libraryName);
+    assert.equal(await page.locator('#settings-nav-smtp').getAttribute('aria-selected'), 'true');
+    assert.equal((await focusProof(systemPostmark)).unobscured, true);
+    assert.equal(await systemPostmark.evaluate(node => node === document.activeElement), true);
     assert.equal(await inherited.locator('.template-subject').inputValue(), 'Unsaved library draft');
-    await decideConfirmation(page, () => page.locator('#settings-switch-system').click(), dialog => dialog.accept());
+    await decideConfirmation(page, () => systemPostmark.press('Enter'), dialog => dialog.accept());
     await page.waitForFunction(() => document.getElementById('settings-scope').value === 'system' &&
       !document.getElementById('settings-form').inert);
     await page.waitForLoadState('networkidle');
     await ready('system');
+    assert.equal(await page.locator('#settings-save-scope').innerText(), 'System level');
+    assert.equal((await focusProof(page.locator('#settings-postmark-connection-heading'))).unobscured, true);
     await page.locator('#settings-nav-templates').click();
     await openCard(page.locator('#email-submit-subject'));
     assert.equal(await page.locator('#email-submit-subject').isEditable(), true,
@@ -1168,9 +1176,9 @@ async function runCampaign2Editor(page, axeSource, args, report, saveSettings, r
     await page.locator('#settings-nav-templates').click();
     assert.equal(await (await row(createdKey)).locator('.template-subject').inputValue(), 'Updated System subject {{title}}');
     assert.equal(await (await row(createdKey)).locator('.template-body').inputValue(), 'Library body: {{title}}');
-    const badgeCounts = await page.locator('.settings-scope-badge').count();
+    const summaries = await page.locator('[data-settings-library-summary]').count();
     await switchScope('system'); await switchScope(library);
-    assert.equal(await page.locator('.settings-scope-badge').count(), badgeCounts, 'Repeated scope changes must not duplicate indicators.');
+    assert.equal(await page.locator('[data-settings-library-summary]').count(), summaries, 'Repeated scope changes must not duplicate summaries.');
     report.campaign2SystemAndInheritance = true;
   }
   await page.locator('#settings-nav-templates').click();
@@ -2299,8 +2307,7 @@ async function runLibraryParticipation(page, axeSource, args, report, ready, pos
 
     await page.locator('#settings-scope').selectOption('2'); await ready('2');
     await page.locator('#settings-nav-start').click();
-    assert.equal(await page.locator('#manage-library-participation').isDisabled(), true);
-    await page.locator('#manage-library-participation').evaluate(button => button.click());
+    assert.equal(await page.locator('#manage-library-participation').innerText(), 'Open System participation settings');
     assert.equal(await page.locator('#settings-scope').inputValue(), '2');
     assert.equal(await page.locator('#settings-start').isVisible(), true);
     assert.match(await page.locator('#organizations-status-message').textContent(), /^This library is active in ASAP/);
@@ -2310,7 +2317,10 @@ async function runLibraryParticipation(page, axeSource, args, report, ready, pos
     assert.equal(writes.length, librarySummaryWrites, 'Capturing the library summary does not submit any changes.');
     assert.equal(await page.locator('#settings-save').isDisabled(), true);
     await page.locator('#settings-nav-polaris').click();
-    for (const control of await page.locator('#settings-organizations-list [role="switch"]').all()) assert.equal(await control.isDisabled(), true);
+    for (const control of await page.locator('#settings-organizations-list [role="switch"]').all()) {
+      assert.equal(await control.isDisabled(), true);
+      assert.equal(await control.isHidden(), true);
+    }
     await scan(page, axeSource, args.artifactRoot, report, 'organizations-library-mobile');
     await page.setViewportSize({ width: 1280, height: 900 });
     await page.locator('#settings-scope').selectOption('system'); await ready('system');
@@ -2469,8 +2479,9 @@ async function main() {
     if (args.mode.startsWith('campaign2')) {
       if (args.mode === 'campaign2-library-admin') {
         assert.equal(await page.locator('#settings-scope-field').isHidden(), true);
-        const trigger = page.locator('#settings-reset-individual');
+        const trigger = page.locator('#settings-reset-trigger');
         await trigger.click();
+        await page.locator('#settings-reset-individual').click();
         const chooser = page.locator('#settings-reset-chooser');
         assert.match(await chooser.textContent(), /This library has no saved individual overrides to reset/);
         await chooser.getByRole('button', { name: 'Close' }).click();
