@@ -71,6 +71,32 @@ async function verifyUniqueSubjectIds(page) {
   }
 }
 
+async function verifyDistinctTemplateSummaries(page) {
+  const selector = '#settings-template-editor [data-template-toggle]';
+  const visible = await page.locator(selector).evaluateAll(toggles => toggles.map(toggle => ({
+    name: toggle.querySelector('.settings-template-title').innerText,
+    description: toggle.querySelector('.settings-template-subject-excerpt').innerText
+  })));
+  assert.ok(visible.length > 1);
+  const session = await page.context().newCDPSession(page);
+  try {
+    const { root } = await session.send('DOM.getDocument');
+    const { nodeIds } = await session.send('DOM.querySelectorAll', { nodeId: root.nodeId, selector });
+    const names = [];
+    for (const [index, nodeId] of nodeIds.entries()) {
+      const { nodes: [button] } = await session.send('Accessibility.getPartialAXTree', { nodeId, fetchRelatives: false });
+      assert.equal(button.role.value, 'button');
+      assert.equal(button.name.value, visible[index].name);
+      assert.equal(button.description?.value, visible[index].description);
+      names.push(button.name.value.toLowerCase().replace(/\s+/g, ' '));
+    }
+    assert.equal(names.length, visible.length);
+    assert.equal(new Set(names).size, names.length, JSON.stringify(names));
+  } finally {
+    await session.detach();
+  }
+}
+
 async function verifyEmailTemplateCards({ page, scan, report }) {
   const settleLayout = () => page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
   await page.locator('#settings-nav-templates').click();
@@ -352,4 +378,4 @@ async function verifyEmailTemplateCards({ page, scan, report }) {
   report.emailTemplateCards = receipt;
 }
 
-module.exports = { geometry, verifyEmailTemplateCards, verifyTemplateSummary };
+module.exports = { geometry, verifyDistinctTemplateSummaries, verifyEmailTemplateCards, verifyTemplateSummary };

@@ -101,6 +101,28 @@ const { JSDOM } = require('jsdom');
     document.getElementById('settings-form').hidden = false;
     document.getElementById('settings-templates').hidden = false;
     const placeholderModule = await import(pathToFileURL(path.join(temporary, 'staff', 'js', 'email-template-placeholders.js')).href);
+    const labels = templates => {
+      const suffixes = placeholderModule.templateLabelSuffixes(templates);
+      const names = templates.map(({ name }, index) => name + suffixes[index]);
+      assert.strictEqual(new Set(names.map(name => name.replace(/\s+/g, ' ').toLowerCase())).size, names.length);
+      return names;
+    };
+    const holiday = [
+      { name: 'Holiday notice', subject: 'Closed', identity: 'Template 11' },
+      { name: 'Holiday  notice', subject: 'Limited hours', identity: 'Template 12' },
+      { name: 'Holiday notice (Closed)', subject: 'Closed', identity: 'Template 13' },
+      { name: 'Regular notice', subject: 'Open', identity: 'Template 14' }
+    ];
+    assert.deepStrictEqual(labels(holiday), [
+      'Holiday notice (Template 11)', 'Holiday  notice (Limited hours)', 'Holiday notice (Closed) (Template 13)', 'Regular notice'
+    ]);
+    assert.deepStrictEqual(labels([...holiday, { name: 'Holiday notice (Template 11)', identity: 'New template 1' }]), [
+      'Holiday notice (Template 11)', 'Holiday  notice (Template 12)', 'Holiday notice (Closed) (Template 13)',
+      'Regular notice (Template 14)', 'Holiday notice (Template 11) (New template 1)'
+    ]);
+    const fixedNames = ['Use no rejection template', 'Unavailable rejection template (15)'];
+    assert.deepStrictEqual(labels(fixedNames.flatMap((name, index) => [{ name }, { name, identity: `Template ${16 + index}` }])),
+      [fixedNames[0], `${fixedNames[0]} (Template 16)`, fixedNames[1], `${fixedNames[1]} (Template 17)`]);
     const placeholders = placeholderModule.createEmailTemplatePlaceholders({ root, panel: document.getElementById('settings-templates'),
       listen: (target, name, callback, capture) => target.addEventListener(name, callback, capture),
       captureContext: () => 'library/actor/1', isContextCurrent: context => context === 'library/actor/1', isActive: () => true });

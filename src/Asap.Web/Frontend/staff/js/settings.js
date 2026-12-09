@@ -4,7 +4,7 @@ import { createDraftScope } from './draft-scope.js';
 import { createSettingsDomainEditors } from './settings-domains.js';
 import { actorKey } from './session-identity.js';
 import { unconfirmedResponseError } from './mutation-outcome.js';
-import { createEmailTemplatePlaceholders } from './email-template-placeholders.js';
+import { createEmailTemplatePlaceholders, templateLabelSuffixes } from './email-template-placeholders.js';
 import { createPatronTextPlaceholders } from './patron-text-placeholders.js';
 import { insertPlaceholderText } from './placeholder-editing.js';
 import { createEmailTestController } from './email-test.js';
@@ -1719,7 +1719,8 @@ export function createSettingsController({
       if (enabled && meaningful(subject) && meaningful(body)) {
         rows.push({
           value: clean(property(system, 'id')),
-          label: clean(property(override, 'displayName')) || clean(property(system, 'displayName')) || clean(property(system, 'templateKey'))
+          name: clean(property(override, 'displayName')) || clean(property(system, 'displayName')) || clean(property(system, 'templateKey')),
+          subject
         });
       }
     }
@@ -1729,23 +1730,24 @@ export function createSettingsController({
         if (property(row, 'enabled') === false || !meaningful(property(row, 'subject')) || !meaningful(property(row, 'body'))) continue;
         rows.push({
           value: clean(property(row, 'id')),
-          label: clean(property(row, 'displayName')) || clean(property(row, 'templateKey'))
+          name: clean(property(row, 'displayName')) || clean(property(row, 'templateKey')),
+          subject: property(row, 'subject')
         });
       }
     }
-    const eligibleRows = rows.filter(row => row.value && row.label);
-    const unique = [];
+    const options = [{ value: '', name: 'Use no rejection template' }];
     const seen = new Set();
-    for (const row of eligibleRows) {
-      if (seen.has(row.value)) continue;
+    for (const row of rows) {
+      if (!row.value || !row.name || seen.has(row.value)) continue;
       seen.add(row.value);
-      unique.push(row);
+      options.push({ ...row, identity: `Template ${row.value}` });
     }
-    select.replaceChildren(node('option', { value: '', text: 'Use no rejection template' }));
-    for (const row of unique) select.append(node('option', { value: row.value, text: row.label }));
     if (selected && !seen.has(selected)) {
-      select.append(node('option', { value: selected, text: `Unavailable rejection template (${selected})`, disabled: true }));
+      options.push({ value: selected, name: `Unavailable rejection template (${selected})`, disabled: true });
     }
+    const suffixes = templateLabelSuffixes(options);
+    select.replaceChildren(...options.map(({ value, name, disabled }, index) =>
+      node('option', { value, text: name + suffixes[index], disabled })));
     select.value = selected || '';
   }
 

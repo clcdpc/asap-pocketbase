@@ -225,7 +225,7 @@ async function verifyCustomizationDiscovery(page, args, report, ready, scan, sav
     assert.equal(await choice('Automatic purchase promotion → Enable automatic purchase promotion').count(), 1);
     assert.equal(await choice('Timeout rules → Send auto-rejection email').count(), 1);
     assert.equal(await dialog.getByRole('button', { name: /Owned format|Owned reset witness/ }).count(), 0);
-    assert.equal(await active(dialog.getByRole('button', { name: 'Close' })), true);
+    assert.equal(await active(dialog.getByRole('button', { name: 'Close', exact: true })), true);
     await page.setViewportSize({ width: 320, height: 800 });
     await scan('customization-chooser-mobile');
     await page.emulateMedia({ colorScheme: 'dark' });

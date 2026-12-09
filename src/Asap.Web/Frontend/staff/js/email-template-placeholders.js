@@ -22,6 +22,39 @@ const EVENTS = {
 };
 let nextCardId = 0;
 
+function duplicateLabelGroups(labels) {
+  const groups = new Map();
+  for (const [index, label] of labels.entries()) {
+    const key = label.trim().replace(/\s+/g, ' ').toLowerCase();
+    if (!groups.has(key)) groups.set(key, []);
+    groups.get(key).push(index);
+  }
+  return [...groups.values()].filter(group => group.length > 1);
+}
+
+export function templateLabelSuffixes(templates) {
+  const names = templates.map(template => template.name);
+  const identities = templates.map(({ identity }) => identity ? ` (${identity})` : '');
+  const subjects = templates.map(({ subject = '' }) => {
+    const text = subject.trim().replace(/\s+/g, ' ');
+    return text.length > 48 ? `${text.slice(0, 47)}…` : text;
+  });
+  const suffixes = names.map(() => '');
+  for (const group of duplicateLabelGroups(names)) {
+    const excerpts = new Set(group.map(index => subjects[index]));
+    const distinctSubjects = excerpts.size === group.length && !excerpts.has('');
+    for (const index of group) {
+      if (identities[index]) suffixes[index] = distinctSubjects ? ` (${subjects[index]})` : identities[index];
+    }
+  }
+  const collisions = () => duplicateLabelGroups(names.map((name, index) => name + suffixes[index]));
+  for (const group of collisions()) {
+    for (const index of group) suffixes[index] = identities[index];
+  }
+  // Literal names can also match ID labels. Unique trailing identities distinguish the full collection.
+  return collisions().length ? identities : suffixes;
+}
+
 export function supportedPlaceholderKeys(templateKey, usage, staffDefinitions = []) {
   const staffTemplate = staffDefinitions.find(item => item?.templateKey === templateKey);
   if (usage === 'builtin' && staffTemplate) return (staffTemplate.placeholders || []).map(item => item.key);
@@ -146,37 +179,26 @@ export function createEmailTemplatePlaceholders({ root, panel, listen, captureCo
   }
 
   function refreshNameQualifiers() {
-    const byName = new Map();
-    for (const owner of panel.querySelectorAll('fieldset.settings-template, .settings-template-row')) {
-      const card = cards.get(owner);
-      if (!card) continue;
-      const name = card.titleText.textContent.trim().replace(/\s+/g, ' ').toLowerCase();
-      const matches = byName.get(name) || [];
-      const subject = effectiveText(card, 'subject').trim().replace(/\s+/g, ' ');
-      const excerpt = subject.length > 48 ? `${subject.slice(0, 47)}…` : subject;
-      matches.push({ card, excerpt });
-      byName.set(name, matches);
-    }
-    for (const matches of byName.values()) {
-      const excerpts = new Set(matches.map(item => item.excerpt));
-      const distinctSubjects = excerpts.size === matches.length && !excerpts.has('');
-      for (const { card, excerpt } of matches) {
-        if (!card.owner.matches('.settings-template-row')) continue;
-        const current = card.title.querySelector('[data-template-name-qualifier]');
-        if (matches.length === 1) {
-          current?.remove();
-          continue;
-        }
-        const id = card.owner.dataset.templateSourceId || card.owner.dataset.templateId;
-        const qualifier = distinctSubjects ? excerpt : id ? `Template ${id}` : `New template ${card.draftNumber}`;
-        const text = ` (${qualifier})`;
-        if (!current) {
-          const label = make('span', '', text);
-          label.dataset.templateNameQualifier = '';
-          card.titleText.after(label);
-        } else if (current.textContent !== text) {
-          current.textContent = text;
-        }
+    const shown = [...panel.querySelectorAll('fieldset.settings-template, .settings-template-row')]
+      .map(owner => cards.get(owner)).filter(Boolean);
+    const suffixes = templateLabelSuffixes(shown.map(card => {
+      const id = card.owner.dataset.templateSourceId || card.owner.dataset.templateId;
+      const identity = card.owner.matches('.settings-template-row')
+        ? id ? `Template ${id}` : `New template ${card.draftNumber}`
+        : null;
+      return { name: card.titleText.textContent, subject: effectiveText(card, 'subject'), identity };
+    }));
+    for (const [index, card] of shown.entries()) {
+      const text = suffixes[index];
+      const current = card.title.querySelector('[data-template-name-qualifier]');
+      if (!text) {
+        current?.remove();
+      } else if (!current) {
+        const label = make('span', '', text);
+        label.dataset.templateNameQualifier = '';
+        card.titleText.after(label);
+      } else if (current.textContent !== text) {
+        current.textContent = text;
       }
     }
   }

@@ -7,7 +7,7 @@ const path = require('node:path');
 const { URL } = require('node:url');
 const { isReadRequest } = require('../acceptance/helpers/staff-queue.cjs');
 const { runLibraryFormatRuleDrafts } = require('./settings-format-rule-drafts.cjs');
-const { verifyEmailTemplateCards, verifyTemplateSummary } = require('./email-template-cards.cjs');
+const { verifyDistinctTemplateSummaries, verifyEmailTemplateCards, verifyTemplateSummary } = require('./email-template-cards.cjs');
 const { verifyInheritanceInteractions } = require('./settings-inheritance-interactions.cjs');
 const { verifySettingsDraftBlockers } = require('./settings-draft-blockers.cjs');
 const { contrast, focusProof, settingsLayout } = require('./settings-accessibility.cjs');
@@ -1008,6 +1008,27 @@ async function verifySystemDuplicateTemplates(page, suffix, saveSettings, ready)
     assert.equal(await card.locator('.template-body').inputValue(), `Edited ${duplicate.body}`);
     await toggle.press('Space');
   }
+
+  const closing = cardFor(`rejection:audit_label_a_${suffix}`);
+  const closingId = await closing.getAttribute('data-template-id');
+  const alias = cardFor(`rejection:audit_label_alias_${suffix}`);
+  const aliasId = await alias.getAttribute('data-template-id');
+  const closingName = label('Timeout notice', `Template ${closingId}`);
+  const aliasName = label('Timeout notice (Closed)', `Template ${aliasId}`);
+  for (const [card, name, body] of [[closing, closingName, 'Closure body'], [alias, aliasName, 'Alias body']]) {
+    await verifyTemplateSummary(page, card, name, { subjectText: 'Closed' });
+    await page.getByRole('button', { name, exact: true }).press('Enter');
+    assert.equal(await card.locator('.template-body').inputValue(), body);
+    await toggleFor(card).press('Space');
+  }
+  await page.locator('#add-email-template').click();
+  const idLookalike = editor.locator('[data-template-id=""]');
+  await idLookalike.locator('.template-display-name').fill(`Timeout notice (Template ${closingId})`);
+  await idLookalike.locator('.template-subject').fill('Closed');
+  await verifyDistinctTemplateSummaries(page);
+  await idLookalike.getByRole('button', { name: 'Delete', exact: true }).press('Enter');
+  await verifyTemplateSummary(page, cardFor(`rejection:audit_label_b_${suffix}`), label('Timeout notice', 'Limited hours'));
+  await verifyDistinctTemplateSummaries(page);
 }
 
 async function verifyLibraryDuplicateDrafts(page, scope, suffix, saveSettings, ready) {
@@ -1038,6 +1059,14 @@ async function verifyLibraryDuplicateDrafts(page, scope, suffix, saveSettings, r
   for (const draft of [kept, removed]) await draft.card.locator('.template-subject').fill(subject);
   await verifyTemplateSummary(page, kept.card, label(keptQualifier), { expanded: true, subjectText: subject });
   await verifyTemplateSummary(page, removed.card, label(removedQualifier), { expanded: true, subjectText: subject });
+  const draftLookalike = await addDraft('Draft number lookalike body', `${name} (${keptQualifier})`);
+  await draftLookalike.card.locator('.template-subject').fill(subject);
+  const lookalikeName = `${draftLookalike.displayName} (${await qualifierFor(draftLookalike)}) · Library template`;
+  await verifyDistinctTemplateSummaries(page);
+  await toggleFor(draftLookalike).press('Space');
+  await page.getByRole('button', { name: lookalikeName, exact: true }).press('Enter');
+  assert.equal(await draftLookalike.card.locator('.template-body').inputValue(), draftLookalike.body);
+  await draftLookalike.card.getByRole('button', { name: 'Delete', exact: true }).press('Enter');
   const draftOrder = () => drafts.evaluateAll(rows => rows.map(row => row.dataset.templateKey));
   assert.deepEqual(await draftOrder(), [kept.key, removed.key]);
   await removed.card.getByRole('button', { name: 'Move up', exact: true }).press('Enter');
@@ -1084,6 +1113,82 @@ async function verifyLibraryDuplicateDrafts(page, scope, suffix, saveSettings, r
     assert.equal(await card.locator('.template-body').inputValue(), body);
     await toggle.press('Space');
   }
+  return [kept.id, replacement.id];
+}
+
+async function verifyRejectionTemplatePicker(page, suffix, scope, saveSettings, ready, draftIds = []) {
+  const system = scope === 'system';
+  const workflow = page.locator('#settings-nav-workflow');
+  const templates = page.locator('#settings-nav-templates');
+  const picker = page.locator('#outstanding-timeout-rejection-template-id');
+  const card = part => page.locator(`#email-templates-editor [data-template-key="rejection:audit_label_${part}_${suffix}"]`);
+  const id = async row => await row.getAttribute('data-template-source-id') || await row.getAttribute('data-template-id');
+  const a = await id(card('a')), b = await id(card('b')), alias = await id(card('alias'));
+  const expected = system ? [
+    [a, `Timeout notice (Template ${a})`],
+    [b, 'Timeout notice (Limited hours)'],
+    [alias, `Timeout notice (Closed) (Template ${alias})`]
+  ] : [
+    [a, 'Library timeout notice (Library closed)'],
+    [b, 'Library timeout notice (Library limited hours)'],
+    [alias, 'Timeout notice (Closed)']
+  ];
+  const options = async () => {
+    const items = await picker.locator('option').evaluateAll(rows => rows.map(row => [row.value, row.label, row.disabled]));
+    assert.deepEqual(items[0], ['', 'Use no rejection template', false]);
+    assert.equal(new Set(items.map(([, label]) => label.trim().replace(/\s+/g, ' ').toLowerCase())).size, items.length,
+      JSON.stringify(items));
+    return items;
+  };
+  await workflow.click();
+  const accepted = await options();
+  assert.deepEqual(accepted.filter(([value]) => [a, b, alias].includes(value)), expected.map(row => [...row, false]),
+    'The picker preserves eligible IDs and ordering while qualifying their effective saved labels.');
+  if (system) {
+    await templates.click();
+    return;
+  }
+
+  const custom = await id(card('custom'));
+  assert.deepEqual(accepted.find(([value]) => value === custom), [custom, `Use no rejection template (Template ${custom})`, false]);
+  for (const draft of draftIds) {
+    assert.deepEqual(accepted.find(([value]) => value === draft), [draft, `New rejection template (Template ${draft})`, false]);
+  }
+  await templates.click();
+  await card('b').locator('[data-template-toggle]').press('Enter');
+  await card('b').locator('.template-display-name').fill('Pending template name');
+  await card('b').locator('.template-subject').fill('Pending template subject');
+  await page.locator('#add-email-template').click();
+  await workflow.click();
+  assert.deepEqual(await options(), accepted, 'Pending names, subjects, and new templates stay out of the saved picker.');
+  await discardSettingsDraft(page);
+  await page.locator('#outstanding-timeout-enabled').check();
+  await page.locator('#outstanding-timeout-days').fill('30');
+  await page.locator('#outstanding-timeout-send-email').check();
+  await picker.selectOption({ label: expected[1][1] });
+  assert.equal(await picker.inputValue(), b);
+  const payload = await saveSettings();
+  assert.equal(payload.workflow.outstandingTimeoutRejectionTemplateId, b);
+  await page.reload({ waitUntil: 'networkidle' });
+  await ready(scope);
+  assert.equal(await picker.inputValue(), b);
+  assert.deepEqual(await options(), accepted);
+
+  const unavailable = `Unavailable rejection template (${b})`;
+  await page.route(url => url.pathname === '/api/asap/staff/settings' && url.searchParams.get('orgId') === scope, async route => {
+    const response = await route.fetch();
+    const data = await response.json();
+    data.stored.templates.find(row => row.sourceTemplateId === b).enabled = false;
+    data.stored.templates.find(row => row.id === custom).displayName = unavailable;
+    await route.fulfill({ response, json: data });
+  }, { times: 1 });
+  await page.reload({ waitUntil: 'networkidle' });
+  await ready(scope);
+  const unavailableOptions = await options();
+  assert.equal(await picker.inputValue(), b);
+  assert.deepEqual(unavailableOptions.at(-1), [b, unavailable, true]);
+  assert.deepEqual(unavailableOptions.find(([value]) => value === custom), [custom, `${unavailable} (Template ${custom})`, false]);
+  await templates.click();
 }
 
 async function verifyRetiredPromotionExclusion(page, saveSettings) {
@@ -2837,7 +2942,8 @@ async function main() {
       await verifyInheritanceInteractions(page, args, report, waitForSettingsReady,
         name => scan(page, axeSource, args.artifactRoot, report, name, false, false), saveSettings);
       await runLibraryOverrideMetadataEditor(page, args, report, saveSettings, waitForSettingsReady);
-      await verifyLibraryDuplicateDrafts(page, args.scopeId, args.formatCode, saveSettings, waitForSettingsReady);
+      const draftIds = await verifyLibraryDuplicateDrafts(page, args.scopeId, args.formatCode, saveSettings, waitForSettingsReady);
+      await verifyRejectionTemplatePicker(page, args.formatCode, args.scopeId, saveSettings, waitForSettingsReady, draftIds);
       await scan(page, axeSource, args.artifactRoot, report, 'desktop');
       await page.setViewportSize({ width: 390, height: 844 });
       await scan(page, axeSource, args.artifactRoot, report, 'mobile');
@@ -2845,6 +2951,8 @@ async function main() {
       await page.locator('#settings-scope').selectOption('system');
       await waitForSettingsReady('system');
       await verifySystemDuplicateTemplates(page, args.formatCode, saveSettings, waitForSettingsReady);
+      await verifyRejectionTemplatePicker(page, args.formatCode, 'system', saveSettings, waitForSettingsReady);
+      report.savedRejectionTemplateChoices = true;
       await scan(page, axeSource, args.artifactRoot, report, 'system-duplicate-templates');
       report.systemDuplicateTemplateSummaries = true;
       await verifyRetiredPromotionExclusion(page, saveSettings);

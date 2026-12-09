@@ -47,7 +47,11 @@ public sealed partial class PatronJourneyTests
                 VALUES (1, N'rejection:audit_reset_' + @suffix, N'Reset lineage witness', N'System reset subject', N'System reset body', 0, 0, 9900),
                        (@org, N'rejection:audit_reset_custom_' + @suffix, N'Owned reset witness', N'Owned subject', N'Owned raw' + NCHAR(13) + NCHAR(10) + N'body  ', 0, 1, 9901),
                        (1, N'rejection:audit_duplicate_a_' + @suffix, N'Duplicate rejection', N'System duplicate A', N'System body A', 0, 0, 9902),
-                       (1, N'rejection:audit_duplicate_b_' + @suffix, N'Duplicate rejection', N'System duplicate B', N'System body B', 0, 0, 9903);
+                       (1, N'rejection:audit_duplicate_b_' + @suffix, N'Duplicate rejection', N'System duplicate B', N'System body B', 0, 0, 9903),
+                       (1, N'rejection:audit_label_a_' + @suffix, N'Timeout notice', N'Closed', N'Closure body', 0, 0, 9904),
+                       (1, N'rejection:audit_label_b_' + @suffix, N'Timeout notice', N'Limited hours', N'Limited hours body', 0, 0, 9905),
+                       (1, N'rejection:audit_label_alias_' + @suffix, N'Timeout notice (Closed)', N'Closed', N'Alias body', 0, 0, 9906),
+                       (@org, N'rejection:audit_label_custom_' + @suffix, N'Use no rejection template', N'Library subject', N'Library-owned body', 0, 1, 9907);
                 INSERT INTO [asap].[EmailTemplate]
                     ([OrganizationId], [TemplateKey], [SourceTemplateId], [SubjectTemplate], [BodyTemplate], [IsHidden], [IsCustom], [SortOrder])
                 SELECT @org, [TemplateKey], [Id],
@@ -55,6 +59,13 @@ public sealed partial class PatronJourneyTests
                     N'Library body', 0, 0, 0
                 FROM [asap].[EmailTemplate] WHERE [OrganizationId] = 1 AND [TemplateKey] IN
                     (N'rejection:audit_duplicate_a_' + @suffix, N'rejection:audit_duplicate_b_' + @suffix);
+                INSERT INTO [asap].[EmailTemplate]
+                    ([OrganizationId], [TemplateKey], [SourceTemplateId], [DisplayName], [SubjectTemplate], [IsHidden], [IsCustom], [SortOrder])
+                SELECT @org, [TemplateKey], [Id], N'Library timeout notice',
+                    CASE WHEN [TemplateKey] = N'rejection:audit_label_a_' + @suffix THEN N'Library closed' ELSE N'Library limited hours' END,
+                    0, 0, 0
+                FROM [asap].[EmailTemplate] WHERE [OrganizationId] = 1 AND [TemplateKey] IN
+                    (N'rejection:audit_label_a_' + @suffix, N'rejection:audit_label_b_' + @suffix);
                 """, ("@org", libraryId), ("@suffix", suffix));
             using (var initial = await ReadSettingsDocumentAsync(client, libraryId.ToString()))
             {
@@ -133,6 +144,7 @@ public sealed partial class PatronJourneyTests
             using var report = JsonDocument.Parse(await File.ReadAllTextAsync(Path.Combine(artifactDirectory, "settings-browser-results.json")));
             Assert.IsTrue(report.RootElement.GetProperty("libraryOverrideMetadataRoundTrip").GetBoolean());
             Assert.IsTrue(report.RootElement.GetProperty("systemDuplicateTemplateSummaries").GetBoolean());
+            Assert.IsTrue(report.RootElement.GetProperty("savedRejectionTemplateChoices").GetBoolean());
             Assert.IsTrue(report.RootElement.GetProperty("retiredTomRoundTrip").GetBoolean());
             Assert.AreEqual("bks,ebk,retired", await ReadNullableStringAsync(readExclusions, "@org", 1));
             Assert.IsTrue(report.RootElement.GetProperty("customizationDiscovery").GetBoolean());
@@ -201,7 +213,8 @@ public sealed partial class PatronJourneyTests
                 DELETE FROM [asap].[WorkflowSettings] WHERE [OrganizationId] = @org;
                 DELETE FROM [asap].[EmailTemplate] WHERE [OrganizationId] = @org;
                 DELETE FROM [asap].[EmailTemplate] WHERE [OrganizationId] = 1 AND [TemplateKey] IN
-                    (N'rejection:audit_reset_' + @suffix, N'rejection:audit_duplicate_a_' + @suffix, N'rejection:audit_duplicate_b_' + @suffix);
+                    (N'rejection:audit_reset_' + @suffix, N'rejection:audit_duplicate_a_' + @suffix, N'rejection:audit_duplicate_b_' + @suffix,
+                     N'rejection:audit_label_a_' + @suffix, N'rejection:audit_label_b_' + @suffix, N'rejection:audit_label_alias_' + @suffix);
                 DELETE FROM [asap].[EmailTemplate] WHERE [OrganizationId] = 1 AND [DisplayName] = N'Submission confirmation'
                     AND [SubjectTemplate] = N'Named ' + @suffix;
                 DELETE FROM [asap].[Organization] WHERE [Id] = @org;
