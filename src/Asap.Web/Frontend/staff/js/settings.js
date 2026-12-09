@@ -2086,7 +2086,7 @@ export function createSettingsController({
     for (const editor of editors) {
       const heading = editor.querySelector('.settings-template-title');
       heading?.querySelector('[data-template-name-qualifier]')?.remove();
-      if (!heading || isSystem() || !state.data) continue;
+      if (!heading || !state.data) continue;
       const name = heading.firstChild.textContent.trim().toLowerCase();
       const matches = byName.get(name) || [];
       const subject = editor.querySelector('[data-template-field="subject"]').value.trim().replace(/\s+/g, ' ');
@@ -2101,6 +2101,7 @@ export function createSettingsController({
       for (const { editor, heading, excerpt } of matches) {
         if (!editor.matches('.settings-template-row')) continue;
         const id = editor.dataset.templateSourceId || editor.dataset.templateId;
+        if (!distinctSubjects && !id) continue;
         const qualifier = distinctSubjects ? excerpt : `Template ${id}`;
         heading.firstChild.after(node('span', { 'data-template-name-qualifier': '', text: ` (${qualifier})` }));
       }

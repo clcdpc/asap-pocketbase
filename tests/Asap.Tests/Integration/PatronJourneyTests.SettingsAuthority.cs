@@ -21,8 +21,14 @@ public sealed partial class PatronJourneyTests
     [TestMethod]
     public async Task PurchasePromotionTomSettingsPersistOnlyInSystemScope()
     {
+        var originalCatalog = ReadClcTomDefinitions();
+        var currentCatalog = JsonNode.Parse(originalCatalog)!.AsObject();
+        var currentRows = currentCatalog["MARCTypeOfMaterialsRows"]!.AsArray();
+        currentRows.Remove(currentRows.Single(item => item!["SearchCode"]!.GetValue<string>() == "aeb"));
+        currentCatalog["PAPIErrorCode"] = currentRows.Count;
         using var handler = new SequenceResponseHandler(
-            (HttpStatusCode.OK, ReadClcTomDefinitions()), (HttpStatusCode.ServiceUnavailable, "{}"));
+            (HttpStatusCode.OK, originalCatalog), (HttpStatusCode.OK, currentCatalog.ToJsonString()),
+            (HttpStatusCode.ServiceUnavailable, "{}"));
         var provider = await CreatePolarisProviderAsync(handler);
         await using var tomFactory = CreateApplicationFactory(configurationPath, provider);
         var actor = await ReadConfiguredSuperAdminAsync();
@@ -30,26 +36,61 @@ public sealed partial class PatronJourneyTests
         AddTestingStaffHeaders(client, actor.Id, actor.EntraTenantId, actor.AuthenticationEmail);
         client.DefaultRequestHeaders.Add("X-ASAP-Antiforgery", await ReadAntiforgeryTokenAsync(client));
         var auditBefore = await ReadAuditHighWatermarkAsync();
-        async Task<HttpResponseMessage> SaveAsync(string scope, string[] codes)
+        const string readStoredExclusions = "SELECT [ExcludedPromotionToms] FROM [asap].[WorkflowSettings] WHERE [OrganizationId] = @org;";
+        var originalExclusions = await ReadNullableStringAsync(readStoredExclusions, "@org", 1);
+
+        async Task AssertEffectiveExclusionsAsync(string[] expected)
         {
-            using var settings = await ReadSettingsDocumentAsync(client, scope);
-            return await PostSettingsJsonAsync(client, JsonSerializer.Serialize(new
+            foreach (var scope in new[] { "system", "2" })
             {
-                orgId = scope, version = settings.RootElement.GetProperty("version").GetString(),
-                workflow = new { excludedPromotionToms = codes }
-            }));
+                using var settings = await ReadSettingsDocumentAsync(client, scope);
+                var exclusions = settings.RootElement.GetProperty("effective").GetProperty("workflow")
+                    .GetProperty("excludedPromotionToms").Deserialize<string[]>();
+                CollectionAssert.AreEqual(expected, exclusions, $"Effective exclusions for {scope}");
+            }
         }
-        async Task<string[]> ReadAsync(string scope)
+
+        async Task<string> SaveAndCheckAsync(string[] codes, params string[] expected)
         {
-            using var settings = await ReadSettingsDocumentAsync(client, scope);
-            return settings.RootElement.GetProperty("systemValues").GetProperty("workflow")
-                .GetProperty("excludedPromotionToms").Deserialize<string[]>()!;
+            using var before = await ReadSettingsDocumentAsync(client, "system");
+            using var saved = await SaveSettingsDocumentAsync(client, before.RootElement, "system",
+                new Dictionary<string, object?> { ["workflow"] = new { excludedPromotionToms = codes } });
+            Assert.AreEqual("saved", saved.RootElement.GetProperty("code").GetString());
+            Assert.AreEqual(string.Join(',', expected), await ReadNullableStringAsync(readStoredExclusions, "@org", 1));
+            await AssertEffectiveExclusionsAsync(expected);
+            return before.RootElement.GetProperty("version").GetString()!;
         }
+
+        async Task AssertRejectedAsync(string scope, string[] codes, HttpStatusCode status, string code, string? version = null)
+        {
+            using var before = await ReadSettingsDocumentAsync(client, scope);
+            var currentVersion = before.RootElement.GetProperty("version").GetString();
+            var audit = await ReadAuditHighWatermarkAsync();
+            using var response = await client.PostAsJsonAsync("/api/asap/staff/settings", new
+            {
+                orgId = scope, version = version ?? currentVersion,
+                workflow = new { excludedPromotionToms = codes },
+                patron = new { pageTitle = "Rejected exclusion edit" }
+            }, TestContext.CancellationToken);
+            var body = await response.Content.ReadAsStringAsync(TestContext.CancellationToken);
+            Assert.AreEqual(status, response.StatusCode, body);
+            using var error = JsonDocument.Parse(body);
+            Assert.AreEqual(code, error.RootElement.GetProperty("code").GetString(), body);
+            using var after = await ReadSettingsDocumentAsync(client, scope);
+            Assert.AreEqual(currentVersion, after.RootElement.GetProperty("version").GetString(),
+                "A rejected save must preserve the stored configuration.");
+            Assert.AreEqual(before.RootElement.GetProperty("ui_text").GetProperty("pageTitle").GetString(),
+                after.RootElement.GetProperty("ui_text").GetProperty("pageTitle").GetString(),
+                "The accompanying patron edit must not commit.");
+            Assert.AreEqual(audit, await ReadAuditHighWatermarkAsync());
+        }
+
         try
         {
-            CollectionAssert.AreEquivalent(new[] { "ebk", "aeb" }, await ReadAsync("system"));
+            Assert.IsNull(originalExclusions, "A null SQL value must begin with the installation defaults.");
+            await AssertEffectiveExclusionsAsync(["aeb", "ebk"]);
             const string choicesPath = "/api/asap/staff/polaris/promotion-toms?orgId=system";
-            using var choices = await client.GetAsync(choicesPath);
+            using var choices = await client.GetAsync(choicesPath, TestContext.CancellationToken);
             Assert.AreEqual(HttpStatusCode.OK, choices.StatusCode);
             using var choiceDocument = await choices.Content.ReadFromJsonAsync<JsonDocument>(TestContext.CancellationToken);
             var materials = choiceDocument!.RootElement.GetProperty("data");
@@ -57,44 +98,54 @@ public sealed partial class PatronJourneyTests
             var bluRay = materials.EnumerateArray().Single(row => row.GetProperty("searchCode").GetString() == "4kb");
             Assert.AreEqual(54, bluRay.GetProperty("id").GetInt32());
             Assert.AreEqual("4K Blu-ray", bluRay.GetProperty("description").GetString());
+
+            var clock = timeProvider!;
+            clock.SetUtcNow(clock.GetUtcNow().AddHours(24));
+            using var refreshedChoices = await client.GetAsync(choicesPath, TestContext.CancellationToken);
+            Assert.AreEqual(HttpStatusCode.OK, refreshedChoices.StatusCode);
+            using var refreshed = await refreshedChoices.Content.ReadFromJsonAsync<JsonDocument>(TestContext.CancellationToken);
+            var refreshedMaterials = refreshed!.RootElement.GetProperty("data");
+            Assert.AreEqual(51, refreshedMaterials.GetArrayLength());
+            Assert.IsFalse(refreshedMaterials.EnumerateArray().Any(row => row.GetProperty("searchCode").GetString() == "aeb"));
+
             foreach (var invalid in new[] { "unknown", "36", "4-kb", "bks OR CN=1", "bks) OR (CN=1" })
             {
-                using var denied = await SaveAsync("system", [invalid]);
-                Assert.AreEqual(HttpStatusCode.BadRequest, denied.StatusCode);
+                await AssertRejectedAsync("system", [invalid], HttpStatusCode.BadRequest, "settings_payload_invalid");
             }
-            using var library = await SaveAsync("2", ["bks"]);
-            Assert.AreEqual(HttpStatusCode.BadRequest, library.StatusCode);
-            StringAssert.Contains(await library.Content.ReadAsStringAsync(), "settings_system_only");
+            await AssertRejectedAsync("2", ["bks"], HttpStatusCode.BadRequest, "settings_system_only");
             var libraryAdmin = (await GetOwnershipTestActorAsync()) with { Role = StaffRole.Admin, OrganizationId = 2 };
             var systemCommand = AdministrationSettingsBinding.Bind(libraryAdmin, JsonSerializer.SerializeToElement(new
             {
                 orgId = "system", workflow = new { excludedPromotionToms = new[] { "bks" } }
             }));
             var forbidden = await tomFactory.Services.GetRequiredService<AdministrationService>()
-                .SaveSettingsAsync(libraryAdmin, systemCommand, CancellationToken.None);
+                .SaveSettingsAsync(libraryAdmin, systemCommand, TestContext.CancellationToken);
             Assert.AreEqual("staff_scope_forbidden", forbidden.Code);
-            foreach (string[] selection in new string[][] { ["4kb", "aeb", "ebk"], [], [] })
-            {
-                using var response = await SaveAsync("system", selection);
-                Assert.AreEqual(HttpStatusCode.OK, response.StatusCode, await response.Content.ReadAsStringAsync());
-                CollectionAssert.AreEqual(selection, await ReadAsync("system"));
-                CollectionAssert.AreEqual(selection, await ReadAsync("2"));
-            }
-            var clock = timeProvider!;
+
+            await SaveAndCheckAsync(["aeb", "ebk"], "aeb", "ebk");
+            await SaveAndCheckAsync(["ebk", "4KB", "AEB", "4kb"], "4kb", "aeb", "ebk");
+            await SaveAndCheckAsync(["aeb", "ebk"], "aeb", "ebk");
+            var beforeRemoval = await SaveAndCheckAsync(["ebk"], "ebk");
+            await AssertRejectedAsync("system", ["aeb", "ebk"], HttpStatusCode.Conflict, "stale_version", beforeRemoval);
+            await AssertRejectedAsync("system", ["aeb", "ebk"], HttpStatusCode.BadRequest, "settings_payload_invalid");
+            await AssertEffectiveExclusionsAsync(["ebk"]);
+
+            await SaveAndCheckAsync([]);
+            await SaveAndCheckAsync([]);
+            await AssertRejectedAsync("system", ["aeb"], HttpStatusCode.BadRequest, "settings_payload_invalid");
             clock.SetUtcNow(clock.GetUtcNow().AddHours(24));
-            using var unavailableChoices = await client.GetAsync(choicesPath);
+            using var unavailableChoices = await client.GetAsync(choicesPath, TestContext.CancellationToken);
             Assert.AreEqual(HttpStatusCode.BadGateway, unavailableChoices.StatusCode);
-            using var unavailable = await SaveAsync("system", ["ebk"]);
-            Assert.AreEqual(HttpStatusCode.BadGateway, unavailable.StatusCode);
-            CollectionAssert.AreEqual(Array.Empty<string>(), await ReadAsync("system"));
-            Assert.AreEqual(2, handler.RequestCount);
+            await AssertRejectedAsync("system", ["ebk"], HttpStatusCode.BadGateway, "polaris_unavailable");
+            await AssertEffectiveExclusionsAsync([]);
+            Assert.AreEqual(3, handler.RequestCount);
         }
         finally
         {
             await ExecuteNonQueryAsync("""
-                UPDATE [asap].[WorkflowSettings] SET [ExcludedPromotionToms] = NULL WHERE [OrganizationId] = 1;
+                UPDATE [asap].[WorkflowSettings] SET [ExcludedPromotionToms] = @originalExclusions WHERE [OrganizationId] = 1;
                 DELETE FROM [asap].[AdministrativeAudit] WHERE [Id] > @auditBefore;
-                """, ("@auditBefore", auditBefore));
+                """, ("@originalExclusions", (object?)originalExclusions ?? DBNull.Value), ("@auditBefore", auditBefore));
         }
     }
 

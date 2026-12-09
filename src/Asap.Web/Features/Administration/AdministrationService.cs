@@ -285,6 +285,7 @@ public sealed partial class AdministrationService(
         }
 
         var isReset = organizationId != LibraryScope.SystemOrganizationId && command.Reset;
+        string[] unrecognizedExclusions = [];
         if (command.Workflow.ExcludedPromotionToms is { } exclusions)
         {
             if (organizationId != LibraryScope.SystemOrganizationId)
@@ -294,10 +295,7 @@ public sealed partial class AdministrationService(
             try
             {
                 var choices = await polarisProvider.GetPromotionTomsAsync(cancellationToken);
-                if (exclusions.Except(choices.Select(row => row.SearchCode), StringComparer.Ordinal).Any())
-                {
-                    return new AdministrationResult("settings_payload_invalid", Message: "Select a current Polaris TOM.");
-                }
+                unrecognizedExclusions = exclusions.Except(choices.Select(row => row.SearchCode), StringComparer.Ordinal).ToArray();
             }
             catch (PolarisOperationalException exception)
             {
@@ -347,6 +345,15 @@ public sealed partial class AdministrationService(
             return new AdministrationResult(
                 "stale_version",
                 Message: "These settings changed in another session. Reload before saving.");
+        }
+
+        if (unrecognizedExclusions.Length > 0)
+        {
+            var workflow = await GetWorkflowAsync(context, organizationId, cancellationToken) ?? new WorkflowSettings();
+            if (unrecognizedExclusions.Except(workflow.ReadExcludedPromotionToms(), StringComparer.Ordinal).Any())
+            {
+                return new AdministrationResult("settings_payload_invalid", Message: "Select a current Polaris TOM.");
+            }
         }
 
         if (patronCodeValidation.Snapshot is not null)

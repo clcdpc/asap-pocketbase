@@ -914,6 +914,86 @@ async function verifyDirtyTemplateCaret(page) {
   await page.setViewportSize(viewport);
 }
 
+async function verifySystemDuplicateTemplates(page, suffix, saveSettings, ready) {
+  await page.locator('#settings-nav-templates').click();
+  const cardFor = key => page.locator(`#email-templates-editor [data-template-key="${key}"]`);
+  const duplicates = ['A', 'B'].map(letter => ({
+    key: `rejection:audit_duplicate_${letter.toLowerCase()}_${suffix}`,
+    subject: `System duplicate ${letter}`,
+    body: `System body ${letter}`
+  }));
+  for (const duplicate of duplicates) {
+    const card = cardFor(duplicate.key);
+    duplicate.id = await card.getAttribute('data-template-id');
+    assert.match(duplicate.id, /^\d+$/);
+    const name = `Duplicate rejection (${duplicate.subject}) · System template`;
+    await verifyTemplateSummary(page, card, name);
+    await page.getByRole('button', { name, exact: true }).press('Enter');
+    assert.equal(await card.locator('.template-body').isVisible(), true);
+    assert.equal(await card.locator('.template-body').inputValue(), duplicate.body);
+    await card.locator('.template-body').fill(`Edited ${duplicate.body}`);
+    await card.locator('.template-subject').fill(duplicates[0].subject);
+  }
+  assert.notEqual(duplicates[0].id, duplicates[1].id);
+
+  const builtinName = 'Submission confirmation';
+  const namedSubject = `Named ${suffix}`;
+  await page.locator('#add-email-template').click();
+  const draft = page.locator('#email-templates-editor [data-template-id=""]');
+  const namedKey = await draft.getAttribute('data-template-key');
+  await draft.locator('.template-display-name').fill(builtinName);
+  await draft.locator('.template-subject').fill(namedSubject);
+  await draft.locator('.template-body').fill('Named template with the same name as a built-in');
+  assert.equal(await draft.locator('[data-template-name-qualifier]').count(), 0);
+
+  const payload = await saveSettings();
+  for (const duplicate of duplicates) {
+    assert.equal(payload.templates.find(template => template.templateKey === duplicate.key)?.body, `Edited ${duplicate.body}`);
+  }
+  const idLabel = duplicate => `Duplicate rejection (Template ${duplicate.id}) · System template`;
+  for (const duplicate of duplicates) {
+    await verifyTemplateSummary(page, cardFor(duplicate.key), idLabel(duplicate));
+  }
+  await verifyTemplateSummary(page, page.locator('[data-template-key="suggestion_submitted"]'), `${builtinName} · System template`);
+  await verifyTemplateSummary(page, cardFor(namedKey), `${builtinName} (${namedSubject}) · System template`);
+
+  await page.reload({ waitUntil: 'networkidle' });
+  await ready('system');
+  for (const duplicate of duplicates) {
+    const card = cardFor(duplicate.key);
+    assert.equal(await card.getAttribute('data-template-id'), duplicate.id);
+    await verifyTemplateSummary(page, card, idLabel(duplicate));
+    const toggle = page.getByRole('button', { name: idLabel(duplicate), exact: true });
+    await toggle.press('Enter');
+    assert.equal(await card.locator('.template-subject').isVisible(), true);
+    assert.equal(await card.locator('.template-subject').inputValue(), duplicates[0].subject);
+    assert.equal(await card.locator('.template-body').inputValue(), `Edited ${duplicate.body}`);
+    await toggle.press('Space');
+  }
+}
+
+async function verifyRetiredPromotionExclusion(page, saveSettings) {
+  await page.locator('#settings-nav-workflow').click();
+  const retired = page.locator('#promotion-tom-retired');
+  const book = page.locator('#promotion-tom-bks');
+  const search = page.locator('#promotion-toms-search');
+  const count = page.locator('#promotion-toms-count');
+  assert.equal(await retired.isVisible(), true);
+  assert.equal(await retired.isChecked(), true);
+  assert.equal(await count.textContent(), '· 2 selected');
+  await search.fill('bks');
+  assert.equal(await retired.isHidden(), true);
+  await book.check();
+  assert.equal(await retired.isChecked(), true);
+  assert.equal(await count.textContent(), '· 3 selected');
+  const saved = await saveSettings();
+  assert.deepEqual([...saved.workflow.excludedPromotionToms].sort(), ['bks', 'ebk', 'retired']);
+  assert.equal(await retired.isChecked(), true);
+  assert.equal(await book.isChecked(), true);
+  assert.equal(await count.textContent(), '· 3 selected');
+  assert.equal(await page.locator('#settings-save').isDisabled(), true);
+}
+
 async function runCampaign2Editor(page, axeSource, args, report, saveSettings, ready) {
   await verifyEmailTemplateCards({ page, report,
     scan: (name, fullPage = false) => scan(page, axeSource, args.artifactRoot, report, name, false, fullPage) });
@@ -2646,6 +2726,14 @@ async function main() {
       await scan(page, axeSource, args.artifactRoot, report, 'desktop');
       await page.setViewportSize({ width: 390, height: 844 });
       await scan(page, axeSource, args.artifactRoot, report, 'mobile');
+      await page.setViewportSize({ width: 1280, height: 900 });
+      await page.locator('#settings-scope').selectOption('system');
+      await waitForSettingsReady('system');
+      await verifySystemDuplicateTemplates(page, args.formatCode, saveSettings, waitForSettingsReady);
+      await scan(page, axeSource, args.artifactRoot, report, 'system-duplicate-templates');
+      report.systemDuplicateTemplateSummaries = true;
+      await verifyRetiredPromotionExclusion(page, saveSettings);
+      report.retiredTomRoundTrip = true;
       assert.deepEqual(pageErrors, [], 'The library metadata journey raised browser errors.');
       assert.equal(traffic.externalRequests, 0, 'The library metadata journey requested external assets.');
       await page.close();

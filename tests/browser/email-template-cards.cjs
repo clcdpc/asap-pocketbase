@@ -41,6 +41,9 @@ async function verifyTemplateSummary(page, card, name) {
   const toggle = card.locator('[data-template-toggle]');
   const subject = card.locator('.settings-template-subject-excerpt');
   assert.equal(await toggle.getAttribute('aria-expanded'), 'false');
+  assert.equal(await card.locator('.settings-template-title').innerText(), name);
+  assert.equal(await subject.isVisible(), true);
+  assert.equal(await toggle.getAttribute('aria-describedby'), await subject.getAttribute('id'));
   const id = await toggle.getAttribute('aria-controls');
   const session = await page.context().newCDPSession(page);
   try {
