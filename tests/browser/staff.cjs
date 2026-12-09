@@ -3359,6 +3359,7 @@ async function verifyCrossPanelSettingsValidation(page, writeCount) {
   const limit = page.locator('#suggestion-limit'), message = page.locator('#suggestion-limit-message');
   const staffTab = page.locator('#settings-nav-staff'), workflowTab = page.locator('#settings-nav-workflow');
   const staffUrl = page.locator('#system-staff-url'), staffEmail = page.locator('#staff-add-email');
+  const staffRow = page.locator('#settings-staff-users-list .settings-staff-row:not(.inactive)').first();
   const savedStaffUrl = await staffUrl.inputValue();
   const staffUrlDraft = new URL(savedStaffUrl.endsWith('/') ? '/staff' : '/staff/', page.url()).href;
   const saved = [await leap.inputValue(), await sender.inputValue(), await limit.inputValue(), await message.inputValue()];
@@ -3405,6 +3406,7 @@ async function verifyCrossPanelSettingsValidation(page, writeCount) {
   await limit.fill('0');
   await message.fill(draft);
   await staffTab.click();
+  await staffRow.waitFor();
   await staffUrl.fill(staffUrlDraft);
   await page.locator('#staff-add-toggle').click();
   await staffEmail.fill('independent-staff-draft');
@@ -3423,7 +3425,6 @@ async function verifyCrossPanelSettingsValidation(page, writeCount) {
   await expectInvalidStaffEmail(staffEmail, () => page.locator('#staff-add-submit').click());
   await page.locator('#staff-add-cancel').click();
 
-  const staffRow = page.locator('#settings-staff-users-list .settings-staff-row:not(.inactive)').first();
   const rowEmail = staffRow.getByLabel(/^Email address/);
   await staffRow.locator('.settings-staff-summary').click();
   await rowEmail.fill('invalid-roster-email');
