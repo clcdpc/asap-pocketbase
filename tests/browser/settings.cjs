@@ -2199,6 +2199,8 @@ async function runLibraryParticipation(page, axeSource, args, report, ready, pos
     const libraries = accepted.filter(isLibrary), active = libraries.filter(row => row.isActive).length;
     assert.equal(await page.locator('#organizations-status-message').textContent(),
       `${active} of ${libraries.length} synchronized libraries active in ASAP; ${libraries.length - active} inactive.`);
+    assert.equal(await page.locator('#settings-participation-count').textContent(),
+      `${active} of ${libraries.length} libraries active`);
   };
   try {
     await page.locator('#settings-nav-start').click();
@@ -2239,7 +2241,7 @@ async function runLibraryParticipation(page, axeSource, args, report, ready, pos
     assertReferenceParents(catalog, 5);
     for (const id of [5, 6, 7]) assert.equal(initial.find(row => row.id === id).status, 'Inactive');
     const descriptions = await page.locator('#settings-organization-catalog').textContent();
-    assert.match(descriptions, /Changes apply to ASAP only/);
+    assert.match(descriptions, /Participation changes save immediately and apply to ASAP only/);
     await page.setViewportSize({ width: 1280, height: 900 });
     await scan(page, axeSource, args.artifactRoot, report, 'organizations-system-desktop');
     await page.setViewportSize({ width: 390, height: 844 });
@@ -2302,6 +2304,7 @@ async function runLibraryParticipation(page, axeSource, args, report, ready, pos
       catalog.filter(row => isLibrary(row) && !ownedLibraries.has(row.id)).map(row => [row.id, row.isActive]),
       'Participation actions preserve other legitimate libraries in the shared catalog.');
     await assertSummary(current);
+    assertCatalog(await visibleCatalog(), current);
     assert.equal(postedPayloads.length, beforeSettingsPosts, 'Participation changes never submit the global Settings form.');
     report.systemParticipationRoundTrip = true;
 

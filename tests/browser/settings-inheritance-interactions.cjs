@@ -116,7 +116,8 @@ exports.verifyInheritanceInteractions = async (page, args, report, ready, scan, 
       assert.equal(await label.evaluate(node => document.activeElement === node), true);
       await discard();
       assert.equal(await label.inputValue(), provider.label);
-      assert.match(await row.locator('[data-provider-status="label"]').textContent(), /^Using system value$/);
+      assert.equal(await row.locator('[data-provider-status]').count(), 0);
+      assert.deepEqual(await row.locator('.settings-inheritance-status').allTextContents(), ['Using system value']);
       await page.locator('#settings-nav-patron').click();
       assert.equal(await title.inputValue(), acceptedTitle);
       assert.equal(await page.locator('#settings-discard').isHidden(), true);
