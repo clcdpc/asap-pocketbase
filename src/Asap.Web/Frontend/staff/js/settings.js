@@ -424,7 +424,7 @@ export function createSettingsController({
   }
   let logoDraftUrl = null;
   let logoPreviewGeneration = 0;
-  let copyGeneration = 0;
+  let copyGeneration = 0, copyFocusEvents = null;
   let notificationGeneration = 0, staffStatusGeneration = 0;
   let clearGlobalNotification = null;
   let blockedDraftNotice = null;
@@ -447,6 +447,7 @@ export function createSettingsController({
   }
 
   function renderPublicLinks(data) {
+    retireCopyAttempt();
     const links = object(property(data, 'publicPatron'));
     const url = stringValue(property(links, 'url'));
     dom.publicLinks.hidden = !url;
@@ -460,7 +461,6 @@ export function createSettingsController({
     else dom.crossLibraryUrl.removeAttribute('href');
     delete dom.copyStatus.dataset.copyFailure;
     dom.copyStatusText.textContent = '';
-    copyGeneration += 1;
   }
 
   function renderOverview(data, systemSettings, polaris) {
@@ -542,30 +542,56 @@ export function createSettingsController({
     updateDirtyState();
   }
 
+  function retireCopyAttempt() {
+    copyGeneration += 1;
+    copyFocusEvents?.abort();
+    copyFocusEvents = null;
+  }
+
   async function copyPublicValue(button, control, label) {
+    if (!state.visible || state.activePanel !== 'patron' || state.loading ||
+        button.matches(':disabled') || button.closest('[hidden], [inert]')) return;
+    retireCopyAttempt();
     const context = captureSettingsContext();
-    const generation = ++copyGeneration;
+    const generation = copyGeneration;
+    const focusEvents = copyFocusEvents = new window.AbortController();
+    let ownsFocus = document.activeElement === button;
+    if (ownsFocus) {
+      button.addEventListener('blur', () => { ownsFocus = false; }, { once: true, signal: focusEvents.signal });
+    }
     const disclosure = control.closest('details');
     const selectText = `${label} could not be copied. Select the text and copy it manually.`;
     const openMarkup = `${label} could not be copied. Open the markup, then select the text and copy it manually.`;
     // Size the feedback before the user can move on to another editor.
     dom.copyStatus.dataset.copyFailure = disclosure ? openMarkup : selectText;
     dom.copyStatusText.textContent = '';
+    let copied;
     try {
       await navigator.clipboard.writeText(control.value);
-      if (!isSettingsContextCurrent(context) || generation !== copyGeneration) return;
-      dom.copyStatusText.textContent = `${label} copied.`;
-      notify(dom.copyStatusText.textContent, 'success');
+      copied = true;
     } catch {
-      if (!isSettingsContextCurrent(context) || generation !== copyGeneration || state.activePanel !== 'patron') return;
-      const ownsFocus = document.activeElement === button;
-      dom.copyStatusText.textContent = !ownsFocus && disclosure && !disclosure.open ? openMarkup : selectText;
-      if (!ownsFocus) return;
-      notify(dom.copyStatusText.textContent, 'error');
-      if (disclosure) disclosure.open = true;
-      focusSettingControl(control);
-      control.select();
+      copied = false;
+    } finally {
+      focusEvents.abort();
+      if (copyFocusEvents === focusEvents) copyFocusEvents = null;
     }
+    if (generation !== copyGeneration || !isSettingsContextCurrent(context) ||
+        !state.visible || state.activePanel !== 'patron') return;
+    if (copied) {
+      dom.copyStatusText.textContent = `${label} copied.`;
+      return;
+    }
+    const target = disclosure?.open === false ? disclosure : control;
+    if (ownsFocus && document.activeElement === button && control.isConnected &&
+        !control.matches(':disabled') && !control.closest('[hidden], [inert]') &&
+        target.checkVisibility?.({ visibilityProperty: true }) !== false) {
+      if (disclosure) disclosure.open = true;
+      if (control.checkVisibility?.({ visibilityProperty: true }) !== false) {
+        focusSettingControl(control);
+        control.select();
+      }
+    }
+    dom.copyStatusText.textContent = disclosure && !disclosure.open ? openMarkup : selectText;
   }
 
   const domainEditors = createSettingsDomainEditors({
@@ -982,6 +1008,7 @@ export function createSettingsController({
   }
 
   function cancelSettingsOperations() {
+    retireCopyAttempt();
     closeResetChooser();
     state.scalarIntents.delete(LOGO_RESET_KEY);
     clearBlockedDraftNotice();
@@ -2273,6 +2300,7 @@ export function createSettingsController({
     if (disposed || !state.staff || state.staff.role === 'staff') return;
     if (state.pendingMutation && state.pendingMutation !== options.owner) return false;
     if (!options.owner && !emailTest.retainForDeparture()) return false;
+    retireCopyAttempt();
     closeResetChooser();
     if (options.owner !== polarisTest && options.owner?.slot !== 'administration-settings-organization-sync') cancelPolarisTest();
     const report = options.report || notify;
@@ -3203,7 +3231,7 @@ export function createSettingsController({
       const organizations = validateOrganizationCatalog(organizationsResponse, scope, data, state.staff?.role === 'super_admin');
       return { isCurrent: current, accept() {
         const staffReview = scope === state.scope && state.awaitingReloadMutation?.slot === 'administration-staff-mutation';
-        cancelSettingsOperations(); releaseLogoDraft(); copyGeneration++;
+        cancelSettingsOperations(); releaseLogoDraft();
         state.scope = scope;
         if (!staffReview) { state.awaitingReload = false; state.awaitingReloadMutation = null; }
         acceptOrganizationCatalog(organizations);
@@ -3227,6 +3255,7 @@ export function createSettingsController({
     const changed = name !== state.activePanel;
     if (changed) {
       if (!emailTest.retainForDeparture()) return false;
+      if (state.activePanel === 'patron') retireCopyAttempt();
       closeResetChooser();
       if (commonAuthorsResetReveal) {
         commonAuthorsResetReveal = false;
@@ -3304,7 +3333,6 @@ export function createSettingsController({
       state.pendingMutation = null; state.saving = false; state.conflict = false; state.outcomeUncertain = false; state.awaitingReload = false; state.awaitingReloadMutation = null; state.unconfirmedMutation = null;
       dom.saveBar.inert = dom.form.inert = false; dom.form.removeAttribute('aria-busy');
       releaseLogoDraft();
-      copyGeneration += 1;
       state.data = null;
       renderSavedCustomizations();
       state.organizations = [];
@@ -3336,7 +3364,6 @@ export function createSettingsController({
     cancelSettingsOperations();
     pendingCommonAuthorsFocus = false;
     releaseLogoDraft();
-    copyGeneration += 1;
     state.visible = false;
     dom.form.hidden = true;
     state.staff = null;
@@ -3563,6 +3590,7 @@ export function createSettingsController({
   function suspend() {
     if (disposed) return false;
     if (state.pendingMutation || state.outcomeUncertain) return false;
+    retireCopyAttempt();
     closeResetChooser();
     state.visible = false;
     clearGlobalNotification?.();
@@ -3575,7 +3603,6 @@ export function createSettingsController({
     dom.logo.value = '';
     dom.discardLogoDraft.hidden = true;
     renderBrandingPreview();
-    copyGeneration += 1;
     reads.begin('administration-settings').abort();
     // Retire the read's loading ownership here; its late finally is no longer
     // current. Keep the invalidated catalog unready until a fresh read accepts it.

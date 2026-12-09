@@ -3423,6 +3423,67 @@ async function verifyCrossPanelSettingsValidation(page, writeCount) {
   await saveMessage(saved[3]);
 }
 
+async function verifySettingsClipboardIsolation(page, writeCount) {
+  await page.evaluate(() => {
+    const writeText = navigator.clipboard.writeText;
+    navigator.clipboard.writeText = () => new Promise(resolve => {
+      window.finishPatronCopy = () => {
+        navigator.clipboard.writeText = writeText;
+        delete window.finishPatronCopy;
+        resolve();
+      };
+    });
+  });
+  await page.locator('#copy-patron-iframe').press('Enter');
+  assert.equal(await page.evaluate(() => typeof window.finishPatronCopy), 'function');
+  await page.locator('#settings-nav-workflow').click();
+  const limit = page.locator('#suggestion-limit'), message = page.locator('#suggestion-limit-message');
+  const save = page.locator('#settings-save'), feedback = page.locator('#settings-message.error');
+  const savedLimit = await limit.inputValue(), savedMessage = await message.inputValue();
+  const draft = 'Keep this Workflow draft while the clipboard is pending.';
+  const writes = writeCount();
+  await limit.fill('0');
+  await message.fill(draft);
+  await save.click();
+  assert.equal(await limit.evaluate(node => document.activeElement === node && !node.validity.valid), true);
+  await feedback.filter({ hasText: 'Correct Weekly suggestion limit in Workflow.' }).waitFor();
+  await message.focus();
+  await message.evaluate(node => node.setSelectionRange(3, 17, 'backward'));
+
+  const snapshot = () => page.evaluate(async () => {
+    await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+    const get = id => document.getElementById(id);
+    const banner = get('app-status'), scroller = get('settings-scroll'), editor = get('suggestion-limit-message');
+    const box = node => node.getBoundingClientRect().toJSON();
+    return {
+      feedback: get('settings-message').textContent,
+      banner: { text: banner.textContent, className: banner.className, position: getComputedStyle(banner).position, box: box(banner) },
+      layout: [box(get('settings-view')), box(scroller), box(get('settings-save').closest('.settings-save-bar')), box(editor)],
+      scroll: [scrollX, scrollY, scroller.scrollLeft, scroller.scrollTop],
+      focus: document.activeElement.id,
+      selection: [editor.selectionStart, editor.selectionEnd, editor.selectionDirection],
+      draft: [get('suggestion-limit').value, editor.value],
+      clipboard: get('patron-copy-status').textContent
+    };
+  });
+  const before = await snapshot();
+  assert.equal(before.banner.text, before.feedback);
+  assert.equal(before.banner.className, 'status-message error');
+  assert.equal(before.banner.position, 'static');
+  assert.ok(before.banner.box.height > 0, 'The real application banner occupies space above Settings.');
+  assert.equal(before.focus, 'suggestion-limit-message');
+  assert.deepEqual(before.selection, [3, 17, 'backward']);
+  assert.deepEqual(before.draft, ['0', draft]);
+  assert.equal(writeCount(), writes, 'The weekly limit blocks the first Save.');
+  await page.evaluate(() => window.finishPatronCopy());
+  assert.deepEqual(await snapshot(), before, 'A late copy cannot change validation, the banner, Settings layout, or the active editor.');
+  await save.click();
+  assert.equal(await limit.evaluate(node => document.activeElement === node && !node.validity.valid), true);
+  assert.equal(writeCount(), writes, 'The weekly limit still blocks Save after the clipboard completes.');
+  await limit.fill(savedLimit);
+  await message.fill(savedMessage);
+}
+
 async function runNavigationSupport(browser, args, axeSource, report) {
   const { context, traffic } = await createContext(
     browser, { width: 1280, height: 900 }, args.baseOrigin, args.superIdentity);
@@ -3608,7 +3669,8 @@ async function runNavigationSupport(browser, args, axeSource, report) {
     await page.locator('#patron-copy-status').filter({ hasText: /copied\./ }).waitFor();
     assert.equal(await page.evaluate(() => window.__copiedPatronText),
       await page.locator('#patron-loader-markup').inputValue());
-    await page.locator('#settings-nav-workflow').click();
+    await verifySettingsClipboardIsolation(page, () => navigationWrites);
+    report.settingsClipboardIsolation = true;
 
     while (await page.locator('#patron-codes-editor button').count()) await page.locator('#patron-codes-editor button').first().click();
     await page.locator('#patron-code-picker').fill('Adult');
