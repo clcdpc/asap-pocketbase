@@ -147,8 +147,10 @@ export function createEmailTemplatePlaceholders({ root, panel, listen, captureCo
   function refreshCard(card) {
     const target = identity(card.owner);
     card.titleText.textContent = target.name;
-    card.event.textContent = target.usage === 'builtin'
-      ? definitionFor(card)?.whenSent || EVENTS[target.key] || '' : 'Named template';
+    card.ownership.textContent = captureContext()?.scope === 'system' ? ' · System template'
+      : target.kind === 'custom' ? ' · Library template' : ' · Inherited template';
+    card.event.textContent = target.usage === 'builtin' ? definitionFor(card)?.whenSent || EVENTS[target.key] || '' : '';
+    card.event.hidden = !card.event.textContent;
     const subject = effectiveText(card, 'subject');
     const body = effectiveText(card, 'body');
     const excerpt = value => {
@@ -156,7 +158,6 @@ export function createEmailTemplatePlaceholders({ root, panel, listen, captureCo
       return text.length > 120 ? `${text.slice(0, 119)}…` : text;
     };
     card.subjectExcerpt.textContent = `Subject: ${excerpt(subject)}`;
-    card.bodyExcerpt.textContent = `Body: ${excerpt(body)}`;
     card.previewSubject.textContent = exampleTemplateText(subject, target.key, target.usage, advertised, [...staffDefinitions.values()]);
     const exampleBody = target.usage === 'builtin' && target.key !== 'hold_placed' ? body.replaceAll('\\n', '\n') : body;
     card.previewBody.textContent = exampleTemplateText(exampleBody, target.key, target.usage, advertised, [...staffDefinitions.values()]);
@@ -353,16 +354,16 @@ export function createEmailTemplatePlaceholders({ root, panel, listen, captureCo
     chevron.setAttribute('aria-hidden', 'true');
     card.title = make('strong', 'settings-template-title');
     card.titleText = make('span');
-    card.title.append(card.titleText);
-    card.event = make('span', 'settings-template-event');
-    const excerpt = make('span', 'settings-template-excerpts');
+    card.ownership = make('span', 'settings-template-source');
+    card.title.append(card.titleText, card.ownership);
+    card.event = make('p', 'settings-template-event field-help');
     card.subjectExcerpt = make('span', 'settings-template-subject-excerpt');
-    card.bodyExcerpt = make('span', 'settings-template-body-excerpt');
-    excerpt.append(card.subjectExcerpt, card.bodyExcerpt);
-    card.toggle.append(chevron, card.title, card.event, excerpt);
+    card.toggle.append(chevron, card.title, card.subjectExcerpt);
     card.details = make('div', 'settings-template-details');
     card.details.id = `email-template-card-${++nextCardId}`;
     card.details.hidden = true;
+    card.title.id = `${card.details.id}-title`;
+    card.toggle.setAttribute('aria-labelledby', card.title.id);
     card.toggle.setAttribute('aria-controls', card.details.id);
     const admin = make('div', 'settings-template-admin');
     const layout = make('div', 'settings-template-layout');
@@ -388,7 +389,7 @@ export function createEmailTemplatePlaceholders({ root, panel, listen, captureCo
     card.error.id = `${card.details.id}-error`;
     card.error.setAttribute('role', 'alert');
     layout.append(editor, preview);
-    card.details.append(admin, layout, card.error);
+    card.details.append(card.event, admin, layout, card.error);
     owner.append(card.toggle, card.details);
     for (const control of editor.querySelectorAll('[data-template-field]')) card.entries.push(createEntry(card, control));
     if (owner.dataset.templateAudience === 'staff') {

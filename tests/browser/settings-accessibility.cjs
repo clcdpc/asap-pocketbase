@@ -173,6 +173,38 @@ async function verifyOverviewShortcuts(page, scope, bounded) {
   await start.click();
 }
 
+async function verifySectionJumps(page, prove) {
+  await page.locator('#settings-nav-patron').click();
+  const note = page.locator('#patron-login-note');
+  const original = await note.inputValue();
+  await note.fill('Unsaved navigation fixture');
+  for (const [panel, links] of [
+    ['patron', [
+      ['Patron text', 'patron-text-heading'],
+      ['Form setup', 'publication-options-heading'],
+      ['Auto-claim rules', 'auto-claim-rules-heading']
+    ]],
+    ['templates', [
+      ['Patron', 'patron-email-templates-title'],
+      ['Staff', 'staff-email-templates-title']
+    ]]
+  ]) {
+    await page.locator(`#settings-nav-${panel}`).click();
+    const url = page.url(), scope = await page.locator('#settings-save-scope').innerText();
+    for (const [label, heading] of links) {
+      await page.locator(`#settings-${panel}`).getByRole('link', { name: label, exact: true }).press('Enter');
+      await prove(page.locator(`#${heading}`));
+      assert.equal(page.url(), url);
+      assert.equal(await page.locator('#settings-save-scope').innerText(), scope);
+      assert.equal(await page.locator('#settings-save').isEnabled(), true);
+    }
+  }
+  await page.locator('#settings-nav-patron').click();
+  assert.equal(await note.inputValue(), 'Unsaved navigation fixture');
+  await note.fill(original);
+  assert.equal(await page.locator('#settings-save').isDisabled(), true);
+}
+
 async function clampedHorizontalMaximum(control) {
   // scrollWidth/clientWidth are integer CSS pixels while scrollLeft can be a
   // fractional native pixel at browser zoom. Measure its exact clamp only
@@ -712,6 +744,11 @@ async function verifyPatronClipboard(page, prove, beforeLibraryRead) {
   };
 
   await patronTab.click();
+  const openPortal = page.getByRole('link', { name: 'Open portal', exact: true });
+  assert.equal(await openPortal.getAttribute('href'), await page.locator('#patron-public-url').inputValue());
+  assert.equal(await openPortal.getAttribute('target'), '_blank');
+  assert.match(await openPortal.getAttribute('rel'), /noopener/);
+  assert.ok(await page.getByRole('heading', { name: 'Embed on your website' }).isVisible());
   const previousMessage = await settingsMessage.textContent();
   await page.evaluate(() => Object.defineProperty(navigator, 'clipboard', {
     configurable: true, value: { writeText: async () => { throw new Error('Clipboard denied'); } }
@@ -1098,6 +1135,8 @@ async function runSourceComponents(artifacts) {
         await scan(`consolidated-${name}`);
         await captureView(`consolidated-${name}`);
       }
+      await verifySectionJumps(page, prove);
+      assert.equal(await page.locator('#open-patron-portal').isHidden(), true);
       if (configuration.name === 'desktop') {
         for (const [width, orientation, display] of [[760, 'horizontal', 'flex'], [1280, 'vertical', 'grid']]) {
           await page.setViewportSize({ width, height: 900 });

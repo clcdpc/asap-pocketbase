@@ -350,6 +350,7 @@ export function createSettingsController({
     publicLinks: root.querySelector('#patron-public-links'),
     publicStatus: root.querySelector('#patron-public-url-status'),
     publicUrl: root.querySelector('#patron-public-url'),
+    openPortal: root.querySelector('#open-patron-portal'),
     iframeMarkup: root.querySelector('#patron-iframe-markup'),
     loaderMarkup: root.querySelector('#patron-loader-markup'),
     copyStatus: root.querySelector('#patron-copy-status'),
@@ -456,16 +457,21 @@ export function createSettingsController({
   function renderPublicLinks(data) {
     retireCopyAttempt();
     const links = object(property(data, 'publicPatron'));
-    const url = stringValue(property(links, 'url'));
+    const savedUrl = stringValue(property(links, 'url'));
+    const parsed = URL.canParse(savedUrl) ? new URL(savedUrl) : null;
+    const url = data.organization?.active !== false && parsed && ['https:', 'http:'].includes(parsed.protocol) &&
+      !parsed.username && !parsed.password ? savedUrl : '';
     dom.publicLinks.hidden = !url;
     dom.publicStatus.textContent = url ? '' : stringValue(property(data, 'publicPatronUnavailableReason'));
     dom.publicUrl.value = url;
     dom.iframeMarkup.value = stringValue(property(links, 'iframe'));
     dom.loaderMarkup.value = stringValue(property(links, 'autoResize'));
     for (const disclosure of dom.publicLinks.querySelectorAll('details')) disclosure.open = false;
-    dom.crossLibraryUrl.hidden = !url;
-    if (url) dom.crossLibraryUrl.href = url;
-    else dom.crossLibraryUrl.removeAttribute('href');
+    for (const link of [dom.openPortal, dom.crossLibraryUrl]) {
+      link.hidden = !url;
+      if (url) link.href = url;
+      else link.removeAttribute('href');
+    }
     delete dom.copyStatus.dataset.copyFailure;
     dom.copyStatusText.textContent = '';
   }
@@ -2110,12 +2116,11 @@ export function createSettingsController({
     for (const editor of templateEditors) {
       const builtin = editor.matches('fieldset');
       const accepted = builtin ? bySource.get(sourceIds.get(editor.dataset.templateKey)) : byId.get(editor.dataset.templateId);
-      markCustomized(editor.querySelector('.settings-template-title'), Boolean(accepted));
+      markCustomized(editor.querySelector('.settings-template-title'), Boolean(accepted && !accepted.isCustom));
       if (!builtin && accepted) additionalCustomized = true;
       const admin = editor.querySelector('.settings-template-admin');
       admin?.querySelector('.settings-template-ownership')?.remove();
-      const ownership = accepted?.isCustom ? 'Library template'
-        : builtin && accepted ? [
+      const ownership = builtin && accepted ? [
           accepted.displayName ? `Library display name: ${accepted.displayName}` : '',
           accepted.enabled === false ? 'Library visibility: Hidden' : ''
         ].filter(Boolean).join(' · ') : '';
@@ -3533,13 +3538,16 @@ export function createSettingsController({
     for (const button of root.querySelectorAll('[data-settings-target]')) {
       const target = root.querySelector(`#${button.dataset.settingsTarget}`);
       const panel = target.closest('[data-settings-panel-content]');
+      const inPage = button.matches('a');
       const reveal = () => {
-        if (activatePanel(panel.dataset.settingsPanelContent, true)) {
+        const name = panel.dataset.settingsPanelContent;
+        if ((inPage && name === state.activePanel) || activatePanel(name, true)) {
           target.focus({ preventScroll: true });
           target.scrollIntoView?.({ block: 'start', inline: 'nearest', behavior: 'instant' });
         }
       };
-      listen(button, 'click', () => {
+      listen(button, 'click', event => {
+        if (inPage) event.preventDefault();
         if (!state.visible || !state.data || state.loading || state.pendingMutation || state.awaitingReload ||
             dom.form.inert || button.matches(':disabled') || button.closest('[hidden]')) return;
         if (button.hasAttribute('data-settings-system-shortcut') && !isSystem()) {

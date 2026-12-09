@@ -680,8 +680,13 @@
             </section>
 
             <section id="settings-patron" class="settings-panel" role="tabpanel" tabindex="-1" data-settings-panel-content="patron" aria-labelledby="settings-nav-patron" hidden>
-              <div class="settings-panel-heading">
+              <div class="settings-panel-heading settings-heading-actions">
                 <h2>Patron experience</h2>
+                <nav class="settings-jump-links" aria-label="Patron experience sections">
+                  <a href="#patron-text-heading" data-settings-target="patron-text-heading">Patron text</a>
+                  <a href="#publication-options-heading" data-settings-target="publication-options-heading">Form setup</a>
+                  <a href="#auto-claim-rules-heading" data-settings-target="auto-claim-rules-heading">Auto-claim rules</a>
+                </nav>
               </div>
               <fieldset id="settings-public-patron" class="settings-fieldset">
                 <legend id="settings-public-patron-heading" tabindex="-1">Public patron portal</legend>
@@ -689,21 +694,27 @@
                 <div id="patron-public-links" data-settings-ignore="true" hidden>
                   <div class="settings-portal-row settings-portal-url">
                     <label class="settings-field"><span>Direct URL</span><textarea id="patron-public-url" rows="1" readonly></textarea></label>
-                    <button id="copy-patron-public-url" class="secondary-button" type="button">Copy URL</button>
+                    <div class="settings-inline-actions">
+                      <button id="copy-patron-public-url" class="secondary-button" type="button">Copy URL</button>
+                      <a id="open-patron-portal" class="secondary-button" target="_blank" rel="noopener" hidden>Open portal</a>
+                    </div>
                   </div>
-                  <div class="settings-portal-row">
-                    <details>
-                      <summary aria-label="View iframe markup">Iframe markup <span aria-hidden="true">View markup</span></summary>
-                      <textarea id="patron-iframe-markup" aria-label="Iframe markup" rows="3" readonly></textarea>
-                    </details>
-                    <button id="copy-patron-iframe" class="secondary-button" type="button">Copy iframe</button>
-                  </div>
-                  <div class="settings-portal-row">
-                    <details>
-                      <summary aria-label="View auto-resizing loader markup">Auto-resizing loader markup <span aria-hidden="true">View markup</span></summary>
-                      <textarea id="patron-loader-markup" aria-label="Auto-resizing loader markup" rows="4" readonly></textarea>
-                    </details>
-                    <button id="copy-patron-loader" class="secondary-button" type="button">Copy loader</button>
+                  <div class="settings-portal-embeds">
+                    <h3>Embed on your website</h3>
+                    <div class="settings-portal-row">
+                      <details>
+                        <summary aria-label="View iframe markup">Iframe markup <span aria-hidden="true">View markup</span></summary>
+                        <textarea id="patron-iframe-markup" aria-label="Iframe markup" rows="3" readonly></textarea>
+                      </details>
+                      <button id="copy-patron-iframe" class="secondary-button" type="button">Copy iframe</button>
+                    </div>
+                    <div class="settings-portal-row">
+                      <details>
+                        <summary aria-label="View auto-resizing loader markup">Auto-resizing loader markup <span aria-hidden="true">View markup</span></summary>
+                        <textarea id="patron-loader-markup" aria-label="Auto-resizing loader markup" rows="4" readonly></textarea>
+                      </details>
+                      <button id="copy-patron-loader" class="secondary-button" type="button">Copy loader</button>
+                    </div>
                   </div>
                 </div>
                 <p id="patron-copy-status" class="settings-result" role="status" aria-live="polite"><span></span></p>
@@ -737,7 +748,7 @@
                 </div>
               </fieldset>
               <fieldset class="settings-fieldset">
-                <legend id="patron-text-heading" data-settings-owned-group>Patron text</legend>
+                <legend id="patron-text-heading" data-settings-owned-group tabindex="-1">Patron text</legend>
                 <div class="settings-grid settings-grid-three">
                   <div class="settings-field" data-setting-section="patron" data-setting-key="pageTitle"><div class="patron-text-label"><label for="patron-page-title"><span>Page title</span></label></div><input id="patron-page-title" type="text"></div>
                   <label class="settings-field" data-setting-section="patron" data-setting-key="barcodeLabel"><span>Barcode label</span><input id="patron-barcode-label" type="text"></label>
@@ -789,7 +800,7 @@
               </fieldset>
               <fieldset class="settings-fieldset settings-collection" aria-labelledby="publication-options-heading">
                 <legend class="settings-collection-legend settings-heading-actions">
-                  <span id="publication-options-heading" data-settings-owned-group>Publication options</span>
+                  <span id="publication-options-heading" data-settings-owned-group tabindex="-1">Publication options</span>
                   <button id="add-publication-option" class="secondary-button" type="button"><i class="fa fa-plus" aria-hidden="true"></i> Add option</button>
                 </legend>
                 <div class="settings-domain-block">
@@ -827,7 +838,7 @@
               </fieldset>
               <fieldset class="settings-fieldset settings-collection" aria-labelledby="auto-claim-rules-heading">
                 <legend class="settings-collection-legend settings-heading-actions">
-                  <span id="auto-claim-rules-heading" data-settings-owned-group>Auto-claim rules</span>
+                  <span id="auto-claim-rules-heading" data-settings-owned-group tabindex="-1">Auto-claim rules</span>
                   <button id="add-auto-claim-rule" class="secondary-button" type="button"><i class="fa fa-plus" aria-hidden="true"></i> Add rule</button>
                 </legend>
                 <div class="settings-domain-block">
@@ -837,8 +848,12 @@
             </section>
 
             <section id="settings-templates" class="settings-panel" role="tabpanel" tabindex="-1" data-settings-panel-content="templates" aria-labelledby="settings-nav-templates" hidden>
-              <div class="settings-panel-heading">
+              <div class="settings-panel-heading settings-heading-actions">
                 <h2>Email templates</h2>
+                <nav class="settings-jump-links" aria-label="Email template audiences">
+                  <a href="#patron-email-templates-title" data-settings-target="patron-email-templates-title">Patron</a>
+                  <a href="#staff-email-templates-title" data-settings-target="staff-email-templates-title">Staff</a>
+                </nav>
               </div>
               <div class="settings-sender-summary settings-heading-actions">
                 <p id="email-template-sender"></p>
@@ -846,7 +861,7 @@
               </div>
               <div id="settings-template-editor" class="settings-template-audiences">
                 <section class="settings-template-audience" aria-labelledby="patron-email-templates-title">
-                  <h3 id="patron-email-templates-title">Patron email templates</h3>
+                  <h3 id="patron-email-templates-title" tabindex="-1">Patron email templates</h3>
                   <div class="settings-template-list">
                   <fieldset class="settings-fieldset settings-template" data-template-key="suggestion_submitted" data-template-prefix="submit" data-template-audience="patron">
                   <legend>Submission confirmation</legend>
@@ -880,7 +895,7 @@
                   </div>
                 </section>
                 <section class="settings-template-audience" aria-labelledby="staff-email-templates-title">
-                  <h3 id="staff-email-templates-title">Staff email templates</h3>
+                  <h3 id="staff-email-templates-title" tabindex="-1">Staff email templates</h3>
                   <p>Staff templates use System defaults with optional library overrides.</p>
                   <div class="settings-template-list">
                     <fieldset class="settings-fieldset settings-template" data-template-key="staff_title_assignment" data-template-prefix="staff-title-assignment" data-template-audience="staff">

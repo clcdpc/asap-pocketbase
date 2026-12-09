@@ -348,16 +348,25 @@ test('empty participation and library-only access explain their current state', 
 test('both overview summaries use the accepted library Settings snapshot', async () => {
   const staff = { ...actor, role: 'admin', organizationId: 2 };
   for (const { catalogActive, active, publicPatron, unavailableReason, portal } of [
-    { catalogActive: true, active: false, unavailableReason: 'This library is inactive; activate it before sharing its patron URL.' },
+    { catalogActive: true, active: false, publicPatron: { url: 'https://fixture.example.org/patron/?libraryOrgId=2' },
+      unavailableReason: 'This library is inactive; activate it before sharing its patron URL.' },
     { catalogActive: false, active: true, publicPatron: { url: 'https://fixture.example.org/patron/?libraryOrgId=2' },
       portal: 'Public URL and embed markup are available for this library.' },
-    { catalogActive: true, active: true, unavailableReason: 'Set a valid system Staff URL ending in /staff/ to generate public patron links.' }
+    { catalogActive: true, active: true, unavailableReason: 'Set a valid system Staff URL ending in /staff/ to generate public patron links.' },
+    { catalogActive: true, active: true, publicPatron: { url: 'javascript:void(0)' }, unavailableReason: 'The saved portal address is unavailable.' }
   ]) {
     await participationFixture(async ({ get, controller, writes }) => {
       assert.equal(controller.isReady(), true);
       assert.equal(get('#organizations-status-message').textContent,
         `This library is ${active ? 'active' : 'inactive'} in ASAP. Participation is managed at System level.`);
       assert.equal(get('#settings-overview-portal').textContent, portal || unavailableReason);
+      const open = get('#open-patron-portal');
+      assert.equal(open.hidden, !portal);
+      assert.equal(open.getAttribute('href'), portal ? publicPatron.url : null);
+      if (portal) {
+        assert.equal(open.target, '_blank');
+        assert.equal(open.rel, 'noopener');
+      }
       assert.equal(writes.length, 0);
     }, {
       staff, organizations: [organization(2, 'Only library', 2, 1, catalogActive)],

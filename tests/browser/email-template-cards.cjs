@@ -110,6 +110,12 @@ async function verifyEmailTemplateCards({ page, scan, report }) {
   try {
     const card = page.locator('[data-template-key="suggestion_submitted"]');
     const toggle = card.locator('[data-template-toggle]');
+    assert.match(await toggle.innerText(), /Subject:/);
+    assert.doesNotMatch(await toggle.innerText(), /Body:/);
+    const title = card.locator(`#${await toggle.getAttribute('aria-labelledby')}`);
+    await toggle.and(page.getByRole('button', { name: /^Submission confirmation · (System template|Inherited template|Customized)$/ })).waitFor();
+    assert.match(await title.innerText(), /Submission confirmation/);
+    assert.equal(await card.locator('.settings-template-preview').isHidden(), true);
     await toggle.focus(); await toggle.press('Enter');
     const secondToggle = page.locator('[data-template-key="purchase_approved"] [data-template-toggle]');
     await secondToggle.press('Space');
