@@ -4768,14 +4768,23 @@ async function runSettingsLayout(browser, args, axeSource, report) {
           assert.equal(await page.locator('#settings-save').isDisabled(), true);
         }
         if (section.name === 'staff') {
-          const input = await page.locator('#system-staff-url').boundingBox();
-          const action = await page.locator('#use-current-staff-url').boundingBox();
+          const staffUrl = page.locator('#system-staff-url');
+          const useCurrentAddress = page.getByRole('button', { name: 'Use current address', exact: true });
+          const savedUrl = await staffUrl.inputValue();
+          assert.equal(savedUrl, new URL('/staff/', args.baseOrigin).href);
+          assert.equal(await useCurrentAddress.isHidden(), true, 'Matching Staff URL needs no suggestion.');
+          await staffUrl.fill('https://layout.example.test/staff/');
+          const input = await staffUrl.boundingBox();
+          const action = await useCurrentAddress.boundingBox();
           assert.ok(input && action);
           if (name === 'desktop') {
             assert.ok(input.x + input.width < action.x && Math.abs(input.y + input.height - action.y - action.height) < 1);
           } else {
             assert.ok(input.y + input.height <= action.y && Math.abs(input.x - action.x) < 1);
           }
+          await staffUrl.fill(savedUrl);
+          assert.equal(await useCurrentAddress.isHidden(), true);
+          assert.equal(await page.locator('#settings-save').isDisabled(), true);
         }
         if (section.name === 'polaris') {
           if (name === 'desktop') {
