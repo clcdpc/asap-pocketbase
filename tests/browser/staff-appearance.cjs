@@ -136,7 +136,7 @@ async function verifyStaffAppearance({ page, baseURL, library, staffIds, scan, r
       const focusOverviewShortcut = async () => {
         await page.locator('#settings-nav-start').click();
         await page.keyboard.press('Tab');
-        const shortcut = page.locator('#settings-start [data-settings-target="settings-application-url"]');
+        const shortcut = page.getByRole('button', { name: 'Staff URL settings' });
         assert.equal(await shortcut.evaluate(button => document.activeElement === button && button.matches(':focus-visible') &&
           getComputedStyle(button).outlineStyle !== 'none' && parseFloat(getComputedStyle(button).outlineWidth) >= 2), true);
         return shortcut;
@@ -303,7 +303,7 @@ async function verifyStaffAppearance({ page, baseURL, library, staffIds, scan, r
             await check(`system-settings-${section}`, { surfaces: [`#settings-${section} :is(.settings-fieldset, .settings-template-card)`],
               text: [`#settings-${section} .settings-panel-heading h2`],
               controls: control ? [control] : [],
-              actions: control ? [] : ['#settings-templates [data-settings-target="settings-sender"]'] }, false);
+              actions: control ? [] : ['#settings-templates [data-settings-target="settings-sender-heading"]'] }, false);
           }
         }
         await page.locator('#settings-nav-staff').click();

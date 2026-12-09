@@ -35,7 +35,7 @@ async function until(predicate) {
   assert.ok(predicate(), 'Expected participation state');
 }
 
-async function participationFixture(journey, { staff = actor, organizations = catalog() } = {}) {
+async function participationFixture(journey, { staff = actor, organizations = catalog(), librarySettings = {} } = {}) {
   await fixture(async ui => {
     const { createSettingsController } = await ui.load('settings');
     ui.get('#workspace').hidden = false;
@@ -56,7 +56,9 @@ async function participationFixture(journey, { staff = actor, organizations = ca
           providers: [], formats: [], templates: [], branding: { hasLogo: false } };
         const libraries = model.catalog.filter(row => row.id > 1 && row.organizationCodeId === 2);
         return response(200, { orgId: scope, version: `settings-${model.version}`,
-          organization: scope === 'system' ? null : { id: Number(scope), name: 'Scoped library', active: true },
+          organization: scope === 'system' ? null : { id: Number(scope), name: 'Scoped library',
+            active: librarySettings.active ?? libraries.find(row => row.id === Number(scope))?.isActive },
+          publicPatron: librarySettings.publicPatron, publicPatronUnavailableReason: librarySettings.unavailableReason,
           stored: { configuredSystem: configured, libraryOverride: scope === 'system' ? null : { ...configured, patron: {} },
             systemSettings: { enabledLibraryOrgIds: libraries.filter(row => row.isActive).map(row => row.id),
               libraryOrgIds: libraries.map(row => row.id) },
@@ -123,7 +125,7 @@ test('summary navigation preserves unrelated drafts and later settings saves can
     const before = get('#settings-version').value;
     get('#manage-library-participation').click();
     assert.equal(get('#settings-polaris').hidden, false);
-    assert.equal(dom.window.document.activeElement, get('#settings-organization-catalog'));
+    assert.equal(dom.window.document.activeElement, get('#settings-organization-catalog-heading'));
     assert.deepEqual(panels, ['polaris']);
     assert.equal(get('#settings-scope').value, 'system');
     assert.equal(note.value, 'Unrelated draft');
@@ -311,4 +313,25 @@ test('empty participation and library-only access explain their current state', 
     assert.match(get('#organizations-status-message').textContent, /This library is active in ASAP/);
     assert.equal(get('#settings-organizations-list').querySelector('[role="switch"]'), null);
   }, { staff: { ...actor, role: 'admin', organizationId: 2 }, organizations: [organization(2, 'Only library', 2, 1, true)] });
+});
+
+test('both overview summaries use the accepted library Settings snapshot', async () => {
+  const staff = { ...actor, role: 'admin', organizationId: 2 };
+  for (const { catalogActive, active, publicPatron, unavailableReason, portal } of [
+    { catalogActive: true, active: false, unavailableReason: 'This library is inactive; activate it before sharing its patron URL.' },
+    { catalogActive: false, active: true, publicPatron: { url: 'https://fixture.example.org/patron/?libraryOrgId=2' },
+      portal: 'Public URL and embed markup are available for this library.' },
+    { catalogActive: true, active: true, unavailableReason: 'Set a valid system Staff URL ending in /staff/ to generate public patron links.' }
+  ]) {
+    await participationFixture(async ({ get, controller, writes }) => {
+      assert.equal(controller.isReady(), true);
+      assert.equal(get('#organizations-status-message').textContent,
+        `This library is ${active ? 'active' : 'inactive'} in ASAP. Participation is managed at System level.`);
+      assert.equal(get('#settings-overview-portal').textContent, portal || unavailableReason);
+      assert.equal(writes.length, 0);
+    }, {
+      staff, organizations: [organization(2, 'Only library', 2, 1, catalogActive)],
+      librarySettings: { active, publicPatron, unavailableReason }
+    });
+  }
 });

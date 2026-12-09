@@ -377,23 +377,23 @@
               </div>
               <ul class="settings-overview">
                 <li><div><strong>Application URL</strong><p id="settings-overview-staff-url"></p></div>
-                  <button class="secondary-button" type="button" data-settings-target="settings-application-url">Staff URL settings</button></li>
+                  <button class="secondary-button" type="button" data-settings-target="settings-application-url-heading">Staff URL settings</button></li>
                 <li><div><strong>Polaris</strong><p id="settings-overview-polaris"></p></div>
-                  <button class="secondary-button" type="button" data-settings-target="settings-polaris">Polaris settings</button></li>
+                  <button class="secondary-button" type="button" data-settings-target="settings-polaris-heading">Polaris settings</button></li>
                 <li><div><strong>Library participation</strong><p id="organizations-status-message" role="status" aria-live="polite"></p></div>
-                  <button id="manage-library-participation" class="secondary-button" type="button" data-settings-target="settings-organization-catalog" aria-controls="settings-organization-catalog">Manage library participation</button></li>
+                  <button id="manage-library-participation" class="secondary-button" type="button" data-settings-target="settings-organization-catalog-heading" aria-controls="settings-organization-catalog">Manage library participation</button></li>
                 <li><div><strong>Postmark</strong><p id="settings-overview-postmark"></p></div>
-                  <button class="secondary-button" type="button" data-settings-target="settings-postmark-connection">Postmark settings</button></li>
+                  <button class="secondary-button" type="button" data-settings-target="settings-postmark-connection-heading">Postmark settings</button></li>
                 <li><div><strong>Staff access</strong><p>Manage staff accounts and library roles for this scope.</p></div>
                   <button class="secondary-button" type="button" data-settings-target="staff-roster-heading">View staff roster</button></li>
                 <li><div><strong>Patron portal</strong><p id="settings-overview-portal"></p></div>
-                  <button class="secondary-button" type="button" data-settings-target="settings-public-patron">Public portal settings</button></li>
+                  <button class="secondary-button" type="button" data-settings-target="settings-public-patron-heading">Public portal settings</button></li>
               </ul>
             </section>
 
             <section id="settings-polaris" class="settings-panel" role="tabpanel" tabindex="-1" data-settings-panel-content="polaris" aria-labelledby="settings-nav-polaris" hidden>
               <div class="settings-panel-heading settings-heading-actions">
-                <h2>Polaris</h2>
+                <h2 id="settings-polaris-heading" tabindex="-1">Polaris</h2>
                 <div class="settings-inline-actions">
                   <button id="btn-test-polaris" class="secondary-button" type="button"><i class="fa fa-plug" aria-hidden="true"></i> Test connection</button>
                   <button id="btn-sync-organizations" class="secondary-button" type="button"><i class="fa fa-refresh" aria-hidden="true"></i> Sync organizations</button>
@@ -440,7 +440,7 @@
                 </div>
               </fieldset>
               <fieldset id="settings-organization-catalog" class="settings-fieldset" data-system-only="true" data-settings-ignore="true" tabindex="-1">
-                <legend>Library participation</legend>
+                <legend id="settings-organization-catalog-heading" tabindex="-1">Library participation</legend>
                 <p class="field-help">Active libraries participate in ASAP. Changes apply to ASAP only.</p>
                 <ul id="settings-organizations-list" class="settings-list" aria-live="polite"></ul>
               </fieldset>
@@ -459,15 +459,15 @@
                 <div data-email-test="context"></div>
                 <p data-email-test="result" class="settings-result" role="status" aria-live="polite" hidden></p>
               </div>
-              <fieldset id="settings-sender" class="settings-fieldset" tabindex="-1">
-                <legend data-settings-group="sender">Sender identity</legend>
+              <fieldset id="settings-sender" class="settings-fieldset">
+                <legend id="settings-sender-heading" data-settings-group="sender" tabindex="-1">Sender identity</legend>
                 <div class="settings-grid">
                   <label class="settings-field" data-setting-section="email" data-setting-key="fromAddress"><span>From email address</span><input id="email-from-address" type="email" autocomplete="email"></label>
                   <label class="settings-field" data-setting-section="email" data-setting-key="fromName"><span>From name</span><input id="email-from-name" type="text"></label>
                 </div>
               </fieldset>
-              <fieldset id="settings-postmark-connection" class="settings-fieldset" data-system-only="true" tabindex="-1">
-                <legend>Postmark connection</legend>
+              <fieldset id="settings-postmark-connection" class="settings-fieldset" data-system-only="true">
+                <legend id="settings-postmark-connection-heading" tabindex="-1">Postmark connection</legend>
                 <div class="settings-token-row">
                   <label class="settings-field" data-setting-section="email" data-setting-key="postmarkToken" data-secret="true" data-system-only="true"><span>Postmark server token</span><input id="email-postmark-token" type="password" autocomplete="new-password" aria-describedby="email-token-status"></label>
                   <label class="settings-field check-field" data-system-only="true"><input id="email-clear-postmark-token" type="checkbox"><span>Clear stored Postmark token</span></label>
@@ -480,8 +480,8 @@
               <div class="settings-panel-heading">
                 <h2>Staff access</h2>
               </div>
-              <fieldset id="settings-application-url" class="settings-fieldset" data-system-only="true" tabindex="-1">
-                <legend>Application URL</legend>
+              <fieldset id="settings-application-url" class="settings-fieldset" data-system-only="true">
+                <legend id="settings-application-url-heading" tabindex="-1">Application URL</legend>
                 <div class="settings-staff-url-control">
                   <label class="settings-field" data-setting-section="systemSettings" data-setting-key="staffUrl" data-system-only="true">
                     <span>Staff URL</span><input id="system-staff-url" type="url" autocomplete="url">
@@ -656,8 +656,8 @@
               <div class="settings-panel-heading">
                 <h2>Patron experience</h2>
               </div>
-              <fieldset id="settings-public-patron" class="settings-fieldset" tabindex="-1">
-                <legend>Public patron portal</legend>
+              <fieldset id="settings-public-patron" class="settings-fieldset">
+                <legend id="settings-public-patron-heading" tabindex="-1">Public patron portal</legend>
                 <p id="patron-public-url-status" class="field-help" role="status"></p>
                 <div id="patron-public-links" data-settings-ignore="true" hidden>
                   <div class="settings-portal-row settings-portal-url">
@@ -808,7 +808,7 @@
               </div>
               <div class="settings-sender-summary settings-heading-actions">
                 <p id="email-template-sender"></p>
-                <button class="secondary-button" type="button" data-settings-target="settings-sender">Edit sender identity</button>
+                <button class="secondary-button" type="button" data-settings-target="settings-sender-heading">Edit sender identity</button>
               </div>
               <div id="settings-template-editor" class="settings-template-audiences">
                 <section class="settings-template-audience" aria-labelledby="patron-email-templates-title">

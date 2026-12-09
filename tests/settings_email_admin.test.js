@@ -350,9 +350,9 @@ async function flush() {
 
     const senderSummary = document.getElementById('email-template-sender');
     assert.match(senderSummary.textContent, /^Saved sender:/);
-    const senderShortcut = document.querySelector('#settings-templates [data-settings-target="settings-sender"]');
+    const senderShortcut = document.querySelector('#settings-templates [data-settings-target="settings-sender-heading"]');
     senderShortcut.click();
-    assert.equal(document.activeElement.id, 'settings-sender');
+    assert.equal(document.activeElement.id, 'settings-sender-heading');
     const name = document.getElementById('email-from-name');
     name.value = 'Changed sender';
     name.dispatchEvent(new dom.window.Event('input', { bubbles: true }));
@@ -422,7 +422,7 @@ async function flush() {
     assert.strictEqual(controller.hasPendingMutation(), false);
 
     controller.activatePanel('start');
-    document.querySelector('[data-settings-target="settings-application-url"]').click();
+    document.querySelector('[data-settings-target="settings-application-url-heading"]').click();
     const form = document.getElementById('settings-form');
     const savedStaffUrl = staffUrlInput.value;
     form.inert = true;

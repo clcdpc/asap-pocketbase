@@ -156,7 +156,7 @@ const { JSDOM } = require('jsdom');
     delete document.execCommand;
     open(body);
 
-    const sender = document.querySelector('#settings-templates [data-settings-target="settings-sender"]');
+    const sender = document.querySelector('#settings-templates [data-settings-target="settings-sender-heading"]');
     const scroller = document.getElementById('settings-scroll');
     const originalFrame = window.requestAnimationFrame;
     const revealFrames = [], reveals = [];

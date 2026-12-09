@@ -1017,7 +1017,7 @@ async function runCampaign2Editor(page, axeSource, args, report, saveSettings, r
     await invalid.locator('.template-subject').fill('Duplicate');
     await invalid.locator('.template-body').fill('Duplicate body');
     await invalid.locator('[data-template-toggle]').click();
-    await page.locator('#settings-templates [data-settings-target="settings-sender"]').click();
+    await page.getByRole('button', { name: 'Edit sender identity' }).click();
     await page.locator('#email-from-name').fill('Must roll back');
     await page.locator('#settings-nav-workflow').click();
     const duplicatePosts = [];
@@ -1068,7 +1068,7 @@ async function runCampaign2Editor(page, axeSource, args, report, saveSettings, r
     await page.keyboard.press('Space');
     assert.equal(await submission.inputValue(), submissionBefore, 'Late events cannot reclaim the prior editor.');
     assert.equal(await purchase.inputValue(), `{{title}}${purchaseBefore}`);
-    await page.locator('#settings-templates [data-settings-target="settings-sender"]').focus();
+    await page.getByRole('button', { name: 'Edit sender identity' }).focus();
     await staleTitle.evaluate(button => button.click());
     assert.equal(await purchase.inputValue(), `{{title}}${purchaseBefore}`, 'An unrelated field clears insertion ownership.');
     await openCard(page.locator('#email-hold-subject'));
@@ -2204,7 +2204,7 @@ async function runLibraryParticipation(page, axeSource, args, report, ready, pos
     await scan(page, axeSource, args.artifactRoot, report, 'participation-summary-system-desktop');
     assert.equal(writes.length, systemSummaryWrites, 'Capturing the system summary does not submit any changes.');
     assert.equal(await page.locator('#settings-save').isDisabled(), true);
-    await page.locator('[data-settings-target="settings-application-url"]').click();
+    await page.getByRole('button', { name: 'Staff URL settings' }).click();
     const originalUrl = await page.locator('#system-staff-url').inputValue();
     const draftUrl = 'https://draft.example.org/staff/participation';
     await page.locator('#system-staff-url').fill(draftUrl);
@@ -2213,7 +2213,7 @@ async function runLibraryParticipation(page, axeSource, args, report, ready, pos
     await page.getByRole('button', { name: 'Manage library participation', exact: true }).focus();
     await page.keyboard.press('Enter');
     assert.equal(await page.locator('#settings-polaris').isVisible(), true);
-    assert.equal(await page.locator('#settings-organization-catalog').evaluate(node => node === document.activeElement), true);
+    assert.equal(await page.locator('#settings-organization-catalog-heading').evaluate(node => node === document.activeElement), true);
     assert.equal(await page.locator('#system-staff-url').inputValue(), draftUrl);
     assert.equal(await page.locator('#settings-save').isEnabled(), true);
     assert.equal(await page.locator('#settings-scope').inputValue(), 'system');

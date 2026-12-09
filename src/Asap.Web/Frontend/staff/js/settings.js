@@ -1680,9 +1680,11 @@ export function createSettingsController({
     const systemSummary = libraries.length
       ? `${activeCount} of ${libraries.length} synchronized libraries active in ASAP; ${libraries.length - activeCount} inactive.`
       : 'No eligible libraries are synchronized. Sync organizations in Polaris to load library participation.';
-    const library = libraries.find(organization => organization.id === Number(state.scope));
+    const libraryActive = state.data?.organization?.active;
     dom.organizationStatus.textContent = isSystem() ? systemSummary
-      : `This library is ${library?.isActive ? 'active' : 'inactive'} in ASAP. Participation is managed at System level.`;
+      : typeof libraryActive === 'boolean'
+        ? `This library is ${libraryActive ? 'active' : 'inactive'} in ASAP. Participation is managed at System level.`
+        : 'Library participation status is unavailable.';
     for (const organization of libraries) {
       const active = organization.isActive;
       const status = node('span', { text: active ? 'Active' : 'Inactive' });
@@ -3452,7 +3454,11 @@ export function createSettingsController({
         if (!state.visible || !state.data || state.loading || state.pendingMutation || state.awaitingReload ||
             dom.form.inert || button.matches(':disabled')) return;
         if (activatePanel(panel.dataset.settingsPanelContent, true)) {
-          focusSettingControl(target.matches(':disabled') ? panel : target);
+          target.focus({ preventScroll: true });
+          const explanation = target.closest('fieldset:disabled')?.previousElementSibling;
+          const showExplanation = explanation?.matches('.settings-scope-explanation:not([hidden])');
+          if (showExplanation) explanation.scrollIntoView?.({ block: 'start', inline: 'nearest', behavior: 'instant' });
+          target.scrollIntoView?.({ block: showExplanation ? 'nearest' : 'start', inline: 'nearest', behavior: 'instant' });
         }
       });
     }

@@ -110,7 +110,8 @@ const { JSDOM } = require('jsdom');
     assert.equal(shortcuts.length, 6);
     for (const shortcut of shortcuts) {
       const target = document.getElementById(shortcut.dataset.settingsTarget);
-      assert.ok(target?.closest('[data-settings-panel-content]') && target.tabIndex === -1, shortcut.textContent);
+      assert.ok(target?.matches('h2, h3, legend') && target.closest('[data-settings-panel-content]') && target.tabIndex === -1,
+        shortcut.textContent);
     }
     assert.deepStrictEqual(controls(document.getElementById('settings-polaris')), [
       'polaris-host', 'polaris-access-id', 'polaris-api-key', 'polaris-domain',
@@ -147,7 +148,7 @@ const { JSDOM } = require('jsdom');
     assert.strictEqual(legend('email-from-address'), 'Sender identity');
     assert.equal(document.querySelectorAll('[data-setting-section="email"][data-setting-key="fromAddress"]').length, 1);
     assert.equal(document.querySelectorAll('[data-setting-section="email"][data-setting-key="fromName"]').length, 1);
-    assert.ok(document.querySelector('#settings-templates [data-settings-target="settings-sender"]'));
+    assert.ok(document.querySelector('#settings-templates [data-settings-target="settings-sender-heading"]'));
     assert.deepStrictEqual(controls(fieldset('email-postmark-token')), ['email-postmark-token', 'email-clear-postmark-token']);
     assert.strictEqual(legend('email-postmark-token'), 'Postmark connection');
     assert.strictEqual(document.getElementById('email-token-status').closest('fieldset'), fieldset('email-postmark-token'));

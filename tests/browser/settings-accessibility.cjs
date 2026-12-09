@@ -12,6 +12,14 @@ const rejectedLoginNote = 'Bring a favorite book.';
 const loginNoteError = 'Include a library card reminder in the Login note.';
 const keys = ['suggestion_submitted', 'purchase_approved', 'already_owned', 'hold_placed', 'rejected'];
 const frontend = path.resolve(__dirname, '../../src/Asap.Web/Frontend');
+const organizations = [
+  { id: 1, name: 'System', organizationCodeId: 1, parentOrganizationId: null, isActive: true, version: 'org1' },
+  { id: 2, name: 'Library Two', organizationCodeId: 2, parentOrganizationId: 1, isActive: true, version: 'org2' },
+  ...Array.from({ length: 25 }, (_, index) => ({
+    id: index + 3, name: `Test Library ${index + 3}`, organizationCodeId: 2, parentOrganizationId: 1,
+    isActive: false, version: `org${index + 3}`
+  }))
+];
 
 function settingsData(scope) {
   const empty = { exists: false, values: [] };
@@ -26,8 +34,8 @@ function settingsData(scope) {
     commonCreators: { exists: true, values: ['Fixture creator one', `A long fixture creator name ${'catalog label '.repeat(10)}`] },
     allowedPatronCodeIds: empty,
     providers: [], formats: [], templates: [], branding: { hasLogo: false, altText: 'Fixture' } };
-  return { orgId: scope, version: 'settings-v1', organization: scope === 'system' ? null : { id: 2, name: 'Library Two' },
-    stored: { systemSettings: { enabledLibraryOrgIds: [2], libraryOrgIds: [2] }, polaris: {},
+  return { orgId: scope, version: 'settings-v1', organization: scope === 'system' ? null : { id: 2, name: 'Library Two', active: true },
+    stored: { systemSettings: { enabledLibraryOrgIds: [2], libraryOrgIds: organizations.slice(1).map(row => row.id) }, polaris: {},
       configuredSystem: configured, libraryOverride: scope === 'system' ? null : {
         publicationOptions: empty, commonCreators: { exists: false, values: [] }, allowedPatronCodeIds: empty,
         providers: [], formats: [], templates: []
@@ -101,6 +109,70 @@ function assertBoundedSettings(layout) {
     Math.abs(layout.innerHeight - layout.footer.bottom) <= 1, JSON.stringify(layout));
   assert.ok(!layout.status || layout.status.bottom <= layout.pane.top + 1,
     'A global status message stays above the Settings workspace and its footer.');
+}
+
+async function verifyOverviewShortcuts(page, scope, bounded) {
+  const start = page.locator('#settings-nav-start');
+  const overview = page.locator('#settings-start');
+  const system = scope === 'system';
+  const layout = await settingsLayout(page);
+  if (bounded !== undefined) assert.equal(layout.bounded, bounded, JSON.stringify(layout));
+  if (!layout.bounded) assert.equal(layout.pageScrolls, true);
+  const assertRevealed = async control => {
+    const proof = await focusProof(control);
+    assert.ok(proof.fullVertical && proof.unobscured, JSON.stringify(proof));
+    return proof;
+  };
+  const activate = async (shortcut, panel, heading) => {
+    await shortcut.press('Enter');
+    const proof = await assertRevealed(page.locator(`#${heading}`));
+    assert.ok(proof.active && proof.focusVisible && proof.outlineWidth >= 2, JSON.stringify(proof));
+    assert.equal(await page.locator(`#settings-nav-${panel}`).getAttribute('aria-selected'), 'true');
+    assert.equal(await page.locator('#settings-scope').inputValue(), scope);
+    assert.equal(await page.locator('#settings-save').isDisabled(), true);
+  };
+
+  await start.click();
+  assert.equal(await overview.locator('[data-settings-target]').count(), 6);
+  for (const [name, panel, heading] of [
+    ['Staff URL settings', 'staff', 'settings-application-url-heading'],
+    ['Polaris settings', 'polaris', 'settings-polaris-heading'],
+    ['Manage library participation', 'polaris', 'settings-organization-catalog-heading'],
+    ['Postmark settings', 'smtp', 'settings-postmark-connection-heading'],
+    ['View staff roster', 'staff', 'staff-roster-heading'],
+    ['Public portal settings', 'patron', 'settings-public-patron-heading']
+  ]) {
+    const shortcut = overview.getByRole('button', { name, exact: true });
+    if (!system && name === 'Manage library participation') {
+      assert.equal(await shortcut.isDisabled(), true);
+      continue;
+    }
+    await activate(shortcut, panel, heading);
+    if (name === 'Polaris settings') {
+      for (const id of ['btn-test-polaris', 'btn-sync-organizations']) {
+        const action = page.locator(`#${id}`);
+        await assertRevealed(action);
+        assert.equal(await action.isEnabled(), system);
+      }
+    }
+    if (name === 'Manage library participation') {
+      const switches = page.locator('#settings-organizations-list').getByRole('switch');
+      assert.equal(await switches.count(), 26);
+      await assertRevealed(switches.first());
+    }
+    if (!system && (name === 'Staff URL settings' || name === 'Postmark settings')) {
+      const notice = page.locator(`#${heading}`).locator('xpath=../preceding-sibling::*[1]');
+      assert.equal(await notice.evaluate(node => node.matches('.settings-scope-explanation')), true);
+      const proof = await focusProof(notice);
+      assert.ok(proof.unobscured && proof.bounds.top >= proof.limits.top - 1 &&
+        proof.bounds.bottom <= proof.limits.bottom + 1, JSON.stringify(proof));
+    }
+    await start.click();
+  }
+
+  await page.locator('#settings-nav-templates').click();
+  await activate(page.getByRole('button', { name: 'Edit sender identity' }), 'smtp', 'settings-sender-heading');
+  await start.click();
 }
 
 async function clampedHorizontalMaximum(control) {
@@ -871,10 +943,7 @@ async function runSourceComponents(artifacts) {
           libraryVersion = 'settings-v3';
           return route.fulfill({ json: { code: 'reset', data: { orgId: '2', version: libraryVersion } } });
         }
-        if (url.pathname === '/api/asap/staff/organizations') return route.fulfill({ json: { data: [
-          { id: 1, name: 'System', organizationCodeId: 1, parentOrganizationId: null, isActive: true, version: 'org1' },
-          { id: 2, name: 'Library Two', organizationCodeId: 2, parentOrganizationId: 1, isActive: true, version: 'org2' }
-        ] } });
+        if (url.pathname === '/api/asap/staff/organizations') return route.fulfill({ json: { data: organizations } });
         if (url.pathname === '/api/asap/staff/polaris/promotion-toms') return route.fulfill({ json: { data: tomChoicesAvailable ? [
           { searchCode: 'ebk', description: 'eBook' }, { searchCode: 'aeb', description: 'eAudiobook' }
         ] : [] } });
@@ -969,23 +1038,24 @@ async function runSourceComponents(artifacts) {
       assert.equal(await firstTab.getAttribute('aria-selected'), 'true');
       await page.keyboard.press('Enter'); assert.equal(await page.locator('#settings-nav-polaris').getAttribute('aria-selected'), 'true');
       await firstTab.click();
-      const overview = page.locator('#settings-start [data-settings-target]');
-      assert.equal(await overview.count(), 6);
-      for (const shortcut of await overview.all()) {
-        const target = await shortcut.getAttribute('data-settings-target');
-        await shortcut.press('Enter');
-        assert.equal(await page.evaluate(() => document.activeElement.id), target);
-        assert.equal(await page.locator('#settings-scope').inputValue(), 'system');
-        assert.equal(await page.locator('#settings-save').isDisabled(), true);
-        await firstTab.click();
-      }
+      const verifyShortcuts = async scope => {
+        await verifyOverviewShortcuts(page, scope, configuration.zoom === 1 ? true : undefined);
+        if (configuration.name !== 'mobile') return;
+        const viewport = page.viewportSize();
+        await page.setViewportSize({ width: 390, height: 325 });
+        await page.waitForFunction(() => !document.getElementById('settings-view').classList.contains('bounded'));
+        await verifyOverviewShortcuts(page, scope, false);
+        await page.setViewportSize(viewport);
+        await page.waitForFunction(() => document.getElementById('settings-view').classList.contains('bounded'));
+      };
+      await verifyShortcuts('system');
       if (configuration.name === 'desktop') {
         await page.locator('#settings-nav-smtp').click();
         const sender = page.locator('#email-from-name');
         await sender.fill('Fixture sender draft');
         await page.locator('#settings-nav-templates').click();
         assert.match(await page.locator('#email-template-sender').textContent(), /^Unsaved sender draft: Fixture sender draft/);
-        await page.locator('#settings-templates [data-settings-target="settings-sender"]').press('Enter');
+        await page.getByRole('button', { name: 'Edit sender identity' }).press('Enter');
         assert.equal(await sender.inputValue(), 'Fixture sender draft');
         await sender.fill('Fixture');
         await page.locator('#settings-nav-templates').click();
@@ -1564,6 +1634,7 @@ async function runSourceComponents(artifacts) {
       shortFooterFixtures = configuration.name === 'mobile';
       await page.locator('#settings-scope').selectOption('2');
       await page.waitForFunction(() => window.accessibilitySettings.currentScope() === '2' && window.accessibilitySettings.isReady());
+      if (configuration.zoom === 1) await verifyShortcuts('2');
       if (shortFooterFixtures) {
         await verifyShortFooterFocus(page, prove, scan);
         assert.equal(writes.length, 1, 'The short-viewport keyboard checks do not save drafts.');
