@@ -37,13 +37,15 @@ async function geometry(card, stacked) {
   return result;
 }
 
-async function verifyTemplateSummary(page, card, name) {
+async function verifyTemplateSummary(page, card, name, { expanded = false, subjectText } = {}) {
   const toggle = card.locator('[data-template-toggle]');
   const subject = card.locator('.settings-template-subject-excerpt');
-  assert.equal(await toggle.getAttribute('aria-expanded'), 'false');
+  assert.equal(await toggle.getAttribute('aria-expanded'), String(expanded));
   assert.equal(await card.locator('.settings-template-title').innerText(), name);
   assert.equal(await subject.isVisible(), true);
   assert.equal(await toggle.getAttribute('aria-describedby'), await subject.getAttribute('id'));
+  const description = await subject.innerText();
+  if (subjectText !== undefined) assert.equal(description, `Subject: ${subjectText}`);
   const id = await toggle.getAttribute('aria-controls');
   const session = await page.context().newCDPSession(page);
   try {
@@ -52,7 +54,7 @@ async function verifyTemplateSummary(page, card, name) {
     const { nodes: [button] } = await session.send('Accessibility.getPartialAXTree', { nodeId, fetchRelatives: false });
     assert.equal(button.role.value, 'button');
     assert.equal(button.name.value, name);
-    assert.equal(button.description?.value, await subject.innerText());
+    assert.equal(button.description?.value, description);
   } finally {
     await session.detach();
   }

@@ -2081,33 +2081,6 @@ export function createSettingsController({
     return target?.querySelector('.settings-use-system');
   }
 
-  function qualifyDuplicateTemplateNames(editors) {
-    const byName = new Map();
-    for (const editor of editors) {
-      const heading = editor.querySelector('.settings-template-title');
-      heading?.querySelector('[data-template-name-qualifier]')?.remove();
-      if (!heading || !state.data) continue;
-      const name = heading.firstChild.textContent.trim().toLowerCase();
-      const matches = byName.get(name) || [];
-      const subject = editor.querySelector('[data-template-field="subject"]').value.trim().replace(/\s+/g, ' ');
-      const excerpt = subject.length > 48 ? `${subject.slice(0, 47)}…` : subject;
-      matches.push({ editor, heading, excerpt });
-      byName.set(name, matches);
-    }
-    for (const matches of byName.values()) {
-      if (matches.length < 2) continue;
-      const excerpts = new Set(matches.map(item => item.excerpt));
-      const distinctSubjects = excerpts.size === matches.length && !excerpts.has('');
-      for (const { editor, heading, excerpt } of matches) {
-        if (!editor.matches('.settings-template-row')) continue;
-        const id = editor.dataset.templateSourceId || editor.dataset.templateId;
-        if (!distinctSubjects && !id) continue;
-        const qualifier = distinctSubjects ? excerpt : `Template ${id}`;
-        heading.firstChild.after(node('span', { 'data-template-name-qualifier': '', text: ` (${qualifier})` }));
-      }
-    }
-  }
-
   function renderSavedCustomizations() {
     const summary = isSystem() ? null : state.data?.customizations;
     const groups = new Set(summary?.selectedGroups);
@@ -2121,7 +2094,6 @@ export function createSettingsController({
       .map(row => [row.templateKey, String(row.id)]));
     let additionalCustomized = false;
     const templateEditors = root.querySelectorAll('fieldset.settings-template, .settings-template-row');
-    qualifyDuplicateTemplateNames(templateEditors);
     for (const editor of templateEditors) {
       const builtin = editor.matches('fieldset');
       const accepted = builtin ? bySource.get(sourceIds.get(editor.dataset.templateKey)) : byId.get(editor.dataset.templateId);

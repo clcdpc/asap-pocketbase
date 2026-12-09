@@ -54,6 +54,7 @@ export function createEmailTemplatePlaceholders({ root, panel, listen, captureCo
   let opened = null;
   let validationNotice = null;
   let focusSequence = 0, restoringEditorFocus = false;
+  let nextDraftNumber = 0;
   const status = make('span', 'sr-only');
   status.setAttribute('role', 'status');
   status.setAttribute('aria-live', 'polite');
@@ -142,6 +143,42 @@ export function createEmailTemplatePlaceholders({ root, panel, listen, captureCo
       return card.owner.dataset[role === 'subject' ? 'templateInheritedSubject' : 'templateInheritedBody'] ?? control.value;
     }
     return control.value;
+  }
+
+  function refreshNameQualifiers() {
+    const byName = new Map();
+    for (const owner of panel.querySelectorAll('fieldset.settings-template, .settings-template-row')) {
+      const card = cards.get(owner);
+      if (!card) continue;
+      const name = card.titleText.textContent.toLowerCase();
+      const matches = byName.get(name) || [];
+      const subject = effectiveText(card, 'subject').trim().replace(/\s+/g, ' ');
+      const excerpt = subject.length > 48 ? `${subject.slice(0, 47)}…` : subject;
+      matches.push({ card, excerpt });
+      byName.set(name, matches);
+    }
+    for (const matches of byName.values()) {
+      const excerpts = new Set(matches.map(item => item.excerpt));
+      const distinctSubjects = excerpts.size === matches.length && !excerpts.has('');
+      for (const { card, excerpt } of matches) {
+        if (!card.owner.matches('.settings-template-row')) continue;
+        const current = card.title.querySelector('[data-template-name-qualifier]');
+        if (matches.length === 1) {
+          current?.remove();
+          continue;
+        }
+        const id = card.owner.dataset.templateSourceId || card.owner.dataset.templateId;
+        const qualifier = distinctSubjects ? excerpt : id ? `Template ${id}` : `New template ${card.draftNumber}`;
+        const text = ` (${qualifier})`;
+        if (!current) {
+          const label = make('span', '', text);
+          label.dataset.templateNameQualifier = '';
+          card.titleText.after(label);
+        } else if (current.textContent !== text) {
+          current.textContent = text;
+        }
+      }
+    }
   }
 
   function refreshCard(card) {
@@ -340,7 +377,8 @@ export function createEmailTemplatePlaceholders({ root, panel, listen, captureCo
 
   function ensureCard(owner) {
     if (cards.has(owner)) return cards.get(owner);
-    const card = { owner, entries: [] };
+    const draftNumber = owner.matches('.settings-template-row') && !owner.dataset.templateId ? ++nextDraftNumber : null;
+    const card = { owner, entries: [], draftNumber };
     owner.classList.add('settings-template-card');
     const legend = owner.querySelector('legend');
     if (legend) legend.classList.add('sr-only');
@@ -430,6 +468,7 @@ export function createEmailTemplatePlaceholders({ root, panel, listen, captureCo
       }
       refreshCard(card);
     }
+    refreshNameQualifiers();
   }
 
   function showError(control, message = control.validationMessage) {
@@ -464,6 +503,7 @@ export function createEmailTemplatePlaceholders({ root, panel, listen, captureCo
       card.validationContext = null;
     }
     refreshCard(card);
+    if (event.target.matches('.template-display-name, [data-template-field="subject"]')) refreshNameQualifiers();
     if (!restoringEditorFocus && event.target.matches('input[type="text"]')) {
       const sequence = ++focusSequence, context = captureContext();
       // A single-line edit can move the caret horizontally while its row is clipped.

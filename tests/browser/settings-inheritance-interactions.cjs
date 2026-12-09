@@ -351,18 +351,21 @@ async function verifyCustomizationDiscovery(page, args, report, ready, scan, sav
 
 async function verifyDuplicateTemplateResets(page, args, report, saveSettings, { read }) {
   const keys = ['a', 'b'].map(suffix => `rejection:audit_duplicate_${suffix}_${args.formatCode}`);
+  const cards = keys.map(key => page.locator(`[data-template-key="${key}"]`));
   const subjects = ['Library duplicate A', 'Library duplicate B'];
-  const { choice, open, choose } = resetChooser(page);
+  const subjectChoice = subject => `Duplicate rejection (${subject}) → Subject`;
+  const { dialog, choice, open, choose } = resetChooser(page);
+  const choices = () => dialog.locator('[data-reset-choice]').allTextContents();
   const before = await read(args.scopeId);
   await open();
+  const savedChoices = await choices();
   for (const subject of subjects) {
-    assert.equal(await choice(`Duplicate rejection (${subject}) → Subject`).count(), 1);
+    assert.equal(await choice(subjectChoice(subject)).count(), 1);
     assert.equal(await choice(`Duplicate rejection (${subject}) → Entire template`).count(), 1);
   }
   await page.keyboard.press('Escape');
-  for (const [index, key] of keys.entries()) {
-    await choose(`Duplicate rejection (${subjects[index]}) → Subject`);
-    const card = page.locator(`[data-template-key="${key}"]`);
+  for (const [index, card] of cards.entries()) {
+    await choose(subjectChoice(subjects[index]));
     const toggle = card.locator('[data-template-toggle]');
     assert.equal(await toggle.getAttribute('aria-expanded'), 'true');
     assert.ok((await toggle.textContent()).includes(`Duplicate rejection (${subjects[index]})`));
@@ -370,9 +373,38 @@ async function verifyDuplicateTemplateResets(page, args, report, saveSettings, {
     assert.equal(await active(reset), true);
     assert.equal(await reset.evaluate(node => node.matches(':focus-visible')), true);
   }
+  const first = cards[0], subject = first.locator('.template-subject');
+  const subjectStatus = first.locator('[data-template-status="subject"]');
+  await subject.fill(subjects[1]);
+  assert.equal(await active(subject), true);
+  assert.equal(await subjectStatus.locator('.settings-inheritance-status').textContent(), 'Library setting · Unsaved');
+  for (const card of cards) {
+    const id = await card.getAttribute('data-template-source-id');
+    assert.match(id, /^\d+$/);
+    const name = `Duplicate rejection (Template ${id}) · Customized`;
+    assert.equal(await card.getByRole('button', { name, exact: true }).getAttribute('aria-expanded'), 'true');
+    assert.equal(await card.locator('.settings-template-subject-excerpt').innerText(), `Subject: ${subjects[1]}`);
+  }
   assert.equal((await read(args.scopeId)).version, before.version);
-  await choose(`Duplicate rejection (${subjects[0]}) → Subject`);
-  await page.locator(`[data-template-key="${keys[0]}"] [data-template-status="subject"] .settings-use-system`).press('Enter');
+
+  await open();
+  assert.deepEqual(await choices(), savedChoices, 'The reset chooser still uses saved template summaries.');
+  await page.keyboard.press('Escape');
+  const firstChoice = subjectChoice(subjects[0]);
+  await choose(firstChoice);
+  await subjectStatus.locator('.settings-use-system').press('Enter');
+  const inheritedSubject = 'System duplicate A';
+  assert.equal(await subject.inputValue(), inheritedSubject);
+  assert.equal(await active(subject), true);
+  assert.equal(await subjectStatus.locator('.settings-inheritance-status').textContent(), 'Using system value · Unsaved');
+  for (const [index, currentSubject] of [inheritedSubject, subjects[1]].entries()) {
+    const name = `Duplicate rejection (${currentSubject}) · Customized`;
+    assert.equal(await cards[index].getByRole('button', { name, exact: true }).getAttribute('aria-expanded'), 'true');
+    assert.equal(await cards[index].locator('.settings-template-subject-excerpt').innerText(), `Subject: ${currentSubject}`);
+  }
+  await open();
+  assert.deepEqual(await choices(), savedChoices.map(label => label === firstChoice ? `${label} (reset pending)` : label));
+  await page.keyboard.press('Escape');
   const payload = await saveSettings();
   assert.deepEqual(payload.templates.map(item => [item.templateKey, item.subject]), [[keys[0], null]]);
   const after = (await read(args.scopeId)).stored.libraryOverride.templates;
