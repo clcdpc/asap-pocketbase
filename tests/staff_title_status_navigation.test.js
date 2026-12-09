@@ -83,19 +83,41 @@ async function until(predicate, message) {
       assert.equal(document.activeElement, get('#status-tabs [data-status="closed"]'));
       assert.deepEqual([...get('#status-tabs').querySelectorAll('[data-status]')].map(tab => tab.tabIndex), [-1, -1, -1, -1, 0]);
       document.activeElement.dispatchEvent(new dom.window.KeyboardEvent('keydown', { key: 'Home', bubbles: true }));
-      await until(() => navigation.context().status === 'suggestion' && title.isReady(navigation.context()), 'Home returns to Suggestions.');
+      const interactiveRow = () => get('#request-grid tbody:not([inert]) .request-title-link');
+      await until(() => navigation.context().status === 'suggestion' && title.isReady(navigation.context()) &&
+        interactiveRow()?.textContent === data[0].title, 'Home returns to Suggestions.');
       assert.equal(document.activeElement, suggestionTab); assert.deepEqual(counts(), names);
       const beforeRecent = calls.length;
-      data[0] = { ...data[0], status: 'pending_hold', version: 'new' };
+      const suggestionRow = interactiveRow();
+      data[0] = { ...data[0], title: 'Suggestion now pending hold', status: 'pending_hold', version: 'new' };
       const alignment = await navigation.alignTitle(data[0], { fromRecent: true }, session.preferences(), await navigation.prepareDeparture());
       assert.equal(calls.length, beforeRecent + 1, 'A fresh detail with a changed status must reload the accepted queue projection.');
-      assert.ok(await alignment.commit() !== false);
-      await until(() => get('#request-grid .request-title-link')?.dataset.requestId === data[0].id,
-        'Closing the aligned detail can return to its authoritatively updated row.');
+      // Keep the old row mounted after the new projection has been accepted.
+      const { promise: holdRender, resolve: releaseRender } = Promise.withResolvers();
+      const render = dom.window.gridjs.Grid.prototype.render;
+      dom.window.gridjs.Grid.prototype.render = function (container) {
+        const processRows = this.config.pipeline.process.bind(this.config.pipeline);
+        this.config.pipeline.process = (...args) => holdRender.then(() => processRows(...args));
+        return render.call(this, container);
+      };
+      try {
+        assert.ok(await alignment.commit() !== false);
+        assert.equal(navigation.context().status, 'pending_hold');
+        assert.equal(title.isReady(navigation.context()), true);
+        assert.equal(get('#request-grid .request-title-link'), suggestionRow);
+        assert.equal(interactiveRow(), null);
+      } finally {
+        dom.window.gridjs.Grid.prototype.render = render;
+        releaseRender();
+      }
+      await until(() => {
+        const row = interactiveRow();
+        return row?.dataset.requestId === data[0].id && row.textContent === data[0].title;
+      }, 'The accepted Pending Holds row is interactive.');
       hold = true;
       const required = title.refresh();
       assert.equal(title.isReady(navigation.context()), false, 'A required reload makes accepted data non-authoritative.');
-      get('#request-grid .request-title-link').click();
+      interactiveRow().click();
       assert.equal(opened.at(-1), data[0].id, 'Accepted rows can still open fresh details while a required collection reload is pending.');
       const prior = calls.at(-1);
       await navigation.changeQueueContext('queue', { status: 'closed' });

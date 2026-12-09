@@ -150,7 +150,7 @@ export function createEmailTemplatePlaceholders({ root, panel, listen, captureCo
     for (const owner of panel.querySelectorAll('fieldset.settings-template, .settings-template-row')) {
       const card = cards.get(owner);
       if (!card) continue;
-      const name = card.titleText.textContent.toLowerCase();
+      const name = card.titleText.textContent.trim().replace(/\s+/g, ' ').toLowerCase();
       const matches = byName.get(name) || [];
       const subject = effectiveText(card, 'subject').trim().replace(/\s+/g, ' ');
       const excerpt = subject.length > 48 ? `${subject.slice(0, 47)}…` : subject;

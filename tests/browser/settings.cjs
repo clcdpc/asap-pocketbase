@@ -920,6 +920,7 @@ async function verifySystemDuplicateTemplates(page, suffix, saveSettings, ready)
   const cardFor = key => editor.locator(`[data-template-key="${key}"]`);
   const toggleFor = card => card.locator('[data-template-toggle]');
   const duplicateName = 'Duplicate rejection';
+  const spacedName = 'Duplicate  rejection';
   const label = (name, qualifier) => `${name}${qualifier ? ` (${qualifier})` : ''} · System template`;
   const duplicates = ['A', 'B'].map(letter => ({
     key: `rejection:audit_duplicate_${letter.toLowerCase()}_${suffix}`,
@@ -967,10 +968,11 @@ async function verifySystemDuplicateTemplates(page, suffix, saveSettings, ready)
   await displayName.fill('Renamed rejection');
   await verifyTemplateSummary(page, firstCard, label(duplicateName));
   await verifySecond('Renamed rejection', null, second.subject);
-  await displayName.fill(duplicateName);
+  await displayName.fill(spacedName);
   await verifyTemplateSummary(page, firstCard, label(duplicateName, first.subject));
   await verifySecond(duplicateName, second.subject, second.subject);
   await subject.fill(first.subject);
+  await verifySecond(duplicateName, `Template ${second.id}`, first.subject);
   await toggleFor(secondCard).press('Space');
 
   const builtinName = 'Submission confirmation';
@@ -1001,6 +1003,7 @@ async function verifySystemDuplicateTemplates(page, suffix, saveSettings, ready)
     const toggle = page.getByRole('button', { name: idLabel(duplicate), exact: true });
     await toggle.press('Enter');
     assert.equal(await card.locator('.template-subject').isVisible(), true);
+    assert.equal(await card.locator('.template-display-name').inputValue(), duplicate === second ? spacedName : duplicateName);
     assert.equal(await card.locator('.template-subject').inputValue(), first.subject);
     assert.equal(await card.locator('.template-body').inputValue(), `Edited ${duplicate.body}`);
     await toggle.press('Space');
@@ -1010,18 +1013,20 @@ async function verifySystemDuplicateTemplates(page, suffix, saveSettings, ready)
 async function verifyLibraryDuplicateDrafts(page, scope, suffix, saveSettings, ready) {
   await page.locator('#settings-nav-templates').click();
   const name = 'New rejection template', subject = `Draft ${suffix}`;
+  const spacedName = 'New  rejection template';
   const label = qualifier => `${name}${qualifier ? ` (${qualifier})` : ''} · Library template`;
   const drafts = page.locator('#email-templates-editor [data-template-id=""]');
-  const addDraft = async body => {
+  const addDraft = async (body, displayName = name) => {
     await page.locator('#add-email-template').click();
     const key = await drafts.last().getAttribute('data-template-key');
     const card = page.locator(`#email-templates-editor [data-template-key="${key}"]`);
+    await card.locator('.template-display-name').fill(displayName);
     await card.locator('.template-body').fill(body);
-    return { key, card, body };
+    return { key, card, body, displayName };
   };
   const toggleFor = draft => draft.card.locator('[data-template-toggle]');
   const kept = await addDraft('Retained draft body');
-  const removed = await addDraft('Removed draft body');
+  const removed = await addDraft('Removed draft body', spacedName);
   const qualifierFor = async draft => {
     const text = await draft.card.locator('[data-template-name-qualifier]').textContent();
     assert.match(text, /^ \(New template [1-9]\d*\)$/);
@@ -1045,7 +1050,7 @@ async function verifyLibraryDuplicateDrafts(page, scope, suffix, saveSettings, r
   await removed.card.getByRole('button', { name: 'Delete', exact: true }).press('Enter');
   assert.equal(await removed.card.count(), 0);
   await verifyTemplateSummary(page, kept.card, label(), { expanded: true, subjectText: subject });
-  const replacement = await addDraft('Replacement draft body');
+  const replacement = await addDraft('Replacement draft body', spacedName);
   await replacement.card.locator('.template-subject').fill(subject);
   assert.notEqual(await qualifierFor(replacement), keptQualifier);
   await verifyTemplateSummary(page, kept.card, label(keptQualifier), { expanded: true, subjectText: subject });
@@ -1058,6 +1063,7 @@ async function verifyLibraryDuplicateDrafts(page, scope, suffix, saveSettings, r
     const row = payload.templates.find(template => template.templateKey === draft.key);
     assert.equal(row?.isCustom, true);
     assert.equal(row.body, draft.body);
+    assert.equal(row.displayName, draft.displayName);
     draft.id = await draft.card.getAttribute('data-template-id');
     assert.match(draft.id, /^\d+$/);
     await verifyTemplateSummary(page, draft.card, label(`Template ${draft.id}`), { subjectText: subject });
@@ -1066,13 +1072,14 @@ async function verifyLibraryDuplicateDrafts(page, scope, suffix, saveSettings, r
 
   await page.reload({ waitUntil: 'networkidle' });
   await ready(scope);
-  for (const { card, id, body } of [kept, replacement]) {
+  for (const { card, id, body, displayName } of [kept, replacement]) {
     const expected = label(`Template ${id}`);
     assert.equal(await card.getAttribute('data-template-id'), id);
     await verifyTemplateSummary(page, card, expected, { subjectText: subject });
     const toggle = page.getByRole('button', { name: expected, exact: true });
     await toggle.press('Enter');
     assert.equal(await card.locator('.template-subject').isVisible(), true);
+    assert.equal(await card.locator('.template-display-name').inputValue(), displayName);
     assert.equal(await card.locator('.template-subject').inputValue(), subject);
     assert.equal(await card.locator('.template-body').inputValue(), body);
     await toggle.press('Space');
