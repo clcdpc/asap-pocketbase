@@ -668,6 +668,10 @@ td.gridjs-td, th.gridjs-th { min-width: 0; padding: 11px 12px; overflow-wrap: an
 .settings-portal-row summary span { float: inline-end; margin-inline-start: 8px; color: var(--muted); font-size: .82rem; }
 .settings-portal-row summary:focus-visible { outline: 3px solid var(--brand-dark); outline-offset: 2px; }
 .settings-portal-row textarea:not(#patron-public-url) { margin-top: 8px; }
+#patron-copy-status:not([data-copy-failure]) { min-height: 0; margin: 0; }
+#patron-copy-status[data-copy-failure] { display: grid; }
+#patron-copy-status::before, #patron-copy-status > span { grid-area: 1 / 1; }
+#patron-copy-status[data-copy-failure]::before { content: attr(data-copy-failure); visibility: hidden; }
 .settings-inline-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
 .settings-operation-feedback { margin: 0 0 12px; }
 .settings-operation-feedback:not(:has(.settings-result:not(:empty))), .settings-operation-feedback .settings-result:empty { display: none; }

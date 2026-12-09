@@ -347,6 +347,7 @@ export function createSettingsController({
     iframeMarkup: root.querySelector('#patron-iframe-markup'),
     loaderMarkup: root.querySelector('#patron-loader-markup'),
     copyStatus: root.querySelector('#patron-copy-status'),
+    copyStatusText: root.querySelector('#patron-copy-status > span'),
     crossLibraryLogin: root.querySelector('#allow-any-registered-card-login'),
     crossLibraryHelp: root.querySelector('#cross-library-login-help'),
     crossLibraryUrl: root.querySelector('#cross-library-public-url'),
@@ -457,7 +458,8 @@ export function createSettingsController({
     dom.crossLibraryUrl.hidden = !url;
     if (url) dom.crossLibraryUrl.href = url;
     else dom.crossLibraryUrl.removeAttribute('href');
-    dom.copyStatus.textContent = '';
+    delete dom.copyStatus.dataset.copyFailure;
+    dom.copyStatusText.textContent = '';
     copyGeneration += 1;
   }
 
@@ -540,19 +542,26 @@ export function createSettingsController({
     updateDirtyState();
   }
 
-  async function copyPublicValue(control, label) {
+  async function copyPublicValue(button, control, label) {
     const context = captureSettingsContext();
-    const generation = copyGeneration;
+    const generation = ++copyGeneration;
+    const disclosure = control.closest('details');
+    const selectText = `${label} could not be copied. Select the text and copy it manually.`;
+    const openMarkup = `${label} could not be copied. Open the markup, then select the text and copy it manually.`;
+    // Size the feedback before the user can move on to another editor.
+    dom.copyStatus.dataset.copyFailure = disclosure ? openMarkup : selectText;
+    dom.copyStatusText.textContent = '';
     try {
       await navigator.clipboard.writeText(control.value);
       if (!isSettingsContextCurrent(context) || generation !== copyGeneration) return;
-      dom.copyStatus.textContent = `${label} copied.`;
-      notify(`${label} copied.`, 'success');
+      dom.copyStatusText.textContent = `${label} copied.`;
+      notify(dom.copyStatusText.textContent, 'success');
     } catch {
       if (!isSettingsContextCurrent(context) || generation !== copyGeneration || state.activePanel !== 'patron') return;
-      dom.copyStatus.textContent = `${label} could not be copied. Select the text and copy it manually.`;
-      notify(dom.copyStatus.textContent, 'error');
-      const disclosure = control.closest('details');
+      const ownsFocus = document.activeElement === button;
+      dom.copyStatusText.textContent = !ownsFocus && disclosure && !disclosure.open ? openMarkup : selectText;
+      if (!ownsFocus) return;
+      notify(dom.copyStatusText.textContent, 'error');
       if (disclosure) disclosure.open = true;
       focusSettingControl(control);
       control.select();
@@ -3430,7 +3439,8 @@ export function createSettingsController({
       ['copy-patron-iframe', dom.iframeMarkup, 'Iframe markup'],
       ['copy-patron-loader', dom.loaderMarkup, 'Auto-resizing loader markup']
     ]) {
-      listen(root.querySelector(`#${buttonId}`), 'click', () => copyPublicValue(control, label));
+      const button = root.querySelector(`#${buttonId}`);
+      listen(button, 'click', () => copyPublicValue(button, control, label));
     }
     listen(dom.logo, 'change', previewLogoFile);
     listen(dom.discardLogoDraft, 'click', () => {

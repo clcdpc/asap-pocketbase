@@ -621,6 +621,125 @@ async function verifyShortFooterOutcomes(page, pointerClick, scan, writes) {
   await page.setViewportSize(viewport);
 }
 
+async function verifyPatronClipboard(page, prove) {
+  const patronTab = page.locator('#settings-nav-patron');
+  const iframeButton = page.locator('#copy-patron-iframe');
+  const loaderButton = page.locator('#copy-patron-loader');
+  const iframe = page.locator('#patron-iframe-markup');
+  const copyStatus = page.locator('#patron-copy-status');
+  const logoAlt = page.locator('#branding-alt');
+  const closeDisclosure = control => control.locator('..').locator('summary').press('Space');
+  const assertSelected = async control => {
+    await prove(control);
+    assert.equal(await control.evaluate(input => input.readOnly && input.value.length > 0 &&
+      input.selectionStart === 0 && input.selectionEnd === input.value.length), true);
+  };
+
+  await patronTab.click();
+  await page.evaluate(() => Object.defineProperty(navigator, 'clipboard', {
+    configurable: true, value: { writeText: async () => { throw new Error('Clipboard denied'); } }
+  }));
+  for (const [suffix, field, label] of [
+    ['iframe', 'patron-iframe-markup', 'Iframe markup'],
+    ['loader', 'patron-loader-markup', 'Auto-resizing loader markup'],
+    ['public-url', 'patron-public-url', 'Patron URL']
+  ]) {
+    const control = page.locator('#' + field);
+    if (suffix !== 'public-url') assert.equal(await control.isHidden(), true);
+    await page.locator('#copy-patron-' + suffix).click();
+    await copyStatus.filter({ hasText: label + ' could not be copied. Select the text and copy it manually.' }).waitFor();
+    await assertSelected(control);
+    if (suffix !== 'public-url') await closeDisclosure(control);
+  }
+
+  await page.evaluate(() => {
+    window.clipboardAttempts = [];
+    navigator.clipboard.writeText = () => new Promise((resolve, reject) => window.clipboardAttempts.push({ resolve, reject }));
+  });
+  const copy = async button => {
+    await button.press('Enter');
+    return page.evaluate(() => window.clipboardAttempts.length - 1);
+  };
+  const finishCopy = (index, success = false) => page.evaluate(({ index, success }) => {
+    const { resolve, reject } = window.clipboardAttempts[index];
+    if (success) resolve();
+    else reject(new Error('Clipboard denied'));
+  }, { index, success });
+  const copyState = () => page.evaluate(() => ({
+    focused: document.activeElement.id,
+    disclosureOpen: document.getElementById('patron-iframe-markup').closest('details').open,
+    feedback: document.getElementById('patron-copy-status').textContent,
+    settingsMessage: document.getElementById('settings-message').textContent,
+    scroll: [scrollY, document.getElementById('settings-scroll').scrollTop]
+  }));
+  const loaderCopied = 'Auto-resizing loader markup copied.';
+
+  const focusedCopy = await copy(iframeButton);
+  assert.equal((await copyState()).focused, 'copy-patron-iframe');
+  await finishCopy(focusedCopy);
+  assert.equal(await copyStatus.textContent(), 'Iframe markup could not be copied. Select the text and copy it manually.');
+  await assertSelected(iframe);
+  await closeDisclosure(iframe);
+
+  const unfocusedCopy = await copy(iframeButton);
+  await logoAlt.fill('Keep this Branding draft');
+  const selection = () => logoAlt.evaluate(input => [input.value, input.selectionStart, input.selectionEnd, input.selectionDirection]);
+  await logoAlt.evaluate(input => input.setSelectionRange(4, 17, 'backward'));
+  const editorDraft = await selection();
+  const beforeDenial = await copyState();
+  assert.equal(beforeDenial.focused, 'branding-alt');
+  assert.equal(beforeDenial.disclosureOpen, false);
+  const editorTop = () => logoAlt.evaluate(input => input.getBoundingClientRect().top);
+  const beforeTop = await editorTop();
+  await finishCopy(unfocusedCopy);
+  assert.deepEqual(await copyState(), { ...beforeDenial,
+    feedback: 'Iframe markup could not be copied. Open the markup, then select the text and copy it manually.' });
+  assert.equal(await editorTop(), beforeTop, 'The feedback leaves the editor in the same place.');
+  assert.deepEqual(await selection(), editorDraft, 'The clipboard failure preserves the Branding draft and selection.');
+  await page.evaluate(() => window.accessibilitySettings.discardDraft());
+
+  const olderFailure = await copy(iframeButton);
+  await finishCopy(await copy(loaderButton), true);
+  const newerSuccess = await copyState();
+  assert.equal(newerSuccess.feedback, loaderCopied);
+  assert.equal(newerSuccess.settingsMessage, loaderCopied);
+  assert.equal(await page.locator('#patron-loader-markup').isHidden(), true);
+  await finishCopy(olderFailure);
+  assert.deepEqual(await copyState(), newerSuccess, 'The older failure cannot replace success or open markup.');
+
+  const olderSuccess = await copy(iframeButton);
+  const pendingNewerCopy = await copy(loaderButton);
+  const pendingState = await copyState();
+  await finishCopy(olderSuccess, true);
+  assert.deepEqual(await copyState(), pendingState, 'The older success is ignored even while the newer copy is pending.');
+  await finishCopy(pendingNewerCopy, true);
+  assert.equal(await copyStatus.textContent(), loaderCopied);
+
+  const assertRetiredCopy = async (context, leave) => {
+    await patronTab.click();
+    const attempt = await copy(iframeButton);
+    await leave();
+    const departed = await copyState();
+    await finishCopy(attempt);
+    assert.deepEqual(await copyState(), departed, `The clipboard failure is ignored after ${context}.`);
+  };
+  await assertRetiredCopy('changing category', () => page.locator('#settings-nav-workflow').click());
+  await assertRetiredCopy('leaving and reopening Settings', () => page.evaluate(async () => {
+    if (!window.accessibilitySettings.suspend()) throw new Error('Could not leave the Settings view.');
+    await window.accessibilitySettings.activate('patron');
+  }));
+  await assertRetiredCopy('reloading Settings', async () => {
+    assert.equal(await page.evaluate(() => window.accessibilitySettings.load({ silent: true })), true);
+  });
+  await assertRetiredCopy('changing scope', async () => {
+    await page.locator('#settings-scope').selectOption('system');
+    await page.waitForFunction(() => window.accessibilitySettings.currentScope() === 'system' && window.accessibilitySettings.isReady());
+  });
+  await page.locator('#settings-scope').selectOption('2');
+  await page.waitForFunction(() => window.accessibilitySettings.currentScope() === '2' && window.accessibilitySettings.isReady());
+  assert.equal(await page.locator('#settings-save').isDisabled(), true);
+}
+
 async function runSourceComponents(artifacts) {
   await fs.mkdir(artifacts, { recursive: true });
   const axe = await fs.readFile(require.resolve('axe-core/axe.min.js'), 'utf8');
@@ -1373,40 +1492,9 @@ async function runSourceComponents(artifacts) {
       shortFooterFixtures = configuration.name === 'mobile';
       await page.locator('#settings-scope').selectOption('2');
       await page.waitForFunction(() => window.accessibilitySettings.currentScope() === '2' && window.accessibilitySettings.isReady());
-      if (configuration.name === 'desktop') {
-        await page.locator('#settings-nav-patron').click();
-        await page.evaluate(() => Object.defineProperty(navigator, 'clipboard', {
-          configurable: true, value: { writeText: async () => { throw new Error('Clipboard denied'); } }
-        }));
-        const copyStatus = page.locator('#patron-copy-status');
-        for (const [suffix, field, label] of [
-          ['iframe', 'patron-iframe-markup', 'Iframe markup'],
-          ['loader', 'patron-loader-markup', 'Auto-resizing loader markup'],
-          ['public-url', 'patron-public-url', 'Patron URL']
-        ]) {
-          const control = page.locator('#' + field);
-          if (suffix !== 'public-url') assert.equal(await control.isHidden(), true);
-          await page.locator('#copy-patron-' + suffix).click();
-          await copyStatus.filter({ hasText: label + ' could not be copied. Select the text and copy it manually.' }).waitFor();
-          await prove(control);
-          assert.equal(await control.evaluate(input => input.readOnly && input.value.length > 0 &&
-            input.selectionStart === 0 && input.selectionEnd === input.value.length), true);
-          if (suffix !== 'public-url') await control.locator('..').locator('summary').press('Space');
-        }
-        await page.evaluate(() => {
-          navigator.clipboard.writeText = () => new Promise((resolve, reject) => { window.rejectClipboard = reject; });
-        });
-        await page.locator('#copy-patron-iframe').click();
-        await page.locator('#settings-nav-workflow').click();
-        const before = await settingsLayout(page);
-        const previousCopyStatus = await copyStatus.textContent();
-        await page.evaluate(() => window.rejectClipboard(new Error('Late clipboard denial')));
-        const after = await settingsLayout(page);
-        assert.equal(await copyStatus.textContent(), previousCopyStatus);
-        assert.equal(await page.locator('#patron-iframe-markup').evaluate(input => input.closest('details').open), false);
-        assert.equal(await page.locator('#settings-workflow').evaluate(panel => panel === document.activeElement), true);
-        assert.equal(after.settingsY, before.settingsY);
-        assert.equal(await page.locator('#settings-save').isDisabled(), true);
+      if (configuration.name === 'desktop' || configuration.name === 'mobile') {
+        await verifyPatronClipboard(page, prove);
+        receipt.clipboardOwnership = true;
       }
       if (shortFooterFixtures) {
         await verifyShortFooterFocus(page, prove, scan);
