@@ -257,7 +257,7 @@ async function verifyCustomizationDiscovery(page, args, report, ready, scan, sav
 
     await nav('workflow');
     const timeout = page.locator('#outstanding-timeout-email');
-    const sendEmail = timeout.getByLabel('Send auto-rejection email');
+    const sendEmail = timeout.locator('#outstanding-timeout-send-email');
     assert.match(await timeout.locator('summary').innerText(), /Customized/);
     assert.equal(await sendEmail.isHidden(), true);
     await choose('Timeout rules → Send auto-rejection email');

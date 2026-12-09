@@ -2094,7 +2094,7 @@ export function createSettingsController({
         if (!editor.matches('.settings-template-row')) continue;
         const id = editor.dataset.templateSourceId || editor.dataset.templateId;
         const qualifier = distinctSubjects ? excerpt : `Template ${id}`;
-        heading.append(node('span', { 'data-template-name-qualifier': '', text: ` (${qualifier})` }));
+        heading.firstChild.after(node('span', { 'data-template-name-qualifier': '', text: ` (${qualifier})` }));
       }
     }
   }

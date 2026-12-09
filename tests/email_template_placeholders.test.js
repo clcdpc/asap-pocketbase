@@ -92,7 +92,7 @@ const { JSDOM } = require('jsdom');
     assert.equal(owner(body).querySelector('.settings-template-preview-body').textContent,
       '<img src=x onerror=alert(1)>\nAlex Reader {{unknown}}');
     assert.equal(owner(body).querySelector('.settings-template-preview img'), null, 'Preview uses text, never HTML.');
-    assert.match(owner(body).querySelector('.settings-template-body-excerpt').textContent, /{{unknown}}/);
+    assert.doesNotMatch(owner(body).querySelector('[data-template-toggle]').textContent, /\{\{unknown\}\}/);
     focus(body, 'Native selected after', 7, 15);
     let nativeCalls = 0;
     document.execCommand = (command, ui, token) => {
