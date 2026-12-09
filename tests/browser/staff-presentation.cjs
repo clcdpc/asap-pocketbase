@@ -1028,7 +1028,8 @@ async function verifyPolarisSettings(page, width, scope, scan, report) {
           const brandingPlacement = await page.evaluate(() => {
             const panel = document.getElementById('settings-patron');
             const intro = panel.querySelector('.settings-panel-heading');
-            const fieldsets = [...panel.children].filter(node => node.matches('fieldset.settings-fieldset'));
+            const fieldsets = [...panel.children].filter(node =>
+              node.matches('fieldset.settings-fieldset') && node.getClientRects().length);
             const rect = node => {
               const bounds = node.getBoundingClientRect();
               return { top: bounds.top, bottom: bounds.bottom, left: bounds.left, right: bounds.right,
@@ -1045,7 +1046,8 @@ async function verifyPolarisSettings(page, width, scope, scan, report) {
             };
           });
           assert.deepEqual(brandingPlacement.legends, [
-            'Public patron portal', 'Branding', 'Patron text', 'Status labels', 'System messages',
+            'Public patron portal', 'Branding', 'Patron text', 'Status labels',
+            ...(scope === 'system' ? ['System messages'] : []),
             'Publication options', 'Material formats', 'Custom fields', 'Format rules', 'Auto-claim rules'
           ], `${width}px/${scope}: Patron experience groups keep their heading order`);
           assert.deepEqual(brandingPlacement.brandingIds, [
@@ -1060,13 +1062,20 @@ async function verifyPolarisSettings(page, width, scope, scan, report) {
           }
           assert.ok(brandingPlacement.scrollWidth <= brandingPlacement.viewportWidth,
             `${width}px/${scope}: Branding placement has no horizontal page overflow`);
+          const jumps = page.getByRole('navigation', { name: 'Patron experience sections' }).getByRole('link');
+          assert.deepEqual(await jumps.allTextContents(), ['Patron text', 'Form setup', 'Auto-claim rules']);
+          for (const jump of await jumps.all()) {
+            await page.keyboard.press('Tab');
+            const proof = await focusProof(jump);
+            assert.ok(proof.active && proof.focusVisible && proof.unobscured, JSON.stringify(proof));
+          }
           await page.keyboard.press('Tab');
           const portalFocus = await page.evaluate(() => {
             const first = document.getElementById('settings-public-patron');
             return { insidePortal: first.contains(document.activeElement), visible: document.activeElement.matches(':focus-visible'),
               id: document.activeElement.id };
           });
-          assert.equal(portalFocus.insidePortal, true, `${width}px/${scope}: keyboard focus enters the public portal first`);
+          assert.equal(portalFocus.insidePortal, true, `${width}px/${scope}: keyboard focus enters the public portal after the section links`);
           assert.equal(portalFocus.visible, true, `${width}px/${scope}: first portal control has visible keyboard focus`);
           report.brandingPlacements.push({ width, scope, legends: brandingPlacement.legends,
             fieldsetBounds: brandingPlacement.fieldsets, focusedControl: portalFocus.id });

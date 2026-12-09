@@ -152,11 +152,14 @@ async function verifyStaffAppearance({ page, baseURL, library, staffIds, scan, r
         assert.match(await participation.innerText(), system
           ? /^\d+ of \d+ synchronized libraries active in ASAP/
           : /^This library is active in ASAP\. Participation is managed at System level\./);
+        const participationAction = page.getByRole('button', {
+          name: system ? 'Manage library participation' : 'Open System participation settings', exact: true
+        });
+        assert.equal(await participationAction.isEnabled(), true);
         const state = await check(`settings-overview-${scope}`, {
           surfaces: cards,
           text: ['#settings-start .settings-panel-heading h2', ...cards.flatMap(card => [`${card} strong`, `${card} p`])],
-          actions: cards.filter((_, index) => system || index !== 2).map(card => `${card} > button`),
-          disabledActions: system ? [] : ['#manage-library-participation']
+          actions: cards.map(card => `${card} > button`)
         });
         for (const card of state.surfaces) {
           assert.equal(card.boundaryStyle, 'solid');
