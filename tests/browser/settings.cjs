@@ -2800,11 +2800,15 @@ async function main() {
     await setTimeoutSnapshot(preservedSystemTimeouts);
     await timeoutMessage.fill(savedTimeoutMessage);
     await saveSettings();
+    const savedSendEmail = await outstandingEmailInput.isChecked();
+    await outstandingEmailInput.check();
     await page.setViewportSize({ width: 1280, height: 900 });
     await scan(page, axeSource, args.artifactRoot, report, 'system-desktop', true);
     await page.setViewportSize({ width: 390, height: 844 });
     await scan(page, axeSource, args.artifactRoot, report, 'system-mobile', true);
     await page.setViewportSize({ width: 1280, height: 900 });
+    await outstandingEmailInput.setChecked(savedSendEmail);
+    assert.equal(await page.locator('#settings-save').isDisabled(), true);
 
     await runLibraryParticipation(page, axeSource, args, report, waitForSettingsReady, postedPayloads);
 

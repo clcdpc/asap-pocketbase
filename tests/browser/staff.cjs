@@ -4740,6 +4740,14 @@ async function runSettingsLayout(browser, args, axeSource, report) {
           assert.equal(await page.locator('#settings-save').isDisabled(), true);
           assert.equal(await page.locator('#settings-discard').isHidden(), true);
         }
+        let timeoutDraft = null;
+        if (section.name === 'workflow') {
+          const rule = page.locator('#outstanding-timeout-enabled');
+          const email = page.locator('#outstanding-timeout-send-email');
+          timeoutDraft = { rule, email, ruleEnabled: await rule.isChecked(), emailEnabled: await email.isChecked() };
+          await rule.check();
+          await email.check();
+        }
         const rows = await page.evaluate(ids => ids.map(row => row.map(id =>
           document.getElementById(id).closest('.settings-field').getBoundingClientRect().toJSON())), section.rows);
         for (const row of rows) {
@@ -4753,6 +4761,11 @@ async function runSettingsLayout(browser, args, axeSource, report) {
                 `${section.name} stacks related controls in DOM order.`);
             }
           }
+        }
+        if (timeoutDraft) {
+          await timeoutDraft.email.setChecked(timeoutDraft.emailEnabled);
+          await timeoutDraft.rule.setChecked(timeoutDraft.ruleEnabled);
+          assert.equal(await page.locator('#settings-save').isDisabled(), true);
         }
         if (section.name === 'staff') {
           const input = await page.locator('#system-staff-url').boundingBox();
