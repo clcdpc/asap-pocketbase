@@ -79,6 +79,27 @@ exports.verifySettingsDraftBlockers = async (page, args, report, ready, scan) =>
     await decideConfirmation(page, () => page.locator('#settings-discard').click(), dialog => dialog.accept());
     await page.waitForFunction(() => document.getElementById('settings-save-title').textContent === 'No unsaved changes' && !document.getElementById('settings-form').inert);
   };
+  const timeout = page.locator('#outstanding-timeout-enabled');
+  const rejectionEmail = page.locator('#outstanding-timeout-email');
+  const rejectionSummary = rejectionEmail.locator('summary');
+  const sendEmail = rejectionEmail.locator('#outstanding-timeout-send-email');
+  const recoverRejectionDraft = async (scope, label, control, target) => {
+    const before = writes.length;
+    await staff(); await open(first.id);
+    const name = row(first.id).getByLabel(/^Display name/);
+    const staffSave = row(first.id).getByRole('button', { name: 'Save changes', exact: true });
+    await name.fill('Staff draft competing with rejection email');
+    assert.equal(await staffSave.isEnabled(), true);
+    await staffSave.press('Enter');
+    await page.getByRole('button', { name: `Go to Workflow — ${label}`, exact: true }).press('Enter');
+    assert.equal(await rejectionEmail.evaluate(node => node.open), true);
+    assert.equal(await control.isVisible(), true);
+    await focus(`${scope} rejection email — ${label}`, target);
+    assert.equal(await name.inputValue(), 'Staff draft competing with rejection email');
+    assert.equal(await page.locator('#settings-scope').inputValue(), scope);
+    assert.equal(await page.locator('#settings-save').isEnabled(), true);
+    assert.equal(writes.length, before);
+  };
   page.on('request', record);
   try {
     await reload(); await staff(); await open(first.id);
@@ -242,6 +263,31 @@ exports.verifySettingsDraftBlockers = async (page, args, report, ready, scan) =>
     assert.equal(await template.locator('textarea').inputValue(), 'private template draft'); await discard();
     witness.settingsFieldsAndDisclosures = true;
 
+    await page.locator('#settings-nav-workflow').click();
+    await timeout.check();
+    await sendEmail.check();
+    const rejectionTemplate = rejectionEmail.locator('#outstanding-timeout-rejection-template-id');
+    const templateId = await rejectionTemplate.locator('option').filter({ hasText: 'Reset lineage witness' }).getAttribute('value');
+    await rejectionTemplate.selectOption(templateId);
+    await timeout.uncheck();
+    const ownership = rejectionTemplate.locator('..').locator('.settings-inheritance-status');
+    assert.equal(await rejectionEmail.evaluate(node => node.open), false);
+    await recoverRejectionDraft(args.scopeId, 'Rejection template', rejectionTemplate, rejectionSummary);
+    assert.equal(await timeout.isChecked(), false);
+    assert.equal(await sendEmail.isDisabled(), true);
+    assert.equal(await sendEmail.isChecked(), true);
+    assert.equal(await rejectionTemplate.inputValue(), templateId);
+    assert.equal(await rejectionTemplate.isDisabled(), true);
+    assert.equal(await ownership.innerText(), 'Library setting · Unsaved');
+    await timeout.check();
+    await sendEmail.uncheck();
+    await recoverRejectionDraft(args.scopeId, 'Rejection template', rejectionTemplate, sendEmail);
+    assert.equal(await sendEmail.isChecked(), false);
+    assert.equal(await rejectionTemplate.isDisabled(), true);
+    assert.equal(await rejectionTemplate.inputValue(), templateId);
+    assert.equal(await ownership.innerText(), 'Library setting · Unsaved');
+    await discard();
+
     await staff(); await open(first.id); await row(first.id).getByLabel(/^Display name/).fill('private old context');
     await page.locator('#settings-nav-workflow').click(); await message.fill('private old Workflow');
     await page.locator('#settings-save').click(); await blocked(1);
@@ -252,6 +298,20 @@ exports.verifySettingsDraftBlockers = async (page, args, report, ready, scan) =>
     await page.locator('#settings-message').filter({ hasText: 'earlier Settings context' }).waitFor();
     assert.equal(await page.locator('#settings-scope').inputValue(), 'system'); assert.equal(writes.length, beforeContextNavigation);
     assert.equal(await page.locator('#settings-save-title').textContent(), 'No unsaved changes');
+    await page.locator('#settings-nav-workflow').click();
+    await timeout.check();
+    const pendingSend = !await sendEmail.isChecked();
+    await sendEmail.setChecked(pendingSend);
+    await recoverRejectionDraft('system', 'Send auto-rejection email', sendEmail, sendEmail);
+    await timeout.uncheck();
+    assert.equal(await rejectionEmail.evaluate(node => node.open), false);
+    await recoverRejectionDraft('system', 'Send auto-rejection email', sendEmail, rejectionSummary);
+    assert.equal(await timeout.isChecked(), false);
+    assert.equal(await sendEmail.isDisabled(), true);
+    assert.equal(await sendEmail.isChecked(), pendingSend);
+    assert.equal(await rejectionEmail.locator('.settings-inheritance-status').count(), 0);
+    await discard();
+    witness.rejectionEmailRecovery = true;
     await page.locator('#settings-scope').selectOption(args.scopeId); await ready(args.scopeId);
     witness.staleContextActionRetired = true;
 

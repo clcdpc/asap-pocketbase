@@ -7,7 +7,7 @@ const path = require('node:path');
 const { URL } = require('node:url');
 const { isReadRequest } = require('../acceptance/helpers/staff-queue.cjs');
 const { runLibraryFormatRuleDrafts } = require('./settings-format-rule-drafts.cjs');
-const { verifyEmailTemplateCards } = require('./email-template-cards.cjs');
+const { verifyEmailTemplateCards, verifyTemplateSummary } = require('./email-template-cards.cjs');
 const { verifyInheritanceInteractions } = require('./settings-inheritance-interactions.cjs');
 const { verifySettingsDraftBlockers } = require('./settings-draft-blockers.cjs');
 const { contrast, focusProof, settingsLayout } = require('./settings-accessibility.cjs');
@@ -1125,8 +1125,48 @@ async function runCampaign2Editor(page, axeSource, args, report, saveSettings, r
     await reload('system');
 
     await switchScope(library);
+    const libraryName = await page.locator('#settings-save-scope').innerText();
+    const historyEntry = () => page.evaluate(() => ({ href: location.href, index: history.state.asapStaff.index, length: history.length }));
+    const expectRoute = async (scope, panel) => {
+      await page.waitForURL(url => url.searchParams.get('stage') === 'settings' &&
+        url.searchParams.get('settingsScope') === scope && url.hash === `#settings-${panel}`);
+      await page.waitForFunction(({ scope, panel }) => {
+        const form = document.getElementById('settings-form');
+        return !form.hidden && !form.inert && document.getElementById('settings-scope').value === scope &&
+          !document.getElementById(`settings-${panel}`).hidden;
+      }, { scope, panel });
+      assert.equal(await page.locator(`#settings-nav-${panel}`).getAttribute('aria-selected'), 'true');
+      assert.equal(await page.locator(`#settings-${panel}`).isVisible(), true);
+      assert.equal(await page.locator('#settings-save-scope').innerText(), scope === 'system' ? 'System level' : libraryName);
+      const editor = page.locator(panel === 'smtp' ? '#email-postmark-token' : '#polaris-host');
+      assert.equal(await editor.isEnabled(), scope === 'system');
+      assert.equal(await editor.isVisible(), scope === 'system');
+      return historyEntry();
+    };
+    const verifyTraversal = async (before, sourcePanel, systemPanel) => {
+      const destination = await expectRoute('system', systemPanel);
+      assert.equal(destination.index, before.index + 1);
+      await page.goBack();
+      assert.equal((await expectRoute(library, sourcePanel)).href, before.href);
+      await page.goForward();
+      assert.deepEqual(await expectRoute('system', systemPanel), destination);
+    };
+    for (const [fromPanel, label, heading] of [
+      ['start', 'Open System participation settings', '#settings-organization-catalog-heading'],
+      ['polaris', 'Open System Polaris settings', '#settings-polaris-heading']
+    ]) {
+      await page.locator(`#settings-nav-${fromPanel}`).click();
+      const before = await expectRoute(library, fromPanel);
+      await page.getByRole('button', { name: label, exact: true }).press('Enter');
+      await expectRoute('system', 'polaris');
+      const focus = await focusProof(page.locator(heading));
+      assert.ok(focus.active && focus.unobscured, JSON.stringify(focus));
+      await verifyTraversal(before, fromPanel, 'polaris');
+      await switchScope(library);
+    }
     await assertLibraryContext();
     await page.locator('#settings-nav-templates').click();
+    await verifyTemplateSummary(page, page.locator(`[data-template-key="${createdKey}"]`), 'Campaign 2 added template · Inherited template');
     const inherited = await row(createdKey);
     assert.equal(await inherited.locator('.template-subject').isDisabled(), false);
 
@@ -1148,21 +1188,32 @@ async function runCampaign2Editor(page, axeSource, args, report, saveSettings, r
     await inherited.locator('.template-subject').fill('Unsaved library draft');
     await page.locator('#settings-nav-smtp').click();
     const systemPostmark = page.getByRole('button', { name: 'Open System Postmark settings' });
-    const libraryName = await page.locator('#settings-save-scope').innerText();
+    const beforePostmark = await expectRoute(library, 'smtp');
+    assert.equal(await page.locator('#settings-save').isEnabled(), true);
     await decideConfirmation(page, () => systemPostmark.press('Enter'), dialog => dialog.dismiss());
-    assert.equal(await page.locator('#settings-scope').inputValue(), library);
-    assert.equal(await page.locator('#settings-save-scope').innerText(), libraryName);
-    assert.equal(await page.locator('#settings-nav-smtp').getAttribute('aria-selected'), 'true');
+    assert.deepEqual(await expectRoute(library, 'smtp'), beforePostmark);
     assert.equal((await focusProof(systemPostmark)).unobscured, true);
     assert.equal(await systemPostmark.evaluate(node => node === document.activeElement), true);
     assert.equal(await inherited.locator('.template-subject').inputValue(), 'Unsaved library draft');
+    await page.route(url => url.pathname === '/api/asap/staff/settings' && url.searchParams.get('orgId') === 'system',
+      route => route.fulfill({ status: 503, json: { message: 'System settings could not be loaded for this shortcut.' } }), { times: 1 });
     await decideConfirmation(page, () => systemPostmark.press('Enter'), dialog => dialog.accept());
-    await page.waitForFunction(() => document.getElementById('settings-scope').value === 'system' &&
-      !document.getElementById('settings-form').inert);
-    await page.waitForLoadState('networkidle');
-    await ready('system');
-    assert.equal(await page.locator('#settings-save-scope').innerText(), 'System level');
-    assert.equal((await focusProof(page.locator('#settings-postmark-connection-heading'))).unobscured, true);
+    await page.locator('#settings-message').filter({ hasText: 'System settings could not be loaded for this shortcut.' }).waitFor();
+    assert.deepEqual(await expectRoute(library, 'smtp'), beforePostmark);
+    assert.equal(await inherited.locator('.template-subject').inputValue(), 'Unsaved library draft');
+    assert.equal(await page.locator('#settings-save').isEnabled(), true);
+    const readiness = page.waitForRequest(request => {
+      const url = new URL(request.url());
+      return url.pathname === '/api/asap/staff/email-readiness' && !url.searchParams.has('organizationId');
+    });
+    await decideConfirmation(page, () => systemPostmark.press('Enter'), dialog => dialog.accept());
+    await readiness;
+    await expectRoute('system', 'smtp');
+    const postmarkFocus = await focusProof(page.locator('#settings-postmark-connection-heading'));
+    assert.ok(postmarkFocus.active && postmarkFocus.unobscured, JSON.stringify(postmarkFocus));
+    await verifyTraversal(beforePostmark, 'smtp', 'smtp');
+    assert.equal(await page.locator('#settings-save').isDisabled(), true);
+    report.systemShortcutHistory = true;
     await page.locator('#settings-nav-templates').click();
     await openCard(page.locator('#email-submit-subject'));
     assert.equal(await page.locator('#email-submit-subject').isEditable(), true,
@@ -1199,6 +1250,8 @@ async function runCampaign2Editor(page, axeSource, args, report, saveSettings, r
   }, { library, version: compatibilityBaseline.version, templates: compatibilityTemplates });
   assert.equal(compatibilityResponse.status, 200, compatibilityResponse.body);
   await reload(library); await page.locator('#settings-nav-templates').click();
+  await verifyTemplateSummary(page, page.locator('#email-templates-editor [data-template-key="purchase_approved"]'),
+    'Custom purchase_approved · Library template');
   const beforeCustomSave = await read(library);
   const builtinBeforeCustomSave = await page.locator('#settings-template-editor').evaluate(container =>
     [...container.querySelectorAll('.settings-template[data-template-audience] [data-template-field]')]

@@ -1,6 +1,7 @@
 'use strict';
 const assert = require('node:assert/strict');
 const { decideConfirmation } = require('./confirmation.cjs');
+const { verifyTemplateSummary } = require('./email-template-cards.cjs');
 
 // Runs inside the production GET/editor/POST journey. Only the temporary long
 // System references are saved; the tested Library edits must all be discarded.
@@ -354,6 +355,12 @@ async function verifyDuplicateTemplateResets(page, args, report, saveSettings, {
   const subjects = ['Library duplicate A', 'Library duplicate B'];
   const { choice, open, choose } = resetChooser(page);
   const before = await read(args.scopeId);
+  await page.locator('#settings-nav-templates').click();
+  for (const [index, key] of keys.entries()) {
+    const card = page.locator(`[data-template-key="${key}"]`);
+    assert.equal(await card.locator('.settings-template-subject-excerpt').innerText(), `Subject: ${subjects[index]}`);
+    await verifyTemplateSummary(page, card, `Duplicate rejection (${subjects[index]}) · Customized`);
+  }
   await open();
   for (const subject of subjects) {
     assert.equal(await choice(`Duplicate rejection (${subject}) → Subject`).count(), 1);

@@ -200,7 +200,7 @@ export function createWorkflowApp() {
   const settings = createSettingsController({ root: get('#settings-view'), tab: get('#settings-view-tab'), announce,
     prepareDeparture: navigation.prepareDeparture,
     onPanelChange: navigation.settingsPanelChanged,
-    onScopeChange: scope => { navigation.settingsScopeChanged(scope); void shell.refreshReadiness(); },
+    onScopeChange: (scope, panel) => { navigation.settingsScopeChanged(scope, panel); void shell.refreshReadiness(); },
     onEmailTestOperations: async (organizationId, intent) => {
       const owner = sessionIdentity.preferences();
       if (intent.ownerKey !== sessionIdentity.actor()?.key) return;

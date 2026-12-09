@@ -844,9 +844,17 @@ export function createSettingsController({
         field.template && templates.get(field.template) !== state.templateIntents.get(field.template);
     });
     const destinations = changed.map(field => ({ key: field.key, panel: field.panel, label: field.label, reveal() {
-      if (!field.control.isConnected || !dom.form.contains(field.control)) return null;
-      openSettingEditor(field.control);
-      return field.control;
+      const { control } = field;
+      if (!control.isConnected || !dom.form.contains(control)) return null;
+      openSettingEditor(control);
+      if (dom.outstandingTimeoutEmail.contains(control)) {
+        dom.outstandingTimeoutEmail.open = true;
+        if (control.matches(':disabled')) {
+          return dom.outstandingTimeoutEmail.querySelector('summary:not([hidden])') ||
+            dom.outstandingTimeoutEmail.querySelector('#outstanding-timeout-send-email');
+        }
+      }
+      return control;
     } }));
     if (promotionTomsChanged(baseline)) {
       destinations.push({ key: dom.promotionToms.id, panel: 'workflow', label: 'Excluded material types',
@@ -941,7 +949,7 @@ export function createSettingsController({
       if (target?.closest('[hidden], [inert]')) return;
       target?.setAttribute('tabindex', '-1');
     }
-    if (target && !target.matches('input, select, textarea, button, [tabindex]')) target.setAttribute('tabindex', '-1');
+    if (target && !target.matches('input, select, textarea, button, summary, [tabindex]')) target.setAttribute('tabindex', '-1');
     focusSettingControl(target);
     if (typeof notice.clearNavigation === 'function') notice.clearNavigation();
     notice.clearNavigation = announce(`Showing ${destination.label} in ${settingsPanelLabels.get(destination.panel)}. ${destination.recovery ? `${destination.recovery} ` : ''}Unsaved changes are preserved.`);
@@ -3279,8 +3287,7 @@ export function createSettingsController({
     }
   }
 
-  async function changeScope(reveal) {
-    const next = dom.scope.value;
+  async function changeScope(next = dom.scope.value, reveal) {
     if (next === state.scope) return;
     if (state.pendingMutation) {
       dom.scope.value = state.scope;
@@ -3297,9 +3304,10 @@ export function createSettingsController({
     if (!departure) return false;
     const target = await prepareScope(next);
     if (!target?.isCurrent() || !await departure.revalidate() || !target.isCurrent() || !departure.commit()) return false;
-    target.accept(); onScopeChange?.(next);
-    if (reveal) reveal();
-    else if (state.activePanel === 'staff') await loadStaffAccess({ silent: true });
+    target.accept();
+    const panel = reveal?.(false) ? state.activePanel : undefined;
+    onScopeChange?.(next, panel);
+    if (!reveal && state.activePanel === 'staff') await loadStaffAccess({ silent: true });
     return true;
   }
 
@@ -3514,6 +3522,9 @@ export function createSettingsController({
     if (compactNavigation) listen(compactNavigation, 'change', syncTabOrientation);
     listen(dom.commonAuthorsEnabled, 'change', () => syncCommonAuthorsOptions());
     listen(dom.promotionTomSearch, 'input', filterPromotionToms);
+    listen(dom.promotionTomSearch, 'keydown', event => {
+      if (event.key === 'Enter' && !event.isComposing) event.preventDefault();
+    });
     listen(dom.promotionTomOptions, 'change', renderPromotionTomCount);
     for (const id of [
       'outstanding-timeout-enabled', 'outstanding-timeout-send-email',
@@ -3539,11 +3550,12 @@ export function createSettingsController({
       const target = root.querySelector(`#${button.dataset.settingsTarget}`);
       const panel = target.closest('[data-settings-panel-content]');
       const inPage = button.matches('a');
-      const reveal = () => {
+      const reveal = (updateUrl = true) => {
         const name = panel.dataset.settingsPanelContent;
-        if ((inPage && name === state.activePanel) || activatePanel(name, true)) {
+        if ((inPage && name === state.activePanel) || activatePanel(name, updateUrl)) {
           target.focus({ preventScroll: true });
           target.scrollIntoView?.({ block: 'start', inline: 'nearest', behavior: 'instant' });
+          return true;
         }
       };
       listen(button, 'click', event => {
@@ -3552,8 +3564,7 @@ export function createSettingsController({
             dom.form.inert || button.matches(':disabled') || button.closest('[hidden]')) return;
         if (button.hasAttribute('data-settings-system-shortcut') && !isSystem()) {
           if (state.staff?.role !== 'super_admin') return;
-          dom.scope.value = 'system';
-          void changeScope(reveal);
+          void changeScope('system', reveal);
         } else reveal();
       });
     }

@@ -471,6 +471,76 @@ async function verifyPromotionTomLayout(page, scan, captureView, setChoicesAvail
   return results;
 }
 
+async function verifyPromotionTomEnter(page, writes) {
+  const search = page.getByRole('searchbox', { name: 'Search material types' });
+  const options = page.locator('#promotion-tom-options');
+  const save = page.locator('#settings-save');
+  const checkedCodes = () => options.locator('input:checked').evaluateAll(inputs => inputs.map(input => input.value).sort());
+  const settled = () => page.waitForFunction(() => window.accessibilitySettings.isReady() &&
+    document.getElementById('settings-save-title').textContent === 'No unsaved changes');
+  await page.locator('#settings-form').evaluate(form => {
+    window.settingsSubmissions = 0;
+    form.addEventListener('submit', () => window.settingsSubmissions++);
+  });
+  const results = [];
+  for (const [name, editor, value] of [
+    ['clean', null, null],
+    ['exclusions', null, null],
+    ['workflow', page.locator('#suggestion-limit'), '29'],
+    ['patron', page.locator('#patron-success-message'), 'Your suggestion has been received.']
+  ]) {
+    if (editor) {
+      await page.locator(name === 'workflow' ? '#settings-nav-workflow' : '#settings-nav-patron').click();
+      await editor.fill(value);
+    }
+    await page.locator('#settings-nav-workflow').click();
+    await search.fill('EBOOK');
+    if (name === 'exclusions') await options.getByRole('checkbox', { name: 'eBook', exact: true }).press('Space');
+    const selected = await checkedCodes();
+    assert.deepEqual(selected, name === 'clean' ? ['aeb', 'ebk'] : ['aeb']);
+    assert.equal(await save.isEnabled(), name !== 'clean');
+    const before = writes.length, submissions = await page.evaluate(() => window.settingsSubmissions);
+    await search.scrollIntoViewIfNeeded();
+    await search.press('Enter');
+    assert.equal(await page.evaluate(() => window.settingsSubmissions), submissions, name);
+    assert.equal(writes.length, before, name);
+    assert.equal(await search.evaluate(input => input === document.activeElement && input.matches(':focus-visible')), true);
+    assert.equal(await search.inputValue(), 'EBOOK');
+    assert.equal(await options.getByRole('checkbox').count(), 1);
+    assert.deepEqual(await checkedCodes(), selected);
+    assert.equal(await page.locator('#promotion-toms-count').textContent(), `· ${selected.length} selected`);
+    assert.equal(await page.locator('#settings-scope').inputValue(), 'system');
+    assert.equal(await page.locator('#settings-save-scope').textContent(), 'System level');
+    assert.equal(await page.locator('#settings-nav-workflow').getAttribute('aria-selected'), 'true');
+    assert.equal(await save.isEnabled(), name !== 'clean');
+    if (editor) assert.equal(await editor.inputValue(), value);
+    if (name !== 'clean') {
+      await save.click();
+      await settled();
+      assert.equal(writes.length, before + 1);
+      const payload = writes.at(-1);
+      assert.equal(payload.orgId, 'system');
+      assert.deepEqual(payload.workflow.excludedPromotionToms, name === 'exclusions' ? selected : undefined);
+      if (name === 'workflow') assert.equal(payload.workflow.suggestionLimit, Number(value));
+      if (name === 'patron') assert.equal(payload.patron.successMessage, value);
+      await page.locator('#settings-refresh').click();
+      await settled();
+      assert.deepEqual(await checkedCodes(), selected);
+      if (editor) assert.equal(await editor.inputValue(), value);
+    }
+    results.push(name);
+  }
+  const limit = page.locator('#suggestion-limit');
+  const before = writes.length;
+  await limit.fill('30');
+  assert.equal(await save.isEnabled(), true);
+  await limit.press('Enter');
+  await settled();
+  assert.equal(writes.length, before + 1);
+  assert.equal(writes.at(-1).workflow.suggestionLimit, 30);
+  return results;
+}
+
 async function verifyFocusAfterFooterGrowth(page, prove, scan) {
   await page.locator('#settings-nav-workflow').click();
   const checkbox = page.getByRole('checkbox', { name: 'Let patrons decline automatic holds', exact: true });
@@ -938,7 +1008,7 @@ async function runSourceComponents(artifacts) {
     });
     const errors = [], external = [], writes = [];
     let tomChoicesAvailable = true, shortFooterFixtures = false;
-    let savedPatronOverrides, libraryVersion = 'settings-v1';
+    let savedPatronOverrides, libraryVersion = 'settings-v1', systemSaveFixture;
     let rosterRead, releaseRosterRead, beforeLibraryRead;
     try {
       await context.route('**/*', async route => {
@@ -949,6 +1019,13 @@ async function runSourceComponents(artifacts) {
           if (route.request().method() !== 'GET') {
             const body = route.request().postDataJSON();
             writes.push(body);
+            if (body.orgId === 'system' && systemSaveFixture) {
+              const configured = systemSaveFixture.stored.configuredSystem;
+              Object.assign(configured.workflow, body.workflow);
+              Object.assign(configured.patron, body.patron);
+              systemSaveFixture.version = `settings-v${writes.length + 1}`;
+              return route.fulfill({ json: { code: 'saved', data: { orgId: body.orgId, version: systemSaveFixture.version } } });
+            }
             if (body.orgId === '2') {
               if (body.patron.loginNote === rejectedLoginNote) {
                 return route.fulfill({ status: 400, json: { code: 'settings_invalid', message: loginNoteError } });
@@ -958,7 +1035,8 @@ async function runSourceComponents(artifacts) {
             }
             return route.fulfill({ json: { code: 'saved', data: { orgId: body.orgId, version: 'settings-v2' } } });
           }
-          const data = settingsData(url.searchParams.get('orgId'));
+          const scope = url.searchParams.get('orgId');
+          const data = scope === 'system' && systemSaveFixture || settingsData(scope);
           if (shortFooterFixtures) {
             if (data.organization) data.organization.name = 'Library Two ' + 'LongLibraryName'.repeat(6);
             data.stored.configuredSystem.patron.loginNote = inheritedLoginNote;
@@ -1762,6 +1840,15 @@ async function runSourceComponents(artifacts) {
         browser: navigator.userAgent }));
       Object.assign(receipt, layout); assert.equal(layout.overflow, false); assert.equal(layout.images, true);
       assert.equal(layout.scale, 1); assert.equal(layout.htmlZoom, '1'); assert.equal(layout.bodyZoom, '1'); assert.deepEqual(layout.violations, []);
+      if (configuration.name === 'desktop') {
+        systemSaveFixture = settingsData('system');
+        await page.locator('#settings-scope').selectOption('system');
+        await page.waitForFunction(() => window.accessibilitySettings.currentScope() === 'system' && window.accessibilitySettings.isReady());
+        receipt.promotionTomEnter = await verifyPromotionTomEnter(page, writes);
+        systemSaveFixture = undefined;
+        await page.locator('#settings-scope').selectOption('2');
+        await page.waitForFunction(() => window.accessibilitySettings.currentScope() === '2' && window.accessibilitySettings.isReady());
+      }
       if (configuration.name === 'desktop' || configuration.name === 'mobile') {
         await verifyPatronClipboard(page, prove, callback => { beforeLibraryRead = callback; });
         receipt.clipboardOwnership = true;

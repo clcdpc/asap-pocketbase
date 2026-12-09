@@ -363,7 +363,9 @@ export function createEmailTemplatePlaceholders({ root, panel, listen, captureCo
     card.details.id = `email-template-card-${++nextCardId}`;
     card.details.hidden = true;
     card.title.id = `${card.details.id}-title`;
+    card.subjectExcerpt.id = `${card.details.id}-subject-excerpt`;
     card.toggle.setAttribute('aria-labelledby', card.title.id);
+    card.toggle.setAttribute('aria-describedby', card.subjectExcerpt.id);
     card.toggle.setAttribute('aria-controls', card.details.id);
     const admin = make('div', 'settings-template-admin');
     const layout = make('div', 'settings-template-layout');

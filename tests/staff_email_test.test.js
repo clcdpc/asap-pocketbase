@@ -949,9 +949,11 @@ const recoveryFixture = journey => fixture(async environment => {
           assert.match(result.textContent, guidance);
           assert.equal(root.querySelector('[data-email-test="send"]').disabled, true);
           if (panel === 'settings') {
-            assert.equal(root.querySelector('[data-email-test="delivery"]').textContent, 'Non-delivery or unavailable transport');
+             const delivery = root.querySelector('[data-email-test="delivery"]');
+             assert.equal(delivery.textContent, 'Saved delivery mode: Postmark');
+             assert.equal(delivery.classList.contains('settings-email-test-live'), false);
           } else {
-            assert.match(root.querySelector('[data-email-test="context"]').textContent, /Live email via Postmark/);
+             assert.equal(root.querySelector('[data-email-test="context"] dd:last-child').textContent, 'Postmark');
           }
           status = 'failed'; await controller.refresh();
           assert.match(result.textContent, /Acceptance is unconfirmed/);

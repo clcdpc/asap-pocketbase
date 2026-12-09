@@ -476,7 +476,12 @@ export function createNavigationController({ router, sessionIdentity, detailHost
   return { context: () => context, generation: () => generation, align, queueScopeAccepted, organizationCatalogChanged, resolveOperationalScope, detailUpdated, prepareDeparture, allow, invalidate, openCreatedTitle, openExistingTitle,
     captureClosedReview, reviewClosed, beforeDetailOpen, alignTitle, alignCopy, detailOpened, detailClosed, prepareSuggestion, openRecentTitle, openSearchResult,
     settingsPanelChanged(panel) { invalidate(); router.pushSettingsPanel(panel); router.remember(); },
-    settingsScopeChanged(scope) { invalidate(); router.pushSettingsScope(scope); router.remember(); },
+    settingsScopeChanged(scope, panel) {
+      invalidate();
+      if (panel) router.pushSettingsRoute(scope, panel);
+      else router.pushSettingsScope(scope);
+      router.remember();
+    },
     switchView, changeQueueContext, navigateFromUrl,
     start() { router.start(navigateFromUrl); },
     dispose() { disposed = true; cancelConfirmations(); reads.begin('route').abort(); reads.begin('operational-catalog').abort(); router.dispose(); }

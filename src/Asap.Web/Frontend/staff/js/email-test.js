@@ -290,13 +290,15 @@ export function createEmailTestController({ root, context, request = authorizedJ
   }
   function renderSaved() {
     dom.context.replaceChildren();
-    const live = saved?.deliveryMode === 'postmark' && (!dom.delivery || saved.state === 'ready');
+    const postmark = saved?.deliveryMode === 'postmark';
+    const live = postmark && saved.state === 'ready';
     const mode = live ? 'Live email via Postmark'
-      : saved?.deliveryMode === 'file' ? 'Local capture; no mailbox delivery'
-        : 'Non-delivery or unavailable transport';
+      : postmark ? 'Postmark'
+        : saved?.deliveryMode === 'file' ? 'Local capture; no mailbox delivery'
+          : 'Non-delivery or unavailable transport';
     if (dom.delivery) {
       dom.delivery.hidden = !saved;
-      dom.delivery.textContent = saved ? mode : '';
+      dom.delivery.textContent = postmark && !live ? 'Saved delivery mode: Postmark' : saved ? mode : '';
       dom.delivery.classList.toggle('settings-email-test-live', live);
     }
     if (!saved) return;
@@ -566,7 +568,7 @@ export function createEmailTestController({ root, context, request = authorizedJ
       }
       if (!current(owner) || record !== attempt) return;
       const code = error.response?.code;
-      if (code === 'email_test_configuration_changed') { saved = null; dom.context.replaceChildren(); }
+      if (code === 'email_test_configuration_changed') { saved = null; renderSaved(); }
       message(uncertain ? `The test request outcome is unconfirmed. ${dom.retire ? 'Refresh operations to check it.' : 'Use View email operations to check it and review recovery options.'} Reference ${attempt.id || attempt.operationId}.`
         : code === 'email_test_cooldown' ? `Wait ${error.response?.data?.retryAfterSeconds || 60} seconds before requesting another test.`
           : reasons[code] || 'The test was not queued. Refresh the saved configuration before trying again.');
@@ -582,7 +584,7 @@ export function createEmailTestController({ root, context, request = authorizedJ
     const value = context();
     const recovery = value.active && record?.storageKey === storageKey(value) ? record : null;
     generation += 1; stopReads(); loading = false; submitting = false; retiring = false; absence = null;
-    key = null; saved = null; savedContextMessage = ''; record = recovery; dom.context.replaceChildren(); message(''); render();
+    key = null; saved = null; savedContextMessage = ''; record = recovery; renderSaved(); message(''); render();
     renderHistory(value);
   }
   function sync() {
