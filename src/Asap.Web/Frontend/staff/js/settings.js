@@ -1492,11 +1492,12 @@ export function createSettingsController({
     const changed = state.baselineSnapshot.some(([id, value]) =>
       (id === message.id && value !== message.value) ||
       (id === dom.patronCodeSelection.id && value !== dom.patronCodeSelection.value));
-    const messageCustomized = isSystem() ? Boolean(clean(message.value)) : hasRawOverride('workflow', 'patronCodeEligibilityMessage');
+    const configured = isSystem() ? clean(message.value) && 'Message configured'
+      : (customized || hasRawOverride('workflow', 'patronCodeEligibilityMessage')) && 'Customized';
     const states = [
       !message.validity.valid && 'Check eligibility message',
       (pending || changed || state.scalarIntents.has('workflow.patronCodeEligibilityMessage')) && 'Unsaved changes',
-      (customized || messageCustomized) && 'Customized'
+      configured
     ].filter(Boolean);
     dom.patronCodeState.textContent = states.length ? `· ${states.join(' · ')}` : '';
   }

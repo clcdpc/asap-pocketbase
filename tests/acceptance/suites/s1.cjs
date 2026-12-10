@@ -23,7 +23,7 @@ async function addCode(page, term) {
 async function evidence(t, name, target) {
   if (target) await t.page.locator(target).evaluate(node => node.scrollIntoView({ block: 'start' }));
   const geometry = { providers: await providerGeometry(t.page), chips: await chipGeometry(t.page) };
-  if (await picker(t.page).getAttribute('aria-expanded') === 'true' &&
+  if (await t.page.locator('#patron-code-picker').getAttribute('aria-expanded') === 'true' &&
       await t.page.locator('.settings-save-bar.attention').count()) geometry.picker = await pickerGeometry(t.page);
   const cdp = await t.context.newCDPSession(t.page);
   try { geometry.metrics = await cdp.send('Page.getLayoutMetrics'); }
