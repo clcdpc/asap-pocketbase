@@ -2431,7 +2431,9 @@ export function createSettingsDomainEditors({ root, onChange = () => {}, onRetry
   bindAdd('creators', values => 'New creator');
   listen(dom.codeSearch, 'input', renderCodeOptions);
   listen(dom.codeSearch, 'click', renderCodeOptions);
-  listen(dom.codeSearch, 'focus', () => positionCodePicker(true));
+  listen(dom.codeSearch, 'focus', event => {
+    if (event.relatedTarget !== dom.codeOptions) positionCodePicker(true);
+  });
   listen(dom.scroller, 'scroll', () => positionCodePicker());
   listen(window, 'scroll', () => positionCodePicker());
   listen(window, 'resize', () => positionCodePicker(true));
@@ -2462,7 +2464,15 @@ export function createSettingsDomainEditors({ root, onChange = () => {}, onRetry
       if (!dom.codeOptions.hidden) dom.codeOptions.querySelectorAll('[role="option"]')[state.codeHighlight]?.click();
     }
   });
-  listen(dom.codeSearch, 'blur', closeCodePicker);
+  const codePicker = dom.codeSearch.parentElement;
+  listen(codePicker, 'focusout', event => {
+    if (!codePicker.contains(event.relatedTarget)) closeCodePicker();
+  });
+  listen(dom.codeOptions, 'pointerup', event => {
+    if (event.button === 0 && document.activeElement === dom.codeOptions) {
+      dom.codeSearch.focus({ preventScroll: true });
+    }
+  });
   listen(dom.codeRetry, 'click', async () => {
     if (state.codeLookupPending) return;
     const owner = state.data;

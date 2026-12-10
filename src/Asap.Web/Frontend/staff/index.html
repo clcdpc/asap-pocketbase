@@ -578,7 +578,7 @@
                       <p id="patron-code-picker-help" class="field-help">Type a description or numeric ID, then select a code. Saved IDs unavailable in Polaris remain selected until you remove them.</p>
                       <div class="settings-picker" data-settings-ignore="true">
                         <input id="patron-code-picker" type="text" role="combobox" autocomplete="off" aria-autocomplete="list" aria-expanded="false" aria-controls="patron-code-options" aria-describedby="patron-code-picker-help patron-code-availability" placeholder="Search or select patron codes…">
-                        <div id="patron-code-options" class="settings-picker-options" role="listbox" aria-label="Available patron codes" hidden></div>
+                        <div id="patron-code-options" class="settings-picker-options" role="listbox" aria-label="Available patron codes" tabindex="-1" hidden></div>
                       </div>
                       <div class="patron-code-summary">
                         <div class="settings-inline-actions" data-settings-ignore="true">
@@ -604,7 +604,7 @@
                   <label class="sr-only" for="promotion-toms-search">Search or select material types</label>
                   <div class="settings-picker">
                     <input id="promotion-toms-search" type="text" role="combobox" autocomplete="off" aria-autocomplete="list" aria-expanded="false" aria-controls="promotion-tom-options" aria-describedby="promotion-toms-help promotion-toms-status" data-settings-ignore="true" placeholder="Search or select material types…">
-                    <div id="promotion-tom-options" class="settings-picker-options" role="listbox" aria-label="Material types" aria-multiselectable="true" hidden></div>
+                    <div id="promotion-tom-options" class="settings-picker-options" role="listbox" aria-label="Material types" aria-multiselectable="true" tabindex="-1" hidden></div>
                   </div>
                   <p id="promotion-toms-no-matches" class="field-help" role="status"></p>
                   <input id="promotion-toms-selection" type="hidden" value="[]">

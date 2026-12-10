@@ -3622,9 +3622,18 @@ export function createSettingsController({
     listen(dom.promotionTomSearch, 'input', openPromotionTomPicker);
     listen(dom.promotionTomSearch, 'click', openPromotionTomPicker);
     listen(dom.promotionTomSearch, 'keydown', promotionTomKeydown);
-    listen(dom.promotionTomSearch, 'blur', closePromotionTomPicker);
+    const tomPicker = dom.promotionTomSearch.parentElement;
+    listen(tomPicker, 'focusout', event => {
+      if (!tomPicker.contains(event.relatedTarget)) closePromotionTomPicker();
+    });
     listen(dom.promotionTomOptions, 'pointerdown', event => {
       if (event.target.closest('[role="option"]')) event.preventDefault();
+    });
+    listen(dom.promotionTomOptions, 'pointerup', event => {
+      // The listbox can take focus while the browser owns the scrollbar drag.
+      if (event.button === 0 && document.activeElement === dom.promotionTomOptions) {
+        dom.promotionTomSearch.focus({ preventScroll: true });
+      }
     });
     listen(dom.promotionTomOptions, 'click', event => selectPromotionTom(event.target.closest('[role="option"]')));
     listen(dom.promotionTomChips, 'click', event => {

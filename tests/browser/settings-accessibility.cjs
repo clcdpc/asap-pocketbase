@@ -399,6 +399,126 @@ async function contrast(page, selector, boundary = false) {
   }, boundary);
 }
 
+async function dragPickerScrollbar(page, input, option) {
+  const listId = await input.getAttribute('aria-controls');
+  const list = page.locator(`#${listId}`);
+  assert.equal(await input.inputValue(), '');
+  const geometry = await list.evaluate(node => {
+    const box = node.getBoundingClientRect();
+    const border = parseFloat(getComputedStyle(node).borderRightWidth);
+    const gutter = node.offsetWidth - node.clientWidth - node.clientLeft - border;
+    const x = box.right - border - gutter / 2;
+    // Start within the thumb, below the native scrollbar's upper arrow.
+    const y = box.top + node.clientTop + gutter + 7;
+    return { gutter, x, y, bottom: box.top + node.clientTop + node.clientHeight - 1,
+      scrollTop: node.scrollTop, range: node.scrollHeight - node.clientHeight,
+      hitScrollbar: document.elementFromPoint(x, y) === node };
+  });
+  const optionIsReachable = () => option.evaluate(node => {
+    const box = node.getBoundingClientRect();
+    return node.contains(document.elementFromPoint(box.left + 16, box.top + box.height / 2));
+  });
+  assert.ok(geometry.range > 0 && geometry.gutter > 0 && geometry.hitScrollbar, JSON.stringify(geometry));
+  assert.equal(geometry.scrollTop, 0);
+  assert.equal(await optionIsReachable(), false, 'The option starts outside the visible list.');
+  await page.mouse.move(geometry.x, geometry.y);
+  await page.mouse.down();
+  try {
+    assert.equal(await input.getAttribute('aria-expanded'), 'true', `${listId} stays open when grabbing its scrollbar.`);
+    assert.equal(await list.evaluate(node => node.scrollTop), 0, 'The pointer grabbed the thumb.');
+    await page.mouse.move(geometry.x, geometry.bottom, { steps: 12 });
+    await page.waitForFunction(id => document.getElementById(id).scrollTop > 0, listId, { timeout: 5000 });
+    assert.equal(await list.isVisible(), true, 'Dragging keeps the list open.');
+  } finally {
+    await page.mouse.up();
+  }
+  assert.equal(await input.getAttribute('aria-expanded'), 'true');
+  assert.equal(await input.evaluate(node => node === document.activeElement), true, 'The combobox has focus after release.');
+  assert.equal(await optionIsReachable(), true, 'Dragging makes the option reachable by mouse.');
+  return { ...geometry, draggedTo: await list.evaluate(node => node.scrollTop) };
+}
+
+async function verifyPickerDismissal(page, input) {
+  await input.click();
+  assert.equal(await input.getAttribute('aria-expanded'), 'true');
+  const box = await input.boundingBox();
+  await page.mouse.click(box.x - 5, box.y + box.height / 2);
+  assert.equal(await input.getAttribute('aria-expanded'), 'false', 'An outside click dismisses the picker.');
+  await input.click();
+  assert.equal(await input.getAttribute('aria-expanded'), 'true');
+  await page.keyboard.press('Tab');
+  assert.equal(await input.getAttribute('aria-expanded'), 'false', 'Tab dismisses the picker.');
+  assert.equal(await input.evaluate(node => !node.parentElement.contains(document.activeElement) &&
+    document.activeElement !== document.body), true, 'Tab moves focus to the next control.');
+}
+
+async function verifyWorkflowScrollbars(page, writes) {
+  const save = page.locator('#settings-save');
+  const before = writes.length;
+  const assertBrowsingIsClean = async () => {
+    assert.equal(await page.evaluate(() => window.accessibilitySettings.isDirty()), false);
+    assert.equal(await save.isDisabled(), true);
+    assert.equal(writes.length, before);
+  };
+
+  const search = page.locator('#promotion-toms-search');
+  const list = page.locator('#promotion-tom-options');
+  const lateOption = list.locator('#promotion-tom-option-mt49');
+  const chips = page.locator('#promotion-toms-chips');
+  await search.click();
+  assert.equal(await list.getByRole('option').count(), 52);
+  const materials = await dragPickerScrollbar(page, search, lateOption);
+  await assertBrowsingIsClean();
+  await lateOption.click();
+  assert.equal(await chips.getByRole('button', { name: 'Remove Material type 49', exact: true }).count(), 1);
+  assert.equal(await page.locator('#promotion-toms-count').textContent(), '· 3 selected');
+  await list.locator('#promotion-tom-option-mt48').click();
+  assert.equal(await chips.getByRole('button', { name: 'Remove Material type 48', exact: true }).count(), 1);
+  assert.equal(await page.locator('#promotion-toms-count').textContent(), '· 4 selected');
+  assert.equal(await lateOption.getAttribute('aria-selected'), 'true');
+
+  const beforeTrack = await list.evaluate(node => node.scrollTop);
+  const box = await list.boundingBox();
+  await page.mouse.click(box.x + box.width - 1 - materials.gutter / 2, box.y + box.height / 2);
+  await page.waitForFunction(top => document.querySelector('#promotion-tom-options').scrollTop < top, beforeTrack, { timeout: 5000 });
+  const afterTrack = await list.evaluate(node => node.scrollTop);
+  assert.equal(await search.getAttribute('aria-expanded'), 'true');
+  await page.mouse.move(box.x + 20, box.y + box.height / 2);
+  await page.mouse.wheel(0, 120);
+  await page.waitForFunction(top => document.querySelector('#promotion-tom-options').scrollTop > top, afterTrack, { timeout: 5000 });
+  await page.keyboard.press('ArrowUp');
+  assert.equal(await search.getAttribute('aria-activedescendant'), 'promotion-tom-option-mt49');
+  await page.keyboard.press('Escape');
+  assert.equal(await search.getAttribute('aria-expanded'), 'false');
+  assert.equal(await search.getAttribute('aria-activedescendant'), null);
+  await verifyPickerDismissal(page, search);
+  await chips.getByRole('button', { name: 'Remove Material type 48', exact: true }).click();
+  await chips.getByRole('button', { name: 'Remove Material type 49', exact: true }).click();
+  await assertBrowsingIsClean();
+
+  const summary = page.locator('#patron-code-configuration summary');
+  const patronSearch = page.locator('#patron-code-picker');
+  const patronOption = page.locator('#patron-code-option-19');
+  await summary.click();
+  await patronSearch.fill('');
+  await patronSearch.click();
+  const patrons = await dragPickerScrollbar(page, patronSearch, patronOption);
+  await assertBrowsingIsClean();
+  await patronOption.click();
+  const patronChip = page.getByRole('button', { name: 'Remove Walk-in card 19 (19)', exact: true });
+  assert.equal(await patronChip.count(), 1);
+  assert.equal(await page.locator('#patron-code-count').textContent(), '3 patron codes selected.');
+  await page.keyboard.press('ArrowDown');
+  assert.equal(await patronSearch.getAttribute('aria-activedescendant'), 'patron-code-option-3');
+  await page.keyboard.press('Escape');
+  assert.equal(await patronSearch.getAttribute('aria-expanded'), 'false');
+  await verifyPickerDismissal(page, patronSearch);
+  await patronChip.click();
+  await summary.click();
+  await assertBrowsingIsClean();
+  return { materials: { ...materials, beforeTrack, afterTrack }, patrons };
+}
+
 async function verifyPromotionTomLayout(page, scan, captureView, setChoicesAvailable) {
   const editor = page.locator('#excluded-promotion-toms');
   const search = page.getByRole('combobox', { name: 'Search or select material types' });
@@ -1067,6 +1187,7 @@ async function runSourceComponents(artifacts) {
     const extension = path.join(__dirname, 'native-zoom-extension');
     const context = await chromium.launchPersistentContext(path.join(artifacts, `${configuration.name}-profile`), {
       channel: 'chromium', headless: true, viewport: configuration.zoom === 1 ? { width: configuration.width, height: configuration.height } : null,
+      ignoreDefaultArgs: configuration.name === 'desktop' ? ['--hide-scrollbars'] : [],
       args: [`--disable-extensions-except=${extension}`, `--load-extension=${extension}`, `--window-size=${configuration.width},${configuration.height}`]
     });
     const errors = [], external = [], writes = [];
@@ -1128,7 +1249,8 @@ async function runSourceComponents(artifacts) {
           ...Array.from({ length: 50 }, (_, index) => ({ searchCode: `mt${index}`, description: `Material type ${index}` }))
         ] : [] } });
         if (url.pathname === '/api/asap/staff/polaris/patron-codes') return route.fulfill({ json: { data: [
-          { id: 1, description: 'Adult' }, { id: 2, description: 'Child' }, { id: 3, description: 'Visitor' }
+          { id: 1, description: 'Adult' }, { id: 2, description: 'Child' }, { id: 3, description: 'Visitor' },
+          ...Array.from({ length: 16 }, (_, index) => ({ id: index + 4, description: `Walk-in card ${String(index + 4).padStart(2, '0')}` }))
         ] } });
         if (url.pathname === '/api/asap/staff/email-operations/test-context') {
           const organizationId = Number(url.searchParams.get('organizationId'));
@@ -1294,6 +1416,7 @@ async function runSourceComponents(artifacts) {
       await page.locator('#settings-nav-workflow').click();
       await page.locator('#settings-workflow').waitFor({ state: 'visible' });
       receipt.submissionEligibility = await verifyCompactEligibility(page, captureView, scan);
+      if (configuration.name === 'desktop') receipt.workflowScrollbars = await verifyWorkflowScrollbars(page, writes);
       for (const rule of ['outstanding', 'hold-pickup', 'pending-hold', 'additional-copy']) {
         const enabled = page.locator('#' + rule + '-timeout-enabled');
         const days = page.locator('#' + rule + '-timeout-days');
