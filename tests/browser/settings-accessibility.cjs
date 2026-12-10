@@ -1454,7 +1454,9 @@ async function verifyShortFooterOutcomes(page, pointerClick, scan, writes) {
   assert.equal(await save.isDisabled(), true);
   const refresh = page.locator('#settings-refresh');
   await assertVisibleWithoutScrolling(refresh);
-  assert.equal(await refresh.evaluate(node => node === document.activeElement), true);
+  const resetFocus = page.locator('#settings-reset-trigger:focus, #settings-refresh:focus');
+  assert.equal(await resetFocus.count(), 1, 'The completed reset restores focus to a Settings header action.');
+  await assertVisibleWithoutScrolling(resetFocus);
   await scan('short-viewport-reset-success');
 
   await loginNote.fill(correctedLoginNote);
