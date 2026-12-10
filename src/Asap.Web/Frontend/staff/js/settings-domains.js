@@ -5,13 +5,23 @@ import { clean, clone } from './settings-values.js';
 let nextRulePanelId = 0;
 let nextTemplateRowId = 0;
 
+function pickerScrollBounds(list) {
+  const top = list.getBoundingClientRect().top + list.clientTop;
+  return { top, bottom: top + list.clientHeight };
+}
+
+export function isPickerOptionVisible(list, active) {
+  if (!active || list.hidden) return false;
+  const { top, bottom } = pickerScrollBounds(list);
+  const option = active.getBoundingClientRect();
+  return Math.min(bottom, option.bottom) > Math.max(top, option.top);
+}
+
 export function scrollPickerOption(list, active) {
   if (!active || list.hidden) return;
   // Keyboard navigation scrolls only the listbox.
-  const bounds = list.getBoundingClientRect();
+  const { top, bottom } = pickerScrollBounds(list);
   const option = active.getBoundingClientRect();
-  const top = bounds.top + list.clientTop;
-  const bottom = top + list.clientHeight;
   if (option.top < top) list.scrollTop += option.top - top;
   else if (option.bottom > bottom) list.scrollTop += option.bottom - bottom;
 }
@@ -1078,8 +1088,7 @@ export function createSettingsDomainEditors({ root, onChange = () => {}, onRetry
   function closeCodePicker() {
     dom.codeOptions.hidden = true;
     dom.codeSearch.setAttribute('aria-expanded', 'false');
-    dom.codeSearch.removeAttribute('aria-activedescendant');
-    state.codeHighlight = -1;
+    if (state.codeHighlight >= 0) highlightCode(-1);
   }
 
   function positionCodePicker(reveal = false) {
@@ -1101,6 +1110,14 @@ export function createSettingsDomainEditors({ root, onChange = () => {}, onRetry
     } else {
       dom.codeSearch.removeAttribute('aria-activedescendant');
     }
+  }
+
+  function activeCodeOption() {
+    if (state.codeHighlight < 0) return null;
+    const active = dom.codeOptions.querySelector('[aria-selected="true"]');
+    if (isPickerOptionVisible(dom.codeOptions, active)) return active;
+    highlightCode(-1);
+    return null;
   }
 
   function renderCodeOptions() {
@@ -2445,6 +2462,7 @@ export function createSettingsDomainEditors({ root, onChange = () => {}, onRetry
   codeLayoutObserver?.observe(dom.scroller);
   codeLayoutObserver?.observe(dom.codeSearch);
   events.signal.addEventListener('abort', () => codeLayoutObserver?.disconnect(), { once: true });
+  listen(dom.codeOptions, 'scroll', activeCodeOption);
   listen(dom.codeSearch, 'keydown', event => {
     if (event.key === 'Escape') {
       if (!dom.codeOptions.hidden) event.stopPropagation();
@@ -2455,13 +2473,14 @@ export function createSettingsDomainEditors({ root, onChange = () => {}, onRetry
       if (dom.codeSearch.disabled) return;
       event.preventDefault();
       if (dom.codeOptions.hidden) renderCodeOptions();
+      activeCodeOption();
       const total = dom.codeOptions.querySelectorAll('[role="option"]').length;
       highlightCode(event.key === 'ArrowDown' ? state.codeHighlight + 1
         : state.codeHighlight <= 0 ? total - 1 : state.codeHighlight - 1);
     } else if (event.key === 'Enter') {
       // Enter in a picker must never submit the Settings form or arbitrary typed text.
       event.preventDefault();
-      if (!dom.codeOptions.hidden) dom.codeOptions.querySelectorAll('[role="option"]')[state.codeHighlight]?.click();
+      activeCodeOption()?.click();
     }
   });
   const codePicker = dom.codeSearch.parentElement;

@@ -663,6 +663,8 @@ async function flush() {
     assert.equal(controller.isDirty(), false);
     filterToms('BKS');
     assert.equal(list.children.length, 1);
+    Object.defineProperty(list, 'clientHeight', { value: 240 });
+    list.firstElementChild.getBoundingClientRect = () => ({ top: 0, bottom: 40 });
     key('ArrowDown');
     assert.equal(key('Enter'), false, 'Enter selects from the list without submitting the form.');
     assert.deepEqual(selectedToms(), ['aeb', 'bks', 'dvd', 'ebk']);

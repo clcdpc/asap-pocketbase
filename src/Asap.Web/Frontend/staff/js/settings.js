@@ -1,7 +1,7 @@
 import { authorizedJson, isAbortError } from './http.js';
 import { createLatestLoad } from '../../shared/latest-load.js';
 import { createDraftScope } from './draft-scope.js';
-import { createSettingsDomainEditors, positionSettingsPicker, scrollPickerOption } from './settings-domains.js';
+import { createSettingsDomainEditors, isPickerOptionVisible, positionSettingsPicker, scrollPickerOption } from './settings-domains.js';
 import { actorKey } from './session-identity.js';
 import { unconfirmedResponseError } from './mutation-outcome.js';
 import { createEmailTemplatePlaceholders, templateLabelSuffixes } from './email-template-placeholders.js';
@@ -1449,12 +1449,22 @@ export function createSettingsController({
     draftChanged();
   }
 
-  function promotionTomKeydown(event) {
+  function activePromotionTomOption() {
     const list = dom.promotionTomOptions;
     const active = list.querySelector('[data-active]');
+    if (active && !isPickerOptionVisible(list, active)) {
+      active.removeAttribute('data-active');
+      dom.promotionTomSearch.removeAttribute('aria-activedescendant');
+      return null;
+    }
+    return active;
+  }
+
+  function promotionTomKeydown(event) {
+    const list = dom.promotionTomOptions;
     if (event.key === 'Enter' && !event.isComposing) {
       event.preventDefault();
-      if (!event.repeat) selectPromotionTom(active);
+      if (!event.repeat) selectPromotionTom(activePromotionTomOption());
     } else if (event.key === 'Escape' && (!list.hidden || dom.promotionTomEmpty.textContent)) {
       event.preventDefault();
       event.stopPropagation();
@@ -1462,6 +1472,7 @@ export function createSettingsController({
     } else if ((event.key === 'ArrowDown' || event.key === 'ArrowUp') && canEditPromotionToms() && !event.isComposing) {
       event.preventDefault();
       if (list.hidden) openPromotionTomPicker();
+      const active = activePromotionTomOption();
       const next = event.key === 'ArrowDown' ? active?.nextElementSibling || list.firstElementChild
         : active?.previousElementSibling || list.lastElementChild;
       if (!next) return;
@@ -1490,13 +1501,16 @@ export function createSettingsController({
     const { customized, pending } = domainEditors.codeOwnership();
     const message = dom.patronCodeMessage;
     const changed = state.baselineSnapshot.some(([id, value]) =>
+      (id === dom.patronCodeEnabled.id && value !== enabled) ||
       (id === message.id && value !== message.value) ||
       (id === dom.patronCodeSelection.id && value !== dom.patronCodeSelection.value));
+    const pendingScalar = state.scalarIntents.has('workflow.patronCodeEligibilityEnabled') ||
+      state.scalarIntents.has('workflow.patronCodeEligibilityMessage');
     const configured = isSystem() ? clean(message.value) && 'Message configured'
       : (customized || hasRawOverride('workflow', 'patronCodeEligibilityMessage')) && 'Customized';
     const states = [
       !message.validity.valid && 'Check eligibility message',
-      (pending || changed || state.scalarIntents.has('workflow.patronCodeEligibilityMessage')) && 'Unsaved changes',
+      (pending || changed || pendingScalar) && 'Unsaved changes',
       configured
     ].filter(Boolean);
     dom.patronCodeState.textContent = states.length ? `· ${states.join(' · ')}` : '';
@@ -3622,6 +3636,7 @@ export function createSettingsController({
     listen(dom.promotionTomSearch, 'input', openPromotionTomPicker);
     listen(dom.promotionTomSearch, 'click', openPromotionTomPicker);
     listen(dom.promotionTomSearch, 'keydown', promotionTomKeydown);
+    listen(dom.promotionTomOptions, 'scroll', activePromotionTomOption);
     const tomPicker = dom.promotionTomSearch.parentElement;
     listen(tomPicker, 'focusout', event => {
       if (!tomPicker.contains(event.relatedTarget)) closePromotionTomPicker();

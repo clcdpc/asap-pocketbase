@@ -137,11 +137,13 @@ fixture(async ({ load, get }) => {
     controller.discardDraft();
     controller.activatePanel('workflow');
     const message = get('#patron-code-eligibility-message');
+    const codeState = get('#patron-code-configuration-state');
     // Exercise the existing native-validation route for a dependent editor.
     message.setCustomValidity('Enter an eligibility message.');
     edit('#suggestion-limit', '6');
     assert.equal(codeConfiguration.open, false);
     assert.match(get('#patron-code-configuration-state').textContent, /Check eligibility message/);
+    assert.doesNotMatch(codeState.textContent, /Unsaved changes/, 'A weekly limit draft leaves the eligibility summary clean.');
     get('#settings-save').click();
     await until(() => document.activeElement === message);
     assert.equal(codeConfiguration.open, true);
@@ -149,6 +151,24 @@ fixture(async ({ load, get }) => {
     assert.match(get('#settings-message').textContent, /Correct Patron-code eligibility message in Workflow/);
     message.setCustomValidity('');
     controller.discardDraft(); assert.equal(controller.isDirty(), false);
+
+    codeEnabled.click();
+    codeEnabled.click();
+    assert.equal(codeEnabled.checked, false);
+    assert.match(codeState.textContent, /Unsaved changes/, 'A library override can match the displayed inherited value.');
+    controller.discardDraft();
+    assert.doesNotMatch(codeState.textContent, /Unsaved changes/);
+
+    data.stored.libraryOverride.workflow.patronCodeEligibilityEnabled = false;
+    await controller.load();
+    assert.equal(controller.isReady(), true);
+    assert.doesNotMatch(codeState.textContent, /Unsaved changes/);
+    get('[data-setting-key="patronCodeEligibilityEnabled"] .settings-use-system').click();
+    assert.equal(codeEnabled.checked, false);
+    assert.match(codeState.textContent, /Unsaved changes/, 'Resetting the override is pending even when both values are off.');
+    controller.discardDraft();
+    assert.doesNotMatch(codeState.textContent, /Unsaved changes/);
+    assert.equal(controller.isDirty(), false);
     assert.equal(mutations.length, 0);
     console.log(`${matrix.length} Settings domain blocker destinations preserved both drafts and made no mutation.`);
   } finally { controller.dispose(); }

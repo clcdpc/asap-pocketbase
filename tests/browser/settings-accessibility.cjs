@@ -399,10 +399,39 @@ async function contrast(page, selector, boundary = false) {
   }, boundary);
 }
 
+function pickerSelections(page) {
+  return page.locator('#promotion-toms-selection, #patron-code-selection').evaluateAll(inputs =>
+    inputs.map(input => input.value));
+}
+
+async function verifyOffscreenPickerEnter(page, input, activeId) {
+  const option = page.locator(`#${activeId}`);
+  assert.equal(await option.evaluate(node => {
+    const list = node.parentElement;
+    const top = list.getBoundingClientRect().top + list.clientTop;
+    const row = node.getBoundingClientRect();
+    return row.bottom <= top || row.top >= top + list.clientHeight;
+  }), true, `${activeId} is fully outside the scrollport.`);
+  const inputId = await input.getAttribute('id');
+  await page.waitForFunction(id => !document.getElementById(id).hasAttribute('aria-activedescendant'),
+    inputId, { timeout: 5000 });
+  assert.equal(await option.getAttribute('data-active'), null);
+  if (inputId === 'patron-code-picker') assert.equal(await option.getAttribute('aria-selected'), 'false');
+  const selected = await pickerSelections(page);
+  assert.equal(await input.evaluate(node => node === document.activeElement), true, 'The combobox has focus.');
+  await page.keyboard.press('Enter');
+  assert.deepEqual(await pickerSelections(page), selected, 'Enter cannot activate an offscreen option.');
+  assert.equal(await input.getAttribute('aria-activedescendant'), null);
+  assert.equal(await input.getAttribute('aria-expanded'), 'true');
+}
+
 async function dragPickerScrollbar(page, input, option) {
   const listId = await input.getAttribute('aria-controls');
   const list = page.locator(`#${listId}`);
   assert.equal(await input.inputValue(), '');
+  await page.keyboard.press('ArrowDown');
+  const activeId = await input.getAttribute('aria-activedescendant');
+  assert.ok(activeId, `${listId} has a keyboard highlight before dragging.`);
   const geometry = await list.evaluate(node => {
     const box = node.getBoundingClientRect();
     const border = parseFloat(getComputedStyle(node).borderRightWidth);
@@ -434,12 +463,17 @@ async function dragPickerScrollbar(page, input, option) {
   }
   assert.equal(await input.getAttribute('aria-expanded'), 'true');
   assert.equal(await input.evaluate(node => node === document.activeElement), true, 'The combobox has focus after release.');
+  await verifyOffscreenPickerEnter(page, input, activeId);
   assert.equal(await optionIsReachable(), true, 'Dragging makes the option reachable by mouse.');
   const draggedTo = await list.evaluate(node => node.scrollTop);
+  await page.keyboard.press('ArrowUp');
+  const trackActiveId = await input.getAttribute('aria-activedescendant');
+  assert.equal(trackActiveId, await option.getAttribute('id'), 'ArrowUp highlights the visible last option.');
   await page.mouse.click(geometry.x, (geometry.y + geometry.bottom) / 2);
   await page.waitForFunction(({ id, top }) => document.getElementById(id).scrollTop < top,
     { id: listId, top: draggedTo }, { timeout: 5000 });
   assert.equal(await input.getAttribute('aria-expanded'), 'true', 'Clicking the scrollbar track keeps the picker open.');
+  await verifyOffscreenPickerEnter(page, input, trackActiveId);
   return { ...geometry, draggedTo, afterTrack: await list.evaluate(node => node.scrollTop) };
 }
 
@@ -471,8 +505,15 @@ async function verifyPickerWheelBoundaries(page, input) {
     await page.mouse.move(box.x + 20, box.y + box.height / 2);
     await page.mouse.wheel(0, delta);
   };
-  await wheelInside(tick);
+  await page.keyboard.press('ArrowDown');
+  const activeId = await input.getAttribute('aria-activedescendant');
+  assert.ok(activeId);
+  await wheelInside(12);
   await page.waitForFunction(id => document.getElementById(id).scrollTop > 0, listId, { timeout: 5000 });
+  assert.equal(await input.getAttribute('aria-activedescendant'), activeId, 'A partially visible option keeps its highlight.');
+  await wheelInside(tick);
+  await page.waitForFunction(({ id, tick }) => document.getElementById(id).scrollTop > tick, { id: listId, tick }, { timeout: 5000 });
+  await verifyOffscreenPickerEnter(page, input, activeId);
 
   const assertWheelContained = async (boundary, delta, target) => {
     await wheelInside(Math.sign(delta) * listRange);
@@ -496,6 +537,25 @@ async function verifyPickerWheelBoundaries(page, input) {
   await assertWheelContained('bottom', tick, listRange);
 }
 
+async function verifyPickerEnterBeforeScrollEvent(page, input) {
+  const selected = await pickerSelections(page);
+  await input.click();
+  await page.keyboard.press('ArrowDown');
+  const proof = await input.evaluate(node => {
+    const highlight = node.getAttribute('aria-activedescendant');
+    const list = document.getElementById(node.getAttribute('aria-controls'));
+    list.scrollTop = list.scrollHeight;
+    // Dispatch within this task, while the browser still has a pending scroll event.
+    const before = node.getAttribute('aria-activedescendant');
+    const prevented = !node.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true }));
+    return { highlight, before, prevented, after: node.getAttribute('aria-activedescendant') };
+  });
+  assert.ok(proof.highlight);
+  assert.deepEqual(proof, { highlight: proof.highlight, before: proof.highlight, prevented: true, after: null });
+  assert.deepEqual(await pickerSelections(page), selected);
+  assert.equal(await input.getAttribute('aria-expanded'), 'true');
+}
+
 async function verifyPickerDismissal(page, input) {
   await input.click();
   assert.equal(await input.getAttribute('aria-expanded'), 'true');
@@ -513,11 +573,9 @@ async function verifyPickerDismissal(page, input) {
 async function verifyWorkflowScrollbars(page, writes) {
   const save = page.locator('#settings-save');
   const before = writes.length;
-  const selections = () => page.locator('#promotion-toms-selection, #patron-code-selection').evaluateAll(inputs =>
-    inputs.map(input => input.value));
-  const initialSelections = await selections();
+  const initialSelections = await pickerSelections(page);
   const assertBrowsingIsClean = async () => {
-    assert.deepEqual(await selections(), initialSelections);
+    assert.deepEqual(await pickerSelections(page), initialSelections);
     assert.equal(await page.evaluate(() => window.accessibilitySettings.isDirty()), false);
     assert.equal(await save.isDisabled(), true);
     assert.equal(writes.length, before);
@@ -531,8 +589,11 @@ async function verifyWorkflowScrollbars(page, writes) {
   assert.equal(await list.getByRole('option').count(), 52);
   const materials = await dragPickerScrollbar(page, search, lateOption);
   await verifyPickerWheelBoundaries(page, search);
+  await verifyPickerEnterBeforeScrollEvent(page, search);
   await assertBrowsingIsClean();
-  await lateOption.click();
+  await page.keyboard.press('ArrowUp');
+  assert.equal(await search.getAttribute('aria-activedescendant'), 'promotion-tom-option-mt49');
+  await page.keyboard.press('Enter');
   assert.equal(await chips.getByRole('button', { name: 'Remove Material type 49', exact: true }).count(), 1);
   assert.equal(await page.locator('#promotion-toms-count').textContent(), '· 3 selected');
   await list.locator('#promotion-tom-option-mt48').click();
@@ -541,7 +602,7 @@ async function verifyWorkflowScrollbars(page, writes) {
   assert.equal(await lateOption.getAttribute('aria-selected'), 'true');
 
   await page.keyboard.press('ArrowUp');
-  assert.equal(await search.getAttribute('aria-activedescendant'), 'promotion-tom-option-mt49');
+  assert.equal(await search.getAttribute('aria-activedescendant'), 'promotion-tom-option-mt48');
   await page.keyboard.press('Escape');
   assert.equal(await search.getAttribute('aria-expanded'), 'false');
   assert.equal(await search.getAttribute('aria-activedescendant'), null);
@@ -558,8 +619,11 @@ async function verifyWorkflowScrollbars(page, writes) {
   await patronSearch.click();
   const patrons = await dragPickerScrollbar(page, patronSearch, patronOption);
   await verifyPickerWheelBoundaries(page, patronSearch);
+  await verifyPickerEnterBeforeScrollEvent(page, patronSearch);
   await assertBrowsingIsClean();
-  await patronOption.click();
+  await page.keyboard.press('ArrowUp');
+  assert.equal(await patronSearch.getAttribute('aria-activedescendant'), 'patron-code-option-19');
+  await page.keyboard.press('Enter');
   const patronChip = page.getByRole('button', { name: 'Remove Walk-in card 19 (19)', exact: true });
   assert.equal(await patronChip.count(), 1);
   assert.equal(await page.locator('#patron-code-count').textContent(), '3 patron codes selected.');
@@ -568,6 +632,10 @@ async function verifyWorkflowScrollbars(page, writes) {
   await page.keyboard.press('Escape');
   assert.equal(await patronSearch.getAttribute('aria-expanded'), 'false');
   await verifyPickerDismissal(page, patronSearch);
+  await patronChip.click();
+  await patronSearch.fill('Walk-in card 19');
+  await patronOption.click();
+  assert.equal(await patronChip.count(), 1);
   await patronChip.click();
   await summary.click();
   await assertBrowsingIsClean();
@@ -768,6 +836,22 @@ async function verifyPromotionTomEnter(page, writes) {
       await editor.fill(value);
     }
     await page.locator('#settings-nav-workflow').click();
+    if (name === 'workflow') {
+      const selection = await pickerSelections(page);
+      const before = writes.length;
+      const submissions = await page.evaluate(() => window.settingsSubmissions);
+      await search.fill('');
+      await search.click();
+      await dragPickerScrollbar(page, search, options.locator('#promotion-tom-option-mt49'));
+      await openPatronCodeConfiguration(page);
+      const codeSearch = page.locator('#patron-code-picker');
+      await codeSearch.click();
+      await dragPickerScrollbar(page, codeSearch, page.locator('#patron-code-option-19'));
+      assert.deepEqual(await pickerSelections(page), selection);
+      assert.equal(await editor.inputValue(), value, 'Picker browsing preserves the weekly limit draft.');
+      assert.equal(await page.evaluate(() => window.settingsSubmissions), submissions);
+      assert.equal(writes.length, before);
+    }
     await search.fill('EBOOK');
     if (name === 'exclusions') await options.locator('[data-tom-code="ebk"]').click();
     const selected = await checkedCodes();
@@ -795,6 +879,7 @@ async function verifyPromotionTomEnter(page, writes) {
       const payload = writes.at(-1);
       assert.equal(payload.orgId, 'system');
       assert.deepEqual(payload.workflow.excludedPromotionToms, name === 'exclusions' ? selected : undefined);
+      assert.equal(payload.workflow.allowedPatronCodeIds, undefined);
       if (name === 'workflow') assert.equal(payload.workflow.suggestionLimit, Number(value));
       if (name === 'patron') assert.equal(payload.patron.successMessage, value);
       await page.locator('#settings-refresh').click();
@@ -813,6 +898,45 @@ async function verifyPromotionTomEnter(page, writes) {
   assert.equal(writes.length, before + 1);
   assert.equal(writes.at(-1).workflow.suggestionLimit, 30);
   return results;
+}
+
+async function verifyEligibilitySwitchDraft(page, writes) {
+  const enabled = page.locator('#patron-code-eligibility-enabled');
+  const summary = page.locator('#patron-code-configuration > summary');
+  const count = page.locator('#patron-code-configuration-count');
+  const save = page.locator('#settings-save');
+  const settled = () => page.waitForFunction(() => window.accessibilitySettings.isReady() &&
+    document.getElementById('settings-save-title').textContent === 'No unsaved changes');
+  const saveEligibility = async checked => {
+    const before = writes.length;
+    await save.click();
+    await settled();
+    assert.equal(writes.length, before + 1);
+    assert.equal(writes.at(-1).workflow.patronCodeEligibilityEnabled, checked);
+    assert.equal(await enabled.isChecked(), checked);
+  };
+
+  await enabled.check();
+  await saveEligibility(true);
+  await enabled.uncheck();
+  assert.match(await summary.innerText(), /Unsaved changes/);
+  assert.match(await count.innerText(), /2 allowed patron codes configured.*Restriction disabled/);
+  await enabled.check();
+  assert.equal(await summary.isHidden(), true);
+  assert.equal(await save.isDisabled(), true);
+
+  await enabled.uncheck();
+  assert.match(await summary.innerText(), /Unsaved changes/);
+  await decideConfirmation(page, () => page.locator('#settings-discard').click(), dialog => dialog.accept());
+  await settled();
+  assert.equal(await enabled.isChecked(), true);
+  assert.equal(await summary.isHidden(), true);
+  assert.equal(await save.isDisabled(), true);
+
+  await enabled.uncheck();
+  await saveEligibility(false);
+  assert.doesNotMatch(await summary.innerText(), /Unsaved changes/);
+  assert.match(await count.innerText(), /2 allowed patron codes configured.*Restriction disabled/);
 }
 
 async function verifyCompactEligibility(page, captureView, scan) {
@@ -2227,6 +2351,8 @@ async function runSourceComponents(artifacts) {
         await page.locator('#settings-scope').selectOption('system');
         await page.waitForFunction(() => window.accessibilitySettings.currentScope() === 'system' && window.accessibilitySettings.isReady());
         receipt.promotionTomEnter = await verifyPromotionTomEnter(page, writes);
+        await verifyEligibilitySwitchDraft(page, writes);
+        receipt.eligibilitySwitchDraft = true;
         systemSaveFixture = undefined;
         await page.locator('#settings-scope').selectOption('2');
         await page.waitForFunction(() => window.accessibilitySettings.currentScope() === '2' && window.accessibilitySettings.isReady());
