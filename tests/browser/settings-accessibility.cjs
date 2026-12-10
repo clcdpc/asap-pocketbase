@@ -1049,6 +1049,30 @@ async function verifyEligibilitySwitchDraft(page, writes) {
   assert.match(await count.innerText(), /2 allowed patron codes configured.*Restriction disabled/);
 }
 
+async function verifyCssZoomPickerSelection(page) {
+  await page.evaluate(() => { document.documentElement.style.zoom = '2'; });
+  try {
+    await page.locator('#patron-code-eligibility-enabled').check();
+    for (const [input, term, activeId, chip] of [
+      ['patron-code-picker', 'Visitor', 'patron-code-option-3', '#patron-codes-editor [data-code-id="3"]'],
+      ['promotion-toms-search', 'Material type 0', 'promotion-tom-option-mt0', '#promotion-toms-chips [data-tom-code="mt0"]']
+    ]) {
+      const picker = page.locator(`#${input}`);
+      await picker.fill(term);
+      await picker.press('ArrowDown');
+      assert.equal(await picker.getAttribute('aria-activedescendant'), activeId);
+      await picker.press('Enter');
+      assert.equal(await page.locator(chip).count(), 1, `${input} commits the visible option at 200% CSS zoom`);
+      await picker.press('Escape');
+    }
+  } finally {
+    await page.evaluate(() => {
+      document.documentElement.style.zoom = '';
+      return window.accessibilitySettings.discardDraft();
+    });
+  }
+}
+
 async function verifyCompactEligibility(page, captureView, scan) {
   const geometry = await page.locator('.settings-suggestion-limit').evaluate(grid => {
     const number = grid.querySelector('#suggestion-limit'), message = grid.querySelector('#suggestion-limit-message');
@@ -1796,7 +1820,11 @@ async function runSourceComponents(artifacts) {
       await page.locator('#settings-nav-workflow').click();
       await page.locator('#settings-workflow').waitFor({ state: 'visible' });
       receipt.submissionEligibility = await verifyCompactEligibility(page, captureView, scan);
-      if (configuration.name === 'desktop') receipt.workflowScrollbars = await verifyWorkflowScrollbars(page, writes);
+      if (configuration.name === 'desktop') {
+        await verifyCssZoomPickerSelection(page);
+        receipt.pickerCssZoomSelection = true;
+        receipt.workflowScrollbars = await verifyWorkflowScrollbars(page, writes);
+      }
       for (const rule of ['outstanding', 'hold-pickup', 'pending-hold', 'additional-copy']) {
         const enabled = page.locator('#' + rule + '-timeout-enabled');
         const days = page.locator('#' + rule + '-timeout-days');

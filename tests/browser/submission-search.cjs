@@ -171,11 +171,15 @@ const deferred = () => { let resolve; const promise = new Promise(done => { reso
 
     await page.locator('.view-tab[data-view="settings"]').click();
     await page.locator('#settings-nav-patron').click();
+    await page.waitForURL(url => url.hash === '#settings-patron');
     // Make Back a real departure from Settings rather than a safe, same-owner
     // Settings-section traversal, which correctly preserves drafts without consent.
     await page.locator('.view-tab[data-view="queue"]').click();
+    await page.waitForURL(url => url.searchParams.get('stage') === 'closed');
     await page.locator('.view-tab[data-view="settings"]').click();
+    await page.waitForURL(url => url.searchParams.get('stage') === 'settings' && url.hash === '#settings-patron');
     const note = page.locator('#patron-login-note'); await note.fill('Private unsaved search draft');
+    assert.equal(await page.locator('#settings-save').isEnabled(), true);
     await open(page); await search(page, 'EXACT-BARCODE');
     await decideConfirmation(page, () => page.goBack(), async decision => {
       assert.equal(await dialog(page).isVisible(), false, 'history retires quick search before consent');

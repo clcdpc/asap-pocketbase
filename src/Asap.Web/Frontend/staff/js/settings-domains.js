@@ -7,9 +7,11 @@ let nextTemplateRowId = 0;
 
 function pickerScrollBounds(scroller) {
   const rect = scroller.getBoundingClientRect();
-  const left = rect.left + scroller.clientLeft;
-  const top = rect.top + scroller.clientTop;
-  return { left, right: left + scroller.clientWidth, top, bottom: top + scroller.clientHeight };
+  // Client dimensions are unscaled while the rendered rectangle includes CSS zoom.
+  const zoom = scroller.currentCSSZoom ?? 1;
+  const left = rect.left + scroller.clientLeft * zoom;
+  const top = rect.top + scroller.clientTop * zoom;
+  return { left, right: left + scroller.clientWidth * zoom, top, bottom: top + scroller.clientHeight * zoom };
 }
 
 function pickerViewportBounds(scroller) {
@@ -38,14 +40,16 @@ export function scrollPickerOption(list, active) {
   // Keyboard navigation scrolls only the listbox.
   const { top, bottom } = pickerScrollBounds(list);
   const option = active.getBoundingClientRect();
-  if (option.top < top) list.scrollTop += option.top - top;
-  else if (option.bottom > bottom) list.scrollTop += option.bottom - bottom;
+  const zoom = list.currentCSSZoom ?? 1;
+  if (option.top < top) list.scrollTop += (option.top - top) / zoom;
+  else if (option.bottom > bottom) list.scrollTop += (option.bottom - bottom) / zoom;
 }
 
 export function positionSettingsPicker(search, list, scroller, reveal) {
   if (reveal) search.scrollIntoView({ block: 'nearest', inline: 'nearest' });
   const visible = pickerViewportBounds(scroller);
-  const gap = 6;
+  const zoom = search.currentCSSZoom ?? 1;
+  const gap = 6 * zoom;
   const top = visible.top + gap;
   const bottom = visible.bottom - gap;
   const input = search.getBoundingClientRect();
@@ -56,7 +60,7 @@ export function positionSettingsPicker(search, list, scroller, reveal) {
     const above = Math.max(0, input.top - top - gap);
     const below = Math.max(0, bottom - input.bottom - gap);
     list.classList.toggle('opens-up', above > below);
-    list.style.setProperty('--settings-picker-space', `${Math.max(above, below)}px`);
+    list.style.setProperty('--settings-picker-space', `${Math.max(above, below) / zoom}px`);
   }
   return true;
 }
