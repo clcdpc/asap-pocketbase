@@ -406,12 +406,14 @@ function pickerSelections(page) {
 
 async function verifyOffscreenPickerEnter(page, input, activeId) {
   const option = page.locator(`#${activeId}`);
-  assert.equal(await option.evaluate(node => {
+  // Native track clicks can move the thumb over several animation frames.
+  await page.waitForFunction(id => {
+    const node = document.getElementById(id);
     const list = node.parentElement;
     const top = list.getBoundingClientRect().top + list.clientTop;
     const row = node.getBoundingClientRect();
     return row.bottom <= top || row.top >= top + list.clientHeight;
-  }), true, `${activeId} is fully outside the scrollport.`);
+  }, activeId, { timeout: 5000 });
   const inputId = await input.getAttribute('id');
   await page.waitForFunction(id => !document.getElementById(id).hasAttribute('aria-activedescendant'),
     inputId, { timeout: 5000 });
