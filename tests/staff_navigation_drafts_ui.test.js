@@ -4100,13 +4100,32 @@ function tomSettingsSnapshot(scope, suggestionLimitMessage) {
 }
 
 function assertPromotionTomChoices(ui, scope, available = true) {
-  const checklist = ui.get('#excluded-promotion-toms');
-  assert.deepEqual([...checklist.querySelectorAll('li')].map(item => item.textContent), available
-    ? ['eAudiobook', 'Book', 'eBook']
+  const editor = ui.get('#excluded-promotion-toms');
+  const search = ui.get('#promotion-toms-search');
+  const options = ui.get('#promotion-tom-options');
+  const chips = [...ui.get('#promotion-toms-chips').children];
+  assert.deepEqual(chips.map(chip => chip.firstElementChild.textContent), available
+    ? ['eAudiobook', 'eBook']
     : ['aeb (saved code, description unavailable)', 'ebk (saved code, description unavailable)']);
-  assert.deepEqual([...checklist.querySelectorAll('input:checked')].map(input => input.value), ['aeb', 'ebk']);
-  assert.equal(checklist.disabled, scope !== 'system' || !available);
-  assert.equal(checklist.hidden, scope !== 'system');
+  assert.deepEqual(chips.map(chip => chip.dataset.tomCode), ['aeb', 'ebk']);
+  assert.equal(editor.disabled, scope !== 'system' || !available);
+  assert.equal(editor.hidden, scope !== 'system');
+  assert.equal(options.hidden, true);
+  assert.equal(options.children.length, 0);
+  if (scope === 'system' && available) {
+    search.click();
+    assert.equal(options.hidden, false);
+    assert.deepEqual([...options.children].map(option => [
+      option.dataset.tomCode, option.firstElementChild.textContent, option.getAttribute('aria-selected')
+    ]), [['aeb', 'eAudiobook (aeb)', 'true'], ['bks', 'Book (bks)', 'false'], ['ebk', 'eBook (ebk)', 'true']]);
+    search.dispatchEvent(new ui.dom.window.KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
+    assert.equal(options.hidden, true);
+  } else {
+    search.click();
+    assert.equal(options.hidden, true);
+    assert.ok(chips.every(chip => chip.querySelector('button').disabled));
+    if (scope !== 'system') assert.match(ui.get('#promotion-toms-summary').textContent, /System level.*2 selected/);
+  }
   assert.equal(ui.get('#promotion-toms-status').textContent,
     available ? '' : 'Polaris TOM choices are unavailable. Reload settings to retry.');
   assert.equal(ui.get('#settings-save').disabled, true);

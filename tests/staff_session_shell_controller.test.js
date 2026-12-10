@@ -193,7 +193,7 @@ const flush = () => new Promise(resolve => setImmediate(resolve));
       assert.equal(notices, 0, 'ordinary authenticated startup has no callback notice');
       assert.equal(get('#workspace').hidden, false);
       assert.equal(get('#signed-out').hidden, true);
-      assert.equal(get('#app-status').textContent, 'Staff session ready.');
+      assert.equal(get('#app-status').textContent, '', 'The authenticated workspace clears the startup status.');
       assert.equal(identity.actor().id, actorA.id);
       assert.equal(navigationReads, 1);
     } finally {

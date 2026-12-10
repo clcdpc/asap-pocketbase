@@ -5,8 +5,8 @@ const assert = require('node:assert/strict');
 const fs = require('node:fs/promises');
 const path = require('node:path');
 const { chromium } = require('playwright');
-const { providerGeometry } = require('../acceptance/helpers/workflow-settings.cjs');
-const { runSourceComponents, settingsLayout, assertBoundedSettings, focusProof } = require('./settings-accessibility.cjs');
+const { providerGeometry, openPatronCodeConfiguration } = require('../acceptance/helpers/workflow-settings.cjs');
+const { settingsLayout, assertBoundedSettings, focusProof } = require('./settings-accessibility.cjs');
 const settingsSpacingRecorder = require('./settings-spacing.cjs');
 const materialFormatsLayout = require('./material-formats-layout.cjs');
 const [baseURL, artifacts, staffId, tenantId, email] = process.argv.slice(2);
@@ -271,14 +271,20 @@ async function verifyPolarisSettings(page, width, scope, scan, report) {
           }));
           assert.deepEqual(feedback, { height: 0, top: '0px', bottom: '0px', role: 'status', live: 'polite' });
         };
+        const mountStatusShell = () => page.evaluate(async () => {
+          const { createStaffShell } = await import('/staff/js/shell.js');
+          window.__staffStatusRegressionShell = createStaffShell({ root: document,
+            sessionIdentity: { preferences: () => null }, getContext: () => ({ activeView: 'queue', scope: '383091' }),
+            settingsScope: () => 'system', operationsScope: () => 'all',
+            openRecentTitle() {}, onViewIntent() {}, onSignOutIntent() {} });
+        });
+        const unmountStatusShell = () => page.evaluate(() => {
+          window.__staffStatusRegressionShell.dispose();
+          delete window.__staffStatusRegressionShell;
+          delete window.__staffStatusRegressionClear;
+        });
         const verifyGlobalStatus = async () => {
-          await page.evaluate(async () => {
-            const { createStaffShell } = await import('/staff/js/shell.js');
-            window.__staffStatusRegressionShell = createStaffShell({ root: document,
-              sessionIdentity: { preferences: () => null }, getContext: () => ({ activeView: 'queue', scope: '383091' }),
-              settingsScope: () => 'system', operationsScope: () => 'all', findTitle: () => null,
-              openRecentTitle() {}, onViewIntent() {}, onSignOutIntent() {} });
-          });
+          await mountStatusShell();
           const bounds = () => page.evaluate(() => {
             const rect = node => {
               const box = node.getBoundingClientRect();
@@ -319,7 +325,7 @@ async function verifyPolarisSettings(page, width, scope, scan, report) {
           const empty = await page.locator('#app-status').evaluate(node => ({
             display: getComputedStyle(node).display, height: node.getBoundingClientRect().height, text: node.textContent
           }));
-          assert.deepEqual(empty, { display: 'none', height: 0, text: '' }, 'An empty global status leaves no visible notification or layout space.');
+          assert.deepEqual(empty, { display: 'block', height: 0, text: '' }, 'The live region stays mounted without taking up space.');
           assert.deepEqual(await bounds(), baseline, 'Clearing the global status does not move the tabs or workspace content.');
 
           const staleClear = await page.evaluate(() => {
@@ -368,11 +374,7 @@ async function verifyPolarisSettings(page, width, scope, scan, report) {
             assert.ok(wrapped.statusRight <= wrapped.width, 'A long mobile message stays within the viewport.');
             assert.ok(wrapped.scrollWidth <= wrapped.width, 'A long mobile message does not cause page overflow.');
           }
-          await page.evaluate(() => {
-            window.__staffStatusRegressionShell.dispose();
-            delete window.__staffStatusRegressionShell;
-            delete window.__staffStatusRegressionClear;
-          });
+          await unmountStatusShell();
         };
         const scan = async state => {
           await recordSpacing(state);
@@ -398,7 +400,20 @@ async function verifyPolarisSettings(page, width, scope, scan, report) {
           report.states.push({ persistent, width, state, ...result });
         };
         // Other journeys retain committed requests; this fixture owns an empty library.
-        await page.goto(`${baseURL}/staff/?stage=suggestion&scope=383091`);
+        let releaseSession;
+        const showLoading = !persistent && width === 1440;
+        if (showLoading) {
+          const sessionHeld = new Promise(resolve => { releaseSession = resolve; });
+          await page.route('**/api/asap/staff/session', async route => { await sessionHeld; await route.continue(); }, { times: 1 });
+        }
+        try {
+          await page.goto(`${baseURL}/staff/?stage=suggestion&scope=383091`, { waitUntil: 'domcontentloaded' });
+          if (showLoading) {
+            const loading = page.locator('#app-status').filter({ hasText: 'Loading staff session...' });
+            await loading.waitFor();
+            assert.ok((await loading.boundingBox()).height > 0, 'Initial session loading remains visible.');
+          }
+        } finally { releaseSession?.(); }
         await page.locator('#workspace:not([hidden])').waitFor();
         const empty = page.locator('#queue-empty');
         await empty.waitFor();
@@ -479,6 +494,32 @@ async function verifyPolarisSettings(page, width, scope, scan, report) {
         await page.locator('#settings-form:not([hidden])').waitFor();
         assert.equal((await sortedSelect('#settings-scope'))[0].id, 'system');
         await page.locator('#settings-nav-workflow').click();
+        if (showLoading) {
+          await quietFeedback();
+          await mountStatusShell();
+          const layout = () => page.evaluate(() => {
+            const bounds = selector => document.querySelector(selector).getBoundingClientRect();
+            return { main: bounds('#main-content').top, workspace: bounds('#workspace').top,
+              tabs: bounds('.view-tabs').top, status: bounds('#app-status').height,
+              pane: bounds('#settings-scroll').height, footer: bounds('.settings-save-bar').bottom,
+              bounded: document.getElementById('settings-view').classList.contains('bounded') };
+          });
+          const before = await layout();
+          assert.equal(before.main, before.workspace, 'The empty live region adds no row before Staff navigation.');
+          assert.equal(before.status, 0);
+          assert.equal(before.bounded, true);
+          await page.evaluate(() => {
+            window.__staffStatusRegressionClear = window.__staffStatusRegressionShell.announce(
+              'Settings changed elsewhere. Reload to review the current values.', 'warning');
+          });
+          const warning = await layout();
+          assert.ok(warning.status > 0 && warning.tabs > before.tabs && warning.pane < before.pane, JSON.stringify(warning));
+          assert.equal(warning.footer, before.footer, 'The Settings footer retains its space while the warning is visible.');
+          await scan('settings-global-warning');
+          await page.evaluate(() => window.__staffStatusRegressionClear());
+          assert.deepEqual(await layout(), before, 'Clearing the warning returns its space to the Settings pane.');
+          await unmountStatusShell();
+        }
         const measureHeading = async buttonId => {
           const geometry = await page.locator(buttonId).evaluate(button => {
             const label = button.parentElement.querySelector('strong, [data-settings-owned-group], #external-search-provider-help');
@@ -536,8 +577,7 @@ async function verifyPolarisSettings(page, width, scope, scan, report) {
             !document.getElementById('settings-refresh').disabled && document.getElementById('settings-save-title').textContent === 'No unsaved changes');
         };
         const auditPickerVariants = async state => {
-
-
+          await openPatronCodeConfiguration(page);
           while (await page.locator('#patron-codes-editor button').count()) await page.locator('#patron-codes-editor button').first().click();
           await page.locator('#patron-code-eligibility-enabled').check();
           assert.equal(await page.locator('#patron-code-warning').isVisible(), true);
@@ -742,8 +782,9 @@ async function verifyPolarisSettings(page, width, scope, scan, report) {
                     await page.route('**/api/asap/staff/polaris/patron-codes?*', unavailable);
                     try {
                       await page.locator('#settings-refresh').click();
-                      await page.locator('#patron-code-retry').waitFor({ state: 'visible' });
                       await page.locator('#settings-refresh:not([disabled])').waitFor();
+                      await openPatronCodeConfiguration(page);
+                      await page.locator('#patron-code-retry').waitFor({ state: 'visible' });
                       await auditSpacing(`${state}-lookup-unavailable`);
                     } finally { await page.unroute('**/api/asap/staff/polaris/patron-codes?*', unavailable); }
                     await page.locator('#patron-code-retry').click();
@@ -1130,7 +1171,6 @@ async function verifyPolarisSettings(page, width, scope, scan, report) {
       try { await restoreStaffUrl?.(); } finally { await browser.close(); }
     }
   }
-  report.settingsAccessibility = await runSourceComponents(path.join(artifacts, 'settings-accessibility'));
   assert.deepEqual(report.externalRequests, []); assert.deepEqual(report.pageErrors, []);
   await fs.writeFile(path.join(artifacts, 'browser-results.json'), JSON.stringify(report, null, 2));
   console.log('Staff header, spacing, lookup sorting and horizontal-only tab geometry passed.');

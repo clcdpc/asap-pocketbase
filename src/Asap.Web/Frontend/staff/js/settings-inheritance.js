@@ -45,6 +45,8 @@ export function inheritanceStatus({ owned, value, systemValue, pending = false, 
 }
 
 export function openSettingEditor(target) {
+  const disclosure = target.closest('details');
+  if (disclosure) disclosure.open = true;
   const editor = target.closest('.settings-template, [data-domain-row]');
   const toggle = editor?.querySelector('[data-rule-toggle], [data-template-toggle]');
   if (toggle?.getAttribute('aria-expanded') === 'false') toggle.click();

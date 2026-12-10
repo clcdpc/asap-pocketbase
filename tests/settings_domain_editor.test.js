@@ -632,9 +632,18 @@ const axe = require('axe-core');
     const codeEditors = module.createSettingsDomainEditors({ root, onChange: () => codeChanges++ });
     codeEditors.populate(codeData, true);
     const picker = root.querySelector('#patron-code-picker');
+    const list = root.querySelector('#patron-code-options');
+    Object.defineProperty(list, 'clientHeight', { value: 240 });
+    Object.defineProperty(list, 'clientWidth', { value: 240 });
     const selected = () => codeEditors.collect().values.codes;
-    const options = () => [...root.querySelectorAll('#patron-code-options [role="option"]')];
-    const search = value => { picker.value = value; picker.dispatchEvent(new window.Event('input', { bubbles: true })); };
+    const options = () => [...list.querySelectorAll('[role="option"]')];
+    const search = value => {
+      picker.value = value;
+      picker.dispatchEvent(new window.Event('input', { bubbles: true }));
+      for (const [index, option] of options().entries()) {
+        option.getBoundingClientRect = () => ({ left: 0, right: 240, top: index * 40, bottom: (index + 1) * 40 });
+      }
+    };
     const key = value => picker.dispatchEvent(new window.KeyboardEvent('keydown', { key: value, bubbles: true, cancelable: true }));
     const count = () => root.querySelector('#patron-code-count').textContent;
     assert.deepStrictEqual(selected(), ['2', '77']);

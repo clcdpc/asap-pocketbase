@@ -1,5 +1,6 @@
 'use strict';
 const { titleQueuePath, isReadRequest, readTitlePage } = require('../acceptance/helpers/staff-queue.cjs');
+const { openPatronCodeConfiguration } = require('../acceptance/helpers/workflow-settings.cjs');
 const { decideConfirmation, answerNextConfirmation, waitForConfirmation, rejectNativeDialogs } = require('./confirmation.cjs');
 
 const assert = require('node:assert/strict');
@@ -3708,6 +3709,7 @@ async function runNavigationSupport(browser, args, axeSource, report) {
     await verifySettingsClipboardIsolation(page, () => navigationWrites);
     report.settingsClipboardIsolation = true;
 
+    await openPatronCodeConfiguration(page);
     while (await page.locator('#patron-codes-editor button').count()) await page.locator('#patron-codes-editor button').first().click();
     await page.locator('#patron-code-picker').fill('Adult');
     await page.locator('#patron-code-picker').press('ArrowDown');

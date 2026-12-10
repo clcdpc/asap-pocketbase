@@ -47,8 +47,18 @@ journeys use the Testing Kestrel fixtures:
 - `email-defaults.cjs`: all five built-in seeds, saved text and sparse inheritance.
 - `staff-presentation.cjs`: header Profile routing and focus, lookup order,
   quiet completed loads, heading gaps and desktop/mobile tab geometry with
-  overlay and persistent scrollbars. CSS zoom is automated reflow evidence;
-  it does not establish human browser-zoom acceptance.
+  overlay and persistent scrollbars. The SQL-backed
+  `StaffPresentationBrowserPreservesHeaderNavigationLookupOrderAndTabGeometry`
+  test has its own eight-minute deadline and writes `browser-results.json`
+  under `.artifacts/browser/staff-presentation-*/`.
+- `settings-accessibility.cjs`: the source-fixture
+  `SettingsSourceFixturePreservesAccessibilityAtNativeZoom` test has its own
+  eight-minute deadline in the Browser partition. It verifies desktop, mobile,
+  native 200%, native 200% wrapped, and native 400% profiles, including picker
+  scrollbars, wheel containment, focus, draft isolation, and 24 rendered
+  forced-colors cases. Profile JSON and captures are saved under
+  `.artifacts/browser/settings-accessibility-*/`. Human visual and screen-reader
+  sign-off is tracked in [#398](https://github.com/clcdpc/asap-pocketbase/issues/398).
 - `leap-consumers.cjs`: native-ID links in queues, details and verified patron
   context, upper patron links resolved after a missing snapshot, no duplicate
   lower patron action, safe plain-text fallbacks and a separate malformed-response probe.

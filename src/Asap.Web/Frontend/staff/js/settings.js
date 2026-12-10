@@ -1,7 +1,7 @@
 import { authorizedJson, isAbortError } from './http.js';
 import { createLatestLoad } from '../../shared/latest-load.js';
 import { createDraftScope } from './draft-scope.js';
-import { createSettingsDomainEditors } from './settings-domains.js';
+import { createSettingsDomainEditors, isPickerOptionVisible, positionSettingsPicker, scrollPickerOption } from './settings-domains.js';
 import { actorKey } from './session-identity.js';
 import { unconfirmedResponseError } from './mutation-outcome.js';
 import { createEmailTemplatePlaceholders, templateLabelSuffixes } from './email-template-placeholders.js';
@@ -289,6 +289,14 @@ export function createSettingsController({
     promotionTomSearch: root.querySelector('#promotion-toms-search'),
     promotionTomCount: root.querySelector('#promotion-toms-count'),
     promotionTomEmpty: root.querySelector('#promotion-toms-no-matches'),
+    promotionTomSelection: root.querySelector('#promotion-toms-selection'),
+    promotionTomChips: root.querySelector('#promotion-toms-chips'),
+    patronCodeConfiguration: root.querySelector('#patron-code-configuration'),
+    patronCodeCount: root.querySelector('#patron-code-configuration-count'),
+    patronCodeState: root.querySelector('#patron-code-configuration-state'),
+    patronCodeEnabled: root.querySelector('#patron-code-eligibility-enabled'),
+    patronCodeMessage: root.querySelector('#patron-code-eligibility-message'),
+    patronCodeSelection: root.querySelector('#patron-code-selection'),
     outstandingTimeoutEmail: root.querySelector('#outstanding-timeout-email'),
     scopeField: root.querySelector('#settings-scope-field'),
     scope: root.querySelector('#settings-scope'),
@@ -404,6 +412,8 @@ export function createSettingsController({
   let resetChooserOwner = null;
   const reads = createLatestLoad(), events = new window.AbortController();
   let disposed = false, contextGeneration = 0, drafts = createDraftScope(), scopePreparation = null;
+  let promotionTomChoices = new Map();
+  const isPickerSearch = control => control?.id === 'patron-code-picker' || control === dom.promotionTomSearch;
   const emailTest = createEmailTestController({ root: root.querySelector('#settings-email-test'),
     context: () => ({ ownerKey: actorKey(state.staff), version: state.data?.version,
       organizationId: organizationId(), active: state.visible && state.activePanel === 'smtp' && !disposed,
@@ -803,11 +813,13 @@ export function createSettingsController({
   async function confirmSettings(title, message, confirmLabel, tone = 'normal') {
     const context = captureSettingsContext(), data = state.data, version = state.data?.version;
     const scope = drafts, stamp = drafts.stamp(), panel = state.activePanel;
-    const snapshot = controlSnapshot(root), ownership = ownershipSnapshot(), awaitingReload = state.awaitingReload;
+    const snapshot = controlSnapshot(root, control => !isPickerSearch(control)), ownership = ownershipSnapshot();
+    const awaitingReload = state.awaitingReload;
     const isCurrent = () => isSettingsContextCurrent(context) && state.visible && root.isConnected &&
       !state.pendingMutation && !state.loading && state.activePanel === panel && state.data === data &&
       state.data?.version === version && state.awaitingReload === awaitingReload && drafts === scope &&
-      drafts.stamp() === stamp && snapshot === controlSnapshot(root) && ownership === ownershipSnapshot();
+      drafts.stamp() === stamp && snapshot === controlSnapshot(root, control => !isPickerSearch(control)) &&
+      ownership === ownershipSnapshot();
     return await confirmAction({ title, message, confirmLabel, tone, isCurrent }) && isCurrent();
   }
 
@@ -1018,6 +1030,7 @@ export function createSettingsController({
     reads.begin('administration-patron-codes').abort();
     placeholders.clear();
     suggestionLimitPlaceholders.clear();
+    closeWorkflowPickers();
     state.pendingMutation = operation;
     dom.saveBar.inert = dom.form.inert = true;
     dom.form.setAttribute('aria-busy', 'true');
@@ -1046,6 +1059,7 @@ export function createSettingsController({
     emailTest.invalidate();
     state.loading = false;
     placeholders.clear(); patronPlaceholders.clear(); suggestionLimitPlaceholders.clear();
+    closeWorkflowPickers();
     placeholders.retireValidationNotice();
     scopePreparation = null;
     cancelPolarisTest();
@@ -1264,11 +1278,12 @@ export function createSettingsController({
 
   function snapshotDrafts() {
     return ownershipSnapshot() + JSON.stringify([...dom.form.querySelectorAll('input, select, textarea')]
-      .filter(control => control.id !== 'patron-code-picker' && control !== dom.staffShowInactive && control !== dom.promotionTomSearch)
+      .filter(control => !isPickerSearch(control) && control !== dom.staffShowInactive)
       .map(control => [controlValue(control), control.checked]));
   }
 
   function updateDirtyState() {
+    syncPatronCodeConfiguration();
     if (blockedDraftNotice) {
       const admission = drafts.admit(blockedDraftNotice.declaration);
       if (admission.allowed || admission.reason === 'invalid_owner' || admission.reason === 'invalid_preservation') clearBlockedDraftNotice();
@@ -1308,7 +1323,7 @@ export function createSettingsController({
   }
 
   function draftChanged(event) {
-    if (event?.target === dom.staffShowInactive || event?.target === dom.promotionTomSearch) return;
+    if (event?.target === dom.staffShowInactive || isPickerSearch(event?.target)) return;
     if (settingsValidationNotice && event?.target === settingsValidationNotice.control && event.target.validity.valid) {
       clearSettingsValidation();
     }
@@ -1343,20 +1358,14 @@ export function createSettingsController({
   function renderPromotionToms(choices, saved) {
     const loaded = Array.isArray(saved);
     const selected = loaded ? saved : [];
-    const labels = new Map((choices || []).map(tom => [tom.searchCode, tom.description]));
+    promotionTomChoices = new Map((choices || []).map(tom => [tom.searchCode, tom.description || tom.searchCode]));
     for (const code of selected) {
-      if (!labels.has(code)) labels.set(code, `${code} (saved code, description unavailable)`);
+      if (!promotionTomChoices.has(code)) promotionTomChoices.set(code, null);
     }
-    dom.promotionTomOptions.replaceChildren(...Array.from(labels, ([code, description]) => node('li', {}, [
-      node('label', { className: 'settings-field check-field' }, [
-        node('input', { type: 'checkbox', id: `promotion-tom-${code}`, value: code, checked: selected.includes(code) }),
-        node('span', { text: description || code })
-      ])
-    ])));
     dom.promotionToms.disabled = !isSystem() || !choices?.length || !loaded;
+    closePromotionTomPicker();
     dom.promotionTomSearch.value = '';
-    dom.promotionTomEmpty.hidden = true;
-    renderPromotionTomCount();
+    renderPromotionTomChips(selected);
     root.querySelector('#promotion-toms-summary').textContent = 'Exclusions are managed at System level.' +
       (loaded ? ` ${selected.length} selected.` : '');
     root.querySelector('#promotion-toms-status').textContent = !choices?.length
@@ -1364,22 +1373,153 @@ export function createSettingsController({
       : !loaded ? 'Saved exclusions are unavailable. Reload settings to retry.' : '';
   }
 
-  function renderPromotionTomCount() {
-    dom.promotionTomCount.textContent = `· ${dom.promotionTomOptions.querySelectorAll('input:checked').length} selected`;
+  function promotionTomLabel(code) {
+    return promotionTomChoices.get(code) ?? `${code} (saved code, description unavailable)`;
   }
 
-  function filterPromotionToms() {
+  function renderPromotionTomChips(codes) {
+    const selected = [...new Set(codes)].sort();
+    dom.promotionTomSelection.value = JSON.stringify(selected);
+    dom.promotionTomCount.textContent = `· ${selected.length} selected`;
+    dom.promotionTomChips.replaceChildren(...selected.map(code => {
+      const label = promotionTomLabel(code);
+      return node('li', { 'data-tom-code': code }, [
+        node('span', { text: label }),
+        node('button', { type: 'button', className: 'settings-picker-remove', disabled: dom.promotionToms.disabled,
+          'aria-label': `Remove ${label}`, text: '×' })
+      ]);
+    }));
+  }
+
+  function canEditPromotionToms() {
+    return !disposed && state.visible && state.activePanel === 'workflow' && state.data &&
+      isSystem() && state.staff?.role === 'super_admin' && !scopePreparation?.isCurrent() &&
+      !state.loading && !state.pendingMutation && !state.saving && !state.awaitingReload &&
+      !dom.promotionToms.disabled && !dom.form.hidden && !dom.form.inert;
+  }
+
+  function closePromotionTomPicker() {
+    dom.promotionTomOptions.hidden = true;
+    dom.promotionTomOptions.replaceChildren();
+    dom.promotionTomSearch.setAttribute('aria-expanded', 'false');
+    dom.promotionTomSearch.removeAttribute('aria-activedescendant');
+    dom.promotionTomEmpty.textContent = '';
+  }
+
+  function closeWorkflowPickers() {
+    closePromotionTomPicker();
+    domainEditors.closeCodePicker();
+  }
+
+  function positionPromotionTomPicker(reveal = false) {
+    const search = dom.promotionTomSearch;
+    const active = activePromotionTomOption();
+    if (document.activeElement !== search || !search.getClientRects().length) return;
+    const pane = root.classList.contains('bounded') ? dom.scroller : null;
+    if (!positionSettingsPicker(search, dom.promotionTomOptions, pane, reveal)) closePromotionTomPicker();
+    else if (active) activePromotionTomOption();
+  }
+
+  function openPromotionTomPicker() {
+    if (!canEditPromotionToms()) return;
     const query = dom.promotionTomSearch.value.trim().toLowerCase();
-    for (const item of dom.promotionTomOptions.children) {
-      const input = item.querySelector('input');
-      item.hidden = !item.textContent.toLowerCase().includes(query) && !input.value.toLowerCase().includes(query);
+    const selected = JSON.parse(dom.promotionTomSelection.value);
+    const options = [...promotionTomChoices].filter(([code, description]) =>
+      code.toLowerCase().includes(query) || description?.toLowerCase().includes(query));
+    dom.promotionTomOptions.replaceChildren(...options.map(([code, label]) => node('div', {
+      id: `promotion-tom-option-${code}`, role: 'option', 'data-tom-code': code, 'aria-selected': selected.includes(code)
+    }, [
+      node('span', { text: label && label !== code ? `${label} (${code})` : promotionTomLabel(code) }),
+      node('span', { className: 'settings-picker-selected', 'aria-hidden': 'true', text: ' · Selected' })
+    ])));
+    dom.promotionTomSearch.removeAttribute('aria-activedescendant');
+    dom.promotionTomOptions.scrollTop = 0;
+    dom.promotionTomOptions.hidden = options.length === 0;
+    dom.promotionTomSearch.setAttribute('aria-expanded', String(options.length > 0));
+    dom.promotionTomEmpty.textContent = options.length ? '' : 'No material types match this search.';
+    positionPromotionTomPicker(true);
+  }
+
+  function selectPromotionTom(option) {
+    if (!canEditPromotionToms() || !option || dom.promotionTomOptions.hidden ||
+        !dom.promotionTomOptions.contains(option)) return;
+    const code = option.dataset.tomCode;
+    const selected = JSON.parse(dom.promotionTomSelection.value);
+    const hasCode = selected.includes(code);
+    renderPromotionTomChips(hasCode ? selected.filter(value => value !== code) : [...selected, code]);
+    option.setAttribute('aria-selected', String(!hasCode));
+    draftChanged();
+  }
+
+  function activePromotionTomOption() {
+    const list = dom.promotionTomOptions;
+    const active = list.querySelector('[data-active]');
+    const pane = root.classList.contains('bounded') ? dom.scroller : null;
+    if (active && !isPickerOptionVisible(list, active, pane)) {
+      active.removeAttribute('data-active');
+      dom.promotionTomSearch.removeAttribute('aria-activedescendant');
+      return null;
     }
-    dom.promotionTomEmpty.hidden = Boolean(dom.promotionTomOptions.querySelector('li:not([hidden])'));
+    return active;
+  }
+
+  function promotionTomKeydown(event) {
+    const list = dom.promotionTomOptions;
+    if (event.key === 'Enter' && !event.isComposing) {
+      event.preventDefault();
+      if (!event.repeat) {
+        positionPromotionTomPicker();
+        selectPromotionTom(activePromotionTomOption());
+      }
+    } else if (event.key === 'Escape' && (!list.hidden || dom.promotionTomEmpty.textContent)) {
+      event.preventDefault();
+      event.stopPropagation();
+      closePromotionTomPicker();
+    } else if ((event.key === 'ArrowDown' || event.key === 'ArrowUp') && canEditPromotionToms() && !event.isComposing) {
+      event.preventDefault();
+      if (list.hidden) openPromotionTomPicker();
+      const active = activePromotionTomOption();
+      const next = event.key === 'ArrowDown' ? active?.nextElementSibling || list.firstElementChild
+        : active?.previousElementSibling || list.lastElementChild;
+      if (!next) return;
+      active?.removeAttribute('data-active');
+      next.setAttribute('data-active', '');
+      dom.promotionTomSearch.setAttribute('aria-activedescendant', next.id);
+      scrollPickerOption(list, next);
+    }
   }
 
   function promotionTomsChanged(baseline) {
-    return !dom.promotionToms.disabled && [...dom.promotionTomOptions.querySelectorAll('input')]
-      .some(input => baseline.get(input.id) !== input.checked);
+    return !dom.promotionToms.disabled &&
+      baseline.get(dom.promotionTomSelection.id) !== dom.promotionTomSelection.value;
+  }
+
+  function syncPatronCodeConfiguration() {
+    const enabled = dom.patronCodeEnabled.checked;
+    const summary = dom.patronCodeConfiguration.querySelector('summary');
+    if (summary.hidden !== enabled) {
+      dom.patronCodeConfiguration.open = enabled;
+      summary.hidden = enabled;
+      if (!enabled) domainEditors.closeCodePicker();
+    }
+    dom.patronCodeCount.hidden = enabled;
+    if (enabled) return;
+    const { customized, pending } = domainEditors.codeOwnership();
+    const message = dom.patronCodeMessage;
+    const changed = state.baselineSnapshot.some(([id, value]) =>
+      (id === dom.patronCodeEnabled.id && value !== enabled) ||
+      (id === message.id && value !== message.value) ||
+      (id === dom.patronCodeSelection.id && value !== dom.patronCodeSelection.value));
+    const pendingScalar = state.scalarIntents.has('workflow.patronCodeEligibilityEnabled') ||
+      state.scalarIntents.has('workflow.patronCodeEligibilityMessage');
+    const configured = isSystem() ? clean(message.value) && 'Message configured'
+      : (customized || hasRawOverride('workflow', 'patronCodeEligibilityMessage')) && 'Customized';
+    const states = [
+      !message.validity.valid && 'Check eligibility message',
+      (pending || changed || pendingScalar) && 'Unsaved changes',
+      configured
+    ].filter(Boolean);
+    dom.patronCodeState.textContent = states.length ? `· ${states.join(' · ')}` : '';
   }
 
   function applyTimeoutDependencies() {
@@ -2276,6 +2416,7 @@ export function createSettingsController({
     const polaris = configuredSystem.polaris || stored.polaris;
     setPolarisFields(polaris);
     for (const [key, id, kind] of WORKFLOW_FIELDS) writeControl(document.getElementById(id), property(workflow, key));
+    dom.patronCodeConfiguration.open = dom.patronCodeEnabled.checked;
     renderCrossLibraryHelp();
     renderPromotionToms(data.promotionToms, systemWorkflow.excludedPromotionToms);
     setScopedFields(patron, PATRON_FIELDS);
@@ -2366,6 +2507,7 @@ export function createSettingsController({
     if (!options.owner && !emailTest.retainForDeparture()) return false;
     retireCopyAttempt();
     closeResetChooser();
+    closeWorkflowPickers();
     if (options.owner !== polarisTest && options.owner?.slot !== 'administration-settings-organization-sync') cancelPolarisTest();
     const report = options.report || notify;
     reads.begin('administration-patron-codes').abort();
@@ -2781,7 +2923,7 @@ export function createSettingsController({
     }
 
     if (isSystem() && promotionTomsChanged(new Map(state.baselineSnapshot))) {
-      workflow.excludedPromotionToms = [...dom.promotionTomOptions.querySelectorAll('input:checked')].map(input => input.value);
+      workflow.excludedPromotionToms = JSON.parse(dom.promotionTomSelection.value);
     }
     payload.workflow = workflow;
     payload.patron = patron;
@@ -2849,9 +2991,8 @@ export function createSettingsController({
       return true;
     }
     openSettingEditor(control);
-    const disclosure = control.closest('details');
-    if (disclosure) disclosure.open = true;
     settingsValidationNotice = { control, clear: notify(`Correct ${label} in ${section}. ${control.validationMessage}`, 'error') };
+    syncPatronCodeConfiguration();
     focusSettingControl(control);
     control.reportValidity();
     return true;
@@ -3290,6 +3431,7 @@ export function createSettingsController({
   // until Navigation commits consent for the still-current source drafts.
   async function prepareScope(scope) {
     if (disposed || !state.staff || state.staff.role === 'staff') return null;
+    closeWorkflowPickers();
     const operation = beginSettingsOperation('administration-scope');
     const current = () => !operation.signal.aborted && isSettingsContextCurrent(operation.context) &&
       scopePreparation === operation;
@@ -3332,6 +3474,7 @@ export function createSettingsController({
         syncCommonAuthorsOptions();
       }
       placeholders.clear(); patronPlaceholders.clear(); suggestionLimitPlaceholders.clear();
+      closeWorkflowPickers();
     }
     state.activePanel = name;
     updateScopeOptionLabels();
@@ -3496,11 +3639,53 @@ export function createSettingsController({
     syncTabOrientation();
     if (compactNavigation) listen(compactNavigation, 'change', syncTabOrientation);
     listen(dom.commonAuthorsEnabled, 'change', () => syncCommonAuthorsOptions());
-    listen(dom.promotionTomSearch, 'input', filterPromotionToms);
-    listen(dom.promotionTomSearch, 'keydown', event => {
-      if (event.key === 'Enter' && !event.isComposing) event.preventDefault();
+    listen(dom.promotionTomSearch, 'input', openPromotionTomPicker);
+    listen(dom.promotionTomSearch, 'click', openPromotionTomPicker);
+    listen(dom.promotionTomSearch, 'keydown', promotionTomKeydown);
+    listen(dom.promotionTomOptions, 'scroll', activePromotionTomOption);
+    const tomPicker = dom.promotionTomSearch.parentElement;
+    listen(tomPicker, 'focusout', event => {
+      if (!tomPicker.contains(event.relatedTarget)) closePromotionTomPicker();
     });
-    listen(dom.promotionTomOptions, 'change', renderPromotionTomCount);
+    listen(dom.promotionTomOptions, 'pointerdown', event => {
+      if (event.target.closest('[role="option"]')) event.preventDefault();
+    });
+    listen(dom.promotionTomOptions, 'pointerup', event => {
+      // The listbox can take focus while the browser owns the scrollbar drag.
+      if (event.button !== 0) return;
+      if (document.activeElement === dom.promotionTomOptions) {
+        dom.promotionTomSearch.focus({ preventScroll: true });
+      }
+      positionPromotionTomPicker();
+    });
+    listen(dom.promotionTomOptions, 'click', event => selectPromotionTom(event.target.closest('[role="option"]')));
+    listen(dom.promotionTomChips, 'click', event => {
+      const chip = event.target.closest('button')?.closest('[data-tom-code]');
+      if (!chip || !canEditPromotionToms()) return;
+      const index = [...dom.promotionTomChips.children].indexOf(chip);
+      closePromotionTomPicker();
+      renderPromotionTomChips(JSON.parse(dom.promotionTomSelection.value).filter(code => code !== chip.dataset.tomCode));
+      const next = dom.promotionTomChips.children[Math.min(index, dom.promotionTomChips.children.length - 1)];
+      (next?.querySelector('button') || dom.promotionTomSearch).focus();
+      draftChanged();
+    });
+    const repositionTomPicker = () => {
+      if (!dom.promotionTomOptions.hidden) positionPromotionTomPicker();
+    };
+    listen(dom.scroller, 'scroll', repositionTomPicker);
+    listen(window, 'scroll', repositionTomPicker);
+    listen(window, 'resize', repositionTomPicker);
+    if (window.visualViewport) {
+      listen(window.visualViewport, 'resize', repositionTomPicker);
+      listen(window.visualViewport, 'scroll', repositionTomPicker);
+    }
+    const pickerLayout = window.ResizeObserver ? new window.ResizeObserver(repositionTomPicker) : null;
+    pickerLayout?.observe(dom.scroller);
+    pickerLayout?.observe(dom.promotionTomSearch);
+    events.signal.addEventListener('abort', () => pickerLayout?.disconnect(), { once: true });
+    listen(dom.patronCodeConfiguration, 'toggle', () => {
+      if (!dom.patronCodeConfiguration.open) domainEditors.closeCodePicker();
+    });
     for (const id of [
       'outstanding-timeout-enabled', 'outstanding-timeout-send-email',
       'hold-pickup-timeout-enabled', 'pending-hold-timeout-enabled', 'additional-copy-timeout-enabled'
@@ -3697,6 +3882,7 @@ export function createSettingsController({
     clearSettingsValidation();
     emailTest.invalidate();
     placeholders.clear(); patronPlaceholders.clear(); suggestionLimitPlaceholders.refresh();
+    closeWorkflowPickers();
     placeholders.retireValidationNotice();
     cancelPolarisTest();
     releaseLogoDraft();
@@ -3740,7 +3926,7 @@ export function createSettingsController({
       const recoveryBlocked = !disposed && !emailTest.retainForDeparture();
       return { owner: drafts, dirty: isDirty(),
         blocked: disposed || Boolean(state.pendingMutation || state.outcomeUncertain) || recoveryBlocked,
-        stamp: JSON.stringify([drafts.revision(), controlSnapshot(root)]),
+        stamp: JSON.stringify([drafts.revision(), controlSnapshot(root, control => !isPickerSearch(control))]),
         message: recoveryBlocked ? 'Restore session storage before leaving the unresolved test email.' : state.outcomeUncertain
           ? 'Reload current settings to verify the uncertain change before navigating away.'
           : 'Wait for the settings change to finish before navigating away.',

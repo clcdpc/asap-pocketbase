@@ -4,6 +4,7 @@ const fs = require('node:fs/promises');
 const path = require('node:path');
 const { chromium } = require('playwright');
 const { decideConfirmation, rejectNativeDialogs } = require('./confirmation.cjs');
+const { openPatronCodeConfiguration, pickerGeometry } = require('../acceptance/helpers/workflow-settings.cjs');
 
 const sourceText = 'Prefix selected suffix';
 const shortTemplateBody = 'one\ntwo\nthree\nfour\nfive\nsix';
@@ -25,14 +26,14 @@ function settingsData(scope) {
   const empty = { exists: false, values: [] };
   const templates = keys.map((templateKey, index) => ({ id: String(index + 1), organizationId: 1,
     templateKey, subject: sourceText, body: sourceText, enabled: true, version: 'template-v1' }));
-  const configured = { workflow: { suggestionLimitMessage: sourceText, holdPickupTimeoutDays: 14,
+  const configured = { workflow: { suggestionLimit: 5, suggestionLimitMessage: sourceText, holdPickupTimeoutDays: 14, autoPromote: true,
       commonAuthorsEnabled: true, excludedPromotionToms: ['aeb', 'ebk'],
       commonAuthorsLabel: 'Common creators', commonAuthorsHelp: 'Select creators', commonAuthorsMessage: 'Creator guidance' },
     patron: { successMessage: sourceText },
     email: { fromAddress: 'fixture@example.org', fromName: 'Fixture' },
     publicationOptions: empty,
     commonCreators: { exists: true, values: ['Fixture creator one', `A long fixture creator name ${'catalog label '.repeat(10)}`] },
-    allowedPatronCodeIds: empty,
+    allowedPatronCodeIds: { exists: true, values: [1, 2] },
     providers: [], formats: [], templates: [], branding: { hasLogo: false, altText: 'Fixture' } };
   return { orgId: scope, version: 'settings-v1', organization: scope === 'system' ? null : { id: 2, name: 'Library Two', active: true },
     stored: { systemSettings: { enabledLibraryOrgIds: [2], libraryOrgIds: organizations.slice(1).map(row => row.id) }, polaris: {},
@@ -97,7 +98,7 @@ async function settingsLayout(page) {
     const bar = document.querySelector('.settings-save-bar');
     const status = document.getElementById('app-status');
     return { pane: pane.getBoundingClientRect().toJSON(), footer: bar.getBoundingClientRect().toJSON(),
-      status: status.getClientRects().length ? status.getBoundingClientRect().toJSON() : null,
+      status: status.getBoundingClientRect().height > 0 ? status.getBoundingClientRect().toJSON() : null,
       bounded: getComputedStyle(pane).overflowY === 'auto', innerHeight, pageY: scrollY, settingsY: pane.scrollTop,
       pageScrolls: document.documentElement.scrollHeight > innerHeight + 1,
       settingsScrolls: pane.scrollHeight > pane.clientHeight + 1 };
@@ -398,9 +399,494 @@ async function contrast(page, selector, boundary = false) {
   }, boundary);
 }
 
+function pickerSelections(page) {
+  return page.locator('#promotion-toms-selection, #patron-code-selection').evaluateAll(inputs =>
+    inputs.map(input => input.value));
+}
+
+async function verifyOffscreenPickerEnter(page, input, activeId) {
+  const option = page.locator(`#${activeId}`);
+  // Native track clicks can move the thumb over several animation frames.
+  await page.waitForFunction(id => {
+    const node = document.getElementById(id);
+    const list = node.parentElement;
+    const top = list.getBoundingClientRect().top + list.clientTop;
+    const row = node.getBoundingClientRect();
+    return row.bottom <= top || row.top >= top + list.clientHeight;
+  }, activeId, { timeout: 5000 });
+  const inputId = await input.getAttribute('id');
+  await page.waitForFunction(id => !document.getElementById(id).hasAttribute('aria-activedescendant'),
+    inputId, { timeout: 5000 });
+  assert.equal(await option.getAttribute('data-active'), null);
+  if (inputId === 'patron-code-picker') assert.equal(await option.getAttribute('aria-selected'), 'false');
+  const selected = await pickerSelections(page);
+  assert.equal(await input.evaluate(node => node === document.activeElement), true, 'The combobox has focus.');
+  await page.keyboard.press('Enter');
+  assert.deepEqual(await pickerSelections(page), selected, 'Enter cannot activate an offscreen option.');
+  assert.equal(await input.getAttribute('aria-activedescendant'), null);
+  assert.equal(await input.getAttribute('aria-expanded'), 'true');
+}
+
+function pickerScrollbarGeometry(list) {
+  return list.evaluate(node => {
+    const box = node.getBoundingClientRect();
+    const border = parseFloat(getComputedStyle(node).borderRightWidth);
+    const gutter = node.offsetWidth - node.clientWidth - node.clientLeft - border;
+    const x = box.right - border - gutter / 2;
+    // Start within the thumb, below the native scrollbar's upper arrow.
+    const y = box.top + node.clientTop + gutter + 7;
+    return { gutter, x, y, bottom: box.top + node.clientTop + node.clientHeight - 1,
+      scrollTop: node.scrollTop, range: node.scrollHeight - node.clientHeight,
+      hitScrollbar: document.elementFromPoint(x, y) === node };
+  });
+}
+
+async function dragPickerScrollbar(page, input, option) {
+  const listId = await input.getAttribute('aria-controls');
+  const list = page.locator(`#${listId}`);
+  assert.equal(await input.inputValue(), '');
+  await page.keyboard.press('ArrowDown');
+  const activeId = await input.getAttribute('aria-activedescendant');
+  assert.ok(activeId, `${listId} has a keyboard highlight before dragging.`);
+  const geometry = await pickerScrollbarGeometry(list);
+  const optionIsReachable = () => option.evaluate(node => {
+    const box = node.getBoundingClientRect();
+    return node.contains(document.elementFromPoint(box.left + 16, box.top + box.height / 2));
+  });
+  assert.ok(geometry.range > 0 && geometry.gutter > 0 && geometry.hitScrollbar, JSON.stringify(geometry));
+  assert.equal(geometry.scrollTop, 0);
+  assert.equal(await optionIsReachable(), false, 'The option starts outside the visible list.');
+  await page.mouse.move(geometry.x, geometry.y);
+  await page.mouse.down();
+  try {
+    assert.equal(await input.getAttribute('aria-expanded'), 'true', `${listId} stays open when grabbing its scrollbar.`);
+    assert.equal(await list.evaluate(node => node.scrollTop), 0, 'The pointer grabbed the thumb.');
+    await page.mouse.move(geometry.x, geometry.bottom, { steps: 12 });
+    await page.waitForFunction(id => document.getElementById(id).scrollTop > 0, listId, { timeout: 5000 });
+    assert.equal(await list.isVisible(), true, 'Dragging keeps the list open.');
+  } finally {
+    await page.mouse.up();
+  }
+  assert.equal(await input.getAttribute('aria-expanded'), 'true');
+  assert.equal(await input.evaluate(node => node === document.activeElement), true, 'The combobox has focus after release.');
+  await verifyOffscreenPickerEnter(page, input, activeId);
+  assert.equal(await optionIsReachable(), true, 'Dragging makes the option reachable by mouse.');
+  const draggedTo = await list.evaluate(node => node.scrollTop);
+  await page.keyboard.press('ArrowUp');
+  const trackActiveId = await input.getAttribute('aria-activedescendant');
+  assert.equal(trackActiveId, await option.getAttribute('id'), 'ArrowUp highlights the visible last option.');
+  await page.mouse.click(geometry.x, (geometry.y + geometry.bottom) / 2);
+  await page.waitForFunction(({ id, top }) => document.getElementById(id).scrollTop < top,
+    { id: listId, top: draggedTo }, { timeout: 5000 });
+  assert.equal(await input.getAttribute('aria-expanded'), 'true', 'Clicking the scrollbar track keeps the picker open.');
+  await verifyOffscreenPickerEnter(page, input, trackActiveId);
+  return { ...geometry, draggedTo, afterTrack: await list.evaluate(node => node.scrollTop) };
+}
+
+function pickerOptionGeometry(option) {
+  return option.evaluate(row => {
+    const list = row.parentElement;
+    const zoom = list.currentCSSZoom ?? 1;
+    const listTop = list.getBoundingClientRect().top + list.clientTop * zoom;
+    const { top, bottom, height } = row.getBoundingClientRect();
+    return { top, bottom, height, midpoint: (top + bottom) / 2, listTop,
+      listBottom: listTop + list.clientHeight * zoom, scrollTop: list.scrollTop };
+  });
+}
+
+async function wheelPickerList(page, list, delta) {
+  const box = await list.boundingBox();
+  await page.mouse.move(box.x + 20, box.y + box.height / 2);
+  await page.mouse.wheel(0, delta);
+}
+
+async function verifyPartiallyClippedPickerEnter(page, input) {
+  const listId = await input.getAttribute('aria-controls');
+  const list = page.locator('#' + listId);
+  const selections = await pickerSelections(page);
+  await input.click();
+  await page.keyboard.press('ArrowDown');
+  const activeId = await input.getAttribute('aria-activedescendant');
+  assert.ok(activeId);
+  const option = list.locator('#' + activeId);
+  const initial = await pickerOptionGeometry(option);
+  const { settingsY } = await settingsLayout(page);
+  const smallScroll = Math.round(initial.top - initial.listTop + initial.height / 4);
+  const sliverScroll = Math.round(initial.bottom - initial.listTop - initial.height / 8);
+  const wheelTo = async (offset, previous) => {
+    await wheelPickerList(page, list, offset - previous);
+    await page.waitForFunction(({ listId, target }) =>
+      Math.abs(document.getElementById(listId).scrollTop - target) <= 1,
+    { listId, target: initial.scrollTop + offset }, { timeout: 5000 });
+    return pickerOptionGeometry(option);
+  };
+
+  const small = await wheelTo(smallScroll, 0);
+  assert.ok(small.top < small.listTop && small.midpoint > small.listTop && small.midpoint < small.listBottom,
+    JSON.stringify(small));
+  assert.equal(await input.getAttribute('aria-activedescendant'), activeId, 'A visible midpoint keeps its highlight.');
+  const sliver = await wheelTo(sliverScroll, smallScroll);
+  assert.ok(sliver.midpoint < sliver.listTop && sliver.bottom > sliver.listTop, JSON.stringify(sliver));
+  assert.equal(await input.getAttribute('aria-activedescendant'), null, 'A sliver does not keep the keyboard highlight.');
+  assert.equal(await option.getAttribute('data-active'), null);
+  if (listId === 'patron-code-options') assert.equal(await option.getAttribute('aria-selected'), 'false');
+  await page.keyboard.press('Enter');
+  assert.deepEqual(await pickerSelections(page), selections, 'Enter preserves both selections after partial clipping.');
+  assert.equal(await input.getAttribute('aria-expanded'), 'true');
+  assert.equal((await settingsLayout(page)).settingsY, settingsY, 'Clearing the highlight preserves the Settings scroll position.');
+  return { small, sliver };
+}
+
+async function verifyPickerWheelBoundaries(page, input) {
+  const listId = await input.getAttribute('aria-controls');
+  const list = page.locator(`#${listId}`);
+  const pane = page.locator('#settings-scroll');
+  const paneBox = await pane.boundingBox();
+  const inputBox = await input.boundingBox();
+  const { top, range } = await pane.evaluate(node => ({ top: node.scrollTop, range: node.scrollHeight - node.clientHeight }));
+  const tick = 120;
+  // Leave room for the pane to scroll in either direction, with the input near its top.
+  const paneTop = top + Math.round(inputBox.y - paneBox.y - 60);
+  assert.ok(paneTop > tick && paneTop + tick < range);
+  const wheelOutside = async delta => {
+    await page.mouse.move(paneBox.x + 10, paneBox.y + paneBox.height / 2);
+    await page.mouse.wheel(0, delta);
+  };
+  const waitForPane = target => page.waitForFunction(value =>
+    Math.abs(document.getElementById('settings-scroll').scrollTop - value) <= 1, target, { timeout: 5000 });
+  await input.press('Escape');
+  await wheelOutside(paneTop - top);
+  await waitForPane(paneTop);
+  await input.click();
+  const listRange = await list.evaluate(node => node.scrollHeight - node.clientHeight);
+  assert.ok(listRange > tick);
+  const wheelInside = delta => wheelPickerList(page, list, delta);
+  await page.keyboard.press('ArrowDown');
+  const activeId = await input.getAttribute('aria-activedescendant');
+  assert.ok(activeId);
+  await wheelInside(tick);
+  await verifyOffscreenPickerEnter(page, input, activeId);
+
+  const assertWheelContained = async (boundary, delta, target) => {
+    await wheelInside(Math.sign(delta) * listRange);
+    await page.waitForFunction(({ id, target }) => Math.abs(document.getElementById(id).scrollTop - target) <= 1,
+      { id: listId, target }, { timeout: 5000 });
+    await wheelInside(delta);
+    // Let the compositor apply the wheel input before checking for scroll chaining.
+    await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
+    assert.ok(Math.abs(await pane.evaluate(node => node.scrollTop) - paneTop) <= 1,
+      `${listId} contains wheel input at the ${boundary}.`);
+    assert.equal(await input.getAttribute('aria-expanded'), 'true', `${listId} stays open at the ${boundary}.`);
+  };
+
+  await assertWheelContained('top', -tick, 0);
+  await wheelOutside(tick);
+  await waitForPane(paneTop + tick);
+  await list.waitFor({ state: 'hidden', timeout: 5000 });
+  await wheelOutside(-tick);
+  await waitForPane(paneTop);
+  await input.click();
+  await assertWheelContained('bottom', tick, listRange);
+  await input.press('Escape');
+  return verifyPartiallyClippedPickerEnter(page, input);
+}
+
+async function verifyPickerEnterBeforeScrollEvent(page, input) {
+  const selected = await pickerSelections(page);
+  await input.click();
+  await page.keyboard.press('ArrowDown');
+  const proof = await input.evaluate(node => {
+    const highlight = node.getAttribute('aria-activedescendant');
+    const list = document.getElementById(node.getAttribute('aria-controls'));
+    list.scrollTop = list.scrollHeight;
+    // Dispatch within this task, while the browser still has a pending scroll event.
+    const before = node.getAttribute('aria-activedescendant');
+    const prevented = !node.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true }));
+    return { highlight, before, prevented, after: node.getAttribute('aria-activedescendant') };
+  });
+  assert.ok(proof.highlight);
+  assert.deepEqual(proof, { highlight: proof.highlight, before: proof.highlight, prevented: true, after: null });
+  assert.deepEqual(await pickerSelections(page), selected);
+  assert.equal(await input.getAttribute('aria-expanded'), 'true');
+}
+
+async function wheelSettingsWhileHoldingPickerThumb(page, input, activeId) {
+  const list = page.locator('#' + await input.getAttribute('aria-controls'));
+  const pane = page.locator('#settings-scroll');
+  const selection = await pickerSelections(page);
+  await input.click();
+  await page.keyboard.press('ArrowDown');
+  assert.equal(await input.getAttribute('aria-activedescendant'), activeId);
+  const thumb = await pickerScrollbarGeometry(list);
+  assert.ok(thumb.hitScrollbar && thumb.range > 0 && thumb.scrollTop === 0, JSON.stringify(thumb));
+  const outsideX = (await list.boundingBox()).x - 6;
+  const outer = await pane.evaluate((node, { x, y }) => node.contains(document.elementFromPoint(x, y)),
+    { x: outsideX, y: thumb.y });
+  assert.equal(outer, true, 'The wheel starts over the Settings pane beside the picker.');
+  const paneStart = await pane.evaluate(node => node.scrollTop);
+  await page.mouse.move(thumb.x, thumb.y);
+  await page.mouse.down();
+  let highlightWhileClipped, paneEnd;
+  try {
+    await page.mouse.move(outsideX, thumb.y);
+    await page.mouse.wheel(0, 3000);
+    await page.waitForFunction(({ id, start }) => {
+      const pane = document.getElementById('settings-scroll');
+      const option = document.getElementById(id);
+      return pane.scrollTop > start &&
+        Math.abs(pane.scrollTop - (pane.scrollHeight - pane.clientHeight)) <= 1 &&
+        (!option || option.getBoundingClientRect().bottom <= pane.getBoundingClientRect().top);
+    }, { id: activeId, start: paneStart }, { timeout: 5000 });
+    highlightWhileClipped = await input.getAttribute('aria-activedescendant');
+    paneEnd = await pane.evaluate(node => node.scrollTop);
+  } finally {
+    await page.mouse.up();
+  }
+  assert.equal(await input.evaluate(node => node === document.activeElement), true, 'Releasing the thumb returns combobox focus.');
+  await page.keyboard.press('Enter');
+  assert.deepEqual(await pickerSelections(page), selection, 'Enter preserves selections after the Settings pane clips the list.');
+  assert.equal(highlightWhileClipped, null, 'Scrolling the Settings pane clears the clipped highlight during the drag.');
+  assert.equal(await input.getAttribute('aria-activedescendant'), null);
+  assert.equal(await input.getAttribute('aria-expanded'), 'false');
+  assert.equal(await pane.evaluate(node => node.scrollTop), paneEnd, 'Focus return and Enter preserve the Settings scroll position.');
+  await page.keyboard.press('ArrowDown');
+  assert.equal(await input.getAttribute('aria-activedescendant'), activeId, 'A deliberate arrow key can reopen and highlight a visible option.');
+  await page.keyboard.press('Enter');
+  assert.notDeepEqual(await pickerSelections(page), selection, 'Enter can still select the newly visible option.');
+  return { paneStart, paneEnd };
+}
+
+async function verifyPickerDismissal(page, input) {
+  await input.click();
+  assert.equal(await input.getAttribute('aria-expanded'), 'true');
+  const box = await input.boundingBox();
+  await page.mouse.click(box.x - 5, box.y + box.height / 2);
+  assert.equal(await input.getAttribute('aria-expanded'), 'false', 'An outside click dismisses the picker.');
+  await input.click();
+  assert.equal(await input.getAttribute('aria-expanded'), 'true');
+  await page.keyboard.press('Tab');
+  assert.equal(await input.getAttribute('aria-expanded'), 'false', 'Tab dismisses the picker.');
+  assert.equal(await input.evaluate(node => !node.parentElement.contains(document.activeElement) &&
+    document.activeElement !== document.body), true, 'Tab moves focus to the next control.');
+}
+
+async function verifyWorkflowScrollbars(page, writes) {
+  const save = page.locator('#settings-save');
+  const before = writes.length;
+  const initialSelections = await pickerSelections(page);
+  const assertBrowsingIsClean = async () => {
+    assert.deepEqual(await pickerSelections(page), initialSelections);
+    assert.equal(await page.evaluate(() => window.accessibilitySettings.isDirty()), false);
+    assert.equal(await save.isDisabled(), true);
+    assert.equal(writes.length, before);
+  };
+
+  const search = page.locator('#promotion-toms-search');
+  const list = page.locator('#promotion-tom-options');
+  const lateOption = list.locator('#promotion-tom-option-mt49');
+  const chips = page.locator('#promotion-toms-chips');
+  await search.click();
+  assert.equal(await list.getByRole('option').count(), 52);
+  const materials = await dragPickerScrollbar(page, search, lateOption);
+  await verifyPickerEnterBeforeScrollEvent(page, search);
+  const clippedMaterials = await verifyPickerWheelBoundaries(page, search);
+  await assertBrowsingIsClean();
+  await page.keyboard.press('ArrowUp');
+  assert.equal(await search.getAttribute('aria-activedescendant'), 'promotion-tom-option-mt49');
+  await page.keyboard.press('Enter');
+  assert.equal(await chips.getByRole('button', { name: 'Remove Material type 49', exact: true }).count(), 1);
+  assert.equal(await page.locator('#promotion-toms-count').textContent(), '· 3 selected');
+  await list.locator('#promotion-tom-option-mt48').click();
+  assert.equal(await chips.getByRole('button', { name: 'Remove Material type 48', exact: true }).count(), 1);
+  assert.equal(await page.locator('#promotion-toms-count').textContent(), '· 4 selected');
+  assert.equal(await lateOption.getAttribute('aria-selected'), 'true');
+
+  await page.keyboard.press('ArrowUp');
+  assert.equal(await search.getAttribute('aria-activedescendant'), 'promotion-tom-option-mt48');
+  await page.keyboard.press('Escape');
+  assert.equal(await search.getAttribute('aria-expanded'), 'false');
+  assert.equal(await search.getAttribute('aria-activedescendant'), null);
+  await verifyPickerDismissal(page, search);
+  await chips.getByRole('button', { name: 'Remove Material type 48', exact: true }).click();
+  await chips.getByRole('button', { name: 'Remove Material type 49', exact: true }).click();
+  await assertBrowsingIsClean();
+
+  const summary = page.locator('#patron-code-configuration summary');
+  const patronSearch = page.locator('#patron-code-picker');
+  const patronOption = page.locator('#patron-code-option-19');
+  await summary.click();
+  await patronSearch.fill('');
+  await patronSearch.click();
+  const patrons = await dragPickerScrollbar(page, patronSearch, patronOption);
+  await verifyPickerEnterBeforeScrollEvent(page, patronSearch);
+  const clippedPatrons = await verifyPickerWheelBoundaries(page, patronSearch);
+  await assertBrowsingIsClean();
+  await page.keyboard.press('ArrowUp');
+  assert.equal(await patronSearch.getAttribute('aria-activedescendant'), 'patron-code-option-19');
+  await page.keyboard.press('Enter');
+  const patronChip = page.getByRole('button', { name: 'Remove Walk-in card 19 (19)', exact: true });
+  assert.equal(await patronChip.count(), 1);
+  assert.equal(await page.locator('#patron-code-count').textContent(), '3 patron codes selected.');
+  await page.keyboard.press('ArrowDown');
+  assert.equal(await patronSearch.getAttribute('aria-activedescendant'), 'patron-code-option-3');
+  await page.keyboard.press('Escape');
+  assert.equal(await patronSearch.getAttribute('aria-expanded'), 'false');
+  await verifyPickerDismissal(page, patronSearch);
+  await patronChip.click();
+  await patronSearch.fill('Walk-in card 19');
+  await patronOption.click();
+  assert.equal(await patronChip.count(), 1);
+  await patronChip.click();
+  await summary.click();
+  await assertBrowsingIsClean();
+  return { materials, patrons, partialWheel: { materials: clippedMaterials, patrons: clippedPatrons } };
+}
+
+async function pickerPaint(option, screenshot) {
+  return option.evaluate(async (node, png) => {
+    const image = new Image();
+    image.src = `data:image/png;base64,${png}`;
+    await image.decode();
+    const canvas = document.createElement('canvas');
+    canvas.width = image.width;
+    canvas.height = image.height;
+    const context = canvas.getContext('2d', { willReadFrequently: true });
+    context.drawImage(image, 0, 0);
+
+    const luminance = (pixels, offset) => [0.2126, 0.7152, 0.0722].reduce((total, weight, channel) => {
+      const value = pixels[offset + channel] / 255;
+      return total + weight * (value <= .04045 ? value / 12.92 : ((value + .055) / 1.055) ** 2.4);
+    }, 0);
+    const ratio = (first, second) => (Math.max(first, second) + .05) / (Math.min(first, second) + .05);
+    // Chromium can paint a text backplate that differs from the row background.
+    const label = document.createRange();
+    label.selectNodeContents(node.firstChild);
+    const text = label.getBoundingClientRect();
+    const pixels = context.getImageData(Math.ceil(text.left), Math.ceil(text.top),
+      Math.floor(text.right) - Math.ceil(text.left), Math.floor(text.bottom) - Math.ceil(text.top)).data;
+    const counts = new Map();
+    for (let offset = 0; offset < pixels.length; offset += 4) {
+      const light = luminance(pixels, offset);
+      counts.set(light, (counts.get(light) || 0) + 1);
+    }
+    const samples = [...counts.entries()].sort((first, second) => second[1] - first[1]);
+    const background = samples[0][0];
+    const readablePixels = samples.filter(([light]) => ratio(light, background) >= 4.5)
+      .reduce((total, [, count]) => total + count, 0);
+
+    const row = node.getBoundingClientRect();
+    const stripWidth = 16;
+    const edge = context.getImageData(Math.floor(row.left + row.width / 2) - stripWidth / 2,
+      Math.ceil(row.top), stripWidth, 8).data;
+    const lightAt = (x, y) => luminance(edge, (y * stripWidth + x) * 4);
+    // Measure a continuous inset outline against the adjacent row fill.
+    const outlineContrast = Math.max(...Array.from({ length: 5 }, (_, y) => Math.min(
+      ...Array.from({ length: stripWidth }, (_, x) => ratio(lightAt(x, y + 1), lightAt(x, 7))))));
+    return { background, readablePixels, outlineContrast };
+  }, screenshot.toString('base64'));
+}
+
+async function verifyForcedColorPickers(page, scan, artifacts) {
+  const results = [];
+  await openPatronCodeConfiguration(page);
+  for (const [width, height] of [[320, 760], [1280, 900]]) {
+    await page.setViewportSize({ width, height });
+    for (const colorScheme of ['light', 'dark']) {
+      await page.emulateMedia({ colorScheme, forcedColors: 'active' });
+      assert.equal(await page.evaluate(() => matchMedia('(forced-colors: active)').matches), true);
+      for (const [input, term, id, materialSelected] of [
+        ['promotion-toms-search', 'MT49', 'promotion-tom-option-mt49', false],
+        ['promotion-toms-search', 'EBK', 'promotion-tom-option-ebk', true],
+        ['patron-code-picker', 'Walk-in card 19', 'patron-code-option-19']
+      ]) {
+        const search = page.locator(`#${input}`);
+        const option = page.locator(`#${id}`);
+        for (const keyboard of [true, false]) {
+          const name = `picker-${width}-${colorScheme}-${id}-${keyboard ? 'keyboard' : 'hover'}`;
+          await search.click();
+          await search.fill(term);
+          if (keyboard) {
+            await page.mouse.move(0, 0);
+            await search.press('ArrowDown');
+          } else {
+            await option.hover();
+          }
+          assert.equal(await search.getAttribute('aria-activedescendant'), keyboard ? id : null, name);
+          assert.equal(await option.evaluate(node => node.matches(':hover')), !keyboard, name);
+          assert.equal(await option.getAttribute('aria-selected'), String(materialSelected ?? keyboard), name);
+          const screenshot = await page.screenshot({ scale: 'css' });
+          const file = `${name}.png`;
+          await fs.writeFile(path.join(artifacts, file), screenshot);
+          const paint = await pickerPaint(option, screenshot);
+          assert.equal(paint.background > .5, colorScheme === 'light', `${name}: ${JSON.stringify(paint)}`);
+          assert.ok(paint.readablePixels >= 24, `${name}: rendered label needs readable text: ${JSON.stringify(paint)}`);
+          assert.ok(paint.outlineContrast >= 3, `${name}: rendered outline needs 3:1 contrast: ${JSON.stringify(paint)}`);
+          if (keyboard) await scan(name);
+          results.push({ file, ...paint });
+          await search.press('Escape');
+        }
+      }
+    }
+  }
+  await page.locator('#patron-code-configuration > summary').click();
+  assert.equal(await page.locator('#settings-save').isDisabled(), true, 'Highlighting picker options leaves Settings clean.');
+  return results;
+}
+
+async function verifySimultaneousPickerHighlights(page, artifacts) {
+  const results = [];
+  for (const forcedColors of ['none', 'active']) {
+    for (const colorScheme of ['light', 'dark']) {
+      await page.emulateMedia({ colorScheme, forcedColors });
+      for (const [inputId, term, keyboardCode, hoverCode] of [
+        ['promotion-toms-search', 'Material type', 'mt0', 'mt1'],
+        ['patron-code-picker', 'Walk-in card 0', '4', '5']
+      ]) {
+        const material = inputId === 'promotion-toms-search';
+        if (!material) await openPatronCodeConfiguration(page);
+        const prefix = material ? 'promotion-tom-option-' : 'patron-code-option-';
+        const input = page.locator('#' + inputId);
+        const keyboard = page.locator('#' + prefix + keyboardCode);
+        const hover = page.locator('#' + prefix + hoverCode);
+        const selection = page.locator(material ? '#promotion-toms-selection' : '#patron-code-selection');
+        const before = JSON.parse(await selection.inputValue());
+        await input.click();
+        await input.fill(term);
+        await page.keyboard.press('ArrowDown');
+        await hover.hover();
+        assert.equal(await input.getAttribute('aria-activedescendant'), prefix + keyboardCode);
+        assert.equal(await keyboard.evaluate(node => node.matches(':hover')), false);
+        assert.equal(await hover.evaluate(node => node.matches(':hover')), true);
+        const outline = row => row.evaluate(node => {
+          const style = getComputedStyle(node);
+          return style.outlineStyle === 'none' ? 0 : parseFloat(style.outlineWidth);
+        });
+        const keyboardOutline = await outline(keyboard), hoverOutline = await outline(hover);
+        assert.ok(keyboardOutline > hoverOutline, JSON.stringify({ inputId, forcedColors, colorScheme, keyboardOutline, hoverOutline }));
+        const file = `simultaneous-${inputId}-${colorScheme}-${forcedColors}.png`;
+        const screenshot = await page.screenshot({ scale: 'css' });
+        await fs.writeFile(path.join(artifacts, file), screenshot);
+        if (forcedColors === 'active') {
+          for (const row of [keyboard, hover]) {
+            const paint = await pickerPaint(row, screenshot);
+            assert.equal(paint.background > .5, colorScheme === 'light', file);
+            assert.ok(paint.readablePixels >= 24 && paint.outlineContrast >= 3, JSON.stringify({ file, paint }));
+          }
+        }
+        await page.keyboard.press('Enter');
+        assert.deepEqual(new Set(JSON.parse(await selection.inputValue())), new Set([...before, keyboardCode]),
+          'Enter selects the keyboard-highlighted row.');
+        await page.evaluate(() => window.accessibilitySettings.discardDraft());
+        results.push({ file, keyboardOutline, hoverOutline, code: keyboardCode });
+      }
+    }
+  }
+  return results;
+}
+
 async function verifyPromotionTomLayout(page, scan, captureView, setChoicesAvailable) {
-  const checklist = page.locator('#excluded-promotion-toms');
-  const search = page.getByRole('searchbox', { name: 'Search material types' });
+  const editor = page.locator('#excluded-promotion-toms');
+  const search = page.getByRole('combobox', { name: 'Search or select material types' });
   const status = page.locator('#promotion-toms-status');
   const scopePicker = page.locator('#settings-scope');
   const measure = () => status.evaluate(control => {
@@ -430,6 +916,8 @@ async function verifyPromotionTomLayout(page, scan, captureView, setChoicesAvail
     await page.waitForFunction(() => window.accessibilitySettings.isReady());
   };
   const results = [];
+  await search.press('ArrowDown');
+  await page.locator('#promotion-tom-options [role="option"]').first().evaluate(option => { window.priorTomOption = option; });
   for (const { width, height, colorScheme, scope } of [
     { width: 782, height: 1054, colorScheme: 'dark', scope: '2' },
     { width: 390, height: 844, colorScheme: 'dark', scope: '2' },
@@ -443,7 +931,10 @@ async function verifyPromotionTomLayout(page, scan, captureView, setChoicesAvail
       await page.waitForFunction(value => window.accessibilitySettings.currentScope() === value &&
         window.accessibilitySettings.isReady(), scope);
     }
-    assert.equal(await checklist.getAttribute('aria-describedby'), 'promotion-toms-help promotion-toms-status');
+    await page.evaluate(() => window.priorTomOption.dispatchEvent(new MouseEvent('click', { bubbles: true })));
+    assert.equal(await page.locator('#settings-save').isDisabled(), true, 'A retired option cannot edit a newer scope.');
+    assert.equal(await page.locator('#promotion-tom-options').isHidden(), true);
+    assert.equal(await editor.getAttribute('aria-describedby'), 'promotion-toms-help promotion-toms-status');
     assert.equal(await status.getAttribute('role'), 'status');
     await reload(false);
     const unavailable = await measure();
@@ -454,7 +945,8 @@ async function verifyPromotionTomLayout(page, scan, captureView, setChoicesAvail
     assert.ok(unavailable.help.readable && unavailable.status.readable, `${name}: every text line must be visible`);
     if (width === 390) assert.ok(unavailable.help.lines > 1 && unavailable.status.lines > 1, `${name}: both paragraphs wrap`);
     assert.equal(await page.locator('#promotion-toms-search').isDisabled(), true);
-    assert.equal(await checklist.isVisible(), scope === 'system');
+    assert.equal(await editor.isVisible(), scope === 'system');
+    assert.equal(await editor.locator('.settings-picker-remove:disabled').count(), 2);
     if (scope !== 'system') assert.match(await page.locator('#promotion-toms-summary').innerText(), /System level.*2 selected/);
     await scan(`${name}-unavailable`);
 
@@ -472,10 +964,11 @@ async function verifyPromotionTomLayout(page, scan, captureView, setChoicesAvail
 }
 
 async function verifyPromotionTomEnter(page, writes) {
-  const search = page.getByRole('searchbox', { name: 'Search material types' });
+  const search = page.getByRole('combobox', { name: 'Search or select material types' });
   const options = page.locator('#promotion-tom-options');
   const save = page.locator('#settings-save');
-  const checkedCodes = () => options.locator('input:checked').evaluateAll(inputs => inputs.map(input => input.value).sort());
+  const checkedCodes = () => page.locator('#promotion-toms-chips [data-tom-code]')
+    .evaluateAll(chips => chips.map(chip => chip.dataset.tomCode));
   const settled = () => page.waitForFunction(() => window.accessibilitySettings.isReady() &&
     document.getElementById('settings-save-title').textContent === 'No unsaved changes');
   await page.locator('#settings-form').evaluate(form => {
@@ -483,10 +976,11 @@ async function verifyPromotionTomEnter(page, writes) {
     form.addEventListener('submit', () => window.settingsSubmissions++);
   });
   const results = [];
+  const paneScroll = {};
   for (const [name, editor, value] of [
     ['clean', null, null],
-    ['exclusions', null, null],
     ['workflow', page.locator('#suggestion-limit'), '29'],
+    ['exclusions', null, null],
     ['patron', page.locator('#patron-success-message'), 'Your suggestion has been received.']
   ]) {
     if (editor) {
@@ -494,10 +988,34 @@ async function verifyPromotionTomEnter(page, writes) {
       await editor.fill(value);
     }
     await page.locator('#settings-nav-workflow').click();
+    if (name === 'workflow') {
+      const selection = await pickerSelections(page);
+      const before = writes.length;
+      const submissions = await page.evaluate(() => window.settingsSubmissions);
+      await search.fill('');
+      await verifyPartiallyClippedPickerEnter(page, search);
+      await search.click();
+      await dragPickerScrollbar(page, search, options.locator('#promotion-tom-option-mt49'));
+      assert.equal(await options.locator('#promotion-tom-option-ebk').getAttribute('aria-selected'), 'true');
+      paneScroll.materials = await wheelSettingsWhileHoldingPickerThumb(page, search, 'promotion-tom-option-ebk');
+      assert.equal(await options.locator('#promotion-tom-option-ebk').getAttribute('aria-selected'), 'false');
+      await page.keyboard.press('Enter');
+      await openPatronCodeConfiguration(page);
+      const codeSearch = page.locator('#patron-code-picker');
+      await verifyPartiallyClippedPickerEnter(page, codeSearch);
+      await codeSearch.click();
+      await dragPickerScrollbar(page, codeSearch, page.locator('#patron-code-option-19'));
+      paneScroll.patrons = await wheelSettingsWhileHoldingPickerThumb(page, codeSearch, 'patron-code-option-3');
+      await page.locator('#patron-codes-editor [data-code-id="3"] button').click();
+      assert.deepEqual(await pickerSelections(page), selection);
+      assert.equal(await editor.inputValue(), value, 'Picker browsing preserves the weekly limit draft.');
+      assert.equal(await page.evaluate(() => window.settingsSubmissions), submissions);
+      assert.equal(writes.length, before);
+    }
     await search.fill('EBOOK');
-    if (name === 'exclusions') await options.getByRole('checkbox', { name: 'eBook', exact: true }).press('Space');
+    if (name === 'exclusions') await options.locator('[data-tom-code="ebk"]').click();
     const selected = await checkedCodes();
-    assert.deepEqual(selected, name === 'clean' ? ['aeb', 'ebk'] : ['aeb']);
+    assert.deepEqual(selected, ['clean', 'workflow'].includes(name) ? ['aeb', 'ebk'] : ['aeb']);
     assert.equal(await save.isEnabled(), name !== 'clean');
     const before = writes.length, submissions = await page.evaluate(() => window.settingsSubmissions);
     await search.scrollIntoViewIfNeeded();
@@ -506,7 +1024,7 @@ async function verifyPromotionTomEnter(page, writes) {
     assert.equal(writes.length, before, name);
     assert.equal(await search.evaluate(input => input === document.activeElement && input.matches(':focus-visible')), true);
     assert.equal(await search.inputValue(), 'EBOOK');
-    assert.equal(await options.getByRole('checkbox').count(), 1);
+    assert.equal(await options.getByRole('option').count(), 1);
     assert.deepEqual(await checkedCodes(), selected);
     assert.equal(await page.locator('#promotion-toms-count').textContent(), `· ${selected.length} selected`);
     assert.equal(await page.locator('#settings-scope').inputValue(), 'system');
@@ -521,6 +1039,7 @@ async function verifyPromotionTomEnter(page, writes) {
       const payload = writes.at(-1);
       assert.equal(payload.orgId, 'system');
       assert.deepEqual(payload.workflow.excludedPromotionToms, name === 'exclusions' ? selected : undefined);
+      assert.equal(payload.workflow.allowedPatronCodeIds, undefined);
       if (name === 'workflow') assert.equal(payload.workflow.suggestionLimit, Number(value));
       if (name === 'patron') assert.equal(payload.patron.successMessage, value);
       await page.locator('#settings-refresh').click();
@@ -538,7 +1057,153 @@ async function verifyPromotionTomEnter(page, writes) {
   await settled();
   assert.equal(writes.length, before + 1);
   assert.equal(writes.at(-1).workflow.suggestionLimit, 30);
-  return results;
+  return { cases: results, paneScroll };
+}
+
+async function verifyEligibilitySwitchDraft(page, writes) {
+  const enabled = page.locator('#patron-code-eligibility-enabled');
+  const summary = page.locator('#patron-code-configuration > summary');
+  const count = page.locator('#patron-code-configuration-count');
+  const save = page.locator('#settings-save');
+  const settled = () => page.waitForFunction(() => window.accessibilitySettings.isReady() &&
+    document.getElementById('settings-save-title').textContent === 'No unsaved changes');
+  const saveEligibility = async checked => {
+    const before = writes.length;
+    await save.click();
+    await settled();
+    assert.equal(writes.length, before + 1);
+    assert.equal(writes.at(-1).workflow.patronCodeEligibilityEnabled, checked);
+    assert.equal(await enabled.isChecked(), checked);
+  };
+
+  await enabled.check();
+  await saveEligibility(true);
+  await enabled.uncheck();
+  assert.match(await summary.innerText(), /Unsaved changes/);
+  assert.match(await count.innerText(), /2 allowed patron codes configured.*Restriction disabled/);
+  await enabled.check();
+  assert.equal(await summary.isHidden(), true);
+  assert.equal(await save.isDisabled(), true);
+
+  await enabled.uncheck();
+  assert.match(await summary.innerText(), /Unsaved changes/);
+  await decideConfirmation(page, () => page.locator('#settings-discard').click(), dialog => dialog.accept());
+  await settled();
+  assert.equal(await enabled.isChecked(), true);
+  assert.equal(await summary.isHidden(), true);
+  assert.equal(await save.isDisabled(), true);
+
+  await enabled.uncheck();
+  await saveEligibility(false);
+  assert.doesNotMatch(await summary.innerText(), /Unsaved changes/);
+  assert.match(await count.innerText(), /2 allowed patron codes configured.*Restriction disabled/);
+}
+
+async function verifyCssZoomPickerSelection(page) {
+  await page.evaluate(() => { document.documentElement.style.zoom = '2'; });
+  try {
+    await page.locator('#patron-code-eligibility-enabled').check();
+    for (const [input, term, activeId, chip] of [
+      ['patron-code-picker', 'Visitor', 'patron-code-option-3', '#patron-codes-editor [data-code-id="3"]'],
+      ['promotion-toms-search', 'Material type 0', 'promotion-tom-option-mt0', '#promotion-toms-chips [data-tom-code="mt0"]']
+    ]) {
+      const picker = page.locator(`#${input}`);
+      await picker.fill(term);
+      await picker.press('ArrowDown');
+      assert.equal(await picker.getAttribute('aria-activedescendant'), activeId);
+      await picker.press('Enter');
+      assert.equal(await page.locator(chip).count(), 1, `${input} commits the visible option at 200% CSS zoom`);
+      await picker.press('Escape');
+    }
+  } finally {
+    await page.evaluate(() => {
+      document.documentElement.style.zoom = '';
+      return window.accessibilitySettings.discardDraft();
+    });
+  }
+}
+
+async function verifyWrappedPickerOptions(page) {
+  const results = [];
+  try {
+    await openPatronCodeConfiguration(page);
+    for (const [input, term, activeId, chip] of [
+      ['promotion-toms-search', 'Material type 47', 'promotion-tom-option-mt47', '#promotion-toms-chips [data-tom-code="mt47"]'],
+      ['patron-code-picker', 'Walk-in card 18', 'patron-code-option-18', '#patron-codes-editor [data-code-id="18"]']
+    ]) {
+      const picker = page.locator('#' + input);
+      await picker.fill(term);
+      const before = await settingsLayout(page);
+      await picker.press('ArrowDown');
+      assert.equal(await picker.getAttribute('aria-activedescendant'), activeId);
+      const row = await pickerOptionGeometry(page.locator('#' + activeId));
+      assert.ok(row.height > 2 * (row.listBottom - row.listTop), JSON.stringify(row));
+      assert.ok(row.midpoint > row.listTop && row.midpoint < row.listBottom, JSON.stringify(row));
+      const after = await settingsLayout(page);
+      assert.deepEqual([after.settingsY, after.pageY], [before.settingsY, before.pageY]);
+      await picker.press('Enter');
+      assert.equal(await page.locator(chip).count(), 1, input);
+      results.push({ input, ...row });
+    }
+    return results;
+  } finally {
+    await page.evaluate(() => window.accessibilitySettings.discardDraft());
+  }
+}
+
+async function verifyCompactEligibility(page, captureView, scan) {
+  const geometry = await page.locator('.settings-suggestion-limit').evaluate(grid => {
+    const number = grid.querySelector('#suggestion-limit'), message = grid.querySelector('#suggestion-limit-message');
+    const limit = number.getBoundingClientRect(), text = message.getBoundingClientRect();
+    return { rows: message.rows, resize: getComputedStyle(message).resize, gap: text.left - limit.right,
+      stacked: text.top >= limit.bottom && Math.abs(limit.left - text.left) <= 1,
+      wide: innerWidth > 760 && grid.closest('.settings-panel').clientWidth >= 608,
+      textareaWidth: text.width, numberWidth: limit.width };
+  });
+  assert.equal(geometry.rows, 2);
+  assert.equal(geometry.resize, 'vertical');
+  if (geometry.wide) {
+    assert.ok(!geometry.stacked && geometry.gap >= 0 && geometry.gap < 48 && geometry.textareaWidth > geometry.numberWidth,
+      JSON.stringify(geometry));
+  } else assert.equal(geometry.stacked, true, JSON.stringify(geometry));
+  const eligibility = page.locator('#patron-code-eligibility-enabled');
+  const disclosure = page.locator('#patron-code-configuration');
+  const summary = disclosure.locator('summary');
+  const picker = page.locator('#patron-code-picker');
+  const message = page.locator('#patron-code-eligibility-message');
+  const count = page.locator('#patron-code-configuration-count');
+  assert.equal(await eligibility.isChecked(), false);
+  assert.equal(await picker.isHidden(), true);
+  assert.match(await count.innerText(), /2 allowed patron codes configured.*Restriction disabled/);
+  await eligibility.evaluate(input => input.closest('fieldset.settings-eligibility').scrollIntoView({ block: 'center' }));
+  await captureView('submission-eligibility-disabled');
+  await summary.press('Enter');
+  assert.equal(await picker.isVisible(), true);
+  assert.equal(await eligibility.isChecked(), false);
+  const before = await message.inputValue();
+  await message.fill('Draft eligibility message');
+  await summary.press('Space');
+  assert.equal(await picker.isHidden(), true);
+  assert.match(await summary.innerText(), /Unsaved changes/);
+  await summary.press('Enter');
+  assert.equal(await message.inputValue(), 'Draft eligibility message');
+  assert.equal(await page.locator('#patron-codes-editor li').count(), 2);
+  await message.fill(before);
+  await summary.press('Space');
+  await eligibility.press('Space');
+  assert.equal(await summary.isHidden(), true);
+  assert.equal(await picker.isVisible(), true);
+  await picker.scrollIntoViewIfNeeded();
+  await captureView('submission-eligibility-enabled');
+  await picker.fill('Visitor');
+  await picker.press('ArrowDown');
+  await pickerGeometry(page);
+  await picker.press('Escape');
+  await scan('submission-eligibility-enabled');
+  await eligibility.press('Space');
+  assert.equal(await picker.isHidden(), true);
+  assert.equal(await page.locator('#settings-save').isDisabled(), true);
+  return geometry;
 }
 
 async function verifyFocusAfterFooterGrowth(page, prove, scan) {
@@ -1004,9 +1669,12 @@ async function runSourceComponents(artifacts) {
     const extension = path.join(__dirname, 'native-zoom-extension');
     const context = await chromium.launchPersistentContext(path.join(artifacts, `${configuration.name}-profile`), {
       channel: 'chromium', headless: true, viewport: configuration.zoom === 1 ? { width: configuration.width, height: configuration.height } : null,
+      ignoreDefaultArgs: configuration.name === 'desktop' ? ['--hide-scrollbars'] : [],
       args: [`--disable-extensions-except=${extension}`, `--load-extension=${extension}`, `--window-size=${configuration.width},${configuration.height}`]
     });
     const errors = [], external = [], writes = [];
+    const wrappedPickerLabel = configuration.name === 'native-200-wrapped'
+      ? ' · Extended catalog details describe this option and its use across participating libraries.'.repeat(24) : '';
     let tomChoicesAvailable = true, shortFooterFixtures = false;
     let savedPatronOverrides, libraryVersion = 'settings-v1', systemSaveFixture;
     let rosterRead, releaseRosterRead, beforeLibraryRead;
@@ -1061,9 +1729,17 @@ async function runSourceComponents(artifacts) {
         }
         if (url.pathname === '/api/asap/staff/organizations') return route.fulfill({ json: { data: organizations } });
         if (url.pathname === '/api/asap/staff/polaris/promotion-toms') return route.fulfill({ json: { data: tomChoicesAvailable ? [
-          { searchCode: 'ebk', description: 'eBook' }, { searchCode: 'aeb', description: 'eAudiobook' }
+          { searchCode: 'ebk', description: 'eBook' }, { searchCode: 'aeb', description: 'eAudiobook' },
+          ...Array.from({ length: 50 }, (_, index) => ({
+            searchCode: `mt${index}`, description: `Material type ${index}${index === 47 ? wrappedPickerLabel : ''}`
+          }))
         ] : [] } });
-        if (url.pathname === '/api/asap/staff/polaris/patron-codes') return route.fulfill({ json: { data: [] } });
+        if (url.pathname === '/api/asap/staff/polaris/patron-codes') return route.fulfill({ json: { data: [
+          { id: 1, description: 'Adult' }, { id: 2, description: 'Child' }, { id: 3, description: 'Visitor' },
+          ...Array.from({ length: 16 }, (_, index) => ({
+            id: index + 4, description: `Walk-in card ${String(index + 4).padStart(2, '0')}${index + 4 === 18 ? wrappedPickerLabel : ''}`
+          }))
+        ] } });
         if (url.pathname === '/api/asap/staff/email-operations/test-context') {
           const organizationId = Number(url.searchParams.get('organizationId'));
           return route.fulfill({ json: { code: 'ok', data: { organizationId, configurationVersion: 'a'.repeat(64),
@@ -1124,6 +1800,8 @@ async function runSourceComponents(artifacts) {
         await page.evaluate(axe);
         const result = await page.evaluate(async () => ({ violations: (await axe.run()).violations.filter(item => ['serious', 'critical'].includes(item.impact)),
           overflow: document.documentElement.scrollWidth > innerWidth,
+          missingImages: [...document.images].filter(node => node.getClientRects().length &&
+            (!node.complete || node.naturalWidth === 0)).map(node => node.src),
           clippedControls: [...document.querySelectorAll('#settings-form :is(input, select, textarea, button), .settings-save-bar button')]
             .filter(node => node.getClientRects().length && !node.closest('[popover]')).filter(node => {
               const bounds = node.getBoundingClientRect(), owner = (node.closest('fieldset, .settings-field, .settings-template-field, .settings-save-bar') || node.parentElement).getBoundingClientRect();
@@ -1132,6 +1810,7 @@ async function runSourceComponents(artifacts) {
         receipt.accessibility.push({ name, ...result });
         assert.deepEqual(result.violations, [], `${configuration.name}/${name}: axe`);
         assert.equal(result.overflow, false, `${configuration.name}/${name}: page overflow`);
+        assert.deepEqual(result.missingImages, [], `${configuration.name}/${name}: images`);
         assert.deepEqual(result.clippedControls, [], `${configuration.name}/${name}: child containment`);
       };
       const prove = async control => {
@@ -1224,6 +1903,13 @@ async function runSourceComponents(artifacts) {
       }
       await page.locator('#settings-nav-workflow').click();
       await page.locator('#settings-workflow').waitFor({ state: 'visible' });
+      receipt.submissionEligibility = await verifyCompactEligibility(page, captureView, scan);
+      if (configuration.name === 'desktop') {
+        await verifyCssZoomPickerSelection(page);
+        receipt.pickerCssZoomSelection = true;
+        receipt.workflowScrollbars = await verifyWorkflowScrollbars(page, writes);
+      }
+      if (configuration.name === 'native-200-wrapped') receipt.wrappedPickerOptions = await verifyWrappedPickerOptions(page);
       for (const rule of ['outstanding', 'hold-pickup', 'pending-hold', 'additional-copy']) {
         const enabled = page.locator('#' + rule + '-timeout-enabled');
         const days = page.locator('#' + rule + '-timeout-days');
@@ -1240,28 +1926,72 @@ async function runSourceComponents(artifacts) {
         await page.keyboard.press('Space');
       }
       const promotionToms = page.locator('#excluded-promotion-toms');
-      const searchToms = promotionToms.getByRole('searchbox', { name: 'Search material types' });
-      const ebook = promotionToms.getByRole('checkbox', { name: 'eBook', exact: true });
+      const searchToms = promotionToms.getByRole('combobox', { name: 'Search or select material types' });
+      const options = promotionToms.getByRole('listbox');
+      const ebook = options.locator('[data-tom-code="ebk"]');
+      const chips = promotionToms.locator('#promotion-toms-chips li');
       await page.locator('#auto-promote').focus();
       await page.keyboard.press('Tab');
       await prove(searchToms);
-      assert.equal(await promotionToms.getByRole('checkbox', { checked: true }).count(), 2);
+      assert.equal(await chips.count(), 2);
+      assert.equal(await options.count(), 0, 'The closed picker has no visible catalog options.');
+      const closedHeight = (await promotionToms.boundingBox()).height;
+      await captureView('promotion-exclusions-closed');
+      await searchToms.press('ArrowDown');
+      assert.equal(await options.getByRole('option').count(), 52);
+      assert.equal((await promotionToms.boundingBox()).height, closedHeight, 'Browsing the catalog takes no space in the form.');
+      await captureView('promotion-exclusions-open');
       await searchToms.fill('EBOOK');
-      assert.equal(await promotionToms.getByRole('checkbox').count(), 1);
-      assert.equal(await ebook.isChecked(), true);
+      assert.equal(await options.getByRole('option').count(), 1);
+      assert.equal(await ebook.getAttribute('aria-selected'), 'true');
       assert.equal(await page.locator('#promotion-toms-count').textContent(), '· 2 selected');
       assert.equal(await page.locator('#settings-save').isDisabled(), true);
-      await page.keyboard.press('Tab');
-      await prove(ebook);
-      await page.keyboard.press('Space');
+      await searchToms.press('ArrowDown');
+      await searchToms.press('Enter');
       assert.equal(await page.locator('#promotion-toms-count').textContent(), '· 1 selected');
       assert.equal(await page.locator('#settings-save').isEnabled(), true);
-      await page.keyboard.press('Space');
-      await searchToms.fill('');
-      assert.equal(await promotionToms.getByRole('checkbox', { checked: true }).count(), 2);
+      assert.equal(await ebook.getAttribute('aria-selected'), 'false');
+      await searchToms.fill('MT49');
+      await searchToms.press('ArrowDown');
+      await searchToms.press('Enter');
+      assert.equal(await chips.count(), 2);
+      receipt.promotionPicker = await pickerGeometry(page, { selector: '#promotion-toms-search' });
+      await captureView('promotion-exclusions-filtered');
+      await scan('promotion-exclusions-open');
+      await searchToms.fill('no such material');
+      assert.equal(await page.locator('#promotion-toms-no-matches').innerText(), 'No material types match this search.');
+      await searchToms.press('Escape');
+      assert.equal(await searchToms.getAttribute('aria-expanded'), 'false');
+      assert.equal(await chips.count(), 2, 'Escape and filtering preserve all selected exclusions.');
+      await chips.locator('button').nth(1).press('Enter');
+      await prove(chips.locator('button').first());
+      await searchToms.fill('EBK');
+      await searchToms.press('ArrowDown');
+      await searchToms.press('Enter');
+      await searchToms.press('Escape');
+      assert.equal(await chips.count(), 2);
       assert.equal(await page.locator('#settings-save').isDisabled(), true);
       if (configuration.name === 'desktop') {
         receipt.promotionTomLayout = await verifyPromotionTomLayout(page, scan, captureView, value => { tomChoicesAvailable = value; });
+        receipt.forcedColorPickers = await verifyForcedColorPickers(page, scan, artifacts);
+        receipt.simultaneousPickerHighlights = await verifySimultaneousPickerHighlights(page, artifacts);
+        for (const [name, width, height, colorScheme, forcedColors] of [
+          ['320-forced-colors', 320, 760, 'light', 'active'],
+          ['short-dark', 390, 350, 'dark', 'none']
+        ]) {
+          await page.setViewportSize({ width, height });
+          await page.emulateMedia({ colorScheme, forcedColors });
+          await searchToms.fill('MT49');
+          await searchToms.press('ArrowDown');
+          await searchToms.press('Enter');
+          const layout = await pickerGeometry(page, { selector: '#promotion-toms-search' });
+          if (name === 'short-dark') assert.equal(layout.bounded, false, 'Short windows use native document scrolling.');
+          await scan(`promotion-picker-${name}`);
+          await captureView(`promotion-picker-${name}`);
+          await page.evaluate(() => window.accessibilitySettings.discardDraft());
+        }
+        await page.setViewportSize({ width: configuration.width, height: configuration.height });
+        await page.emulateMedia({ colorScheme: 'light', forcedColors: 'none' });
       }
       const addCreator = page.locator('#add-common-creator');
       await addCreator.press('Enter');
@@ -1845,6 +2575,8 @@ async function runSourceComponents(artifacts) {
         await page.locator('#settings-scope').selectOption('system');
         await page.waitForFunction(() => window.accessibilitySettings.currentScope() === 'system' && window.accessibilitySettings.isReady());
         receipt.promotionTomEnter = await verifyPromotionTomEnter(page, writes);
+        await verifyEligibilitySwitchDraft(page, writes);
+        receipt.eligibilitySwitchDraft = true;
         systemSaveFixture = undefined;
         await page.locator('#settings-scope').selectOption('2');
         await page.waitForFunction(() => window.accessibilitySettings.currentScope() === '2' && window.accessibilitySettings.isReady());
@@ -1873,7 +2605,7 @@ async function runSourceComponents(artifacts) {
   return states;
 }
 
-module.exports = { runSourceComponents, contrast, focusProof, settingsLayout, assertBoundedSettings };
+module.exports = { contrast, focusProof, settingsLayout, assertBoundedSettings };
 if (require.main === module) runSourceComponents(path.resolve(process.argv[2])).then(states => {
   console.log(JSON.stringify(states.map(state => ({ name: state.name, zoom: state.zoom, cdpZoom: state.cdpZoom,
     width: state.width, height: state.height, focus: state.focus.length, history: state.history.length, violations: state.violations.length }))));

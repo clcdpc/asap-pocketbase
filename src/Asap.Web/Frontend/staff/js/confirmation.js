@@ -3,8 +3,9 @@ import { element } from './ui.js';
 const controllers = new WeakMap();
 
 // Also detect programmatic value changes that did not emit input/change.
-export function controlSnapshot(root) {
+export function controlSnapshot(root, include = () => true) {
   return JSON.stringify([...root.querySelectorAll('input, select, textarea')]
+    .filter(include)
     .map(control => [control.value, control.checked]));
 }
 

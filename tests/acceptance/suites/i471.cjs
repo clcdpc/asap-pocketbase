@@ -3,6 +3,7 @@ const assert = require('node:assert/strict');
 const fs = require('node:fs/promises');
 const path = require('node:path');
 const { checkpoint, nativeZoom, visibleEvidence } = require('../helpers/accessibility.cjs');
+const { openPatronCodeConfiguration } = require('../helpers/workflow-settings.cjs');
 const { decideConfirmation } = require('../../browser/confirmation.cjs');
 const { runLibraryFormatRuleDrafts } = require('../../browser/settings-format-rule-drafts.cjs');
 const { verifyInheritanceInteractions } = require('../../browser/settings-inheritance-interactions.cjs');
@@ -236,6 +237,7 @@ const scenarios = [
       await post(t, 'system', { workflow: { suggestionLimit: inheritedLimit + 2 } });
       await open(t, scope, 'workflow'); assert.equal(await limit.inputValue(), String(inheritedLimit + 2));
       await t.page.locator('#common-authors-enabled').check();
+      await openPatronCodeConfiguration(t.page);
       for (const selector of ['#common-creators-inherit-field', '#patron-codes-inherit-field']) {
         await decideConfirmation(t.page, () => t.page.locator(selector + ' .settings-use-system').press('Enter'), dialog => dialog.accept());
       }

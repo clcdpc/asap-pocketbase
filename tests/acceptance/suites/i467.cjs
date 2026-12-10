@@ -3,6 +3,7 @@ const assert = require('node:assert/strict');
 const fs = require('node:fs/promises');
 const path = require('node:path');
 const { checkpoint, nativeZoom } = require('../helpers/accessibility.cjs');
+const { openPatronCodeConfiguration } = require('../helpers/workflow-settings.cjs');
 const { decideConfirmation } = require('../../browser/confirmation.cjs');
 const endpoint = '/api/asap/staff/search';
 const groups = ['title:suggestion', 'title:outstanding_purchase', 'title:pending_hold',
@@ -215,6 +216,7 @@ const scenarios = [
   { id: 'i467-settings-draft-cancel', writes: false,
     requirements: ['#467: Search selection honors Settings dirty draft and cancelling discard preserves editor and useful focus'], run: async t => {
       await start(t, 'settings'); await t.page.locator('#settings-nav-workflow').click();
+      await openPatronCodeConfiguration(t.page);
       const field = t.page.locator('#patron-code-eligibility-message');
       const value = (await field.inputValue()) + ' Search acceptance unsaved draft'; await field.fill(value);
       assert.equal(await t.page.locator('#settings-save').isEnabled(), true);

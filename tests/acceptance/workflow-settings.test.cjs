@@ -6,7 +6,7 @@ const os = require('node:os');
 const path = require('node:path');
 const { chromium } = require('playwright');
 const { nativeZoom } = require('./helpers/accessibility.cjs');
-const { obscurePicker, pickerGeometry, providerGeometry } = require('./helpers/workflow-settings.cjs');
+const { obscurePicker, pickerGeometry, providerGeometry, openPatronCodeConfiguration } = require('./helpers/workflow-settings.cjs');
 const frontend = path.resolve(__dirname, '../../src/Asap.Web/Frontend');
 
 // Focused browser regression with the shipped DOM/CSS/editor and a deterministic
@@ -61,6 +61,7 @@ test('system and inherited patron-code pickers fit their scroll region at native
     root.querySelector('#settings-reset-trigger').hidden = false;
     bindSettingsScrolling(root, new AbortController().signal);
   });
+  await openPatronCodeConfiguration(page);
   const input = page.locator('#patron-code-picker');
   const sizes = [[1440, 1000, 2], [1280, 900, 1.5], [1440, 1000, 1], [390, 844, 1], [720, 340, 1]];
   for (const [system, width, height, zoom] of [true, false].flatMap(system => sizes.map(size => [system, ...size]))) {
@@ -113,6 +114,9 @@ test('system and inherited patron-code pickers fit their scroll region at native
     await pickerGeometry(page);
     await page.locator('#settings-save-detail').evaluate(node => { node.textContent = 'Wrapped unsaved status '.repeat(8); });
     await settle();
+    // Switching to document scrolling can clip the original row during reflow.
+    await pickerGeometry(page, { active: Boolean(await input.getAttribute('aria-activedescendant')) });
+    await input.press('ArrowDown');
     await pickerGeometry(page);
     const movement = await input.evaluate(node => {
       const pane = node.closest('#settings-scroll');

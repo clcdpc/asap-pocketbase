@@ -31,8 +31,6 @@ public sealed partial class PatronJourneyTests
             var root = Path.GetDirectoryName(TestArtifactPaths.FindRepositoryFile("Asap.sln"))!;
             var artifacts = Path.Combine(root, ".artifacts", "browser", $"staff-presentation-{Guid.NewGuid():N}");
             Directory.CreateDirectory(artifacts);
-            // Qualified receipts took 4m08s on Linux and 5m54s on Windows.
-            // Give its complete browser operation headroom within a bounded call.
             var (exitCode, stdout, stderr) = await RunBrowserScriptAsync(root, "staff-presentation.cjs",
                 client.BaseAddress!.GetLeftPart(UriPartial.Authority), artifacts,
                 TimeSpan.FromMinutes(8),

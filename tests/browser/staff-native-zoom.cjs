@@ -5,7 +5,7 @@ const fs = require('node:fs/promises');
 const path = require('node:path');
 const { chromium } = require('playwright');
 const verifyMixedFieldLayout = require('./form-layout.cjs');
-const { providerGeometry } = require('../acceptance/helpers/workflow-settings.cjs');
+const { providerGeometry, openPatronCodeConfiguration } = require('../acceptance/helpers/workflow-settings.cjs');
 const { actionGeometry, activateRowAction } = require('../acceptance/helpers/request-actions.cjs');
 const { formatRuleGeometry } = require('../acceptance/helpers/format-rules.cjs');
 const { geometry: emailTemplateGeometry } = require('./email-template-cards.cjs');
@@ -296,6 +296,7 @@ module.exports = async function verifyStaffNativeZoom({ baseURL, artifacts, head
       await page.locator('#settings-nav-workflow').click();
       await providerGeometry(page);
 
+      await openPatronCodeConfiguration(page);
       const picker = page.locator('#patron-code-picker');
       await picker.fill('Adult');
       await picker.press('ArrowDown');
