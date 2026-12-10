@@ -31,7 +31,8 @@ export function isPickerOptionVisible(list, active, scroller) {
   const visible = pickerViewportBounds(scroller);
   const scroll = pickerScrollBounds(list);
   const option = active.getBoundingClientRect();
-  return Math.min(visible.bottom, scroll.bottom, option.bottom) > Math.max(visible.top, scroll.top, option.top) &&
+  const midpoint = (option.top + option.bottom) / 2;
+  return midpoint > Math.max(visible.top, scroll.top) && midpoint < Math.min(visible.bottom, scroll.bottom) &&
     Math.min(visible.right, scroll.right, option.right) > Math.max(visible.left, scroll.left, option.left);
 }
 
@@ -41,7 +42,12 @@ export function scrollPickerOption(list, active) {
   const { top, bottom } = pickerScrollBounds(list);
   const option = active.getBoundingClientRect();
   const zoom = list.currentCSSZoom ?? 1;
-  if (option.top < top) list.scrollTop += (option.top - top) / zoom;
+  if (option.bottom - option.top > bottom - top) {
+    const midpoint = (option.top + option.bottom) / 2;
+    if (midpoint <= top || midpoint >= bottom) {
+      list.scrollTop += (midpoint - (top + bottom) / 2) / zoom;
+    }
+  } else if (option.top < top) list.scrollTop += (option.top - top) / zoom;
   else if (option.bottom > bottom) list.scrollTop += (option.bottom - bottom) / zoom;
 }
 

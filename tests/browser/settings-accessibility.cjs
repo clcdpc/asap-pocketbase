@@ -483,6 +483,60 @@ async function dragPickerScrollbar(page, input, option) {
   return { ...geometry, draggedTo, afterTrack: await list.evaluate(node => node.scrollTop) };
 }
 
+function pickerOptionGeometry(option) {
+  return option.evaluate(row => {
+    const list = row.parentElement;
+    const zoom = list.currentCSSZoom ?? 1;
+    const listTop = list.getBoundingClientRect().top + list.clientTop * zoom;
+    const { top, bottom, height } = row.getBoundingClientRect();
+    return { top, bottom, height, midpoint: (top + bottom) / 2, listTop,
+      listBottom: listTop + list.clientHeight * zoom, scrollTop: list.scrollTop };
+  });
+}
+
+async function wheelPickerList(page, list, delta) {
+  const box = await list.boundingBox();
+  await page.mouse.move(box.x + 20, box.y + box.height / 2);
+  await page.mouse.wheel(0, delta);
+}
+
+async function verifyPartiallyClippedPickerEnter(page, input) {
+  const listId = await input.getAttribute('aria-controls');
+  const list = page.locator('#' + listId);
+  const selections = await pickerSelections(page);
+  await input.click();
+  await page.keyboard.press('ArrowDown');
+  const activeId = await input.getAttribute('aria-activedescendant');
+  assert.ok(activeId);
+  const option = list.locator('#' + activeId);
+  const initial = await pickerOptionGeometry(option);
+  const { settingsY } = await settingsLayout(page);
+  const smallScroll = Math.round(initial.top - initial.listTop + initial.height / 4);
+  const sliverScroll = Math.round(initial.bottom - initial.listTop - initial.height / 8);
+  const wheelTo = async (offset, previous) => {
+    await wheelPickerList(page, list, offset - previous);
+    await page.waitForFunction(({ listId, target }) =>
+      Math.abs(document.getElementById(listId).scrollTop - target) <= 1,
+    { listId, target: initial.scrollTop + offset }, { timeout: 5000 });
+    return pickerOptionGeometry(option);
+  };
+
+  const small = await wheelTo(smallScroll, 0);
+  assert.ok(small.top < small.listTop && small.midpoint > small.listTop && small.midpoint < small.listBottom,
+    JSON.stringify(small));
+  assert.equal(await input.getAttribute('aria-activedescendant'), activeId, 'A visible midpoint keeps its highlight.');
+  const sliver = await wheelTo(sliverScroll, smallScroll);
+  assert.ok(sliver.midpoint < sliver.listTop && sliver.bottom > sliver.listTop, JSON.stringify(sliver));
+  assert.equal(await input.getAttribute('aria-activedescendant'), null, 'A sliver does not keep the keyboard highlight.');
+  assert.equal(await option.getAttribute('data-active'), null);
+  if (listId === 'patron-code-options') assert.equal(await option.getAttribute('aria-selected'), 'false');
+  await page.keyboard.press('Enter');
+  assert.deepEqual(await pickerSelections(page), selections, 'Enter preserves both selections after partial clipping.');
+  assert.equal(await input.getAttribute('aria-expanded'), 'true');
+  assert.equal((await settingsLayout(page)).settingsY, settingsY, 'Clearing the highlight preserves the Settings scroll position.');
+  return { small, sliver };
+}
+
 async function verifyPickerWheelBoundaries(page, input) {
   const listId = await input.getAttribute('aria-controls');
   const list = page.locator(`#${listId}`);
@@ -506,19 +560,11 @@ async function verifyPickerWheelBoundaries(page, input) {
   await input.click();
   const listRange = await list.evaluate(node => node.scrollHeight - node.clientHeight);
   assert.ok(listRange > tick);
-  const wheelInside = async delta => {
-    const box = await list.boundingBox();
-    await page.mouse.move(box.x + 20, box.y + box.height / 2);
-    await page.mouse.wheel(0, delta);
-  };
+  const wheelInside = delta => wheelPickerList(page, list, delta);
   await page.keyboard.press('ArrowDown');
   const activeId = await input.getAttribute('aria-activedescendant');
   assert.ok(activeId);
-  await wheelInside(12);
-  await page.waitForFunction(id => document.getElementById(id).scrollTop > 0, listId, { timeout: 5000 });
-  assert.equal(await input.getAttribute('aria-activedescendant'), activeId, 'A partially visible option keeps its highlight.');
   await wheelInside(tick);
-  await page.waitForFunction(({ id, tick }) => document.getElementById(id).scrollTop > tick, { id: listId, tick }, { timeout: 5000 });
   await verifyOffscreenPickerEnter(page, input, activeId);
 
   const assertWheelContained = async (boundary, delta, target) => {
@@ -541,6 +587,8 @@ async function verifyPickerWheelBoundaries(page, input) {
   await waitForPane(paneTop);
   await input.click();
   await assertWheelContained('bottom', tick, listRange);
+  await input.press('Escape');
+  return verifyPartiallyClippedPickerEnter(page, input);
 }
 
 async function verifyPickerEnterBeforeScrollEvent(page, input) {
@@ -640,8 +688,8 @@ async function verifyWorkflowScrollbars(page, writes) {
   await search.click();
   assert.equal(await list.getByRole('option').count(), 52);
   const materials = await dragPickerScrollbar(page, search, lateOption);
-  await verifyPickerWheelBoundaries(page, search);
   await verifyPickerEnterBeforeScrollEvent(page, search);
+  const clippedMaterials = await verifyPickerWheelBoundaries(page, search);
   await assertBrowsingIsClean();
   await page.keyboard.press('ArrowUp');
   assert.equal(await search.getAttribute('aria-activedescendant'), 'promotion-tom-option-mt49');
@@ -670,8 +718,8 @@ async function verifyWorkflowScrollbars(page, writes) {
   await patronSearch.fill('');
   await patronSearch.click();
   const patrons = await dragPickerScrollbar(page, patronSearch, patronOption);
-  await verifyPickerWheelBoundaries(page, patronSearch);
   await verifyPickerEnterBeforeScrollEvent(page, patronSearch);
+  const clippedPatrons = await verifyPickerWheelBoundaries(page, patronSearch);
   await assertBrowsingIsClean();
   await page.keyboard.press('ArrowUp');
   assert.equal(await patronSearch.getAttribute('aria-activedescendant'), 'patron-code-option-19');
@@ -691,7 +739,7 @@ async function verifyWorkflowScrollbars(page, writes) {
   await patronChip.click();
   await summary.click();
   await assertBrowsingIsClean();
-  return { materials, patrons };
+  return { materials, patrons, partialWheel: { materials: clippedMaterials, patrons: clippedPatrons } };
 }
 
 async function pickerPaint(option, screenshot) {
@@ -945,6 +993,7 @@ async function verifyPromotionTomEnter(page, writes) {
       const before = writes.length;
       const submissions = await page.evaluate(() => window.settingsSubmissions);
       await search.fill('');
+      await verifyPartiallyClippedPickerEnter(page, search);
       await search.click();
       await dragPickerScrollbar(page, search, options.locator('#promotion-tom-option-mt49'));
       assert.equal(await options.locator('#promotion-tom-option-ebk').getAttribute('aria-selected'), 'true');
@@ -953,6 +1002,7 @@ async function verifyPromotionTomEnter(page, writes) {
       await page.keyboard.press('Enter');
       await openPatronCodeConfiguration(page);
       const codeSearch = page.locator('#patron-code-picker');
+      await verifyPartiallyClippedPickerEnter(page, codeSearch);
       await codeSearch.click();
       await dragPickerScrollbar(page, codeSearch, page.locator('#patron-code-option-19'));
       paneScroll.patrons = await wheelSettingsWhileHoldingPickerThumb(page, codeSearch, 'patron-code-option-3');
@@ -1070,6 +1120,34 @@ async function verifyCssZoomPickerSelection(page) {
       document.documentElement.style.zoom = '';
       return window.accessibilitySettings.discardDraft();
     });
+  }
+}
+
+async function verifyWrappedPickerOptions(page) {
+  const results = [];
+  try {
+    await openPatronCodeConfiguration(page);
+    for (const [input, term, activeId, chip] of [
+      ['promotion-toms-search', 'Material type 47', 'promotion-tom-option-mt47', '#promotion-toms-chips [data-tom-code="mt47"]'],
+      ['patron-code-picker', 'Walk-in card 18', 'patron-code-option-18', '#patron-codes-editor [data-code-id="18"]']
+    ]) {
+      const picker = page.locator('#' + input);
+      await picker.fill(term);
+      const before = await settingsLayout(page);
+      await picker.press('ArrowDown');
+      assert.equal(await picker.getAttribute('aria-activedescendant'), activeId);
+      const row = await pickerOptionGeometry(page.locator('#' + activeId));
+      assert.ok(row.height > 2 * (row.listBottom - row.listTop), JSON.stringify(row));
+      assert.ok(row.midpoint > row.listTop && row.midpoint < row.listBottom, JSON.stringify(row));
+      const after = await settingsLayout(page);
+      assert.deepEqual([after.settingsY, after.pageY], [before.settingsY, before.pageY]);
+      await picker.press('Enter');
+      assert.equal(await page.locator(chip).count(), 1, input);
+      results.push({ input, ...row });
+    }
+    return results;
+  } finally {
+    await page.evaluate(() => window.accessibilitySettings.discardDraft());
   }
 }
 
@@ -1595,6 +1673,8 @@ async function runSourceComponents(artifacts) {
       args: [`--disable-extensions-except=${extension}`, `--load-extension=${extension}`, `--window-size=${configuration.width},${configuration.height}`]
     });
     const errors = [], external = [], writes = [];
+    const wrappedPickerLabel = configuration.name === 'native-200-wrapped'
+      ? ' · Extended catalog details describe this option and its use across participating libraries.'.repeat(24) : '';
     let tomChoicesAvailable = true, shortFooterFixtures = false;
     let savedPatronOverrides, libraryVersion = 'settings-v1', systemSaveFixture;
     let rosterRead, releaseRosterRead, beforeLibraryRead;
@@ -1650,11 +1730,15 @@ async function runSourceComponents(artifacts) {
         if (url.pathname === '/api/asap/staff/organizations') return route.fulfill({ json: { data: organizations } });
         if (url.pathname === '/api/asap/staff/polaris/promotion-toms') return route.fulfill({ json: { data: tomChoicesAvailable ? [
           { searchCode: 'ebk', description: 'eBook' }, { searchCode: 'aeb', description: 'eAudiobook' },
-          ...Array.from({ length: 50 }, (_, index) => ({ searchCode: `mt${index}`, description: `Material type ${index}` }))
+          ...Array.from({ length: 50 }, (_, index) => ({
+            searchCode: `mt${index}`, description: `Material type ${index}${index === 47 ? wrappedPickerLabel : ''}`
+          }))
         ] : [] } });
         if (url.pathname === '/api/asap/staff/polaris/patron-codes') return route.fulfill({ json: { data: [
           { id: 1, description: 'Adult' }, { id: 2, description: 'Child' }, { id: 3, description: 'Visitor' },
-          ...Array.from({ length: 16 }, (_, index) => ({ id: index + 4, description: `Walk-in card ${String(index + 4).padStart(2, '0')}` }))
+          ...Array.from({ length: 16 }, (_, index) => ({
+            id: index + 4, description: `Walk-in card ${String(index + 4).padStart(2, '0')}${index + 4 === 18 ? wrappedPickerLabel : ''}`
+          }))
         ] } });
         if (url.pathname === '/api/asap/staff/email-operations/test-context') {
           const organizationId = Number(url.searchParams.get('organizationId'));
@@ -1825,6 +1909,7 @@ async function runSourceComponents(artifacts) {
         receipt.pickerCssZoomSelection = true;
         receipt.workflowScrollbars = await verifyWorkflowScrollbars(page, writes);
       }
+      if (configuration.name === 'native-200-wrapped') receipt.wrappedPickerOptions = await verifyWrappedPickerOptions(page);
       for (const rule of ['outstanding', 'hold-pickup', 'pending-hold', 'additional-copy']) {
         const enabled = page.locator('#' + rule + '-timeout-enabled');
         const days = page.locator('#' + rule + '-timeout-days');
