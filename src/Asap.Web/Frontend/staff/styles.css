@@ -812,7 +812,7 @@ td.gridjs-td, th.gridjs-th { min-width: 0; padding: 11px 12px; overflow-wrap: an
 .patron-code-summary > .settings-inline-actions:has(> :not([hidden]):not(:empty)) { margin-bottom: 10px; }
 .settings-picker { position: relative; min-width: 0; }
 .settings-picker > input { width: 100%; }
-.settings-picker-options { position: absolute; z-index: 4; top: calc(100% + 6px); left: 0; right: 0; max-height: min(240px, var(--settings-picker-space, 240px)); overflow: auto; background: var(--surface); border: 1px solid var(--brand-dark); box-shadow: 0 4px 12px rgba(0,0,0,.16); }
+.settings-picker-options { position: absolute; z-index: 4; top: calc(100% + 6px); left: 0; right: 0; max-height: min(240px, var(--settings-picker-space, 240px)); overflow: auto; overscroll-behavior-y: contain; background: var(--surface); border: 1px solid var(--brand-dark); box-shadow: 0 4px 12px rgba(0,0,0,.16); }
 .settings-picker-options.opens-up { top: auto; bottom: calc(100% + 6px); }
 .settings-picker-options [role="option"] { padding: 10px 12px; min-height: 40px; overflow-wrap: anywhere; cursor: pointer; }
 .settings-picker-options [role="option"]:is(:hover, [data-active]), #patron-code-options [aria-selected="true"] { background: var(--brand-dark); color: var(--on-accent); outline: 2px solid currentColor; outline-offset: -3px; }

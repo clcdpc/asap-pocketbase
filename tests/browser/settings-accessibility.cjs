@@ -435,7 +435,65 @@ async function dragPickerScrollbar(page, input, option) {
   assert.equal(await input.getAttribute('aria-expanded'), 'true');
   assert.equal(await input.evaluate(node => node === document.activeElement), true, 'The combobox has focus after release.');
   assert.equal(await optionIsReachable(), true, 'Dragging makes the option reachable by mouse.');
-  return { ...geometry, draggedTo: await list.evaluate(node => node.scrollTop) };
+  const draggedTo = await list.evaluate(node => node.scrollTop);
+  await page.mouse.click(geometry.x, (geometry.y + geometry.bottom) / 2);
+  await page.waitForFunction(({ id, top }) => document.getElementById(id).scrollTop < top,
+    { id: listId, top: draggedTo }, { timeout: 5000 });
+  assert.equal(await input.getAttribute('aria-expanded'), 'true', 'Clicking the scrollbar track keeps the picker open.');
+  return { ...geometry, draggedTo, afterTrack: await list.evaluate(node => node.scrollTop) };
+}
+
+async function verifyPickerWheelBoundaries(page, input) {
+  const listId = await input.getAttribute('aria-controls');
+  const list = page.locator(`#${listId}`);
+  const pane = page.locator('#settings-scroll');
+  const paneBox = await pane.boundingBox();
+  const inputBox = await input.boundingBox();
+  const { top, range } = await pane.evaluate(node => ({ top: node.scrollTop, range: node.scrollHeight - node.clientHeight }));
+  const tick = 120;
+  // Leave room for the pane to scroll in either direction, with the input near its top.
+  const paneTop = top + Math.round(inputBox.y - paneBox.y - 60);
+  assert.ok(paneTop > tick && paneTop + tick < range);
+  const wheelOutside = async delta => {
+    await page.mouse.move(paneBox.x + 10, paneBox.y + paneBox.height / 2);
+    await page.mouse.wheel(0, delta);
+  };
+  const waitForPane = target => page.waitForFunction(value =>
+    Math.abs(document.getElementById('settings-scroll').scrollTop - value) <= 1, target, { timeout: 5000 });
+  await input.press('Escape');
+  await wheelOutside(paneTop - top);
+  await waitForPane(paneTop);
+  await input.click();
+  const listRange = await list.evaluate(node => node.scrollHeight - node.clientHeight);
+  assert.ok(listRange > tick);
+  const wheelInside = async delta => {
+    const box = await list.boundingBox();
+    await page.mouse.move(box.x + 20, box.y + box.height / 2);
+    await page.mouse.wheel(0, delta);
+  };
+  await wheelInside(tick);
+  await page.waitForFunction(id => document.getElementById(id).scrollTop > 0, listId, { timeout: 5000 });
+
+  const assertWheelContained = async (boundary, delta, target) => {
+    await wheelInside(Math.sign(delta) * listRange);
+    await page.waitForFunction(({ id, target }) => Math.abs(document.getElementById(id).scrollTop - target) <= 1,
+      { id: listId, target }, { timeout: 5000 });
+    await wheelInside(delta);
+    // Let the compositor apply the wheel input before checking for scroll chaining.
+    await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
+    assert.ok(Math.abs(await pane.evaluate(node => node.scrollTop) - paneTop) <= 1,
+      `${listId} contains wheel input at the ${boundary}.`);
+    assert.equal(await input.getAttribute('aria-expanded'), 'true', `${listId} stays open at the ${boundary}.`);
+  };
+
+  await assertWheelContained('top', -tick, 0);
+  await wheelOutside(tick);
+  await waitForPane(paneTop + tick);
+  await list.waitFor({ state: 'hidden', timeout: 5000 });
+  await wheelOutside(-tick);
+  await waitForPane(paneTop);
+  await input.click();
+  await assertWheelContained('bottom', tick, listRange);
 }
 
 async function verifyPickerDismissal(page, input) {
@@ -455,7 +513,11 @@ async function verifyPickerDismissal(page, input) {
 async function verifyWorkflowScrollbars(page, writes) {
   const save = page.locator('#settings-save');
   const before = writes.length;
+  const selections = () => page.locator('#promotion-toms-selection, #patron-code-selection').evaluateAll(inputs =>
+    inputs.map(input => input.value));
+  const initialSelections = await selections();
   const assertBrowsingIsClean = async () => {
+    assert.deepEqual(await selections(), initialSelections);
     assert.equal(await page.evaluate(() => window.accessibilitySettings.isDirty()), false);
     assert.equal(await save.isDisabled(), true);
     assert.equal(writes.length, before);
@@ -468,6 +530,7 @@ async function verifyWorkflowScrollbars(page, writes) {
   await search.click();
   assert.equal(await list.getByRole('option').count(), 52);
   const materials = await dragPickerScrollbar(page, search, lateOption);
+  await verifyPickerWheelBoundaries(page, search);
   await assertBrowsingIsClean();
   await lateOption.click();
   assert.equal(await chips.getByRole('button', { name: 'Remove Material type 49', exact: true }).count(), 1);
@@ -477,15 +540,6 @@ async function verifyWorkflowScrollbars(page, writes) {
   assert.equal(await page.locator('#promotion-toms-count').textContent(), '· 4 selected');
   assert.equal(await lateOption.getAttribute('aria-selected'), 'true');
 
-  const beforeTrack = await list.evaluate(node => node.scrollTop);
-  const box = await list.boundingBox();
-  await page.mouse.click(box.x + box.width - 1 - materials.gutter / 2, box.y + box.height / 2);
-  await page.waitForFunction(top => document.querySelector('#promotion-tom-options').scrollTop < top, beforeTrack, { timeout: 5000 });
-  const afterTrack = await list.evaluate(node => node.scrollTop);
-  assert.equal(await search.getAttribute('aria-expanded'), 'true');
-  await page.mouse.move(box.x + 20, box.y + box.height / 2);
-  await page.mouse.wheel(0, 120);
-  await page.waitForFunction(top => document.querySelector('#promotion-tom-options').scrollTop > top, afterTrack, { timeout: 5000 });
   await page.keyboard.press('ArrowUp');
   assert.equal(await search.getAttribute('aria-activedescendant'), 'promotion-tom-option-mt49');
   await page.keyboard.press('Escape');
@@ -503,6 +557,7 @@ async function verifyWorkflowScrollbars(page, writes) {
   await patronSearch.fill('');
   await patronSearch.click();
   const patrons = await dragPickerScrollbar(page, patronSearch, patronOption);
+  await verifyPickerWheelBoundaries(page, patronSearch);
   await assertBrowsingIsClean();
   await patronOption.click();
   const patronChip = page.getByRole('button', { name: 'Remove Walk-in card 19 (19)', exact: true });
@@ -516,7 +571,7 @@ async function verifyWorkflowScrollbars(page, writes) {
   await patronChip.click();
   await summary.click();
   await assertBrowsingIsClean();
-  return { materials: { ...materials, beforeTrack, afterTrack }, patrons };
+  return { materials, patrons };
 }
 
 async function verifyPromotionTomLayout(page, scan, captureView, setChoicesAvailable) {
