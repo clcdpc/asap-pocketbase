@@ -93,8 +93,8 @@ async function obscurePicker(page) {
     'The regression starts with a partially clipped input: ' + JSON.stringify(overlap));
 }
 
-async function pickerGeometry(page, { open = true, active = true } = {}) {
-  const geometry = await page.locator('#patron-code-picker').evaluate(input => {
+async function pickerGeometry(page, { open = true, active = true, selector = '#patron-code-picker' } = {}) {
+  const geometry = await page.locator(selector).evaluate(input => {
     const rect = node => {
       const r = node.getBoundingClientRect();
       return { left: r.left, top: r.top, right: r.right, bottom: r.bottom, width: r.width, height: r.height };
@@ -104,7 +104,7 @@ async function pickerGeometry(page, { open = true, active = true } = {}) {
       return [0.1, 0.5, 0.9].every(x => [0.1, 0.5, 0.9].every(y =>
         node.contains(document.elementFromPoint(r.left + r.width * x, r.top + r.height * y))));
     };
-    const list = document.querySelector('#patron-code-options');
+    const list = document.getElementById(input.getAttribute('aria-controls'));
     const footer = document.querySelector('.settings-save-bar.attention');
     const pane = input.closest('#settings-scroll');
     const bounded = Boolean(pane && getComputedStyle(pane).overflowY === 'auto');
@@ -177,4 +177,9 @@ async function pickerGeometry(page, { open = true, active = true } = {}) {
   return geometry;
 }
 
-module.exports = { providerGeometry, chipGeometry, obscurePicker, pickerGeometry };
+async function openPatronCodeConfiguration(page) {
+  const disclosure = page.locator('#patron-code-configuration');
+  if (!await disclosure.evaluate(node => node.open)) await disclosure.locator(':scope > summary').click();
+}
+
+module.exports = { providerGeometry, chipGeometry, obscurePicker, pickerGeometry, openPatronCodeConfiguration };

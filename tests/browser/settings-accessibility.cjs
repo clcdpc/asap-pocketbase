@@ -4,6 +4,7 @@ const fs = require('node:fs/promises');
 const path = require('node:path');
 const { chromium } = require('playwright');
 const { decideConfirmation, rejectNativeDialogs } = require('./confirmation.cjs');
+const { pickerGeometry } = require('../acceptance/helpers/workflow-settings.cjs');
 
 const sourceText = 'Prefix selected suffix';
 const shortTemplateBody = 'one\ntwo\nthree\nfour\nfive\nsix';
@@ -25,14 +26,14 @@ function settingsData(scope) {
   const empty = { exists: false, values: [] };
   const templates = keys.map((templateKey, index) => ({ id: String(index + 1), organizationId: 1,
     templateKey, subject: sourceText, body: sourceText, enabled: true, version: 'template-v1' }));
-  const configured = { workflow: { suggestionLimitMessage: sourceText, holdPickupTimeoutDays: 14,
+  const configured = { workflow: { suggestionLimit: 5, suggestionLimitMessage: sourceText, holdPickupTimeoutDays: 14, autoPromote: true,
       commonAuthorsEnabled: true, excludedPromotionToms: ['aeb', 'ebk'],
       commonAuthorsLabel: 'Common creators', commonAuthorsHelp: 'Select creators', commonAuthorsMessage: 'Creator guidance' },
     patron: { successMessage: sourceText },
     email: { fromAddress: 'fixture@example.org', fromName: 'Fixture' },
     publicationOptions: empty,
     commonCreators: { exists: true, values: ['Fixture creator one', `A long fixture creator name ${'catalog label '.repeat(10)}`] },
-    allowedPatronCodeIds: empty,
+    allowedPatronCodeIds: { exists: true, values: [1, 2] },
     providers: [], formats: [], templates: [], branding: { hasLogo: false, altText: 'Fixture' } };
   return { orgId: scope, version: 'settings-v1', organization: scope === 'system' ? null : { id: 2, name: 'Library Two', active: true },
     stored: { systemSettings: { enabledLibraryOrgIds: [2], libraryOrgIds: organizations.slice(1).map(row => row.id) }, polaris: {},
@@ -97,7 +98,7 @@ async function settingsLayout(page) {
     const bar = document.querySelector('.settings-save-bar');
     const status = document.getElementById('app-status');
     return { pane: pane.getBoundingClientRect().toJSON(), footer: bar.getBoundingClientRect().toJSON(),
-      status: status.getClientRects().length ? status.getBoundingClientRect().toJSON() : null,
+      status: status.getBoundingClientRect().height > 0 ? status.getBoundingClientRect().toJSON() : null,
       bounded: getComputedStyle(pane).overflowY === 'auto', innerHeight, pageY: scrollY, settingsY: pane.scrollTop,
       pageScrolls: document.documentElement.scrollHeight > innerHeight + 1,
       settingsScrolls: pane.scrollHeight > pane.clientHeight + 1 };
@@ -399,8 +400,8 @@ async function contrast(page, selector, boundary = false) {
 }
 
 async function verifyPromotionTomLayout(page, scan, captureView, setChoicesAvailable) {
-  const checklist = page.locator('#excluded-promotion-toms');
-  const search = page.getByRole('searchbox', { name: 'Search material types' });
+  const editor = page.locator('#excluded-promotion-toms');
+  const search = page.getByRole('combobox', { name: 'Search or select material types' });
   const status = page.locator('#promotion-toms-status');
   const scopePicker = page.locator('#settings-scope');
   const measure = () => status.evaluate(control => {
@@ -430,6 +431,8 @@ async function verifyPromotionTomLayout(page, scan, captureView, setChoicesAvail
     await page.waitForFunction(() => window.accessibilitySettings.isReady());
   };
   const results = [];
+  await search.press('ArrowDown');
+  await page.locator('#promotion-tom-options [role="option"]').first().evaluate(option => { window.priorTomOption = option; });
   for (const { width, height, colorScheme, scope } of [
     { width: 782, height: 1054, colorScheme: 'dark', scope: '2' },
     { width: 390, height: 844, colorScheme: 'dark', scope: '2' },
@@ -443,7 +446,10 @@ async function verifyPromotionTomLayout(page, scan, captureView, setChoicesAvail
       await page.waitForFunction(value => window.accessibilitySettings.currentScope() === value &&
         window.accessibilitySettings.isReady(), scope);
     }
-    assert.equal(await checklist.getAttribute('aria-describedby'), 'promotion-toms-help promotion-toms-status');
+    await page.evaluate(() => window.priorTomOption.dispatchEvent(new MouseEvent('click', { bubbles: true })));
+    assert.equal(await page.locator('#settings-save').isDisabled(), true, 'A retired option cannot edit a newer scope.');
+    assert.equal(await page.locator('#promotion-tom-options').isHidden(), true);
+    assert.equal(await editor.getAttribute('aria-describedby'), 'promotion-toms-help promotion-toms-status');
     assert.equal(await status.getAttribute('role'), 'status');
     await reload(false);
     const unavailable = await measure();
@@ -454,7 +460,8 @@ async function verifyPromotionTomLayout(page, scan, captureView, setChoicesAvail
     assert.ok(unavailable.help.readable && unavailable.status.readable, `${name}: every text line must be visible`);
     if (width === 390) assert.ok(unavailable.help.lines > 1 && unavailable.status.lines > 1, `${name}: both paragraphs wrap`);
     assert.equal(await page.locator('#promotion-toms-search').isDisabled(), true);
-    assert.equal(await checklist.isVisible(), scope === 'system');
+    assert.equal(await editor.isVisible(), scope === 'system');
+    assert.equal(await editor.locator('.settings-picker-remove:disabled').count(), 2);
     if (scope !== 'system') assert.match(await page.locator('#promotion-toms-summary').innerText(), /System level.*2 selected/);
     await scan(`${name}-unavailable`);
 
@@ -472,10 +479,11 @@ async function verifyPromotionTomLayout(page, scan, captureView, setChoicesAvail
 }
 
 async function verifyPromotionTomEnter(page, writes) {
-  const search = page.getByRole('searchbox', { name: 'Search material types' });
+  const search = page.getByRole('combobox', { name: 'Search or select material types' });
   const options = page.locator('#promotion-tom-options');
   const save = page.locator('#settings-save');
-  const checkedCodes = () => options.locator('input:checked').evaluateAll(inputs => inputs.map(input => input.value).sort());
+  const checkedCodes = () => page.locator('#promotion-toms-chips [data-tom-code]')
+    .evaluateAll(chips => chips.map(chip => chip.dataset.tomCode));
   const settled = () => page.waitForFunction(() => window.accessibilitySettings.isReady() &&
     document.getElementById('settings-save-title').textContent === 'No unsaved changes');
   await page.locator('#settings-form').evaluate(form => {
@@ -495,7 +503,7 @@ async function verifyPromotionTomEnter(page, writes) {
     }
     await page.locator('#settings-nav-workflow').click();
     await search.fill('EBOOK');
-    if (name === 'exclusions') await options.getByRole('checkbox', { name: 'eBook', exact: true }).press('Space');
+    if (name === 'exclusions') await options.locator('[data-tom-code="ebk"]').click();
     const selected = await checkedCodes();
     assert.deepEqual(selected, name === 'clean' ? ['aeb', 'ebk'] : ['aeb']);
     assert.equal(await save.isEnabled(), name !== 'clean');
@@ -506,7 +514,7 @@ async function verifyPromotionTomEnter(page, writes) {
     assert.equal(writes.length, before, name);
     assert.equal(await search.evaluate(input => input === document.activeElement && input.matches(':focus-visible')), true);
     assert.equal(await search.inputValue(), 'EBOOK');
-    assert.equal(await options.getByRole('checkbox').count(), 1);
+    assert.equal(await options.getByRole('option').count(), 1);
     assert.deepEqual(await checkedCodes(), selected);
     assert.equal(await page.locator('#promotion-toms-count').textContent(), `· ${selected.length} selected`);
     assert.equal(await page.locator('#settings-scope').inputValue(), 'system');
@@ -539,6 +547,61 @@ async function verifyPromotionTomEnter(page, writes) {
   assert.equal(writes.length, before + 1);
   assert.equal(writes.at(-1).workflow.suggestionLimit, 30);
   return results;
+}
+
+async function verifyCompactEligibility(page, captureView, scan) {
+  const geometry = await page.locator('.settings-suggestion-limit').evaluate(grid => {
+    const number = grid.querySelector('#suggestion-limit'), message = grid.querySelector('#suggestion-limit-message');
+    const limit = number.getBoundingClientRect(), text = message.getBoundingClientRect();
+    return { rows: message.rows, resize: getComputedStyle(message).resize, gap: text.left - limit.right,
+      stacked: text.top >= limit.bottom && Math.abs(limit.left - text.left) <= 1,
+      wide: innerWidth > 760 && grid.closest('.settings-panel').clientWidth >= 608,
+      textareaWidth: text.width, numberWidth: limit.width };
+  });
+  assert.equal(geometry.rows, 2);
+  assert.equal(geometry.resize, 'vertical');
+  if (geometry.wide) {
+    assert.ok(!geometry.stacked && geometry.gap >= 0 && geometry.gap < 48 && geometry.textareaWidth > geometry.numberWidth,
+      JSON.stringify(geometry));
+  } else assert.equal(geometry.stacked, true, JSON.stringify(geometry));
+  const eligibility = page.locator('#patron-code-eligibility-enabled');
+  const disclosure = page.locator('#patron-code-configuration');
+  const summary = disclosure.locator('summary');
+  const picker = page.locator('#patron-code-picker');
+  const message = page.locator('#patron-code-eligibility-message');
+  const count = page.locator('#patron-code-configuration-count');
+  assert.equal(await eligibility.isChecked(), false);
+  assert.equal(await picker.isHidden(), true);
+  assert.match(await count.innerText(), /2 allowed patron codes configured.*Restriction disabled/);
+  await eligibility.evaluate(input => input.closest('fieldset.settings-eligibility').scrollIntoView({ block: 'center' }));
+  await captureView('submission-eligibility-disabled');
+  await summary.press('Enter');
+  assert.equal(await picker.isVisible(), true);
+  assert.equal(await eligibility.isChecked(), false);
+  const before = await message.inputValue();
+  await message.fill('Draft eligibility message');
+  await summary.press('Space');
+  assert.equal(await picker.isHidden(), true);
+  assert.match(await summary.innerText(), /Unsaved changes/);
+  await summary.press('Enter');
+  assert.equal(await message.inputValue(), 'Draft eligibility message');
+  assert.equal(await page.locator('#patron-codes-editor li').count(), 2);
+  await message.fill(before);
+  await summary.press('Space');
+  await eligibility.press('Space');
+  assert.equal(await summary.isHidden(), true);
+  assert.equal(await picker.isVisible(), true);
+  await picker.scrollIntoViewIfNeeded();
+  await captureView('submission-eligibility-enabled');
+  await picker.fill('Visitor');
+  await picker.press('ArrowDown');
+  await pickerGeometry(page);
+  await picker.press('Escape');
+  await scan('submission-eligibility-enabled');
+  await eligibility.press('Space');
+  assert.equal(await picker.isHidden(), true);
+  assert.equal(await page.locator('#settings-save').isDisabled(), true);
+  return geometry;
 }
 
 async function verifyFocusAfterFooterGrowth(page, prove, scan) {
@@ -1061,9 +1124,12 @@ async function runSourceComponents(artifacts) {
         }
         if (url.pathname === '/api/asap/staff/organizations') return route.fulfill({ json: { data: organizations } });
         if (url.pathname === '/api/asap/staff/polaris/promotion-toms') return route.fulfill({ json: { data: tomChoicesAvailable ? [
-          { searchCode: 'ebk', description: 'eBook' }, { searchCode: 'aeb', description: 'eAudiobook' }
+          { searchCode: 'ebk', description: 'eBook' }, { searchCode: 'aeb', description: 'eAudiobook' },
+          ...Array.from({ length: 50 }, (_, index) => ({ searchCode: `mt${index}`, description: `Material type ${index}` }))
         ] : [] } });
-        if (url.pathname === '/api/asap/staff/polaris/patron-codes') return route.fulfill({ json: { data: [] } });
+        if (url.pathname === '/api/asap/staff/polaris/patron-codes') return route.fulfill({ json: { data: [
+          { id: 1, description: 'Adult' }, { id: 2, description: 'Child' }, { id: 3, description: 'Visitor' }
+        ] } });
         if (url.pathname === '/api/asap/staff/email-operations/test-context') {
           const organizationId = Number(url.searchParams.get('organizationId'));
           return route.fulfill({ json: { code: 'ok', data: { organizationId, configurationVersion: 'a'.repeat(64),
@@ -1124,6 +1190,8 @@ async function runSourceComponents(artifacts) {
         await page.evaluate(axe);
         const result = await page.evaluate(async () => ({ violations: (await axe.run()).violations.filter(item => ['serious', 'critical'].includes(item.impact)),
           overflow: document.documentElement.scrollWidth > innerWidth,
+          missingImages: [...document.images].filter(node => node.getClientRects().length &&
+            (!node.complete || node.naturalWidth === 0)).map(node => node.src),
           clippedControls: [...document.querySelectorAll('#settings-form :is(input, select, textarea, button), .settings-save-bar button')]
             .filter(node => node.getClientRects().length && !node.closest('[popover]')).filter(node => {
               const bounds = node.getBoundingClientRect(), owner = (node.closest('fieldset, .settings-field, .settings-template-field, .settings-save-bar') || node.parentElement).getBoundingClientRect();
@@ -1132,6 +1200,7 @@ async function runSourceComponents(artifacts) {
         receipt.accessibility.push({ name, ...result });
         assert.deepEqual(result.violations, [], `${configuration.name}/${name}: axe`);
         assert.equal(result.overflow, false, `${configuration.name}/${name}: page overflow`);
+        assert.deepEqual(result.missingImages, [], `${configuration.name}/${name}: images`);
         assert.deepEqual(result.clippedControls, [], `${configuration.name}/${name}: child containment`);
       };
       const prove = async control => {
@@ -1224,6 +1293,7 @@ async function runSourceComponents(artifacts) {
       }
       await page.locator('#settings-nav-workflow').click();
       await page.locator('#settings-workflow').waitFor({ state: 'visible' });
+      receipt.submissionEligibility = await verifyCompactEligibility(page, captureView, scan);
       for (const rule of ['outstanding', 'hold-pickup', 'pending-hold', 'additional-copy']) {
         const enabled = page.locator('#' + rule + '-timeout-enabled');
         const days = page.locator('#' + rule + '-timeout-days');
@@ -1240,28 +1310,70 @@ async function runSourceComponents(artifacts) {
         await page.keyboard.press('Space');
       }
       const promotionToms = page.locator('#excluded-promotion-toms');
-      const searchToms = promotionToms.getByRole('searchbox', { name: 'Search material types' });
-      const ebook = promotionToms.getByRole('checkbox', { name: 'eBook', exact: true });
+      const searchToms = promotionToms.getByRole('combobox', { name: 'Search or select material types' });
+      const options = promotionToms.getByRole('listbox');
+      const ebook = options.locator('[data-tom-code="ebk"]');
+      const chips = promotionToms.locator('#promotion-toms-chips li');
       await page.locator('#auto-promote').focus();
       await page.keyboard.press('Tab');
       await prove(searchToms);
-      assert.equal(await promotionToms.getByRole('checkbox', { checked: true }).count(), 2);
+      assert.equal(await chips.count(), 2);
+      assert.equal(await options.count(), 0, 'The closed picker has no visible catalog options.');
+      const closedHeight = (await promotionToms.boundingBox()).height;
+      await captureView('promotion-exclusions-closed');
+      await searchToms.press('ArrowDown');
+      assert.equal(await options.getByRole('option').count(), 52);
+      assert.equal((await promotionToms.boundingBox()).height, closedHeight, 'Browsing the catalog takes no space in the form.');
+      await captureView('promotion-exclusions-open');
       await searchToms.fill('EBOOK');
-      assert.equal(await promotionToms.getByRole('checkbox').count(), 1);
-      assert.equal(await ebook.isChecked(), true);
+      assert.equal(await options.getByRole('option').count(), 1);
+      assert.equal(await ebook.getAttribute('aria-selected'), 'true');
       assert.equal(await page.locator('#promotion-toms-count').textContent(), '· 2 selected');
       assert.equal(await page.locator('#settings-save').isDisabled(), true);
-      await page.keyboard.press('Tab');
-      await prove(ebook);
-      await page.keyboard.press('Space');
+      await searchToms.press('ArrowDown');
+      await searchToms.press('Enter');
       assert.equal(await page.locator('#promotion-toms-count').textContent(), '· 1 selected');
       assert.equal(await page.locator('#settings-save').isEnabled(), true);
-      await page.keyboard.press('Space');
-      await searchToms.fill('');
-      assert.equal(await promotionToms.getByRole('checkbox', { checked: true }).count(), 2);
+      assert.equal(await ebook.getAttribute('aria-selected'), 'false');
+      await searchToms.fill('MT49');
+      await searchToms.press('ArrowDown');
+      await searchToms.press('Enter');
+      assert.equal(await chips.count(), 2);
+      receipt.promotionPicker = await pickerGeometry(page, { selector: '#promotion-toms-search' });
+      await captureView('promotion-exclusions-filtered');
+      await scan('promotion-exclusions-open');
+      await searchToms.fill('no such material');
+      assert.equal(await page.locator('#promotion-toms-no-matches').innerText(), 'No material types match this search.');
+      await searchToms.press('Escape');
+      assert.equal(await searchToms.getAttribute('aria-expanded'), 'false');
+      assert.equal(await chips.count(), 2, 'Escape and filtering preserve all selected exclusions.');
+      await chips.locator('button').nth(1).press('Enter');
+      await prove(chips.locator('button').first());
+      await searchToms.fill('EBK');
+      await searchToms.press('ArrowDown');
+      await searchToms.press('Enter');
+      await searchToms.press('Escape');
+      assert.equal(await chips.count(), 2);
       assert.equal(await page.locator('#settings-save').isDisabled(), true);
       if (configuration.name === 'desktop') {
         receipt.promotionTomLayout = await verifyPromotionTomLayout(page, scan, captureView, value => { tomChoicesAvailable = value; });
+        for (const [name, width, height, colorScheme, forcedColors] of [
+          ['320-forced-colors', 320, 760, 'light', 'active'],
+          ['short-dark', 390, 350, 'dark', 'none']
+        ]) {
+          await page.setViewportSize({ width, height });
+          await page.emulateMedia({ colorScheme, forcedColors });
+          await searchToms.fill('MT49');
+          await searchToms.press('ArrowDown');
+          await searchToms.press('Enter');
+          const layout = await pickerGeometry(page, { selector: '#promotion-toms-search' });
+          if (name === 'short-dark') assert.equal(layout.bounded, false, 'Short windows use native document scrolling.');
+          await scan(`promotion-picker-${name}`);
+          await captureView(`promotion-picker-${name}`);
+          await page.evaluate(() => window.accessibilitySettings.discardDraft());
+        }
+        await page.setViewportSize({ width: configuration.width, height: configuration.height });
+        await page.emulateMedia({ colorScheme: 'light', forcedColors: 'none' });
       }
       const addCreator = page.locator('#add-common-creator');
       await addCreator.press('Enter');

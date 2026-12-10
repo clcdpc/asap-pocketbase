@@ -39,7 +39,7 @@ export function createSessionCoordinator({ identity, shell, navigation, getFeatu
       const staff = identity.accept(session.staff);
       onAccepted(staff);
       for (const feature of getFeatures()) feature.setStaff?.(staff);
-      shell.showWorkspace(staff); shell.announce('Staff session ready.');
+      shell.showWorkspace(staff);
       await navigation.navigateFromUrl({ initial: true });
       if (initialSignInFailure && !initialSignInFailurePresented && !disposed &&
           load.isCurrent() && identity.isCurrent(staff)) {

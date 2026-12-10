@@ -633,27 +633,47 @@ async function flush() {
     const toms = document.getElementById('excluded-promotion-toms');
     const search = document.getElementById('promotion-toms-search');
     const count = document.getElementById('promotion-toms-count');
-    const selectedToms = () => [...toms.querySelectorAll('input:checked')].map(input => input.value);
+    const list = document.getElementById('promotion-tom-options');
+    const chips = document.getElementById('promotion-toms-chips');
+    const selectedToms = () => [...chips.children].map(chip => chip.dataset.tomCode);
+    const filterToms = value => {
+      search.value = value;
+      search.dispatchEvent(new dom.window.Event('input', { bubbles: true }));
+    };
+    const key = value => search.dispatchEvent(new dom.window.KeyboardEvent('keydown', { key: value, bubbles: true, cancelable: true }));
+    controller.activatePanel('workflow');
     excludedPromotionToms.push('dvd');
     await controller.load();
-    assert.deepEqual(selectedToms(), ['ebk', 'aeb', 'dvd']);
-    assert.match(toms.querySelector('label:has([value="dvd"])').textContent, /description unavailable/);
-    search.value = 'EBOOK';
-    search.dispatchEvent(new dom.window.Event('input', { bubbles: true }));
-    assert.equal(toms.querySelectorAll('li:not([hidden])').length, 1);
+    assert.equal(list.hidden, true);
+    assert.deepEqual(selectedToms(), ['aeb', 'dvd', 'ebk']);
+    assert.match(chips.querySelector('[data-tom-code="dvd"]').textContent, /description unavailable/);
+    filterToms('EBOOK');
+    assert.equal(list.children.length, 1);
+    assert.equal(list.firstElementChild.getAttribute('aria-selected'), 'true');
     assert.match(count.textContent, /3 selected/);
-    assert.deepEqual(selectedToms(), ['ebk', 'aeb', 'dvd']);
+    assert.deepEqual(selectedToms(), ['aeb', 'dvd', 'ebk']);
     assert.equal(controller.isDirty(), false);
-    search.value = '';
-    search.dispatchEvent(new dom.window.Event('input', { bubbles: true }));
-    assert.equal(toms.querySelectorAll('li:not([hidden])').length, 4);
-    for (const selection of [['ebk', 'bks', 'dvd'], []]) {
-      for (const input of toms.querySelectorAll('input[type="checkbox"]')) {
-        input.checked = selection.includes(input.value);
-        input.dispatchEvent(new dom.window.Event('change', { bubbles: true }));
-      }
+    filterToms('');
+    assert.equal(list.children.length, 4);
+    const staleOption = list.querySelector('[data-tom-code="bks"]');
+    controller.activatePanel('smtp');
+    assert.equal(list.hidden, true);
+    controller.activatePanel('workflow');
+    staleOption.dispatchEvent(new dom.window.MouseEvent('click', { bubbles: true }));
+    assert.equal(controller.isDirty(), false);
+    filterToms('BKS');
+    assert.equal(list.children.length, 1);
+    key('ArrowDown');
+    assert.equal(key('Enter'), false, 'Enter selects from the list without submitting the form.');
+    assert.deepEqual(selectedToms(), ['aeb', 'bks', 'dvd', 'ebk']);
+    key('Escape');
+    assert.equal(list.hidden, true);
+    chips.querySelector('[data-tom-code="aeb"] button').click();
+    assert.equal(document.activeElement, chips.querySelector('[data-tom-code="bks"] button'));
+    for (const selection of [['bks', 'dvd', 'ebk'], []]) {
+      if (!selection.length) while (chips.firstElementChild) chips.firstElementChild.querySelector('button').click();
       assert.equal(controller.isDirty(), true);
-      document.getElementById('settings-form').dispatchEvent(new dom.window.Event('submit', { bubbles: true, cancelable: true }));
+      form.dispatchEvent(new dom.window.Event('submit', { bubbles: true, cancelable: true }));
       for (let attempt = 0; attempt < 30 && (controller.hasPendingMutation() || controller.isDirty()); attempt++) await flush();
       assert.deepEqual(saved.at(-1).workflow.excludedPromotionToms, selection);
       assert.deepEqual(selectedToms(), selection);
@@ -663,6 +683,7 @@ async function flush() {
     await controller.load();
     assert.equal(toms.disabled, true);
     assert.deepEqual(selectedToms(), ['dvd']);
+    assert.equal(chips.querySelector('button').disabled, true);
     assert.match(document.getElementById('promotion-toms-status').textContent, /unavailable/);
     const relocated = [
       ['polaris', 'leap-bib-url-pattern', 'leapBibUrlPattern', 'https://leap.example.org/bibs/{{bibid}}'],

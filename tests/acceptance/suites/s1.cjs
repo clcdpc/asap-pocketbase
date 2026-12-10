@@ -3,7 +3,7 @@ const assert = require('node:assert/strict');
 const fs = require('node:fs/promises');
 const path = require('node:path');
 const { checkpoint, nativeZoom } = require('../helpers/accessibility.cjs');
-const { providerGeometry, chipGeometry, obscurePicker, pickerGeometry } = require('../helpers/workflow-settings.cjs');
+const { providerGeometry, chipGeometry, obscurePicker, pickerGeometry, openPatronCodeConfiguration } = require('../helpers/workflow-settings.cjs');
 const { json, confirm } = require('../helpers/assertions.cjs');
 
 async function openSettings(t, scope = 'system') {
@@ -70,6 +70,7 @@ async function providerKeyboard(page) {
 }
 
 async function pickerLayout(t, scope, name) {
+  await openPatronCodeConfiguration(t.page);
   const input = picker(t.page);
   const message = t.page.locator('#patron-code-eligibility-message');
   const originalMessage = await message.inputValue();
@@ -130,6 +131,14 @@ const scenarios = [
       await openSettings(t);
       const before = await json(t.context, t.origin, '/api/asap/staff/settings?orgId=system');
       assert.deepEqual(await selected(t.page), ['1', '77']);
+      const eligibility = t.page.locator('#patron-code-eligibility-enabled');
+      const enabled = await eligibility.isChecked();
+      if (!enabled) {
+        assert.match(await t.page.locator('#patron-code-configuration-count').innerText(), /2 allowed patron codes configured.*Restriction disabled/);
+        assert.equal(await picker(t.page).isHidden(), true);
+      }
+      await openPatronCodeConfiguration(t.page);
+      assert.equal(await eligibility.isChecked(), enabled, 'Opening the disclosure preserves eligibility policy.');
       await t.page.getByRole('button', { name: 'Remove Unavailable code (77)', exact: true }).waitFor();
       assert.equal(await t.page.locator('#patron-code-eligibility').count(), 1);
       assert.equal(await t.page.locator('#common-creators-editor').locator('..').locator('[id^="patron-code"]').count(), 0);
@@ -165,6 +174,7 @@ const scenarios = [
     run: async t => {
       await openSettings(t, '2');
       const before = await json(t.context, t.origin, '/api/asap/staff/settings?orgId=2');
+      await openPatronCodeConfiguration(t.page);
       const inherit = t.page.locator('#patron-codes-inherit-field');
       assert.match(await inherit.innerText(), /Using system value/);
       assert.equal(await picker(t.page).isDisabled(), false);
@@ -179,6 +189,7 @@ const scenarios = [
       assert.deepEqual(await selected(t.page), ['1', '77']);
       assert.match(await inherit.innerText(), /Using system value.*Unsaved/);
       await discard(t);
+      await openPatronCodeConfiguration(t.page);
       while (await t.page.locator('#patron-codes-editor button').count()) await t.page.locator('#patron-codes-editor button').first().click();
       assert.deepEqual(await selected(t.page), [], 'Direct deletion prepares an explicit empty Library set after Discard');
       await addCode(t.page, '17');
@@ -191,6 +202,10 @@ const scenarios = [
       await t.page.route('**/api/asap/staff/polaris/patron-codes?*', failLookup);
       await openSettings(t);
       const before = await json(t.context, t.origin, '/api/asap/staff/settings?orgId=system');
+      if (!await t.page.locator('#patron-code-eligibility-enabled').isChecked()) {
+        assert.match(await t.page.locator('#patron-code-configuration-count').innerText(), /2 allowed patron codes configured.*Catalog unavailable/);
+      }
+      await openPatronCodeConfiguration(t.page);
       assert.deepEqual(await selected(t.page), ['1', '77']);
       assert.equal(await picker(t.page).isDisabled(), true);
       assert.match(await t.page.locator('#patron-code-availability').innerText(), /unavailable.*preserved/);

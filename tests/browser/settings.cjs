@@ -6,6 +6,7 @@ const fs = require('node:fs/promises');
 const path = require('node:path');
 const { URL } = require('node:url');
 const { isReadRequest } = require('../acceptance/helpers/staff-queue.cjs');
+const { openPatronCodeConfiguration } = require('../acceptance/helpers/workflow-settings.cjs');
 const { runLibraryFormatRuleDrafts } = require('./settings-format-rule-drafts.cjs');
 const { verifyDistinctTemplateSummaries, verifyEmailTemplateCards, verifyTemplateSummary } = require('./email-template-cards.cjs');
 const { verifyInheritanceInteractions } = require('./settings-inheritance-interactions.cjs');
@@ -863,6 +864,8 @@ async function verifySettingsKeyboardReturn(page, scope, ready) {
   const category = page.locator('#settings-nav-workflow');
   const panel = page.locator('#settings-workflow');
   await category.click();
+  await openPatronCodeConfiguration(page);
+  await page.locator('#patron-code-picker').evaluate(input => input.scrollIntoView({ block: 'center' }));
   await page.locator('#patron-code-picker').focus();
   const scrolled = await settingsLayout(page);
   assert.ok(scrolled.bounded && scrolled.settingsY > 0, JSON.stringify(scrolled));
@@ -1193,23 +1196,35 @@ async function verifyRejectionTemplatePicker(page, suffix, scope, saveSettings, 
 
 async function verifyRetiredPromotionExclusion(page, saveSettings) {
   await page.locator('#settings-nav-workflow').click();
-  const retired = page.locator('#promotion-tom-retired');
-  const book = page.locator('#promotion-tom-bks');
+  const chips = page.locator('#promotion-toms-chips');
+  const retired = chips.locator('[data-tom-code="retired"]');
+  const book = chips.locator('[data-tom-code="bks"]');
+  const options = page.locator('#promotion-tom-options');
   const search = page.locator('#promotion-toms-search');
   const count = page.locator('#promotion-toms-count');
   assert.equal(await retired.isVisible(), true);
-  assert.equal(await retired.isChecked(), true);
+  assert.match(await retired.innerText(), /retired.*description unavailable/);
+  assert.equal(await options.isHidden(), true);
   assert.equal(await count.textContent(), '· 2 selected');
-  await search.fill('bks');
-  assert.equal(await retired.isHidden(), true);
-  await book.check();
-  assert.equal(await retired.isChecked(), true);
+  await search.fill('BKS');
+  assert.equal(await options.locator('[data-tom-code="retired"]').count(), 0);
+  await search.press('ArrowDown');
+  await search.press('Enter');
+  assert.equal(await retired.isVisible(), true);
+  assert.equal(await book.isVisible(), true);
   assert.equal(await count.textContent(), '· 3 selected');
   const saved = await saveSettings();
   assert.deepEqual([...saved.workflow.excludedPromotionToms].sort(), ['bks', 'ebk', 'retired']);
-  assert.equal(await retired.isChecked(), true);
-  assert.equal(await book.isChecked(), true);
+  assert.equal(await retired.isVisible(), true);
+  assert.equal(await book.isVisible(), true);
   assert.equal(await count.textContent(), '· 3 selected');
+  assert.equal(await page.locator('#settings-save').isDisabled(), true);
+  await retired.getByRole('button', { name: /Remove retired/ }).press('Enter');
+  assert.equal(await retired.count(), 0, 'A retired exclusion can be deliberately removed.');
+  assert.equal(await count.textContent(), '· 2 selected');
+  assert.equal(await page.locator('#settings-save').isEnabled(), true);
+  await decideConfirmation(page, () => page.locator('#settings-discard').click(), dialog => dialog.accept());
+  await retired.waitFor();
   assert.equal(await page.locator('#settings-save').isDisabled(), true);
 }
 
@@ -3269,12 +3284,14 @@ async function main() {
     assert.deepEqual(await systemCodeRows.evaluateAll(chips => chips.map(chip => chip.dataset.codeId)), ['1', '2'],
       'The system patron-code snapshot must begin with numeric IDs 1 and 2.');
     const codePicker = page.locator('#patron-code-picker');
+    await openPatronCodeConfiguration(page);
     await codePicker.fill('3');
     await codePicker.press('ArrowDown');
     await codePicker.press('Enter');
     const systemCodesPayload = await saveSettings();
     assert.deepEqual(systemCodesPayload.workflow.allowedPatronCodeIds, [1, 2, 3],
       'Adding a system patron-code chip must preserve existing numeric IDs and submit the new ID.');
+    assert.equal(Object.hasOwn(systemCodesPayload.workflow, 'patronCodeEligibilityEnabled'), false);
     await page.reload({ waitUntil: 'networkidle' });
     await waitForSettingsReady('system');
     await page.locator('#settings-nav-workflow').click();
@@ -3364,6 +3381,7 @@ async function main() {
     const libraryCodeRows = page.locator('#patron-codes-editor [data-code-id]');
     assert.deepEqual(await libraryCodeRows.evaluateAll(chips => chips.map(chip => chip.dataset.codeId)), ['1', '2'],
       'The library override must begin with numeric IDs 1 and 2.');
+    await openPatronCodeConfiguration(page);
     await codePicker.fill('3');
     await codePicker.press('ArrowDown');
     await codePicker.press('Enter');
@@ -3518,6 +3536,7 @@ async function main() {
     report.libraryUnrelatedSavePreservedPatronCodes = true;
 
     await page.locator('#settings-nav-workflow').click();
+    await openPatronCodeConfiguration(page);
     while (await page.locator('#patron-codes-editor button').count()) await page.locator('#patron-codes-editor button').first().click();
     const emptyLibraryCodesPayload = await saveSettings();
     assert.deepEqual(emptyLibraryCodesPayload.workflow.allowedPatronCodeIds, [],
@@ -3531,6 +3550,12 @@ async function main() {
       'An empty replacement set must round-trip as an empty editor.');
     report.libraryEmptyPatronCodeReplacementRoundTrip = true;
 
+    await page.locator('#settings-reset-trigger').click();
+    await page.locator('#settings-reset-individual').click();
+    await page.locator('[data-reset-choice="set:codes"]').click();
+    const resetCodeButton = page.locator('#patron-codes-inherit-field .settings-use-system');
+    assert.equal(await resetCodeButton.evaluate(button => button === document.activeElement), true,
+      'The individual reset chooser reveals the patron-code editor and focuses the reset action.');
     await useSystemValue(page, page.locator('#patron-codes-inherit-field'), true);
     const resetLibraryCodesPayload = await saveSettings();
     assert.equal(resetLibraryCodesPayload.workflow.allowedPatronCodeIds, null,

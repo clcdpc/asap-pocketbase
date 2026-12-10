@@ -164,6 +164,8 @@ export function createStaffShell({ root, sessionIdentity, getContext, settingsSc
     if (disposed) return;
     if (!sessionIdentity.sameSession(lastOwner, staff)) receipts.clear();
     lastOwner = staff; recentKey = recentStorageKey(staff); renderRecent();
+    // Startup owns the static loading message until a feature announces something newer.
+    if (announcementSequence === 0) announce('');
     dom.signedOut.hidden = true; dom.workspace.hidden = false; dom.actions.hidden = false;
     if (profileEntry) profileEntry.hidden = false;
     preferencesChanged(staff);

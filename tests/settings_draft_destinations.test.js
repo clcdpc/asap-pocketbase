@@ -11,7 +11,7 @@ const field = { id: '30', key: 'owned_field', label: 'Owned field', type: 'text'
 const template = { id: '40', organizationId: '1', templateKey: 'rejection:source', displayName: 'Named rejection',
   subject: 'Accepted subject', body: 'Accepted body', version: 'template-v1', enabled: true, isCustom: false, sortOrder: 0 };
 const publication = [{ id: 'accepted-option', label: 'Any year', enabled: true, sortOrder: 0 }];
-const workflow = { suggestionLimit: 5, commonAuthorsEnabled: true, patronCodeEligibilityEnabled: true };
+const workflow = { suggestionLimit: 5, commonAuthorsEnabled: true, patronCodeEligibilityEnabled: false };
 const email = { fromAddress: 'sender@example.org', fromName: 'Sender' };
 const users = [2, 3].map(id => ({ id: String(id), userPrincipalName: `staff${id}@example.org`,
   notificationEmail: `staff${id}@example.org`, displayName: `Accepted staff ${id}`, role: 'staff', organizationId: 2,
@@ -80,10 +80,22 @@ fixture(async ({ load, get }) => {
   const fieldLabel = '#additional-fields-editor [data-field-key="owned_field"] [data-custom-field="label"]';
   const claimStaff = '#format-claim-rules-editor select:nth-of-type(1)';
   const additional = '#email-templates-editor [data-template-source-id="40"]';
+  const codeConfiguration = get('#patron-code-configuration');
+  const codeEnabled = get('#patron-code-eligibility-enabled');
   const matrix = [
     { label: 'Publication options', panel: 'patron', edit: () => edit(publicationLabel, 'private publication'), target: publicationLabel },
     { label: 'Common creator list', panel: 'workflow', edit: () => edit(creator, 'private creator'), target: creator },
-    { label: 'Allowed patron codes', panel: 'workflow', edit: () => get('#patron-codes-editor button').click(), target: '#patron-code-picker' },
+    { label: 'Allowed patron codes', panel: 'workflow', edit: () => {
+      assert.equal(codeConfiguration.open, false);
+      codeConfiguration.open = true;
+      get('#patron-codes-editor button').click();
+      codeConfiguration.open = false;
+    }, target: '#patron-code-picker' },
+    { label: 'Patron-code eligibility message', panel: 'workflow', edit: () => {
+      codeConfiguration.open = true;
+      edit('#patron-code-eligibility-message', 'Private eligibility message');
+      codeConfiguration.open = false;
+    }, target: '#patron-code-eligibility-message' },
     { label: 'External search providers', panel: 'workflow', edit: () => edit(providerLabel, 'private provider'), target: providerLabel },
     { label: 'Material formats', panel: 'patron', edit: () => edit(formatLabel, 'private format'), target: formatLabel },
     { label: 'Custom fields', panel: 'patron', edit: () => edit(fieldLabel, 'private field'), target: fieldLabel },
@@ -111,12 +123,31 @@ fixture(async ({ load, get }) => {
       const draftsBefore = values(); action.click();
       assert.equal(get(`#settings-${cell.panel}`).hidden, false, `${cell.label}: correct section.`);
       assert.equal(document.activeElement, get(cell.target), `${cell.label}: meaningful owning editor/control focus.`);
+      if (codeConfiguration.contains(get(cell.target))) {
+        assert.equal(codeConfiguration.open, true);
+        assert.equal(codeEnabled.checked, false, 'Recovery reveals configuration without changing policy.');
+        assert.match(get('#patron-code-configuration-state').textContent, /Unsaved changes/);
+      }
       if (cell.label === 'Additional templates') assert.equal(get(cell.target).getAttribute('aria-expanded'), 'true');
       assert.deepEqual(values(), draftsBefore, `${cell.label}: navigation retains every blocked and blocking control value.`);
       assert.match(announcements.at(-1), new RegExp(`Showing ${cell.label}.*Unsaved changes are preserved`));
       assert.equal(mutations.length, 0, `${cell.label}: neither rejected Staff Save nor navigation dispatches a mutation.`);
       console.log(`PASS blocking Settings destination: ${cell.label}`);
     }
+    controller.discardDraft();
+    controller.activatePanel('workflow');
+    const message = get('#patron-code-eligibility-message');
+    // Exercise the existing native-validation route for a dependent editor.
+    message.setCustomValidity('Enter an eligibility message.');
+    edit('#suggestion-limit', '6');
+    assert.equal(codeConfiguration.open, false);
+    assert.match(get('#patron-code-configuration-state').textContent, /Check eligibility message/);
+    get('#settings-save').click();
+    await until(() => document.activeElement === message);
+    assert.equal(codeConfiguration.open, true);
+    assert.equal(codeEnabled.checked, false);
+    assert.match(get('#settings-message').textContent, /Correct Patron-code eligibility message in Workflow/);
+    message.setCustomValidity('');
     controller.discardDraft(); assert.equal(controller.isDirty(), false);
     assert.equal(mutations.length, 0);
     console.log(`${matrix.length} Settings domain blocker destinations preserved both drafts and made no mutation.`);

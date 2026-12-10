@@ -5,6 +5,39 @@ import { clean, clone } from './settings-values.js';
 let nextRulePanelId = 0;
 let nextTemplateRowId = 0;
 
+export function scrollPickerOption(list, active) {
+  if (!active || list.hidden) return;
+  // Keyboard navigation scrolls only the listbox.
+  const bounds = list.getBoundingClientRect();
+  const option = active.getBoundingClientRect();
+  const top = bounds.top + list.clientTop;
+  const bottom = top + list.clientHeight;
+  if (option.top < top) list.scrollTop += option.top - top;
+  else if (option.bottom > bottom) list.scrollTop += option.bottom - bottom;
+}
+
+export function positionSettingsPicker(search, list, scroller, reveal) {
+  if (reveal) search.scrollIntoView({ block: 'nearest', inline: 'nearest' });
+  const viewport = window.visualViewport;
+  const gap = 6;
+  const viewportTop = viewport?.offsetTop || 0;
+  const viewportBottom = viewportTop + (viewport?.height || window.innerHeight);
+  const pane = scroller?.getBoundingClientRect();
+  const top = Math.max(viewportTop, pane?.top ?? viewportTop) + gap;
+  const bottom = Math.min(viewportBottom, pane?.bottom ?? viewportBottom) - gap;
+  const input = search.getBoundingClientRect();
+  // Scrolling away dismisses the list without pulling the page back to the input.
+  if (!reveal && (input.top < top - 1 || input.bottom > bottom + 1)) return false;
+  if (!list.hidden) {
+    const above = Math.max(0, input.top - top - gap);
+    const below = Math.max(0, bottom - input.bottom - gap);
+    list.classList.toggle('opens-up', above > below);
+    list.style.setProperty('--settings-picker-space', `${Math.max(above, below)}px`);
+    scrollPickerOption(list, document.getElementById(search.getAttribute('aria-activedescendant')));
+  }
+  return true;
+}
+
 function element(tag, attributes = {}, children = []) {
   const value = document.createElement(tag);
   for (const [name, attribute] of Object.entries(attributes)) {
@@ -623,6 +656,7 @@ export function createSettingsDomainEditors({ root, onChange = () => {}, onRetry
     scroller: root.querySelector('#settings-scroll'),
     codeSelection: root.querySelector('#patron-code-selection'),
     codeCount: root.querySelector('#patron-code-count'),
+    codeConfigurationCount: root.querySelector('#patron-code-configuration-count'),
     codeAvailability: root.querySelector('#patron-code-availability'),
     codeRetry: root.querySelector('#patron-code-retry'),
     codeWarning: root.querySelector('#patron-code-warning'),
@@ -1048,43 +1082,10 @@ export function createSettingsDomainEditors({ root, onChange = () => {}, onRetry
     state.codeHighlight = -1;
   }
 
-  function scrollActiveCode() {
-    const active = document.getElementById(dom.codeSearch.getAttribute('aria-activedescendant'));
-    if (!active || dom.codeOptions.hidden) return;
-    // Keyboard navigation scrolls only the listbox.
-    const list = dom.codeOptions.getBoundingClientRect();
-    const option = active.getBoundingClientRect();
-    const top = list.top + dom.codeOptions.clientTop;
-    const bottom = top + dom.codeOptions.clientHeight;
-    if (option.top < top) dom.codeOptions.scrollTop += option.top - top;
-    else if (option.bottom > bottom) dom.codeOptions.scrollTop += option.bottom - bottom;
-  }
-
   function positionCodePicker(reveal = false) {
     if (disposed || document.activeElement !== dom.codeSearch || !dom.codeSearch.getClientRects().length) return;
-    if (reveal) dom.codeSearch.scrollIntoView({ block: 'nearest', inline: 'nearest' });
-    const viewport = window.visualViewport;
-    const gap = 6;
-    const viewportTop = viewport?.offsetTop || 0;
-    const viewportBottom = viewportTop + (viewport?.height || window.innerHeight);
-    const pane = root.classList.contains('bounded') ? dom.scroller.getBoundingClientRect() : null;
-    const top = Math.max(viewportTop, pane?.top ?? viewportTop) + gap;
-    const bottom = Math.min(viewportBottom, pane?.bottom ?? viewportBottom) - gap;
-    const input = dom.codeSearch.getBoundingClientRect();
-    if (!reveal && (input.top < top - 1 || input.bottom > bottom + 1)) {
-      // Scrolling away dismisses the list instead of pulling the page back to
-      // the focused input. Opening/focusing explicitly reveals it again.
-      closeCodePicker();
-      return;
-    }
-    if (dom.codeOptions.hidden) return;
-    const above = Math.max(0, input.top - top - gap);
-    const below = Math.max(0, bottom - input.bottom - gap);
-    const upwards = above > below;
-    const space = upwards ? above : below;
-    dom.codeOptions.classList.toggle('opens-up', upwards);
-    dom.codeOptions.style.setProperty('--patron-code-space', `${space}px`);
-    scrollActiveCode();
+    const pane = root.classList.contains('bounded') ? dom.scroller : null;
+    if (!positionSettingsPicker(dom.codeSearch, dom.codeOptions, pane, reveal)) closeCodePicker();
   }
 
   function highlightCode(index) {
@@ -1096,7 +1097,7 @@ export function createSettingsDomainEditors({ root, onChange = () => {}, onRetry
     const active = options[state.codeHighlight];
     if (active) {
       dom.codeSearch.setAttribute('aria-activedescendant', active.id);
-      scrollActiveCode();
+      scrollPickerOption(dom.codeOptions, active);
     } else {
       dom.codeSearch.removeAttribute('aria-activedescendant');
     }
@@ -1142,7 +1143,7 @@ export function createSettingsDomainEditors({ root, onChange = () => {}, onRetry
     const inherited = codesInherited();
     for (const [index, id] of values.entries()) {
       const label = choices.find(choice => choice.id === id)?.label || `Unavailable code (${id})`;
-      const remove = element('button', { type: 'button', className: 'patron-code-remove',
+      const remove = element('button', { type: 'button', className: 'settings-picker-remove',
         'aria-label': `Remove ${label}`, text: '×' });
       listen(remove, 'click', () => {
         if (!state.selectedCodes.includes(id)) return;
@@ -1158,6 +1159,8 @@ export function createSettingsDomainEditors({ root, onChange = () => {}, onRetry
       dom.codes.append(element('li', { 'data-code-id': id }, [element('span', { text: label }), remove]));
     }
     dom.codeCount.textContent = `${values.length} patron ${values.length === 1 ? 'code' : 'codes'} selected${inherited ? ' (using system IDs)' : ''}.`;
+    dom.codeConfigurationCount.textContent = `${values.length} allowed patron ${values.length === 1 ? 'code' : 'codes'} configured · Restriction disabled` +
+      (property(state.data, 'patronCodeChoicesUnavailable') ? ' · Catalog unavailable' : '');
     dom.codeSearch.disabled = state.codeLookupPending || Boolean(property(state.data, 'patronCodeChoicesUnavailable'));
     dom.codeRetry.hidden = !property(state.data, 'patronCodeChoicesUnavailable');
     dom.codeRetry.disabled = state.codeLookupPending;
@@ -2128,9 +2131,11 @@ export function createSettingsDomainEditors({ root, onChange = () => {}, onRetry
       return [{ key: name, panel, label, reveal() {
         if (!dom[name]?.isConnected || !root.contains(dom[name])) return null;
         // Use the existing disclosures; opening them changes presentation only.
-        if (row) openSettingEditor(row);
+        if (row || name === 'codes') openSettingEditor(row || dom.codes);
         const toggle = row?.querySelector('[data-rule-toggle], [data-template-toggle]');
-        return toggle || (name === 'codes' ? dom.codeSearch : row?.querySelector('input, select, textarea')) ||
+        const codeEditor = !dom.codeSearch.disabled ? dom.codeSearch
+          : !dom.codeRetry.hidden && !dom.codeRetry.disabled ? dom.codeRetry : dom.codesInheritField;
+        return toggle || (name === 'codes' ? codeEditor : row?.querySelector('input, select, textarea')) ||
           addButtons[name] || dom[name].closest('.settings-fieldset');
       } }];
     });
@@ -2747,6 +2752,8 @@ export function createSettingsDomainEditors({ root, onChange = () => {}, onRetry
     setBaseline: () => { state.baseline = readSnapshot(); },
     snapshot: () => readSnapshot(),
     draftDestinations,
+    codeOwnership: () => ({ customized: groupOwned.get('codes'), pending: groupIntents.has('codes') }),
+    closeCodePicker,
     setCodeChoices(choices) {
       if (disposed) return;
       if (!Array.isArray(choices) || choices.some(choice => !isRecord(choice) ||
