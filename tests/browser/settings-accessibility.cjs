@@ -2255,7 +2255,7 @@ async function runSourceComponents(artifacts) {
   return states;
 }
 
-module.exports = { runSourceComponents, contrast, focusProof, settingsLayout, assertBoundedSettings };
+module.exports = { contrast, focusProof, settingsLayout, assertBoundedSettings };
 if (require.main === module) runSourceComponents(path.resolve(process.argv[2])).then(states => {
   console.log(JSON.stringify(states.map(state => ({ name: state.name, zoom: state.zoom, cdpZoom: state.cdpZoom,
     width: state.width, height: state.height, focus: state.focus.length, history: state.history.length, violations: state.violations.length }))));

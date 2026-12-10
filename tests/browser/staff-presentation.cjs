@@ -6,7 +6,7 @@ const fs = require('node:fs/promises');
 const path = require('node:path');
 const { chromium } = require('playwright');
 const { providerGeometry, openPatronCodeConfiguration } = require('../acceptance/helpers/workflow-settings.cjs');
-const { runSourceComponents, settingsLayout, assertBoundedSettings, focusProof } = require('./settings-accessibility.cjs');
+const { settingsLayout, assertBoundedSettings, focusProof } = require('./settings-accessibility.cjs');
 const settingsSpacingRecorder = require('./settings-spacing.cjs');
 const materialFormatsLayout = require('./material-formats-layout.cjs');
 const [baseURL, artifacts, staffId, tenantId, email] = process.argv.slice(2);
@@ -1171,7 +1171,6 @@ async function verifyPolarisSettings(page, width, scope, scan, report) {
       try { await restoreStaffUrl?.(); } finally { await browser.close(); }
     }
   }
-  report.settingsAccessibility = await runSourceComponents(path.join(artifacts, 'settings-accessibility'));
   assert.deepEqual(report.externalRequests, []); assert.deepEqual(report.pageErrors, []);
   await fs.writeFile(path.join(artifacts, 'browser-results.json'), JSON.stringify(report, null, 2));
   console.log('Staff header, spacing, lookup sorting and horizontal-only tab geometry passed.');
