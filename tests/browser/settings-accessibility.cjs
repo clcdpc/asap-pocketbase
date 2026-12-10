@@ -4,7 +4,7 @@ const fs = require('node:fs/promises');
 const path = require('node:path');
 const { chromium } = require('playwright');
 const { decideConfirmation, rejectNativeDialogs } = require('./confirmation.cjs');
-const { pickerGeometry } = require('../acceptance/helpers/workflow-settings.cjs');
+const { openPatronCodeConfiguration, pickerGeometry } = require('../acceptance/helpers/workflow-settings.cjs');
 
 const sourceText = 'Prefix selected suffix';
 const shortTemplateBody = 'one\ntwo\nthree\nfour\nfive\nsix';
@@ -572,6 +572,97 @@ async function verifyWorkflowScrollbars(page, writes) {
   await summary.click();
   await assertBrowsingIsClean();
   return { materials, patrons };
+}
+
+async function pickerPaint(option, screenshot) {
+  return option.evaluate(async (node, png) => {
+    const image = new Image();
+    image.src = `data:image/png;base64,${png}`;
+    await image.decode();
+    const canvas = document.createElement('canvas');
+    canvas.width = image.width;
+    canvas.height = image.height;
+    const context = canvas.getContext('2d', { willReadFrequently: true });
+    context.drawImage(image, 0, 0);
+
+    const luminance = (pixels, offset) => [0.2126, 0.7152, 0.0722].reduce((total, weight, channel) => {
+      const value = pixels[offset + channel] / 255;
+      return total + weight * (value <= .04045 ? value / 12.92 : ((value + .055) / 1.055) ** 2.4);
+    }, 0);
+    const ratio = (first, second) => (Math.max(first, second) + .05) / (Math.min(first, second) + .05);
+    // Chromium can paint a text backplate that differs from the row background.
+    const label = document.createRange();
+    label.selectNodeContents(node.firstChild);
+    const text = label.getBoundingClientRect();
+    const pixels = context.getImageData(Math.ceil(text.left), Math.ceil(text.top),
+      Math.floor(text.right) - Math.ceil(text.left), Math.floor(text.bottom) - Math.ceil(text.top)).data;
+    const counts = new Map();
+    for (let offset = 0; offset < pixels.length; offset += 4) {
+      const light = luminance(pixels, offset);
+      counts.set(light, (counts.get(light) || 0) + 1);
+    }
+    const samples = [...counts.entries()].sort((first, second) => second[1] - first[1]);
+    const background = samples[0][0];
+    const readablePixels = samples.filter(([light]) => ratio(light, background) >= 4.5)
+      .reduce((total, [, count]) => total + count, 0);
+
+    const row = node.getBoundingClientRect();
+    const stripWidth = 16;
+    const edge = context.getImageData(Math.floor(row.left + row.width / 2) - stripWidth / 2,
+      Math.ceil(row.top), stripWidth, 8).data;
+    const lightAt = (x, y) => luminance(edge, (y * stripWidth + x) * 4);
+    // Measure a continuous inset outline against the adjacent row fill.
+    const outlineContrast = Math.max(...Array.from({ length: 5 }, (_, y) => Math.min(
+      ...Array.from({ length: stripWidth }, (_, x) => ratio(lightAt(x, y + 1), lightAt(x, 7))))));
+    return { background, readablePixels, outlineContrast };
+  }, screenshot.toString('base64'));
+}
+
+async function verifyForcedColorPickers(page, scan, artifacts) {
+  const results = [];
+  await openPatronCodeConfiguration(page);
+  for (const [width, height] of [[320, 760], [1280, 900]]) {
+    await page.setViewportSize({ width, height });
+    for (const colorScheme of ['light', 'dark']) {
+      await page.emulateMedia({ colorScheme, forcedColors: 'active' });
+      assert.equal(await page.evaluate(() => matchMedia('(forced-colors: active)').matches), true);
+      for (const [input, term, id, materialSelected] of [
+        ['promotion-toms-search', 'MT49', 'promotion-tom-option-mt49', false],
+        ['promotion-toms-search', 'EBK', 'promotion-tom-option-ebk', true],
+        ['patron-code-picker', 'Walk-in card 19', 'patron-code-option-19']
+      ]) {
+        const search = page.locator(`#${input}`);
+        const option = page.locator(`#${id}`);
+        for (const keyboard of [true, false]) {
+          const name = `picker-${width}-${colorScheme}-${id}-${keyboard ? 'keyboard' : 'hover'}`;
+          await search.click();
+          await search.fill(term);
+          if (keyboard) {
+            await page.mouse.move(0, 0);
+            await search.press('ArrowDown');
+          } else {
+            await option.hover();
+          }
+          assert.equal(await search.getAttribute('aria-activedescendant'), keyboard ? id : null, name);
+          assert.equal(await option.evaluate(node => node.matches(':hover')), !keyboard, name);
+          assert.equal(await option.getAttribute('aria-selected'), String(materialSelected ?? keyboard), name);
+          const screenshot = await page.screenshot({ scale: 'css' });
+          const file = `${name}.png`;
+          await fs.writeFile(path.join(artifacts, file), screenshot);
+          const paint = await pickerPaint(option, screenshot);
+          assert.equal(paint.background > .5, colorScheme === 'light', `${name}: ${JSON.stringify(paint)}`);
+          assert.ok(paint.readablePixels >= 24, `${name}: rendered label needs readable text: ${JSON.stringify(paint)}`);
+          assert.ok(paint.outlineContrast >= 3, `${name}: rendered outline needs 3:1 contrast: ${JSON.stringify(paint)}`);
+          if (keyboard) await scan(name);
+          results.push({ file, ...paint });
+          await search.press('Escape');
+        }
+      }
+    }
+  }
+  await page.locator('#patron-code-configuration > summary').click();
+  assert.equal(await page.locator('#settings-save').isDisabled(), true, 'Highlighting picker options leaves Settings clean.');
+  return results;
 }
 
 async function verifyPromotionTomLayout(page, scan, captureView, setChoicesAvailable) {
@@ -1535,6 +1626,7 @@ async function runSourceComponents(artifacts) {
       assert.equal(await page.locator('#settings-save').isDisabled(), true);
       if (configuration.name === 'desktop') {
         receipt.promotionTomLayout = await verifyPromotionTomLayout(page, scan, captureView, value => { tomChoicesAvailable = value; });
+        receipt.forcedColorPickers = await verifyForcedColorPickers(page, scan, artifacts);
         for (const [name, width, height, colorScheme, forcedColors] of [
           ['320-forced-colors', 320, 760, 'light', 'active'],
           ['short-dark', 390, 350, 'dark', 'none']

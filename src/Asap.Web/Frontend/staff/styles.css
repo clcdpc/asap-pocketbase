@@ -1278,8 +1278,9 @@ dialog::backdrop { background: rgba(20, 31, 39, .58); }
   /* Native button text backplates use ButtonFace. Keep the selected label on
      that pair and mark selection with its border, rather than a dark label. */
   .settings-nav button.active { color: ButtonText; background: ButtonFace; border-color: Highlight; }
+  /* Match the browser's text backplate and keep the active outline visible. */
   .settings-picker-options [role="option"]:is(:hover, [data-active]),
-  #patron-code-options [aria-selected="true"] { color: HighlightText; background: Highlight; border-color: Highlight; }
+  #patron-code-options [aria-selected="true"] { color: CanvasText; background: Canvas; outline-color: Highlight; }
   .search-result.search-active { border-color: Highlight; }
   .gridjs-pagination .gridjs-pages button.gridjs-currentPage { border-color: Highlight; }
 }
