@@ -815,7 +815,8 @@ td.gridjs-td, th.gridjs-th { min-width: 0; padding: 11px 12px; overflow-wrap: an
 .settings-picker-options { position: absolute; z-index: 4; top: calc(100% + 6px); left: 0; right: 0; max-height: min(240px, var(--settings-picker-space, 240px)); overflow: auto; overscroll-behavior-y: contain; background: var(--surface); border: 1px solid var(--brand-dark); box-shadow: 0 4px 12px rgba(0,0,0,.16); }
 .settings-picker-options.opens-up { top: auto; bottom: calc(100% + 6px); }
 .settings-picker-options [role="option"] { padding: 10px 12px; min-height: 40px; overflow-wrap: anywhere; cursor: pointer; }
-.settings-picker-options [role="option"]:is(:hover, [data-active]), #patron-code-options [aria-selected="true"] { background: var(--brand-dark); color: var(--on-accent); outline: 2px solid currentColor; outline-offset: -3px; }
+.settings-picker-options [role="option"]:hover { background: var(--soft); }
+.settings-picker-options [role="option"][data-active], #patron-code-options [aria-selected="true"] { background: var(--brand-dark); color: var(--on-accent); outline: 3px solid currentColor; outline-offset: -4px; }
 .settings-picker-options [aria-selected="false"] .settings-picker-selected { display: none; }
 .settings-picker-chips { display: flex; flex-wrap: wrap; gap: 8px; min-width: 0; margin: 0; padding: 0; list-style: none; }
 .settings-picker-chips li { display: flex; align-items: center; gap: 6px; min-width: 0; max-width: 100%; padding-left: 10px; background: var(--soft); border: 1px solid var(--control-line); border-radius: 4px; }
@@ -1278,9 +1279,10 @@ dialog::backdrop { background: rgba(20, 31, 39, .58); }
   /* Native button text backplates use ButtonFace. Keep the selected label on
      that pair and mark selection with its border, rather than a dark label. */
   .settings-nav button.active { color: ButtonText; background: ButtonFace; border-color: Highlight; }
-  /* Match the browser's text backplate and keep the active outline visible. */
-  .settings-picker-options [role="option"]:is(:hover, [data-active]),
-  #patron-code-options [aria-selected="true"] { color: CanvasText; background: Canvas; outline-color: Highlight; }
+  /* Match the browser's text backplate and distinguish the keyboard target by its outline. */
+  .settings-picker-options [role="option"]:hover { color: CanvasText; background: Canvas; outline: 2px solid Highlight; outline-offset: -3px; }
+  .settings-picker-options [role="option"][data-active],
+  #patron-code-options [aria-selected="true"] { color: CanvasText; background: Canvas; outline: 4px solid Highlight; outline-offset: -5px; }
   .search-result.search-active { border-color: Highlight; }
   .gridjs-pagination .gridjs-pages button.gridjs-currentPage { border-color: Highlight; }
 }

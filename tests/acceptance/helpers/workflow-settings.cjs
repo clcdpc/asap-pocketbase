@@ -179,7 +179,13 @@ async function pickerGeometry(page, { open = true, active = true, selector = '#p
 
 async function openPatronCodeConfiguration(page) {
   const disclosure = page.locator('#patron-code-configuration');
-  if (!await disclosure.evaluate(node => node.open)) await disclosure.locator(':scope > summary').click();
+  if (await disclosure.count() && !await disclosure.evaluate(node => node.open)) {
+    const eligibility = page.locator('#patron-code-eligibility-enabled');
+    const enabled = await eligibility.isChecked();
+    await disclosure.locator(':scope > summary').click();
+    assert.equal(await eligibility.isChecked(), enabled, 'Opening the configuration preserves the eligibility switch.');
+  }
+  await page.locator('#patron-code-picker').waitFor({ state: 'visible' });
 }
 
 module.exports = { providerGeometry, chipGeometry, obscurePicker, pickerGeometry, openPatronCodeConfiguration };

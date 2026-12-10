@@ -427,14 +427,8 @@ async function verifyOffscreenPickerEnter(page, input, activeId) {
   assert.equal(await input.getAttribute('aria-expanded'), 'true');
 }
 
-async function dragPickerScrollbar(page, input, option) {
-  const listId = await input.getAttribute('aria-controls');
-  const list = page.locator(`#${listId}`);
-  assert.equal(await input.inputValue(), '');
-  await page.keyboard.press('ArrowDown');
-  const activeId = await input.getAttribute('aria-activedescendant');
-  assert.ok(activeId, `${listId} has a keyboard highlight before dragging.`);
-  const geometry = await list.evaluate(node => {
+function pickerScrollbarGeometry(list) {
+  return list.evaluate(node => {
     const box = node.getBoundingClientRect();
     const border = parseFloat(getComputedStyle(node).borderRightWidth);
     const gutter = node.offsetWidth - node.clientWidth - node.clientLeft - border;
@@ -445,6 +439,16 @@ async function dragPickerScrollbar(page, input, option) {
       scrollTop: node.scrollTop, range: node.scrollHeight - node.clientHeight,
       hitScrollbar: document.elementFromPoint(x, y) === node };
   });
+}
+
+async function dragPickerScrollbar(page, input, option) {
+  const listId = await input.getAttribute('aria-controls');
+  const list = page.locator(`#${listId}`);
+  assert.equal(await input.inputValue(), '');
+  await page.keyboard.press('ArrowDown');
+  const activeId = await input.getAttribute('aria-activedescendant');
+  assert.ok(activeId, `${listId} has a keyboard highlight before dragging.`);
+  const geometry = await pickerScrollbarGeometry(list);
   const optionIsReachable = () => option.evaluate(node => {
     const box = node.getBoundingClientRect();
     return node.contains(document.elementFromPoint(box.left + 16, box.top + box.height / 2));
@@ -556,6 +560,52 @@ async function verifyPickerEnterBeforeScrollEvent(page, input) {
   assert.deepEqual(proof, { highlight: proof.highlight, before: proof.highlight, prevented: true, after: null });
   assert.deepEqual(await pickerSelections(page), selected);
   assert.equal(await input.getAttribute('aria-expanded'), 'true');
+}
+
+async function wheelSettingsWhileHoldingPickerThumb(page, input, activeId) {
+  const list = page.locator('#' + await input.getAttribute('aria-controls'));
+  const pane = page.locator('#settings-scroll');
+  const selection = await pickerSelections(page);
+  await input.click();
+  await page.keyboard.press('ArrowDown');
+  assert.equal(await input.getAttribute('aria-activedescendant'), activeId);
+  const thumb = await pickerScrollbarGeometry(list);
+  assert.ok(thumb.hitScrollbar && thumb.range > 0 && thumb.scrollTop === 0, JSON.stringify(thumb));
+  const outsideX = (await list.boundingBox()).x - 6;
+  const outer = await pane.evaluate((node, { x, y }) => node.contains(document.elementFromPoint(x, y)),
+    { x: outsideX, y: thumb.y });
+  assert.equal(outer, true, 'The wheel starts over the Settings pane beside the picker.');
+  const paneStart = await pane.evaluate(node => node.scrollTop);
+  await page.mouse.move(thumb.x, thumb.y);
+  await page.mouse.down();
+  let highlightWhileClipped, paneEnd;
+  try {
+    await page.mouse.move(outsideX, thumb.y);
+    await page.mouse.wheel(0, 3000);
+    await page.waitForFunction(({ id, start }) => {
+      const pane = document.getElementById('settings-scroll');
+      const option = document.getElementById(id);
+      return pane.scrollTop > start &&
+        Math.abs(pane.scrollTop - (pane.scrollHeight - pane.clientHeight)) <= 1 &&
+        (!option || option.getBoundingClientRect().bottom <= pane.getBoundingClientRect().top);
+    }, { id: activeId, start: paneStart }, { timeout: 5000 });
+    highlightWhileClipped = await input.getAttribute('aria-activedescendant');
+    paneEnd = await pane.evaluate(node => node.scrollTop);
+  } finally {
+    await page.mouse.up();
+  }
+  assert.equal(await input.evaluate(node => node === document.activeElement), true, 'Releasing the thumb returns combobox focus.');
+  await page.keyboard.press('Enter');
+  assert.deepEqual(await pickerSelections(page), selection, 'Enter preserves selections after the Settings pane clips the list.');
+  assert.equal(highlightWhileClipped, null, 'Scrolling the Settings pane clears the clipped highlight during the drag.');
+  assert.equal(await input.getAttribute('aria-activedescendant'), null);
+  assert.equal(await input.getAttribute('aria-expanded'), 'false');
+  assert.equal(await pane.evaluate(node => node.scrollTop), paneEnd, 'Focus return and Enter preserve the Settings scroll position.');
+  await page.keyboard.press('ArrowDown');
+  assert.equal(await input.getAttribute('aria-activedescendant'), activeId, 'A deliberate arrow key can reopen and highlight a visible option.');
+  await page.keyboard.press('Enter');
+  assert.notDeepEqual(await pickerSelections(page), selection, 'Enter can still select the newly visible option.');
+  return { paneStart, paneEnd };
 }
 
 async function verifyPickerDismissal(page, input) {
@@ -735,6 +785,57 @@ async function verifyForcedColorPickers(page, scan, artifacts) {
   return results;
 }
 
+async function verifySimultaneousPickerHighlights(page, artifacts) {
+  const results = [];
+  for (const forcedColors of ['none', 'active']) {
+    for (const colorScheme of ['light', 'dark']) {
+      await page.emulateMedia({ colorScheme, forcedColors });
+      for (const [inputId, term, keyboardCode, hoverCode] of [
+        ['promotion-toms-search', 'Material type', 'mt0', 'mt1'],
+        ['patron-code-picker', 'Walk-in card 0', '4', '5']
+      ]) {
+        const material = inputId === 'promotion-toms-search';
+        if (!material) await openPatronCodeConfiguration(page);
+        const prefix = material ? 'promotion-tom-option-' : 'patron-code-option-';
+        const input = page.locator('#' + inputId);
+        const keyboard = page.locator('#' + prefix + keyboardCode);
+        const hover = page.locator('#' + prefix + hoverCode);
+        const selection = page.locator(material ? '#promotion-toms-selection' : '#patron-code-selection');
+        const before = JSON.parse(await selection.inputValue());
+        await input.click();
+        await input.fill(term);
+        await page.keyboard.press('ArrowDown');
+        await hover.hover();
+        assert.equal(await input.getAttribute('aria-activedescendant'), prefix + keyboardCode);
+        assert.equal(await keyboard.evaluate(node => node.matches(':hover')), false);
+        assert.equal(await hover.evaluate(node => node.matches(':hover')), true);
+        const outline = row => row.evaluate(node => {
+          const style = getComputedStyle(node);
+          return style.outlineStyle === 'none' ? 0 : parseFloat(style.outlineWidth);
+        });
+        const keyboardOutline = await outline(keyboard), hoverOutline = await outline(hover);
+        assert.ok(keyboardOutline > hoverOutline, JSON.stringify({ inputId, forcedColors, colorScheme, keyboardOutline, hoverOutline }));
+        const file = `simultaneous-${inputId}-${colorScheme}-${forcedColors}.png`;
+        const screenshot = await page.screenshot({ scale: 'css' });
+        await fs.writeFile(path.join(artifacts, file), screenshot);
+        if (forcedColors === 'active') {
+          for (const row of [keyboard, hover]) {
+            const paint = await pickerPaint(row, screenshot);
+            assert.equal(paint.background > .5, colorScheme === 'light', file);
+            assert.ok(paint.readablePixels >= 24 && paint.outlineContrast >= 3, JSON.stringify({ file, paint }));
+          }
+        }
+        await page.keyboard.press('Enter');
+        assert.deepEqual(new Set(JSON.parse(await selection.inputValue())), new Set([...before, keyboardCode]),
+          'Enter selects the keyboard-highlighted row.');
+        await page.evaluate(() => window.accessibilitySettings.discardDraft());
+        results.push({ file, keyboardOutline, hoverOutline, code: keyboardCode });
+      }
+    }
+  }
+  return results;
+}
+
 async function verifyPromotionTomLayout(page, scan, captureView, setChoicesAvailable) {
   const editor = page.locator('#excluded-promotion-toms');
   const search = page.getByRole('combobox', { name: 'Search or select material types' });
@@ -827,10 +928,11 @@ async function verifyPromotionTomEnter(page, writes) {
     form.addEventListener('submit', () => window.settingsSubmissions++);
   });
   const results = [];
+  const paneScroll = {};
   for (const [name, editor, value] of [
     ['clean', null, null],
-    ['exclusions', null, null],
     ['workflow', page.locator('#suggestion-limit'), '29'],
+    ['exclusions', null, null],
     ['patron', page.locator('#patron-success-message'), 'Your suggestion has been received.']
   ]) {
     if (editor) {
@@ -845,10 +947,16 @@ async function verifyPromotionTomEnter(page, writes) {
       await search.fill('');
       await search.click();
       await dragPickerScrollbar(page, search, options.locator('#promotion-tom-option-mt49'));
+      assert.equal(await options.locator('#promotion-tom-option-ebk').getAttribute('aria-selected'), 'true');
+      paneScroll.materials = await wheelSettingsWhileHoldingPickerThumb(page, search, 'promotion-tom-option-ebk');
+      assert.equal(await options.locator('#promotion-tom-option-ebk').getAttribute('aria-selected'), 'false');
+      await page.keyboard.press('Enter');
       await openPatronCodeConfiguration(page);
       const codeSearch = page.locator('#patron-code-picker');
       await codeSearch.click();
       await dragPickerScrollbar(page, codeSearch, page.locator('#patron-code-option-19'));
+      paneScroll.patrons = await wheelSettingsWhileHoldingPickerThumb(page, codeSearch, 'patron-code-option-3');
+      await page.locator('#patron-codes-editor [data-code-id="3"] button').click();
       assert.deepEqual(await pickerSelections(page), selection);
       assert.equal(await editor.inputValue(), value, 'Picker browsing preserves the weekly limit draft.');
       assert.equal(await page.evaluate(() => window.settingsSubmissions), submissions);
@@ -857,7 +965,7 @@ async function verifyPromotionTomEnter(page, writes) {
     await search.fill('EBOOK');
     if (name === 'exclusions') await options.locator('[data-tom-code="ebk"]').click();
     const selected = await checkedCodes();
-    assert.deepEqual(selected, name === 'clean' ? ['aeb', 'ebk'] : ['aeb']);
+    assert.deepEqual(selected, ['clean', 'workflow'].includes(name) ? ['aeb', 'ebk'] : ['aeb']);
     assert.equal(await save.isEnabled(), name !== 'clean');
     const before = writes.length, submissions = await page.evaluate(() => window.settingsSubmissions);
     await search.scrollIntoViewIfNeeded();
@@ -899,7 +1007,7 @@ async function verifyPromotionTomEnter(page, writes) {
   await settled();
   assert.equal(writes.length, before + 1);
   assert.equal(writes.at(-1).workflow.suggestionLimit, 30);
-  return results;
+  return { cases: results, paneScroll };
 }
 
 async function verifyEligibilitySwitchDraft(page, writes) {
@@ -1753,6 +1861,7 @@ async function runSourceComponents(artifacts) {
       if (configuration.name === 'desktop') {
         receipt.promotionTomLayout = await verifyPromotionTomLayout(page, scan, captureView, value => { tomChoicesAvailable = value; });
         receipt.forcedColorPickers = await verifyForcedColorPickers(page, scan, artifacts);
+        receipt.simultaneousPickerHighlights = await verifySimultaneousPickerHighlights(page, artifacts);
         for (const [name, width, height, colorScheme, forcedColors] of [
           ['320-forced-colors', 320, 760, 'light', 'active'],
           ['short-dark', 390, 350, 'dark', 'none']

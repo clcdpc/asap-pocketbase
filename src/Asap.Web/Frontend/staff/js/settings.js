@@ -1413,9 +1413,11 @@ export function createSettingsController({
 
   function positionPromotionTomPicker(reveal = false) {
     const search = dom.promotionTomSearch;
+    const active = activePromotionTomOption();
     if (document.activeElement !== search || !search.getClientRects().length) return;
     const pane = root.classList.contains('bounded') ? dom.scroller : null;
     if (!positionSettingsPicker(search, dom.promotionTomOptions, pane, reveal)) closePromotionTomPicker();
+    else if (active) activePromotionTomOption();
   }
 
   function openPromotionTomPicker() {
@@ -1452,7 +1454,8 @@ export function createSettingsController({
   function activePromotionTomOption() {
     const list = dom.promotionTomOptions;
     const active = list.querySelector('[data-active]');
-    if (active && !isPickerOptionVisible(list, active)) {
+    const pane = root.classList.contains('bounded') ? dom.scroller : null;
+    if (active && !isPickerOptionVisible(list, active, pane)) {
       active.removeAttribute('data-active');
       dom.promotionTomSearch.removeAttribute('aria-activedescendant');
       return null;
@@ -1464,7 +1467,10 @@ export function createSettingsController({
     const list = dom.promotionTomOptions;
     if (event.key === 'Enter' && !event.isComposing) {
       event.preventDefault();
-      if (!event.repeat) selectPromotionTom(activePromotionTomOption());
+      if (!event.repeat) {
+        positionPromotionTomPicker();
+        selectPromotionTom(activePromotionTomOption());
+      }
     } else if (event.key === 'Escape' && (!list.hidden || dom.promotionTomEmpty.textContent)) {
       event.preventDefault();
       event.stopPropagation();
@@ -3646,9 +3652,11 @@ export function createSettingsController({
     });
     listen(dom.promotionTomOptions, 'pointerup', event => {
       // The listbox can take focus while the browser owns the scrollbar drag.
-      if (event.button === 0 && document.activeElement === dom.promotionTomOptions) {
+      if (event.button !== 0) return;
+      if (document.activeElement === dom.promotionTomOptions) {
         dom.promotionTomSearch.focus({ preventScroll: true });
       }
+      positionPromotionTomPicker();
     });
     listen(dom.promotionTomOptions, 'click', event => selectPromotionTom(event.target.closest('[role="option"]')));
     listen(dom.promotionTomChips, 'click', event => {

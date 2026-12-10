@@ -5,16 +5,32 @@ import { clean, clone } from './settings-values.js';
 let nextRulePanelId = 0;
 let nextTemplateRowId = 0;
 
-function pickerScrollBounds(list) {
-  const top = list.getBoundingClientRect().top + list.clientTop;
-  return { top, bottom: top + list.clientHeight };
+function pickerScrollBounds(scroller) {
+  const rect = scroller.getBoundingClientRect();
+  const left = rect.left + scroller.clientLeft;
+  const top = rect.top + scroller.clientTop;
+  return { left, right: left + scroller.clientWidth, top, bottom: top + scroller.clientHeight };
 }
 
-export function isPickerOptionVisible(list, active) {
+function pickerViewportBounds(scroller) {
+  const viewport = window.visualViewport;
+  const left = viewport?.offsetLeft ?? 0;
+  const top = viewport?.offsetTop ?? 0;
+  const right = left + (viewport?.width ?? window.innerWidth);
+  const bottom = top + (viewport?.height ?? window.innerHeight);
+  if (!scroller) return { left, right, top, bottom };
+  const pane = pickerScrollBounds(scroller);
+  return { left: Math.max(left, pane.left), right: Math.min(right, pane.right),
+    top: Math.max(top, pane.top), bottom: Math.min(bottom, pane.bottom) };
+}
+
+export function isPickerOptionVisible(list, active, scroller) {
   if (!active || list.hidden) return false;
-  const { top, bottom } = pickerScrollBounds(list);
+  const visible = pickerViewportBounds(scroller);
+  const scroll = pickerScrollBounds(list);
   const option = active.getBoundingClientRect();
-  return Math.min(bottom, option.bottom) > Math.max(top, option.top);
+  return Math.min(visible.bottom, scroll.bottom, option.bottom) > Math.max(visible.top, scroll.top, option.top) &&
+    Math.min(visible.right, scroll.right, option.right) > Math.max(visible.left, scroll.left, option.left);
 }
 
 export function scrollPickerOption(list, active) {
@@ -28,22 +44,19 @@ export function scrollPickerOption(list, active) {
 
 export function positionSettingsPicker(search, list, scroller, reveal) {
   if (reveal) search.scrollIntoView({ block: 'nearest', inline: 'nearest' });
-  const viewport = window.visualViewport;
+  const visible = pickerViewportBounds(scroller);
   const gap = 6;
-  const viewportTop = viewport?.offsetTop || 0;
-  const viewportBottom = viewportTop + (viewport?.height || window.innerHeight);
-  const pane = scroller?.getBoundingClientRect();
-  const top = Math.max(viewportTop, pane?.top ?? viewportTop) + gap;
-  const bottom = Math.min(viewportBottom, pane?.bottom ?? viewportBottom) - gap;
+  const top = visible.top + gap;
+  const bottom = visible.bottom - gap;
   const input = search.getBoundingClientRect();
   // Scrolling away dismisses the list without pulling the page back to the input.
-  if (!reveal && (input.top < top - 1 || input.bottom > bottom + 1)) return false;
+  if (!reveal && (input.top < top - 1 || input.bottom > bottom + 1 ||
+      input.right <= visible.left || input.left >= visible.right)) return false;
   if (!list.hidden) {
     const above = Math.max(0, input.top - top - gap);
     const below = Math.max(0, bottom - input.bottom - gap);
     list.classList.toggle('opens-up', above > below);
     list.style.setProperty('--settings-picker-space', `${Math.max(above, below)}px`);
-    scrollPickerOption(list, document.getElementById(search.getAttribute('aria-activedescendant')));
   }
   return true;
 }
@@ -1092,9 +1105,12 @@ export function createSettingsDomainEditors({ root, onChange = () => {}, onRetry
   }
 
   function positionCodePicker(reveal = false) {
-    if (disposed || document.activeElement !== dom.codeSearch || !dom.codeSearch.getClientRects().length) return;
+    if (disposed) return;
+    const active = activeCodeOption();
+    if (document.activeElement !== dom.codeSearch || !dom.codeSearch.getClientRects().length) return;
     const pane = root.classList.contains('bounded') ? dom.scroller : null;
     if (!positionSettingsPicker(dom.codeSearch, dom.codeOptions, pane, reveal)) closeCodePicker();
+    else if (active) activeCodeOption();
   }
 
   function highlightCode(index) {
@@ -1115,7 +1131,8 @@ export function createSettingsDomainEditors({ root, onChange = () => {}, onRetry
   function activeCodeOption() {
     if (state.codeHighlight < 0) return null;
     const active = dom.codeOptions.querySelector('[aria-selected="true"]');
-    if (isPickerOptionVisible(dom.codeOptions, active)) return active;
+    const pane = root.classList.contains('bounded') ? dom.scroller : null;
+    if (isPickerOptionVisible(dom.codeOptions, active, pane)) return active;
     highlightCode(-1);
     return null;
   }
@@ -2453,11 +2470,11 @@ export function createSettingsDomainEditors({ root, onChange = () => {}, onRetry
   });
   listen(dom.scroller, 'scroll', () => positionCodePicker());
   listen(window, 'scroll', () => positionCodePicker());
-  listen(window, 'resize', () => positionCodePicker(true));
-  listen(window.visualViewport, 'resize', () => positionCodePicker(true));
+  listen(window, 'resize', () => positionCodePicker());
+  listen(window.visualViewport, 'resize', () => positionCodePicker());
   listen(window.visualViewport, 'scroll', () => positionCodePicker());
   const codeLayoutObserver = window.ResizeObserver ? new window.ResizeObserver(() => {
-    if (!dom.codeOptions.hidden) positionCodePicker(true);
+    if (!dom.codeOptions.hidden) positionCodePicker();
   }) : null;
   codeLayoutObserver?.observe(dom.scroller);
   codeLayoutObserver?.observe(dom.codeSearch);
@@ -2480,6 +2497,7 @@ export function createSettingsDomainEditors({ root, onChange = () => {}, onRetry
     } else if (event.key === 'Enter') {
       // Enter in a picker must never submit the Settings form or arbitrary typed text.
       event.preventDefault();
+      positionCodePicker();
       activeCodeOption()?.click();
     }
   });
@@ -2488,9 +2506,11 @@ export function createSettingsDomainEditors({ root, onChange = () => {}, onRetry
     if (!codePicker.contains(event.relatedTarget)) closeCodePicker();
   });
   listen(dom.codeOptions, 'pointerup', event => {
-    if (event.button === 0 && document.activeElement === dom.codeOptions) {
+    if (event.button !== 0) return;
+    if (document.activeElement === dom.codeOptions) {
       dom.codeSearch.focus({ preventScroll: true });
     }
+    positionCodePicker();
   });
   listen(dom.codeRetry, 'click', async () => {
     if (state.codeLookupPending) return;

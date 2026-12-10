@@ -114,6 +114,9 @@ test('system and inherited patron-code pickers fit their scroll region at native
     await pickerGeometry(page);
     await page.locator('#settings-save-detail').evaluate(node => { node.textContent = 'Wrapped unsaved status '.repeat(8); });
     await settle();
+    // Switching to document scrolling can clip the original row during reflow.
+    await pickerGeometry(page, { active: Boolean(await input.getAttribute('aria-activedescendant')) });
+    await input.press('ArrowDown');
     await pickerGeometry(page);
     const movement = await input.evaluate(node => {
       const pane = node.closest('#settings-scroll');

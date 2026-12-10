@@ -133,7 +133,7 @@ const scenarios = [
       assert.deepEqual(await selected(t.page), ['1', '77']);
       const eligibility = t.page.locator('#patron-code-eligibility-enabled');
       const enabled = await eligibility.isChecked();
-      if (!enabled) {
+      if (await t.page.locator('#patron-code-configuration').count() && !enabled) {
         assert.match(await t.page.locator('#patron-code-configuration-count').innerText(), /2 allowed patron codes configured.*Restriction disabled/);
         assert.equal(await picker(t.page).isHidden(), true);
       }
@@ -202,7 +202,8 @@ const scenarios = [
       await t.page.route('**/api/asap/staff/polaris/patron-codes?*', failLookup);
       await openSettings(t);
       const before = await json(t.context, t.origin, '/api/asap/staff/settings?orgId=system');
-      if (!await t.page.locator('#patron-code-eligibility-enabled').isChecked()) {
+      if (await t.page.locator('#patron-code-configuration').count() &&
+          !await t.page.locator('#patron-code-eligibility-enabled').isChecked()) {
         assert.match(await t.page.locator('#patron-code-configuration-count').innerText(), /2 allowed patron codes configured.*Catalog unavailable/);
       }
       await openPatronCodeConfiguration(t.page);
