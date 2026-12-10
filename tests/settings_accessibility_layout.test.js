@@ -162,7 +162,10 @@ const { JSDOM } = require('jsdom');
     assert.equal(legend('patron-manual-status-label'), 'Status labels');
     assert.equal(legend('patron-embed-allowed-origins'), 'Public patron portal');
     assert.equal(legend('ui-system-not-enabled-msg'), 'System messages');
-    assert.strictEqual(legend('auto-promote'), 'Suggestion and eligibility');
+    assert.strictEqual(legend('suggestion-limit'), 'Submission eligibility and limits');
+    assert.ok(fieldset('suggestion-limit').contains(document.getElementById('patron-code-picker')));
+    assert.ok(fieldset('suggestion-limit').contains(document.getElementById('allow-any-registered-card-login')));
+    assert.strictEqual(legend('auto-promote'), 'Automatic purchase promotion');
     assert.strictEqual(legend('patron-code-picker'), 'Patron code eligibility');
     assert.deepStrictEqual(controls(fieldset('patron-code-picker')), [
       'patron-code-eligibility-enabled', 'patron-code-picker',
@@ -260,7 +263,7 @@ const { JSDOM } = require('jsdom');
     assert.match(providerHelp.textContent, /https:\/\/example.com\/search\?q=\{\{title\}\}/);
     assert.ok(providerHelp.compareDocumentPosition(document.getElementById('external-search-provider-editor')) & window.Node.DOCUMENT_POSITION_FOLLOWING);
     assert.strictEqual(document.getElementById('external-search-provider-editor').contains(providerHelp), false);
-    assert.strictEqual(legend('outstanding-timeout-enabled'), 'Timeouts');
+    assert.strictEqual(legend('outstanding-timeout-enabled'), 'Timeout rules');
     assert.deepStrictEqual([...document.querySelectorAll('.settings-timeout-heading span')].map(heading => heading.textContent),
       ['Automatic action', 'Enabled', 'Days']);
     assert.deepStrictEqual(controls(fieldset('outstanding-timeout-enabled')), [
@@ -268,7 +271,8 @@ const { JSDOM } = require('jsdom');
       'outstanding-timeout-send-email', 'outstanding-timeout-rejection-template-id',
       'hold-pickup-timeout-enabled', 'hold-pickup-timeout-days',
       'pending-hold-timeout-enabled', 'pending-hold-timeout-days',
-      'additional-copy-timeout-enabled', 'additional-copy-timeout-days'
+      'additional-copy-timeout-enabled', 'additional-copy-timeout-days',
+      'allow-patron-autohold-opt-out'
     ]);
     const timeoutRules = [...document.querySelectorAll('.settings-timeout-rule')];
     assert.deepStrictEqual(timeoutRules.map(rule => rule.dataset.timeoutRule), [
@@ -295,8 +299,6 @@ const { JSDOM } = require('jsdom');
       assert.ok(control.closest('label') || document.querySelector(`label[for="${control.id}"]`) || control.getAttribute('aria-label'), control.id);
     }
     const css = fs.readFileSync(path.join(frontendRoot, 'staff', 'styles.css'), 'utf8');
-    assert.match(css, /\.settings-callout\.settings-scope-explanation\s*\{\s*margin-bottom:\s*10px;/,
-      'Library explanations keep their visible gap despite the shared callout margin reset.');
     assert.match(css, /\.settings-domain-block\s*\{\s*display:\s*grid;\s*gap:\s*10px;\s*min-width:\s*0;/);
     assert.match(css, /\.settings-fieldset\s*>\s*\.settings-domain-block\s*\+\s*\.settings-domain-block,/,
       'Between-domain margins apply outside the existing Settings grid.');
@@ -308,10 +310,11 @@ const { JSDOM } = require('jsdom');
     const scroll = document.querySelector('#settings-scroll');
     assert.equal(scroll.nextElementSibling, document.querySelector('.settings-save-bar'));
     const footerButtons = [...scroll.nextElementSibling.querySelectorAll('button')];
-    assert.equal(footerButtons.length, 4);
-    for (const button of footerButtons) {
-      assert.equal(button.form, document.querySelector('#settings-form'));
-    }
+    assert.deepEqual(footerButtons.map(button => button.id), ['settings-discard', 'settings-reset-trigger', 'settings-save']);
+    assert.equal(footerButtons.at(-1).form, document.querySelector('#settings-form'));
+    assert.equal(footerButtons[1].getAttribute('aria-controls'), 'settings-reset-actions');
+    assert.equal(scroll.nextElementSibling.querySelector('#settings-save-scope').parentElement,
+      document.getElementById('settings-save-title').parentElement);
     assert.ok([...document.querySelectorAll('[data-settings-panel-content]')].every(panel => scroll.contains(panel)));
     assert.match(css, /@media[^{}]*max-width:\s*760px[^]*?\.settings-grid\s*\{\s*grid-template-columns:\s*1fr;/);
     assert.match(css, /\.settings-common-authors-options\s*\{\s*min-width:\s*0;\s*margin:\s*0;\s*padding:\s*0;\s*border:\s*0;/);

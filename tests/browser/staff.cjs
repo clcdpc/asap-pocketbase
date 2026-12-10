@@ -3838,17 +3838,18 @@ async function runNavigationSupport(browser, args, axeSource, report) {
     assert.match(await page.locator('#settings-save-detail').innerText(), /Copy any edits you need to keep/);
     assert.match(await page.locator('#branding-logo').inputValue(), /preview\.gif$/,
       'A logo conflict must retain the unsaved image selection');
-    await decideConfirmation(page, () => page.locator('#settings-switch-system').click(), dialog => dialog.dismiss());
+    const systemEmbed = page.getByRole('button', { name: 'Open System embed settings' });
+    await decideConfirmation(page, () => systemEmbed.click(), dialog => dialog.dismiss());
     assert.equal(await page.locator('#settings-scope').inputValue(), '2');
     assert.match(await page.locator('#branding-preview-source').textContent(), /Unsaved image preview/);
-    await decideConfirmation(page, () => page.locator('#settings-switch-system').click(), dialog => dialog.accept());
+    await decideConfirmation(page, () => systemEmbed.click(), dialog => dialog.accept());
     await page.waitForFunction(() => !document.getElementById('settings-form').hidden &&
       document.getElementById('settings-scope').value === 'system');
     assert.equal(await page.locator('#branding-logo').inputValue(), '');
     assert.equal(await page.locator('#discard-branding-draft').isVisible(), false);
     assert.equal(await page.locator('#patron-public-links').isVisible(), false,
       'System scope must not display a library-specific patron URL');
-    assert.equal(await page.locator('#settings-switch-system').isVisible(), false);
+    assert.equal(await systemEmbed.isVisible(), false);
     assert.match(await page.locator('#ui-system-not-enabled-msg').locator('..').textContent(), /\{\{library\}\}/);
     assert.match(await page.locator('#ui-misconfigured-msg').locator('..').textContent(), /\{\{library\}\}/);
     assert.equal(await page.locator('#branding-alt').inputValue(), 'Browser saved system alt');
@@ -3914,7 +3915,7 @@ async function runNavigationSupport(browser, args, axeSource, report) {
     assert.equal(await page.locator('#settings-save-title').textContent(), 'No unsaved changes');
     assert.equal(await page.locator('#settings-discard').isHidden(), true);
     assert.equal(await page.locator('#settings-save').isDisabled(), true);
-    assert.equal(await page.locator('#settings-reset').isHidden(), true);
+    assert.equal(await page.locator('#settings-reset-trigger').isHidden(), true);
 
     await page.goto(`${args.baseOrigin}/staff/?stage=settings&settingsScope=2#settings-workflow`,
       { waitUntil: 'networkidle' });
@@ -3943,11 +3944,11 @@ async function runNavigationSupport(browser, args, axeSource, report) {
     await page.waitForFunction(() => document.querySelector('#email-readiness-warning')?.textContent
       .includes('Email delivery is not configured'));
     await page.waitForFunction(() => !document.getElementById('settings-form').hidden &&
-      !document.getElementById('settings-form').inert && !document.getElementById('settings-system-context').hidden);
+      !document.getElementById('settings-form').inert && document.getElementById('settings-save-scope').textContent !== 'System level');
     await page.locator('#settings-scope').selectOption('system');
     await page.locator('#email-readiness-warning').waitFor({ state: 'hidden' });
     await page.waitForFunction(() => !document.getElementById('settings-form').hidden &&
-      !document.getElementById('settings-form').inert && document.getElementById('settings-system-context').hidden);
+      !document.getElementById('settings-form').inert && document.getElementById('settings-save-scope').textContent === 'System level');
     await page.unroute('**/api/asap/staff/email-readiness*', scopedEmailReadiness);
     assert.equal(await page.locator('#settings-nav [role="tab"][tabindex="0"]').count(), 1);
     await page.locator('#settings-nav-workflow').focus();
@@ -4629,7 +4630,7 @@ async function runSettingsLayout(browser, args, axeSource, report) {
         assert.equal(await page.locator('#settings-save-title').textContent(), 'No unsaved changes');
         assert.equal(await page.locator('#settings-save').isDisabled(), true);
         assert.equal(await page.locator('#settings-discard').isHidden(), true);
-        assert.equal(await page.locator('#settings-reset').isHidden(), true);
+        assert.equal(await page.locator('#settings-reset-trigger').isHidden(), true);
         if (section.name === 'start') {
           const header = await page.evaluate(() => {
             const header = document.querySelector('.settings-header');
@@ -4739,6 +4740,14 @@ async function runSettingsLayout(browser, args, axeSource, report) {
           assert.equal(await page.locator('#settings-save').isDisabled(), true);
           assert.equal(await page.locator('#settings-discard').isHidden(), true);
         }
+        let timeoutDraft = null;
+        if (section.name === 'workflow') {
+          const rule = page.locator('#outstanding-timeout-enabled');
+          const email = page.locator('#outstanding-timeout-send-email');
+          timeoutDraft = { rule, email, ruleEnabled: await rule.isChecked(), emailEnabled: await email.isChecked() };
+          await rule.check();
+          await email.check();
+        }
         const rows = await page.evaluate(ids => ids.map(row => row.map(id =>
           document.getElementById(id).closest('.settings-field').getBoundingClientRect().toJSON())), section.rows);
         for (const row of rows) {
@@ -4753,15 +4762,29 @@ async function runSettingsLayout(browser, args, axeSource, report) {
             }
           }
         }
+        if (timeoutDraft) {
+          await timeoutDraft.email.setChecked(timeoutDraft.emailEnabled);
+          await timeoutDraft.rule.setChecked(timeoutDraft.ruleEnabled);
+          assert.equal(await page.locator('#settings-save').isDisabled(), true);
+        }
         if (section.name === 'staff') {
-          const input = await page.locator('#system-staff-url').boundingBox();
-          const action = await page.locator('#use-current-staff-url').boundingBox();
+          const staffUrl = page.locator('#system-staff-url');
+          const useCurrentAddress = page.getByRole('button', { name: 'Use current address', exact: true });
+          const savedUrl = await staffUrl.inputValue();
+          assert.equal(savedUrl, new URL('/staff/', args.baseOrigin).href);
+          assert.equal(await useCurrentAddress.isHidden(), true, 'Matching Staff URL needs no suggestion.');
+          await staffUrl.fill('https://layout.example.test/staff/');
+          const input = await staffUrl.boundingBox();
+          const action = await useCurrentAddress.boundingBox();
           assert.ok(input && action);
           if (name === 'desktop') {
             assert.ok(input.x + input.width < action.x && Math.abs(input.y + input.height - action.y - action.height) < 1);
           } else {
             assert.ok(input.y + input.height <= action.y && Math.abs(input.x - action.x) < 1);
           }
+          await staffUrl.fill(savedUrl);
+          assert.equal(await useCurrentAddress.isHidden(), true);
+          assert.equal(await page.locator('#settings-save').isDisabled(), true);
         }
         if (section.name === 'polaris') {
           if (name === 'desktop') {

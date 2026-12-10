@@ -87,6 +87,38 @@ async function main() {
     assert.match(await setup.textContent(), /primary-test@example.org/);
     assert.match(await setup.textContent(), /Live email via Postmark/);
     assert.doesNotMatch(await setup.textContent(), /weekly-test@example.org|system-controlled-test-token|obsolete-library-token/);
+    const delivery = setup.locator('[data-email-test="delivery"]');
+    const send = setup.locator('[data-email-test="send"]');
+    assert.equal(await delivery.evaluate(node => node.classList.contains('settings-email-test-live')), true);
+    await delivery.waitFor({ state: 'visible' });
+    report.transportContexts = ['ready Postmark'];
+    for (const [mode, reason, label, guidance] of [
+      ['postmark', 'recipient_domain_not_allowed', 'Saved delivery mode: Postmark', 'allowed-recipient policy'],
+      ['postmark', 'sender_missing', 'Saved delivery mode: Postmark', 'Save a valid From address'],
+      ['file', 'live_delivery_disabled', 'Local capture; no mailbox delivery', 'Live email sending is disabled'],
+      ['non_delivery', 'mail_not_configured', 'Non-delivery or unavailable transport', 'Configure the System Postmark credential'],
+      [null, null, '', 'Saved test-email context is unavailable']
+    ]) {
+      await page.locator('#settings-nav-start').click();
+      await page.route('**/api/asap/staff/email-operations/test-context?*', async route => {
+        if (!mode) return route.fulfill({ status: 503, json: { code: 'email_transport_unavailable' } });
+        const response = await route.fetch();
+        assert.equal(response.status(), 200);
+        const { code, data } = await response.json();
+        return route.fulfill({ json: { code, data: { ...data, deliveryMode: mode, state: 'blocked', blockingReason: reason } } });
+      }, { times: 1 });
+      await page.locator('#settings-nav-smtp').click();
+      await setup.locator('[data-email-test="result"]').filter({ hasText: guidance }).waitFor();
+      assert.equal(await delivery.isVisible(), Boolean(mode));
+      assert.equal(await delivery.textContent(), label);
+      assert.equal(await delivery.evaluate(node => node.classList.contains('settings-email-test-live')), false);
+      assert.equal(await send.isDisabled(), true);
+      assert.equal(report.posts.length, 0);
+      report.transportContexts.push(reason || 'unavailable saved context');
+    }
+    await page.locator('#settings-nav-start').click();
+    await page.locator('#settings-nav-smtp').click();
+    await setup.locator('[data-email-test="send"]:not([disabled])').waitFor();
     await page.locator('#email-from-name').fill('Unsaved test sender');
     assert.equal(await setup.locator('[data-email-test="send"]').isDisabled(), true);
     assert.match(await setup.locator('[data-email-test="result"]').textContent(), /Save or discard/);

@@ -3040,7 +3040,10 @@ for (const commit of ['library save', 'system save', 'library reset']) {
       await ui.closeDetail();
       ui.get('[data-view="settings"]').click(); await settle();
       ui.allowDiscard();
-      if (commit === 'library reset') ui.get('#settings-reset').click();
+      if (commit === 'library reset') {
+        ui.get('#settings-reset-trigger').click();
+        ui.get('#settings-reset').click();
+      }
       else {
         if (commit === 'library save') {
 
@@ -4097,12 +4100,13 @@ function tomSettingsSnapshot(scope, suggestionLimitMessage) {
 }
 
 function assertPromotionTomChoices(ui, scope, available = true) {
-  const select = ui.get('#excluded-promotion-toms');
-  assert.deepEqual([...select.options].map(option => option.textContent), available
+  const checklist = ui.get('#excluded-promotion-toms');
+  assert.deepEqual([...checklist.querySelectorAll('li')].map(item => item.textContent), available
     ? ['eAudiobook', 'Book', 'eBook']
     : ['aeb (saved code, description unavailable)', 'ebk (saved code, description unavailable)']);
-  assert.deepEqual([...select.selectedOptions].map(option => option.value), ['aeb', 'ebk']);
-  assert.equal(select.disabled, scope !== 'system' || !available);
+  assert.deepEqual([...checklist.querySelectorAll('input:checked')].map(input => input.value), ['aeb', 'ebk']);
+  assert.equal(checklist.disabled, scope !== 'system' || !available);
+  assert.equal(checklist.hidden, scope !== 'system');
   assert.equal(ui.get('#promotion-toms-status').textContent,
     available ? '' : 'Polaris TOM choices are unavailable. Reload settings to retry.');
   assert.equal(ui.get('#settings-save').disabled, true);
@@ -4381,6 +4385,7 @@ test('inherited reset combines discard and reset and rejects a newer Settings dr
     require('./helpers/confirmation.cjs').answerConfirmations(ui.dom.window, () => null);
 
     ui.edit('#patron-login-note', 'Draft before reset');
+    ui.get('#settings-reset-trigger').click();
     ui.get('#settings-reset').click();
     await until(() => ui.get('#confirmation-dialog')?.open, 'combined reset displayed');
     const decision = ui.get('#confirmation-dialog');

@@ -16,7 +16,9 @@ async function verifyStaffSession(context, origin, expected) {
   }
   const queueResponse = await readTitlePage(context.request, origin, { scope: '2', status: 'suggestion' }, session.antiforgeryToken);
   const queue = queueResponse.ok() ? await queueResponse.json() : null;
-  if (queue?.scope !== '2') throw new Blocked('Authenticated reviewer cannot access Review Library (2).');
+  if (queue?.scope !== '2') {
+    throw new Blocked(`Authenticated reviewer cannot access Review Library (2) (queue HTTP ${queueResponse.status()}).`);
+  }
   return session;
 }
 
@@ -65,11 +67,12 @@ async function openReviewerBrowser(origin, signal) {
     await context.route('**/*', route => new URL(route.request().url()).origin === origin &&
       isReadRequest(route.request()) ? route.continue() : route.abort('blockedbyclient'));
     await authenticateLocal(context, origin);
-    await page.goto(origin + '/staff/');
+    // Establish the antiforgery cookie before the page makes its own session request.
     const session = await verifyStaffSession(context, origin);
     if (session.staff.authenticationEmail !== 'REVIEWER@EXAMPLE.ORG') {
       throw new Blocked('Local review authenticated an unexpected identity.');
     }
+    await page.goto(origin + '/staff/');
     await page.locator('#workspace').waitFor({ state: 'visible' });
     const verifyReviewer = () => verifyStaffSession(context, origin, session);
     return { context, page, mode: 'local', role: 'super_admin', library: 2,

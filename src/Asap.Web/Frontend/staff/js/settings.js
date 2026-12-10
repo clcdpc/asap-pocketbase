@@ -4,7 +4,7 @@ import { createDraftScope } from './draft-scope.js';
 import { createSettingsDomainEditors } from './settings-domains.js';
 import { actorKey } from './session-identity.js';
 import { unconfirmedResponseError } from './mutation-outcome.js';
-import { createEmailTemplatePlaceholders } from './email-template-placeholders.js';
+import { createEmailTemplatePlaceholders, templateLabelSuffixes } from './email-template-placeholders.js';
 import { createPatronTextPlaceholders } from './patron-text-placeholders.js';
 import { insertPlaceholderText } from './placeholder-editing.js';
 import { createEmailTestController } from './email-test.js';
@@ -175,7 +175,6 @@ function writeControl(control, value) {
 
 function controlValue(control) {
   if (control.type === 'checkbox') return control.checked;
-  if (control.type === 'select-multiple') return Array.from(control.selectedOptions, option => option.value);
   return control.value;
 }
 
@@ -285,6 +284,12 @@ export function createSettingsController({
     draftBlockers: root.querySelector('#settings-draft-blockers'),
     commonAuthorsEnabled: root.querySelector('#common-authors-enabled'),
     commonAuthorsOptions: root.querySelector('#common-authors-options'),
+    promotionToms: root.querySelector('#excluded-promotion-toms'),
+    promotionTomOptions: root.querySelector('#promotion-tom-options'),
+    promotionTomSearch: root.querySelector('#promotion-toms-search'),
+    promotionTomCount: root.querySelector('#promotion-toms-count'),
+    promotionTomEmpty: root.querySelector('#promotion-toms-no-matches'),
+    outstandingTimeoutEmail: root.querySelector('#outstanding-timeout-email'),
     scopeField: root.querySelector('#settings-scope-field'),
     scope: root.querySelector('#settings-scope'),
     systemStaffUrl: root.querySelector('#system-staff-url'),
@@ -305,6 +310,9 @@ export function createSettingsController({
     saveBar: root.querySelector('.settings-save-bar'),
     save: root.querySelector('#settings-save'),
     discard: root.querySelector('#settings-discard'),
+    resetTrigger: root.querySelector('#settings-reset-trigger'),
+    resetActions: root.querySelector('#settings-reset-actions'),
+    closeResetActions: root.querySelector('#settings-reset-actions [data-dialog-close]'),
     reset: root.querySelector('#settings-reset'),
     resetIndividual: root.querySelector('#settings-reset-individual'),
     resetChooser: root.querySelector('#settings-reset-chooser'),
@@ -339,11 +347,10 @@ export function createSettingsController({
     brandingStatus: root.querySelector('#branding-status'),
     brandingPreview: root.querySelector('#branding-preview'),
     brandingPreviewSource: root.querySelector('#branding-preview-source'),
-    systemContext: root.querySelector('#settings-system-context'),
-    switchSystem: root.querySelector('#settings-switch-system'),
     publicLinks: root.querySelector('#patron-public-links'),
     publicStatus: root.querySelector('#patron-public-url-status'),
     publicUrl: root.querySelector('#patron-public-url'),
+    openPortal: root.querySelector('#open-patron-portal'),
     iframeMarkup: root.querySelector('#patron-iframe-markup'),
     loaderMarkup: root.querySelector('#patron-loader-markup'),
     copyStatus: root.querySelector('#patron-copy-status'),
@@ -351,6 +358,7 @@ export function createSettingsController({
     crossLibraryLogin: root.querySelector('#allow-any-registered-card-login'),
     crossLibraryHelp: root.querySelector('#cross-library-login-help'),
     crossLibraryUrl: root.querySelector('#cross-library-public-url'),
+    saveScope: root.querySelector('#settings-save-scope'),
     saveTitle: root.querySelector('#settings-save-title'),
     saveDetail: root.querySelector('#settings-save-detail')
   };
@@ -449,27 +457,35 @@ export function createSettingsController({
   function renderPublicLinks(data) {
     retireCopyAttempt();
     const links = object(property(data, 'publicPatron'));
-    const url = stringValue(property(links, 'url'));
+    const savedUrl = stringValue(property(links, 'url'));
+    const parsed = URL.canParse(savedUrl) ? new URL(savedUrl) : null;
+    const url = data.organization?.active !== false && parsed && ['https:', 'http:'].includes(parsed.protocol) &&
+      !parsed.username && !parsed.password ? savedUrl : '';
     dom.publicLinks.hidden = !url;
     dom.publicStatus.textContent = url ? '' : stringValue(property(data, 'publicPatronUnavailableReason'));
     dom.publicUrl.value = url;
     dom.iframeMarkup.value = stringValue(property(links, 'iframe'));
     dom.loaderMarkup.value = stringValue(property(links, 'autoResize'));
     for (const disclosure of dom.publicLinks.querySelectorAll('details')) disclosure.open = false;
-    dom.crossLibraryUrl.hidden = !url;
-    if (url) dom.crossLibraryUrl.href = url;
-    else dom.crossLibraryUrl.removeAttribute('href');
+    for (const link of [dom.openPortal, dom.crossLibraryUrl]) {
+      link.hidden = !url;
+      if (url) link.href = url;
+      else link.removeAttribute('href');
+    }
     delete dom.copyStatus.dataset.copyFailure;
     dom.copyStatusText.textContent = '';
   }
 
   function renderOverview(data, systemSettings, polaris) {
-    root.querySelector('#settings-overview-staff-url').textContent = clean(systemSettings.staffUrl) || 'No Staff URL saved.';
+    root.querySelector('#settings-overview-staff-url').textContent = isSystem()
+      ? clean(systemSettings.staffUrl) || 'No Staff URL saved.' : 'Managed at System level.';
     root.querySelector('#settings-overview-polaris').textContent = clean(polaris?.host)
-      ? 'Polaris host saved. Test the connection at System level.'
-      : 'No Polaris host saved. Connection settings are managed at System level.';
+      ? 'Polaris host saved.' : 'No Polaris host saved.';
     root.querySelector('#settings-overview-postmark').textContent = acceptedPostmarkToken
       ? 'A protected System Postmark token is saved.' : 'No System Postmark token saved.';
+    root.querySelector('#settings-postmark-summary').textContent = acceptedPostmarkToken
+      ? 'A Postmark token is saved at System level.'
+      : 'No Postmark token is available in the saved System configuration.';
     root.querySelector('#settings-overview-portal').textContent = dom.publicUrl.value
       ? 'Public URL and embed markup are available for this library.'
       : stringValue(data.publicPatronUnavailableReason);
@@ -655,14 +671,15 @@ export function createSettingsController({
   }
 
   function renderCurrentStaffUrlSuggestion(result = '') {
-    currentStaffUrlSuggestion = buildCurrentStaffUrlSuggestion();
+    const candidate = buildCurrentStaffUrlSuggestion();
+    const current = URL.canParse(dom.systemStaffUrl.value) ? new URL(dom.systemStaffUrl.value).href : '';
+    const matches = candidate && (current === candidate || current === candidate.slice(0, -1));
+    currentStaffUrlSuggestion = matches ? null : candidate;
     dom.useCurrentStaffUrl.hidden = !currentStaffUrlSuggestion;
-    dom.staffUrlCandidate.textContent = currentStaffUrlSuggestion
-      ? result === 'applied'
-        ? `Staff URL draft updated to ${currentStaffUrlSuggestion}. Save settings to persist it.`
-        : result === 'unchanged'
-          ? `Staff URL already matches the current address: ${currentStaffUrlSuggestion}.`
-          : `Current address candidate: ${currentStaffUrlSuggestion}`
+    dom.staffUrlCandidate.textContent = result === 'applied'
+      ? 'Staff URL draft updated. Save settings to persist it.'
+      : matches ? 'Staff URL matches the current address.'
+      : candidate ? `Current address candidate: ${candidate}`
       : 'Current address unavailable. Use HTTPS or HTTP on localhost, 127.0.0.1, or [::1].';
   }
 
@@ -827,10 +844,22 @@ export function createSettingsController({
         field.template && templates.get(field.template) !== state.templateIntents.get(field.template);
     });
     const destinations = changed.map(field => ({ key: field.key, panel: field.panel, label: field.label, reveal() {
-      if (!field.control.isConnected || !dom.form.contains(field.control)) return null;
-      openSettingEditor(field.control);
-      return field.control;
+      const { control } = field;
+      if (!control.isConnected || !dom.form.contains(control)) return null;
+      openSettingEditor(control);
+      if (dom.outstandingTimeoutEmail.contains(control)) {
+        dom.outstandingTimeoutEmail.open = true;
+        if (control.matches(':disabled')) {
+          return dom.outstandingTimeoutEmail.querySelector('summary:not([hidden])') ||
+            dom.outstandingTimeoutEmail.querySelector('#outstanding-timeout-send-email');
+        }
+      }
+      return control;
     } }));
+    if (promotionTomsChanged(baseline)) {
+      destinations.push({ key: dom.promotionToms.id, panel: 'workflow', label: 'Excluded material types',
+        reveal: () => dom.promotionToms.querySelector('legend') });
+    }
     if (state.scalarIntents.has(LOGO_RESET_KEY)) {
       destinations.push({ key: LOGO_RESET_KEY, panel: 'patron', label: 'Logo image',
         reveal: () => dom.brandingStatus });
@@ -920,7 +949,7 @@ export function createSettingsController({
       if (target?.closest('[hidden], [inert]')) return;
       target?.setAttribute('tabindex', '-1');
     }
-    if (target && !target.matches('input, select, textarea, button, [tabindex]')) target.setAttribute('tabindex', '-1');
+    if (target && !target.matches('input, select, textarea, button, summary, [tabindex]')) target.setAttribute('tabindex', '-1');
     focusSettingControl(target);
     if (typeof notice.clearNavigation === 'function') notice.clearNavigation();
     notice.clearNavigation = announce(`Showing ${destination.label} in ${settingsPanelLabels.get(destination.panel)}. ${destination.recovery ? `${destination.recovery} ` : ''}Unsaved changes are preserved.`);
@@ -1009,6 +1038,7 @@ export function createSettingsController({
 
   function cancelSettingsOperations() {
     retireCopyAttempt();
+    closeResetActions();
     closeResetChooser();
     state.scalarIntents.delete(LOGO_RESET_KEY);
     clearBlockedDraftNotice();
@@ -1234,7 +1264,7 @@ export function createSettingsController({
 
   function snapshotDrafts() {
     return ownershipSnapshot() + JSON.stringify([...dom.form.querySelectorAll('input, select, textarea')]
-      .filter(control => control.id !== 'patron-code-picker' && control !== dom.staffShowInactive)
+      .filter(control => control.id !== 'patron-code-picker' && control !== dom.staffShowInactive && control !== dom.promotionTomSearch)
       .map(control => [controlValue(control), control.checked]));
   }
 
@@ -1256,7 +1286,8 @@ export function createSettingsController({
     dom.discard.hidden = !dirty;
     dom.saveTitle.textContent = state.outcomeUncertain ? 'Outcome uncertain; reload needed'
       : state.conflict ? 'Conflict; edits retained'
-      : state.awaitingReload ? 'Saved; reload needed' : dirty ? 'Unsaved changes' : 'No unsaved changes';
+      : state.awaitingReload ? 'Saved; reload needed'
+      : state.saving ? 'Saving settings…' : dirty ? 'Unsaved changes' : 'No unsaved changes';
     dom.saveDetail.textContent = state.outcomeUncertain
       ? 'The request may have committed. Reload current settings before retrying.'
       : state.conflict
@@ -1268,16 +1299,16 @@ export function createSettingsController({
       : dirty && !settingsDirty
       ? 'Save changes in each staff editor, or cancel the edits.'
       : '';
-    dom.reset.hidden = isSystem();
-    dom.reset.disabled = state.conflict || state.awaitingReload || Boolean(state.pendingMutation);
-    dom.resetIndividual.hidden = isSystem();
+    dom.resetTrigger.hidden = isSystem();
+    dom.reset.disabled = !canResetAll();
     dom.resetIndividual.disabled = !canChooseReset();
+    dom.resetTrigger.disabled = dom.reset.disabled && dom.resetIndividual.disabled;
     for (const row of staffRows.values()) row.sync();
     emailTest.sync();
   }
 
   function draftChanged(event) {
-    if (event?.target === dom.staffShowInactive) return;
+    if (event?.target === dom.staffShowInactive || event?.target === dom.promotionTomSearch) return;
     if (settingsValidationNotice && event?.target === settingsValidationNotice.control && event.target.validity.valid) {
       clearSettingsValidation();
     }
@@ -1309,6 +1340,48 @@ export function createSettingsController({
     return field.querySelector('input, textarea, select');
   }
 
+  function renderPromotionToms(choices, saved) {
+    const loaded = Array.isArray(saved);
+    const selected = loaded ? saved : [];
+    const labels = new Map((choices || []).map(tom => [tom.searchCode, tom.description]));
+    for (const code of selected) {
+      if (!labels.has(code)) labels.set(code, `${code} (saved code, description unavailable)`);
+    }
+    dom.promotionTomOptions.replaceChildren(...Array.from(labels, ([code, description]) => node('li', {}, [
+      node('label', { className: 'settings-field check-field' }, [
+        node('input', { type: 'checkbox', id: `promotion-tom-${code}`, value: code, checked: selected.includes(code) }),
+        node('span', { text: description || code })
+      ])
+    ])));
+    dom.promotionToms.disabled = !isSystem() || !choices?.length || !loaded;
+    dom.promotionTomSearch.value = '';
+    dom.promotionTomEmpty.hidden = true;
+    renderPromotionTomCount();
+    root.querySelector('#promotion-toms-summary').textContent = 'Exclusions are managed at System level.' +
+      (loaded ? ` ${selected.length} selected.` : '');
+    root.querySelector('#promotion-toms-status').textContent = !choices?.length
+      ? 'Polaris TOM choices are unavailable. Reload settings to retry.'
+      : !loaded ? 'Saved exclusions are unavailable. Reload settings to retry.' : '';
+  }
+
+  function renderPromotionTomCount() {
+    dom.promotionTomCount.textContent = `· ${dom.promotionTomOptions.querySelectorAll('input:checked').length} selected`;
+  }
+
+  function filterPromotionToms() {
+    const query = dom.promotionTomSearch.value.trim().toLowerCase();
+    for (const item of dom.promotionTomOptions.children) {
+      const input = item.querySelector('input');
+      item.hidden = !item.textContent.toLowerCase().includes(query) && !input.value.toLowerCase().includes(query);
+    }
+    dom.promotionTomEmpty.hidden = Boolean(dom.promotionTomOptions.querySelector('li:not([hidden])'));
+  }
+
+  function promotionTomsChanged(baseline) {
+    return !dom.promotionToms.disabled && [...dom.promotionTomOptions.querySelectorAll('input')]
+      .some(input => baseline.get(input.id) !== input.checked);
+  }
+
   function applyTimeoutDependencies() {
     const outstandingEnabled = document.getElementById('outstanding-timeout-enabled').checked;
     const sendEmailEnabled = document.getElementById('outstanding-timeout-send-email').checked;
@@ -1338,6 +1411,25 @@ export function createSettingsController({
       control.disabled = !ruleEnabled;
       if (control.disabled && settingsValidationNotice?.control === control) clearSettingsValidation();
     }
+    renderTimeoutEmail(outstandingEnabled, sendEmailEnabled);
+  }
+
+  function renderTimeoutEmail(enabled, sendEmail) {
+    const details = dom.outstandingTimeoutEmail, summary = details.querySelector('summary');
+    const fields = [...details.querySelectorAll('[data-setting-key]')];
+    const pending = fields.map(field => {
+      const control = fieldInput(field);
+      if (!isSystem()) return state.scalarIntents.has(`workflow.${field.dataset.settingKey}`);
+      const saved = state.baselineSnapshot.find(([id]) => id === control.id);
+      return Boolean(saved && saved[1] !== controlValue(control));
+    });
+    const owned = fields.map(field => !isSystem() && hasRawOverride('workflow', field.dataset.settingKey));
+    summary.querySelector('span').textContent = pending.includes(true) ? '· Unsaved changes'
+      : owned.includes(true) ? '· Customized' : '';
+    if (enabled || summary.hidden) details.open = enabled;
+    summary.hidden = enabled;
+    details.hidden = !enabled && !pending.includes(true) && !owned.includes(true);
+    fields[1].hidden = !sendEmail && !pending[1] && !owned[1];
   }
 
   function commonAuthorsFocusTarget() {
@@ -1448,9 +1540,8 @@ export function createSettingsController({
     const system = isSystem();
     dom.testPolaris.disabled = !system || Boolean(polarisTest);
     dom.syncOrganizations.disabled = !system || state.pendingMutation?.slot === 'administration-settings-organization-sync';
-    dom.manageParticipation.disabled = !system;
+    dom.manageParticipation.textContent = system ? 'Manage library participation' : 'Open System participation settings';
     root.querySelector('#patron-embed-origins-field').hidden = !system;
-    root.querySelector('#patron-embed-policy-help').hidden = system;
     document.getElementById('email-clear-postmark-token').disabled = !system;
     for (const field of root.querySelectorAll('[data-setting-section][data-setting-key]')) {
       const section = field.dataset.settingSection;
@@ -1472,26 +1563,12 @@ export function createSettingsController({
     }
     for (const fieldset of root.querySelectorAll('fieldset[data-system-only="true"]')) {
       fieldset.disabled = !system;
-      const legend = fieldset.querySelector('legend');
-      if (legend && !legend.querySelector('.settings-scope-badge')) {
-        legend.append(node('span', { className: 'settings-scope-badge', text: 'System only' }));
-      }
-      let explanation = fieldset.previousElementSibling;
-      if (!explanation?.classList.contains('settings-scope-explanation')) {
-        explanation = node('p', { className: 'settings-callout settings-scope-explanation' });
-        fieldset.before(explanation);
-      }
-      explanation.hidden = system;
-      explanation.textContent = `System-level setting: ${legend?.firstChild?.textContent.trim() || 'These settings'} applies to all libraries and cannot be changed for ${state.data?.organization?.name || 'this library'}. ` +
-        (state.staff?.role === 'super_admin' ? 'Use Switch to System level above to edit it.' : 'These settings are managed centrally.');
+      fieldset.hidden = !system;
     }
-    for (const button of dom.nav.filter(button => button.dataset.settingsSystemOnly === 'true')) {
-      let badge = button.querySelector('.settings-scope-badge');
-      if (!badge) {
-        badge = node('span', { className: 'settings-scope-badge', text: 'System only' });
-        button.append(badge);
-      }
-      badge.hidden = system;
+    for (const editor of root.querySelectorAll('[data-settings-system-editor]')) editor.hidden = !system;
+    for (const summary of root.querySelectorAll('[data-settings-library-summary]')) summary.hidden = system;
+    for (const shortcut of root.querySelectorAll('[data-settings-system-shortcut]')) {
+      shortcut.hidden = !system && state.staff?.role !== 'super_admin';
     }
     applyTimeoutDependencies();
   }
@@ -1642,7 +1719,8 @@ export function createSettingsController({
       if (enabled && meaningful(subject) && meaningful(body)) {
         rows.push({
           value: clean(property(system, 'id')),
-          label: clean(property(override, 'displayName')) || clean(property(system, 'displayName')) || clean(property(system, 'templateKey'))
+          name: clean(property(override, 'displayName')) || clean(property(system, 'displayName')) || clean(property(system, 'templateKey')),
+          subject
         });
       }
     }
@@ -1652,23 +1730,24 @@ export function createSettingsController({
         if (property(row, 'enabled') === false || !meaningful(property(row, 'subject')) || !meaningful(property(row, 'body'))) continue;
         rows.push({
           value: clean(property(row, 'id')),
-          label: clean(property(row, 'displayName')) || clean(property(row, 'templateKey'))
+          name: clean(property(row, 'displayName')) || clean(property(row, 'templateKey')),
+          subject: property(row, 'subject')
         });
       }
     }
-    const eligibleRows = rows.filter(row => row.value && row.label);
-    const unique = [];
+    const options = [{ value: '', name: 'Use no rejection template' }];
     const seen = new Set();
-    for (const row of eligibleRows) {
-      if (seen.has(row.value)) continue;
+    for (const row of rows) {
+      if (!row.value || !row.name || seen.has(row.value)) continue;
       seen.add(row.value);
-      unique.push(row);
+      options.push({ ...row, identity: `Template ${row.value}` });
     }
-    select.replaceChildren(node('option', { value: '', text: 'Use no rejection template' }));
-    for (const row of unique) select.append(node('option', { value: row.value, text: row.label }));
     if (selected && !seen.has(selected)) {
-      select.append(node('option', { value: selected, text: `Unavailable rejection template (${selected})`, disabled: true }));
+      options.push({ value: selected, name: `Unavailable rejection template (${selected})`, disabled: true });
     }
+    const suffixes = templateLabelSuffixes(options);
+    select.replaceChildren(...options.map(({ value, name, disabled }, index) =>
+      node('option', { value, text: name + suffixes[index], disabled })));
     select.value = selected || '';
   }
 
@@ -1677,14 +1756,18 @@ export function createSettingsController({
     const label = organization => `${organization.name}${organization.abbreviation ? ` (${organization.abbreviation})` : ''}`;
     const libraries = byDisplayLabel(state.organizations.filter(isLibraryOrganization), label);
     const activeCount = libraries.filter(organization => organization.isActive).length;
+    root.querySelector('#settings-participation-count').textContent =
+      `${activeCount} of ${libraries.length} libraries active`;
     const systemSummary = libraries.length
       ? `${activeCount} of ${libraries.length} synchronized libraries active in ASAP; ${libraries.length - activeCount} inactive.`
       : 'No eligible libraries are synchronized. Sync organizations in Polaris to load library participation.';
     const libraryActive = state.data?.organization?.active;
+    const librarySummary = typeof libraryActive === 'boolean'
+      ? `This library is ${libraryActive ? 'active' : 'inactive'} in ASAP.`
+      : 'Library participation status is unavailable.';
+    root.querySelector('#polaris-library-participation').textContent = librarySummary;
     dom.organizationStatus.textContent = isSystem() ? systemSummary
-      : typeof libraryActive === 'boolean'
-        ? `This library is ${libraryActive ? 'active' : 'inactive'} in ASAP. Participation is managed at System level.`
-        : 'Library participation status is unavailable.';
+      : `${librarySummary} Participation is managed at System level.`;
     for (const organization of libraries) {
       const active = organization.isActive;
       const status = node('span', { text: active ? 'Active' : 'Inactive' });
@@ -1972,6 +2055,10 @@ export function createSettingsController({
 
   function updateStaffVisibility() {
     for (const record of staffRows.values()) record.sync();
+    const libraryId = scopedStaffOrganizationId();
+    const singleLibrary = state.organizations.some(row => String(row.id) === libraryId && isLibraryOrganization(row)) &&
+      [...staffRows.values()].every(({ user }) => user.role !== 'super_admin' && String(user.organizationId) === libraryId);
+    dom.staffUsers.closest('.settings-staff-roster').classList.toggle('single-library', singleLibrary);
     const active = state.staffUsers.filter(user => property(user, 'active') !== false).length;
     const inactive = state.staffUsers.length - active;
     dom.staffCounts.textContent = state.staffAccessLoaded
@@ -1996,32 +2083,6 @@ export function createSettingsController({
     return target?.querySelector('.settings-use-system');
   }
 
-  function qualifyDuplicateTemplateNames(editors) {
-    const byName = new Map();
-    for (const editor of editors) {
-      const heading = editor.querySelector('.settings-template-title');
-      heading?.querySelector('[data-template-name-qualifier]')?.remove();
-      if (!heading || isSystem() || !state.data) continue;
-      const name = heading.firstChild.textContent.trim().toLowerCase();
-      const matches = byName.get(name) || [];
-      const subject = editor.querySelector('[data-template-field="subject"]').value.trim().replace(/\s+/g, ' ');
-      const excerpt = subject.length > 48 ? `${subject.slice(0, 47)}…` : subject;
-      matches.push({ editor, heading, excerpt });
-      byName.set(name, matches);
-    }
-    for (const matches of byName.values()) {
-      if (matches.length < 2) continue;
-      const excerpts = new Set(matches.map(item => item.excerpt));
-      const distinctSubjects = excerpts.size === matches.length && !excerpts.has('');
-      for (const { editor, heading, excerpt } of matches) {
-        if (!editor.matches('.settings-template-row')) continue;
-        const id = editor.dataset.templateSourceId || editor.dataset.templateId;
-        const qualifier = distinctSubjects ? excerpt : `Template ${id}`;
-        heading.append(node('span', { 'data-template-name-qualifier': '', text: ` (${qualifier})` }));
-      }
-    }
-  }
-
   function renderSavedCustomizations() {
     const summary = isSystem() ? null : state.data?.customizations;
     const groups = new Set(summary?.selectedGroups);
@@ -2035,16 +2096,14 @@ export function createSettingsController({
       .map(row => [row.templateKey, String(row.id)]));
     let additionalCustomized = false;
     const templateEditors = root.querySelectorAll('fieldset.settings-template, .settings-template-row');
-    qualifyDuplicateTemplateNames(templateEditors);
     for (const editor of templateEditors) {
       const builtin = editor.matches('fieldset');
       const accepted = builtin ? bySource.get(sourceIds.get(editor.dataset.templateKey)) : byId.get(editor.dataset.templateId);
-      markCustomized(editor.querySelector('.settings-template-title'), Boolean(accepted));
+      markCustomized(editor.querySelector('.settings-template-title'), Boolean(accepted && !accepted.isCustom));
       if (!builtin && accepted) additionalCustomized = true;
       const admin = editor.querySelector('.settings-template-admin');
       admin?.querySelector('.settings-template-ownership')?.remove();
-      const ownership = accepted?.isCustom ? 'Library template'
-        : builtin && accepted ? [
+      const ownership = builtin && accepted ? [
           accepted.displayName ? `Library display name: ${accepted.displayName}` : '',
           accepted.enabled === false ? 'Library visibility: Hidden' : ''
         ].filter(Boolean).join(' · ') : '';
@@ -2087,11 +2146,25 @@ export function createSettingsController({
       !state.conflict && !state.loading && !state.awaitingReload && !state.outcomeUncertain && !state.pendingMutation;
   }
 
+  function canResetAll() {
+    return !isSystem() && Boolean(state.data) && !state.conflict && !state.awaitingReload && !state.pendingMutation;
+  }
+
+  function restoreResetFocus() {
+    if (state.visible) (dom.resetTrigger.disabled || dom.saveBar.inert ? dom.refresh : dom.resetTrigger).focus();
+  }
+
+  function closeResetActions(restoreFocus = false) {
+    if (!dom.resetActions.open) return;
+    dom.resetActions.close();
+    if (restoreFocus) restoreResetFocus();
+  }
+
   function closeResetChooser(restoreFocus = false) {
     resetChooserOwner = null;
     if (dom.resetChooser.open) dom.resetChooser.close();
     dom.resetChoices.replaceChildren();
-    if (restoreFocus && state.visible && canChooseReset()) dom.resetIndividual.focus();
+    if (restoreFocus) restoreResetFocus();
   }
 
   function currentResetTargets() {
@@ -2144,7 +2217,7 @@ export function createSettingsController({
     }
     closeResetChooser();
     if (entry.panel !== state.activePanel && !activatePanel(entry.panel, true)) {
-      dom.resetIndividual.focus();
+      restoreResetFocus();
       return;
     }
     openSettingEditor(status);
@@ -2154,6 +2227,7 @@ export function createSettingsController({
     }
     const hiddenRule = status.closest('.settings-inheritance-field[hidden]');
     if (hiddenRule?.querySelector('[data-rule-property="message"]')) hiddenRule.hidden = false;
+    if (dom.outstandingTimeoutEmail.contains(status)) dom.outstandingTimeoutEmail.open = true;
     const button = resetControl(status);
     const target = button || (status === dom.clearLogo ? dom.brandingStatus : status);
     if (!button) target.tabIndex = -1;
@@ -2180,7 +2254,6 @@ export function createSettingsController({
     const configuredSystem = object(stored.configuredSystem);
     const libraryOverride = object(stored.libraryOverride);
     const systemSettings = object(stored.systemSettings);
-    renderCurrentStaffUrlSuggestion();
     const effective = object(data.effective);
     const effectivePatron = object(data.ui_text || effective);
     const systemWorkflow = { ...mergeConfigured(configuredSystem.workflow, null), ...data.systemValues?.workflow,
@@ -2199,24 +2272,12 @@ export function createSettingsController({
 
     dom.version.value = data.version || '';
     setSystemFields(systemSettings);
+    renderCurrentStaffUrlSuggestion();
     const polaris = configuredSystem.polaris || stored.polaris;
     setPolarisFields(polaris);
     for (const [key, id, kind] of WORKFLOW_FIELDS) writeControl(document.getElementById(id), property(workflow, key));
     renderCrossLibraryHelp();
-    const tomSelect = document.getElementById('excluded-promotion-toms');
-    const savedToms = systemWorkflow.excludedPromotionToms;
-    const choices = new Map((data.promotionToms || []).map(tom => [tom.searchCode, tom.description]));
-    for (const code of savedToms || []) {
-      if (!choices.has(code)) choices.set(code, `${code} (saved code, description unavailable)`);
-    }
-    tomSelect.replaceChildren(...Array.from(choices, ([value, text]) => {
-      const option = node('option', { value, text });
-      option.selected = savedToms?.includes(value) === true;
-      return option;
-    }));
-    tomSelect.disabled = !isSystem() || !data.promotionToms?.length || !Array.isArray(savedToms);
-    document.getElementById('promotion-toms-status').textContent = !data.promotionToms?.length
-      ? 'Polaris TOM choices are unavailable. Reload settings to retry.' : '';
+    renderPromotionToms(data.promotionToms, systemWorkflow.excludedPromotionToms);
     setScopedFields(patron, PATRON_FIELDS);
     setSender(email);
     acceptedPostmarkToken = property(configuredSystem.email, 'hasPostmarkToken') === true;
@@ -2229,13 +2290,12 @@ export function createSettingsController({
     placeholders.populate(data.templatePlaceholders, data.staffTemplateDefinitions);
     setRejectionTemplateOptions(data, workflow);
 
+    dom.outstandingTimeoutEmail.open = false;
     configureScopedFields();
     syncCommonAuthorsOptions(commonAuthorsOptionsHadFocus);
     patronPlaceholders.refresh();
     suggestionLimitPlaceholders.refresh();
-    dom.systemContext.hidden = isSystem();
-    root.querySelector('#settings-library-context-title').textContent = `Editing ${data.organization?.name || 'this library'} settings`;
-    dom.switchSystem.hidden = state.staff?.role !== 'super_admin';
+    dom.saveScope.textContent = isSystem() ? 'System level' : data.organization?.name || scopedStaffLabel();
     dom.clearLogo.textContent = isSystem() ? 'Clear system image' : 'Clear image (use inherited image)';
     renderSavedCustomizations();
     updateScopeOptionLabels();
@@ -2245,6 +2305,8 @@ export function createSettingsController({
     renderStaffUsers({ discard: true });
     dom.scope.value = state.scope;
     state.baselineSnapshot = snapshotForm(dom.form);
+    renderTimeoutEmail(document.getElementById('outstanding-timeout-enabled').checked,
+      document.getElementById('outstanding-timeout-send-email').checked);
     state.baselineOwnership = ownershipSnapshot();
     updateDirtyState();
   }
@@ -2718,11 +2780,8 @@ export function createSettingsController({
       if (state.scalarIntents.has(LOGO_RESET_KEY) && hasSavedLibraryLogo()) branding.clearLogo = true;
     }
 
-    const tomSelect = document.getElementById('excluded-promotion-toms');
-    if (isSystem() && !tomSelect.disabled) {
-      const selected = controlValue(tomSelect);
-      const baseline = state.baselineSnapshot.find(item => item[0] === tomSelect.id)?.[1];
-      if (!sameSnapshot(selected, baseline)) workflow.excludedPromotionToms = selected;
+    if (isSystem() && promotionTomsChanged(new Map(state.baselineSnapshot))) {
+      workflow.excludedPromotionToms = [...dom.promotionTomOptions.querySelectorAll('input:checked')].map(input => input.value);
     }
     payload.workflow = workflow;
     payload.patron = patron;
@@ -2830,7 +2889,7 @@ export function createSettingsController({
     const mutation = beginSettingsMutation('administration-settings-save', settingsDraft);
     if (!mutation) return;
     state.saving = true;
-    dom.save.disabled = true;
+    updateDirtyState();
     notify('Saving settings...');
     let committed = false;
     let deletedFormatCount = 0;
@@ -2926,10 +2985,10 @@ export function createSettingsController({
   }
 
   async function resetSettings() {
-    if (isSystem() || !state.data || state.conflict || state.awaitingReload || state.pendingMutation) return;
-    if (!await confirmSettings('Reset inherited overrides?',
+    if (!canResetAll()) return;
+    if (!await confirmSettings(`Reset all inherited overrides for ${dom.saveScope.textContent}?`,
       `${isDirty() ? 'Discard unsaved settings changes and reset' : 'Reset'} this library's inherited overrides to the current system values? Library-owned custom fields, formats, rejection templates, auto-claim rules and their history are preserved.`,
-      'Reset inherited overrides', 'danger')) return;
+      'Reset all inherited overrides', 'danger')) return;
     const mutation = beginSettingsMutation('administration-settings-reset', settingsDraft);
     if (!mutation) return;
     let committed = false;
@@ -2968,7 +3027,13 @@ export function createSettingsController({
       }
     } finally {
       finishSettingsMutation(mutation);
-      if (isSettingsContextCurrent(mutation.context)) updateDirtyState();
+      if (isSettingsContextCurrent(mutation.context)) {
+        updateDirtyState();
+        if (state.visible && (document.activeElement === document.body || document.activeElement === dom.resetTrigger)) {
+          if (root.classList.contains('bounded')) restoreResetFocus();
+          else dom.refresh.focus();
+        }
+      }
     }
   }
 
@@ -3197,8 +3262,7 @@ export function createSettingsController({
     }
   }
 
-  async function changeScope() {
-    const next = dom.scope.value;
+  async function changeScope(next = dom.scope.value, reveal) {
     if (next === state.scope) return;
     if (state.pendingMutation) {
       dom.scope.value = state.scope;
@@ -3215,8 +3279,10 @@ export function createSettingsController({
     if (!departure) return false;
     const target = await prepareScope(next);
     if (!target?.isCurrent() || !await departure.revalidate() || !target.isCurrent() || !departure.commit()) return false;
-    target.accept(); onScopeChange?.(next);
-    if (state.activePanel === 'staff') await loadStaffAccess({ silent: true });
+    target.accept();
+    const panel = reveal?.(false) ? state.activePanel : undefined;
+    onScopeChange?.(next, panel);
+    if (!reveal && state.activePanel === 'staff') await loadStaffAccess({ silent: true });
     return true;
   }
 
@@ -3259,6 +3325,7 @@ export function createSettingsController({
     if (changed) {
       if (!emailTest.retainForDeparture()) return false;
       if (state.activePanel === 'patron') retireCopyAttempt();
+      closeResetActions();
       closeResetChooser();
       if (commonAuthorsResetReveal) {
         commonAuthorsResetReveal = false;
@@ -3429,45 +3496,53 @@ export function createSettingsController({
     syncTabOrientation();
     if (compactNavigation) listen(compactNavigation, 'change', syncTabOrientation);
     listen(dom.commonAuthorsEnabled, 'change', () => syncCommonAuthorsOptions());
+    listen(dom.promotionTomSearch, 'input', filterPromotionToms);
+    listen(dom.promotionTomSearch, 'keydown', event => {
+      if (event.key === 'Enter' && !event.isComposing) event.preventDefault();
+    });
+    listen(dom.promotionTomOptions, 'change', renderPromotionTomCount);
     for (const id of [
       'outstanding-timeout-enabled', 'outstanding-timeout-send-email',
       'hold-pickup-timeout-enabled', 'pending-hold-timeout-enabled', 'additional-copy-timeout-enabled'
     ]) {
       listen(document.getElementById(id), 'change', applyTimeoutDependencies);
     }
+    listen(dom.systemStaffUrl, 'input', () => renderCurrentStaffUrlSuggestion());
+    listen(dom.systemStaffUrl, 'change', () => renderCurrentStaffUrlSuggestion());
     listen(dom.useCurrentStaffUrl, 'click', () => {
       if (!currentStaffUrlSuggestion || disposed || !state.visible || state.staff?.role !== 'super_admin' ||
           !isSystem() || state.activePanel !== 'staff' || !state.data || state.loading || state.saving ||
           state.pendingMutation || state.awaitingReload || state.outcomeUncertain || dom.form.inert ||
           dom.useCurrentStaffUrl.matches(':disabled') || dom.systemStaffUrl.matches(':disabled')) return;
-      const alreadyCurrent = dom.systemStaffUrl.value === currentStaffUrlSuggestion;
       dom.systemStaffUrl.value = currentStaffUrlSuggestion;
+      dom.systemStaffUrl.focus();
       dom.systemStaffUrl.dispatchEvent(new window.Event('input', { bubbles: true }));
       dom.systemStaffUrl.dispatchEvent(new window.Event('change', { bubbles: true }));
-      renderCurrentStaffUrlSuggestion(alreadyCurrent ? 'unchanged' : 'applied');
+      renderCurrentStaffUrlSuggestion('applied');
     });
-    listen(dom.scope, 'change', changeScope);
+    listen(dom.scope, 'change', () => changeScope());
     for (const button of root.querySelectorAll('[data-settings-target]')) {
       const target = root.querySelector(`#${button.dataset.settingsTarget}`);
       const panel = target.closest('[data-settings-panel-content]');
-      listen(button, 'click', () => {
-        if (!state.visible || !state.data || state.loading || state.pendingMutation || state.awaitingReload ||
-            dom.form.inert || button.matches(':disabled')) return;
-        if (activatePanel(panel.dataset.settingsPanelContent, true)) {
+      const inPage = button.matches('a');
+      const reveal = (updateUrl = true) => {
+        const name = panel.dataset.settingsPanelContent;
+        if ((inPage && name === state.activePanel) || activatePanel(name, updateUrl)) {
           target.focus({ preventScroll: true });
-          const explanation = target.closest('fieldset:disabled')?.previousElementSibling;
-          const showExplanation = explanation?.matches('.settings-scope-explanation:not([hidden])');
-          if (showExplanation) explanation.scrollIntoView?.({ block: 'start', inline: 'nearest', behavior: 'instant' });
-          target.scrollIntoView?.({ block: showExplanation ? 'nearest' : 'start', inline: 'nearest', behavior: 'instant' });
+          target.scrollIntoView?.({ block: 'start', inline: 'nearest', behavior: 'instant' });
+          return true;
         }
+      };
+      listen(button, 'click', event => {
+        if (inPage) event.preventDefault();
+        if (!state.visible || !state.data || state.loading || state.pendingMutation || state.awaitingReload ||
+            dom.form.inert || button.matches(':disabled') || button.closest('[hidden]')) return;
+        if (button.hasAttribute('data-settings-system-shortcut') && !isSystem()) {
+          if (state.staff?.role !== 'super_admin') return;
+          void changeScope('system', reveal);
+        } else reveal();
       });
     }
-    listen(dom.switchSystem, 'click', async () => {
-      if (state.staff?.role !== 'super_admin') return;
-      dom.scope.value = 'system';
-      await changeScope();
-      if (!disposed && state.visible && dom.scope.isConnected) dom.scope.focus();
-    });
     for (const [buttonId, control, label] of [
       ['copy-patron-public-url', dom.publicUrl, 'Patron URL'],
       ['copy-patron-iframe', dom.iframeMarkup, 'Iframe markup'],
@@ -3522,8 +3597,26 @@ export function createSettingsController({
       if (!await confirmSettings('Discard settings changes?', 'Discard unsaved settings changes?', 'Discard changes', 'danger')) return;
       await load({ silent: true });
     });
-    listen(dom.reset, 'click', resetSettings);
-    listen(dom.resetIndividual, 'click', openResetChooser);
+    listen(dom.resetTrigger, 'click', () => {
+      if (state.visible && !dom.resetTrigger.disabled && !dom.resetTrigger.hidden && !dom.saveBar.inert) {
+        dom.resetActions.showModal();
+      }
+    });
+    listen(dom.closeResetActions, 'click', () => closeResetActions(true));
+    listen(dom.resetActions, 'cancel', event => {
+      event.preventDefault();
+      closeResetActions(true);
+    });
+    listen(dom.reset, 'click', () => {
+      if (!dom.resetActions.open) return;
+      closeResetActions(true);
+      void resetSettings();
+    });
+    listen(dom.resetIndividual, 'click', () => {
+      if (!dom.resetActions.open) return;
+      closeResetActions(true);
+      openResetChooser();
+    });
     listen(dom.closeResetChooser, 'click', () => closeResetChooser(true));
     listen(dom.resetChooser, 'cancel', event => {
       event.preventDefault();
@@ -3597,6 +3690,7 @@ export function createSettingsController({
     if (disposed) return false;
     if (state.pendingMutation || state.outcomeUncertain) return false;
     retireCopyAttempt();
+    closeResetActions();
     closeResetChooser();
     state.visible = false;
     clearGlobalNotification?.();

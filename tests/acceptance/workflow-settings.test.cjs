@@ -58,13 +58,16 @@ test('system and inherited patron-code pickers fit their scroll region at native
     footer.classList.add('attention');
     root.querySelector('#settings-save-title').textContent = 'Unsaved changes';
     root.querySelector('#settings-discard').hidden = false;
-    root.querySelector('#settings-reset').hidden = false;
+    root.querySelector('#settings-reset-trigger').hidden = false;
     bindSettingsScrolling(root, new AbortController().signal);
   });
   const input = page.locator('#patron-code-picker');
   const sizes = [[1440, 1000, 2], [1280, 900, 1.5], [1440, 1000, 1], [390, 844, 1], [720, 340, 1]];
   for (const [system, width, height, zoom] of [true, false].flatMap(system => sizes.map(size => [system, ...size]))) {
-    await page.evaluate(system => window.editors.populate({ ...window.pickerData, orgId: system ? 'system' : '2' }, system), system);
+    await page.evaluate(system => {
+      document.getElementById('settings-save-scope').textContent = system ? 'System level' : 'Library Two';
+      window.editors.populate({ ...window.pickerData, orgId: system ? 'system' : '2' }, system);
+    }, system);
     await page.setViewportSize({ width, height });
     await nativeZoom(context, page, zoom);
     await page.locator('#patron-code-eligibility-message').focus();
@@ -211,6 +214,9 @@ test('provider inputs and actions align with inherited and pinned column statuse
       const geometry = await providerGeometry(page);
       assert.equal(geometry.rows.length, 1);
       assert.equal(geometry.rows[0].library, mode !== 'system');
+      const row = page.locator('.settings-provider-row');
+      assert.equal(await row.locator('.settings-row-actions > button').count(), mode === 'system' ? 3 : 0);
+      assert.equal(await row.locator('.settings-inheritance-status').count(), mode === 'inherited' ? 1 : mode === 'pinned' ? 4 : 0);
       if (artifacts) await fs.writeFile(path.join(artifacts, `${mode}-${width}.json`), JSON.stringify(geometry, null, 2));
       assert.equal(await page.evaluate(() => document.documentElement.scrollWidth > innerWidth), false);
     }

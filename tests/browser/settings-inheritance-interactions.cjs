@@ -116,7 +116,8 @@ exports.verifyInheritanceInteractions = async (page, args, report, ready, scan, 
       assert.equal(await label.evaluate(node => document.activeElement === node), true);
       await discard();
       assert.equal(await label.inputValue(), provider.label);
-      assert.match(await row.locator('[data-provider-status="label"]').textContent(), /^Using system value$/);
+      assert.equal(await row.locator('[data-provider-status]').count(), 0);
+      assert.deepEqual(await row.locator('.settings-inheritance-status').allTextContents(), ['Using system value']);
       await page.locator('#settings-nav-patron').click();
       assert.equal(await title.inputValue(), acceptedTitle);
       assert.equal(await page.locator('#settings-discard').isHidden(), true);
@@ -148,10 +149,11 @@ exports.verifyInheritanceInteractions = async (page, args, report, ready, scan, 
 };
 
 function resetChooser(page) {
-  const trigger = page.locator('#settings-reset-individual'), dialog = page.locator('#settings-reset-chooser');
+  const trigger = page.locator('#settings-reset-trigger'), dialog = page.locator('#settings-reset-chooser');
   const choice = label => dialog.getByRole('button', { name: label, exact: true });
   const open = async () => {
     await trigger.press('Enter');
+    await page.locator('#settings-reset-individual').press('Enter');
     await dialog.waitFor();
   };
   const choose = async label => {
@@ -190,7 +192,8 @@ async function verifyCustomizationDiscovery(page, args, report, ready, scan, sav
   };
   await post({
     patron: { pageTitle: system.systemValues.patron.pageTitle },
-    workflow: { commonAuthorsEnabled: false, commonAuthorsList: [], autoPromote: false },
+    workflow: { commonAuthorsEnabled: false, commonAuthorsList: [], autoPromote: false,
+      outstandingTimeoutEnabled: false, outstandingTimeoutSendEmail: true },
     email: { fromName: 'Library sender' },
     templates: [template({ subject: librarySubject, body: libraryBody })]
   }, scope);
@@ -219,9 +222,10 @@ async function verifyCustomizationDiscovery(page, args, report, ready, scan, sav
     assert.equal(await choice('Purchase reminder → Subject').count(), 1);
     assert.equal(await choice('Purchase reminder → Message body').count(), 1);
     assert.equal(await choice('Common creators → Common creator list').count(), 1);
-    assert.equal(await choice('Suggestion and eligibility → Automatically promote approved purchases when an eligible catalog match is found').count(), 1);
+    assert.equal(await choice('Automatic purchase promotion → Enable automatic purchase promotion').count(), 1);
+    assert.equal(await choice('Timeout rules → Send auto-rejection email').count(), 1);
     assert.equal(await dialog.getByRole('button', { name: /Owned format|Owned reset witness/ }).count(), 0);
-    assert.equal(await active(dialog.getByRole('button', { name: 'Close' })), true);
+    assert.equal(await active(dialog.getByRole('button', { name: 'Close', exact: true })), true);
     await page.setViewportSize({ width: 320, height: 800 });
     await scan('customization-chooser-mobile');
     await page.emulateMedia({ colorScheme: 'dark' });
@@ -250,6 +254,23 @@ async function verifyCustomizationDiscovery(page, args, report, ready, scan, sav
     await page.setViewportSize({ width: 1280, height: 900 });
     await choose('Purchase reminder → Subject');
     assert.equal(await subject.inputValue(), librarySubject);
+
+    await nav('workflow');
+    const timeout = page.locator('#outstanding-timeout-email');
+    const sendEmail = timeout.locator('#outstanding-timeout-send-email');
+    assert.match(await timeout.locator('summary').innerText(), /Customized/);
+    assert.equal(await sendEmail.isHidden(), true);
+    await choose('Timeout rules → Send auto-rejection email');
+    const resetEmail = timeout.locator('[data-setting-key="outstandingTimeoutSendEmail"] .settings-use-system');
+    assert.equal(await active(resetEmail), true);
+    assert.equal(await sendEmail.isDisabled(), true);
+    assert.equal(await sendEmail.isChecked(), true);
+    await resetEmail.press('Enter');
+    assert.match(await timeout.locator('summary').innerText(), /Unsaved changes/);
+    await choose('Timeout rules → Send auto-rejection email (reset pending)');
+    assert.equal(await active(timeout.locator('[data-settings-reset-key="workflow.outstandingTimeoutSendEmail"]')), true);
+    assert.deepEqual(writes, []);
+    await discard();
 
     await choose('Common creators → Common creator list');
     const creatorReset = page.locator('#common-creators-inherit-field .settings-use-system');
@@ -321,7 +342,8 @@ async function verifyCustomizationDiscovery(page, args, report, ready, scan, sav
   } finally {
     page.off('request', record);
     await post({ templates: [template({ subject: original.subject })] });
-    await post({ workflow: { commonAuthorsEnabled: null, commonAuthorsList: null, autoPromote: null },
+    await post({ workflow: { commonAuthorsEnabled: null, commonAuthorsList: null, autoPromote: null,
+      outstandingTimeoutEnabled: null, outstandingTimeoutSendEmail: null },
       templates: [template({ reset: true })] }, scope);
     if (report.customizationDiscovery) await reload();
   }
@@ -329,18 +351,21 @@ async function verifyCustomizationDiscovery(page, args, report, ready, scan, sav
 
 async function verifyDuplicateTemplateResets(page, args, report, saveSettings, { read }) {
   const keys = ['a', 'b'].map(suffix => `rejection:audit_duplicate_${suffix}_${args.formatCode}`);
+  const cards = keys.map(key => page.locator(`[data-template-key="${key}"]`));
   const subjects = ['Library duplicate A', 'Library duplicate B'];
-  const { choice, open, choose } = resetChooser(page);
+  const subjectChoice = subject => `Duplicate rejection (${subject}) → Subject`;
+  const { dialog, choice, open, choose } = resetChooser(page);
+  const choices = () => dialog.locator('[data-reset-choice]').allTextContents();
   const before = await read(args.scopeId);
   await open();
+  const savedChoices = await choices();
   for (const subject of subjects) {
-    assert.equal(await choice(`Duplicate rejection (${subject}) → Subject`).count(), 1);
+    assert.equal(await choice(subjectChoice(subject)).count(), 1);
     assert.equal(await choice(`Duplicate rejection (${subject}) → Entire template`).count(), 1);
   }
   await page.keyboard.press('Escape');
-  for (const [index, key] of keys.entries()) {
-    await choose(`Duplicate rejection (${subjects[index]}) → Subject`);
-    const card = page.locator(`[data-template-key="${key}"]`);
+  for (const [index, card] of cards.entries()) {
+    await choose(subjectChoice(subjects[index]));
     const toggle = card.locator('[data-template-toggle]');
     assert.equal(await toggle.getAttribute('aria-expanded'), 'true');
     assert.ok((await toggle.textContent()).includes(`Duplicate rejection (${subjects[index]})`));
@@ -348,9 +373,38 @@ async function verifyDuplicateTemplateResets(page, args, report, saveSettings, {
     assert.equal(await active(reset), true);
     assert.equal(await reset.evaluate(node => node.matches(':focus-visible')), true);
   }
+  const first = cards[0], subject = first.locator('.template-subject');
+  const subjectStatus = first.locator('[data-template-status="subject"]');
+  await subject.fill(subjects[1]);
+  assert.equal(await active(subject), true);
+  assert.equal(await subjectStatus.locator('.settings-inheritance-status').textContent(), 'Library setting · Unsaved');
+  for (const card of cards) {
+    const id = await card.getAttribute('data-template-source-id');
+    assert.match(id, /^\d+$/);
+    const name = `Duplicate rejection (Template ${id}) · Customized`;
+    assert.equal(await card.getByRole('button', { name, exact: true }).getAttribute('aria-expanded'), 'true');
+    assert.equal(await card.locator('.settings-template-subject-excerpt').innerText(), `Subject: ${subjects[1]}`);
+  }
   assert.equal((await read(args.scopeId)).version, before.version);
-  await choose(`Duplicate rejection (${subjects[0]}) → Subject`);
-  await page.locator(`[data-template-key="${keys[0]}"] [data-template-status="subject"] .settings-use-system`).press('Enter');
+
+  await open();
+  assert.deepEqual(await choices(), savedChoices, 'The reset chooser still uses saved template summaries.');
+  await page.keyboard.press('Escape');
+  const firstChoice = subjectChoice(subjects[0]);
+  await choose(firstChoice);
+  await subjectStatus.locator('.settings-use-system').press('Enter');
+  const inheritedSubject = 'System duplicate A';
+  assert.equal(await subject.inputValue(), inheritedSubject);
+  assert.equal(await active(subject), true);
+  assert.equal(await subjectStatus.locator('.settings-inheritance-status').textContent(), 'Using system value · Unsaved');
+  for (const [index, currentSubject] of [inheritedSubject, subjects[1]].entries()) {
+    const name = `Duplicate rejection (${currentSubject}) · Customized`;
+    assert.equal(await cards[index].getByRole('button', { name, exact: true }).getAttribute('aria-expanded'), 'true');
+    assert.equal(await cards[index].locator('.settings-template-subject-excerpt').innerText(), `Subject: ${currentSubject}`);
+  }
+  await open();
+  assert.deepEqual(await choices(), savedChoices.map(label => label === firstChoice ? `${label} (reset pending)` : label));
+  await page.keyboard.press('Escape');
   const payload = await saveSettings();
   assert.deepEqual(payload.templates.map(item => [item.templateKey, item.subject]), [[keys[0], null]]);
   const after = (await read(args.scopeId)).stored.libraryOverride.templates;

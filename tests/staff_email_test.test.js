@@ -948,7 +948,13 @@ const recoveryFixture = journey => fixture(async environment => {
           assert.equal(result.hidden, false, `${panel}/${order}: completed history must not hide saved readiness guidance`);
           assert.match(result.textContent, guidance);
           assert.equal(root.querySelector('[data-email-test="send"]').disabled, true);
-          assert.match(root.querySelector('[data-email-test="context"]').textContent, /Live email via Postmark/);
+          if (panel === 'settings') {
+             const delivery = root.querySelector('[data-email-test="delivery"]');
+             assert.equal(delivery.textContent, 'Saved delivery mode: Postmark');
+             assert.equal(delivery.classList.contains('settings-email-test-live'), false);
+          } else {
+             assert.equal(root.querySelector('[data-email-test="context"] dd:last-child').textContent, 'Postmark');
+          }
           status = 'failed'; await controller.refresh();
           assert.match(result.textContent, /Acceptance is unconfirmed/);
           assert.match(result.textContent, guidance, 'readiness and unresolved outcome guidance remain independently visible');

@@ -22,6 +22,39 @@ const EVENTS = {
 };
 let nextCardId = 0;
 
+function duplicateLabelGroups(labels) {
+  const groups = new Map();
+  for (const [index, label] of labels.entries()) {
+    const key = label.trim().replace(/\s+/g, ' ').toLowerCase();
+    if (!groups.has(key)) groups.set(key, []);
+    groups.get(key).push(index);
+  }
+  return [...groups.values()].filter(group => group.length > 1);
+}
+
+export function templateLabelSuffixes(templates) {
+  const names = templates.map(template => template.name);
+  const identities = templates.map(({ identity }) => identity ? ` (${identity})` : '');
+  const subjects = templates.map(({ subject = '' }) => {
+    const text = subject.trim().replace(/\s+/g, ' ');
+    return text.length > 48 ? `${text.slice(0, 47)}…` : text;
+  });
+  const suffixes = names.map(() => '');
+  for (const group of duplicateLabelGroups(names)) {
+    const excerpts = new Set(group.map(index => subjects[index]));
+    const distinctSubjects = excerpts.size === group.length && !excerpts.has('');
+    for (const index of group) {
+      if (identities[index]) suffixes[index] = distinctSubjects ? ` (${subjects[index]})` : identities[index];
+    }
+  }
+  const collisions = () => duplicateLabelGroups(names.map((name, index) => name + suffixes[index]));
+  for (const group of collisions()) {
+    for (const index of group) suffixes[index] = identities[index];
+  }
+  // Literal names can also match ID labels. Unique trailing identities distinguish the full collection.
+  return collisions().length ? identities : suffixes;
+}
+
 export function supportedPlaceholderKeys(templateKey, usage, staffDefinitions = []) {
   const staffTemplate = staffDefinitions.find(item => item?.templateKey === templateKey);
   if (usage === 'builtin' && staffTemplate) return (staffTemplate.placeholders || []).map(item => item.key);
@@ -54,6 +87,7 @@ export function createEmailTemplatePlaceholders({ root, panel, listen, captureCo
   let opened = null;
   let validationNotice = null;
   let focusSequence = 0, restoringEditorFocus = false;
+  let nextDraftNumber = 0;
   const status = make('span', 'sr-only');
   status.setAttribute('role', 'status');
   status.setAttribute('aria-live', 'polite');
@@ -144,11 +178,38 @@ export function createEmailTemplatePlaceholders({ root, panel, listen, captureCo
     return control.value;
   }
 
+  function refreshNameQualifiers() {
+    const shown = [...panel.querySelectorAll('fieldset.settings-template, .settings-template-row')]
+      .map(owner => cards.get(owner)).filter(Boolean);
+    const suffixes = templateLabelSuffixes(shown.map(card => {
+      const id = card.owner.dataset.templateSourceId || card.owner.dataset.templateId;
+      const identity = card.owner.matches('.settings-template-row')
+        ? id ? `Template ${id}` : `New template ${card.draftNumber}`
+        : null;
+      return { name: card.titleText.textContent, subject: effectiveText(card, 'subject'), identity };
+    }));
+    for (const [index, card] of shown.entries()) {
+      const text = suffixes[index];
+      const current = card.title.querySelector('[data-template-name-qualifier]');
+      if (!text) {
+        current?.remove();
+      } else if (!current) {
+        const label = make('span', '', text);
+        label.dataset.templateNameQualifier = '';
+        card.titleText.after(label);
+      } else if (current.textContent !== text) {
+        current.textContent = text;
+      }
+    }
+  }
+
   function refreshCard(card) {
     const target = identity(card.owner);
     card.titleText.textContent = target.name;
-    card.event.textContent = target.usage === 'builtin'
-      ? definitionFor(card)?.whenSent || EVENTS[target.key] || '' : 'Named template';
+    card.ownership.textContent = captureContext()?.scope === 'system' ? ' · System template'
+      : target.kind === 'custom' ? ' · Library template' : ' · Inherited template';
+    card.event.textContent = target.usage === 'builtin' ? definitionFor(card)?.whenSent || EVENTS[target.key] || '' : '';
+    card.event.hidden = !card.event.textContent;
     const subject = effectiveText(card, 'subject');
     const body = effectiveText(card, 'body');
     const excerpt = value => {
@@ -156,7 +217,6 @@ export function createEmailTemplatePlaceholders({ root, panel, listen, captureCo
       return text.length > 120 ? `${text.slice(0, 119)}…` : text;
     };
     card.subjectExcerpt.textContent = `Subject: ${excerpt(subject)}`;
-    card.bodyExcerpt.textContent = `Body: ${excerpt(body)}`;
     card.previewSubject.textContent = exampleTemplateText(subject, target.key, target.usage, advertised, [...staffDefinitions.values()]);
     const exampleBody = target.usage === 'builtin' && target.key !== 'hold_placed' ? body.replaceAll('\\n', '\n') : body;
     card.previewBody.textContent = exampleTemplateText(exampleBody, target.key, target.usage, advertised, [...staffDefinitions.values()]);
@@ -339,7 +399,8 @@ export function createEmailTemplatePlaceholders({ root, panel, listen, captureCo
 
   function ensureCard(owner) {
     if (cards.has(owner)) return cards.get(owner);
-    const card = { owner, entries: [] };
+    const draftNumber = owner.matches('.settings-template-row') && !owner.dataset.templateId ? ++nextDraftNumber : null;
+    const card = { owner, entries: [], draftNumber };
     owner.classList.add('settings-template-card');
     const legend = owner.querySelector('legend');
     if (legend) legend.classList.add('sr-only');
@@ -353,16 +414,18 @@ export function createEmailTemplatePlaceholders({ root, panel, listen, captureCo
     chevron.setAttribute('aria-hidden', 'true');
     card.title = make('strong', 'settings-template-title');
     card.titleText = make('span');
-    card.title.append(card.titleText);
-    card.event = make('span', 'settings-template-event');
-    const excerpt = make('span', 'settings-template-excerpts');
+    card.ownership = make('span', 'settings-template-source');
+    card.title.append(card.titleText, card.ownership);
+    card.event = make('p', 'settings-template-event field-help');
     card.subjectExcerpt = make('span', 'settings-template-subject-excerpt');
-    card.bodyExcerpt = make('span', 'settings-template-body-excerpt');
-    excerpt.append(card.subjectExcerpt, card.bodyExcerpt);
-    card.toggle.append(chevron, card.title, card.event, excerpt);
+    card.toggle.append(chevron, card.title, card.subjectExcerpt);
     card.details = make('div', 'settings-template-details');
     card.details.id = `email-template-card-${++nextCardId}`;
     card.details.hidden = true;
+    card.title.id = `${card.details.id}-title`;
+    card.subjectExcerpt.id = `${card.details.id}-subject-excerpt`;
+    card.toggle.setAttribute('aria-labelledby', card.title.id);
+    card.toggle.setAttribute('aria-describedby', card.subjectExcerpt.id);
     card.toggle.setAttribute('aria-controls', card.details.id);
     const admin = make('div', 'settings-template-admin');
     const layout = make('div', 'settings-template-layout');
@@ -388,7 +451,7 @@ export function createEmailTemplatePlaceholders({ root, panel, listen, captureCo
     card.error.id = `${card.details.id}-error`;
     card.error.setAttribute('role', 'alert');
     layout.append(editor, preview);
-    card.details.append(admin, layout, card.error);
+    card.details.append(card.event, admin, layout, card.error);
     owner.append(card.toggle, card.details);
     for (const control of editor.querySelectorAll('[data-template-field]')) card.entries.push(createEntry(card, control));
     if (owner.dataset.templateAudience === 'staff') {
@@ -427,6 +490,7 @@ export function createEmailTemplatePlaceholders({ root, panel, listen, captureCo
       }
       refreshCard(card);
     }
+    refreshNameQualifiers();
   }
 
   function showError(control, message = control.validationMessage) {
@@ -461,6 +525,7 @@ export function createEmailTemplatePlaceholders({ root, panel, listen, captureCo
       card.validationContext = null;
     }
     refreshCard(card);
+    if (event.target.matches('.template-display-name, [data-template-field="subject"]')) refreshNameQualifiers();
     if (!restoringEditorFocus && event.target.matches('input[type="text"]')) {
       const sequence = ++focusSequence, context = captureContext();
       // A single-line edit can move the caret horizontally while its row is clipped.

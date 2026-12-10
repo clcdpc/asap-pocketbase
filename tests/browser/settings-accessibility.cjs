@@ -123,12 +123,13 @@ async function verifyOverviewShortcuts(page, scope, bounded) {
     assert.ok(proof.fullVertical && proof.unobscured, JSON.stringify(proof));
     return proof;
   };
-  const activate = async (shortcut, panel, heading) => {
+  const activate = async (shortcut, panel, heading, expectedScope = scope) => {
     await shortcut.press('Enter');
+    await page.waitForFunction(id => document.activeElement.id === id, heading);
     const proof = await assertRevealed(page.locator(`#${heading}`));
     assert.ok(proof.active && proof.focusVisible && proof.outlineWidth >= 2, JSON.stringify(proof));
     assert.equal(await page.locator(`#settings-nav-${panel}`).getAttribute('aria-selected'), 'true');
-    assert.equal(await page.locator('#settings-scope').inputValue(), scope);
+    assert.equal(await page.locator('#settings-scope').inputValue(), expectedScope);
     assert.equal(await page.locator('#settings-save').isDisabled(), true);
   };
 
@@ -137,35 +138,32 @@ async function verifyOverviewShortcuts(page, scope, bounded) {
   for (const [name, panel, heading] of [
     ['Staff URL settings', 'staff', 'settings-application-url-heading'],
     ['Polaris settings', 'polaris', 'settings-polaris-heading'],
-    ['Manage library participation', 'polaris', 'settings-organization-catalog-heading'],
-    ['Postmark settings', 'smtp', 'settings-postmark-connection-heading'],
+    [system ? 'Manage library participation' : 'Open System participation settings', 'polaris', 'settings-organization-catalog-heading'],
+    ['Postmark settings', 'smtp', 'settings-postmark-heading'],
     ['View staff roster', 'staff', 'staff-roster-heading'],
     ['Public portal settings', 'patron', 'settings-public-patron-heading']
   ]) {
     const shortcut = overview.getByRole('button', { name, exact: true });
-    if (!system && name === 'Manage library participation') {
-      assert.equal(await shortcut.isDisabled(), true);
-      continue;
-    }
-    await activate(shortcut, panel, heading);
+    const switchesScope = !system && ['Staff URL settings', 'Open System participation settings'].includes(name);
+    await activate(shortcut, panel, heading, switchesScope ? 'system' : scope);
     if (name === 'Polaris settings') {
       for (const id of ['btn-test-polaris', 'btn-sync-organizations']) {
         const action = page.locator(`#${id}`);
-        await assertRevealed(action);
-        assert.equal(await action.isEnabled(), system);
+        if (system) await assertRevealed(action);
+        assert.equal(await action.isVisible(), system);
       }
+      if (!system) await assertRevealed(page.locator('#polaris-library-participation'));
     }
-    if (name === 'Manage library participation') {
+    if (heading === 'settings-organization-catalog-heading') {
       const switches = page.locator('#settings-organizations-list').getByRole('switch');
       assert.equal(await switches.count(), 26);
+      await assertRevealed(page.locator('#settings-participation-count'));
+      await assertRevealed(page.locator('#settings-participation-count + p'));
       await assertRevealed(switches.first());
     }
-    if (!system && (name === 'Staff URL settings' || name === 'Postmark settings')) {
-      const notice = page.locator(`#${heading}`).locator('xpath=../preceding-sibling::*[1]');
-      assert.equal(await notice.evaluate(node => node.matches('.settings-scope-explanation')), true);
-      const proof = await focusProof(notice);
-      assert.ok(proof.unobscured && proof.bounds.top >= proof.limits.top - 1 &&
-        proof.bounds.bottom <= proof.limits.bottom + 1, JSON.stringify(proof));
+    if (switchesScope) {
+      await page.locator('#settings-scope').selectOption(scope);
+      await page.waitForFunction(scope => window.accessibilitySettings.currentScope() === scope, scope);
     }
     await start.click();
   }
@@ -173,6 +171,38 @@ async function verifyOverviewShortcuts(page, scope, bounded) {
   await page.locator('#settings-nav-templates').click();
   await activate(page.getByRole('button', { name: 'Edit sender identity' }), 'smtp', 'settings-sender-heading');
   await start.click();
+}
+
+async function verifySectionJumps(page, prove) {
+  await page.locator('#settings-nav-patron').click();
+  const note = page.locator('#patron-login-note');
+  const original = await note.inputValue();
+  await note.fill('Unsaved navigation fixture');
+  for (const [panel, links] of [
+    ['patron', [
+      ['Patron text', 'patron-text-heading'],
+      ['Form setup', 'publication-options-heading'],
+      ['Auto-claim rules', 'auto-claim-rules-heading']
+    ]],
+    ['templates', [
+      ['Patron', 'patron-email-templates-title'],
+      ['Staff', 'staff-email-templates-title']
+    ]]
+  ]) {
+    await page.locator(`#settings-nav-${panel}`).click();
+    const url = page.url(), scope = await page.locator('#settings-save-scope').innerText();
+    for (const [label, heading] of links) {
+      await page.locator(`#settings-${panel}`).getByRole('link', { name: label, exact: true }).press('Enter');
+      await prove(page.locator(`#${heading}`));
+      assert.equal(page.url(), url);
+      assert.equal(await page.locator('#settings-save-scope').innerText(), scope);
+      assert.equal(await page.locator('#settings-save').isEnabled(), true);
+    }
+  }
+  await page.locator('#settings-nav-patron').click();
+  assert.equal(await note.inputValue(), 'Unsaved navigation fixture');
+  await note.fill(original);
+  assert.equal(await page.locator('#settings-save').isDisabled(), true);
 }
 
 async function clampedHorizontalMaximum(control) {
@@ -369,17 +399,16 @@ async function contrast(page, selector, boundary = false) {
 }
 
 async function verifyPromotionTomLayout(page, scan, captureView, setChoicesAvailable) {
-  const select = page.locator('#excluded-promotion-toms');
+  const checklist = page.locator('#excluded-promotion-toms');
+  const search = page.getByRole('searchbox', { name: 'Search material types' });
   const status = page.locator('#promotion-toms-status');
   const scopePicker = page.locator('#settings-scope');
-  const measure = () => select.evaluate(control => {
-    const field = control.closest('.settings-field');
-    const grid = field.closest('.settings-grid');
-    field.scrollIntoView({ block: 'center' });
-    const gridTop = grid.getBoundingClientRect().top;
+  const measure = () => status.evaluate(control => {
+    const help = document.getElementById('promotion-toms-help');
+    help.scrollIntoView({ block: 'center' });
     const bounds = node => {
       const rect = node.getBoundingClientRect();
-      return { top: rect.top - gridTop, bottom: rect.bottom - gridTop,
+      return { top: rect.top, bottom: rect.bottom,
         left: rect.left, right: rect.right, height: rect.height };
     };
     const paragraph = id => {
@@ -393,10 +422,7 @@ async function verifyPromotionTomLayout(page, scan, captureView, setChoicesAvail
         line.left >= box.left - 1 && line.right <= box.right + 1 &&
         document.elementFromPoint((line.left + line.right) / 2, (line.top + line.bottom) / 2) === node) };
     };
-    return { help: paragraph('promotion-toms-help'), status: paragraph('promotion-toms-status'),
-      field: bounds(field), nearby: ['allow-patron-autohold-opt-out', 'auto-promote']
-        .map(id => bounds(document.getElementById(id).closest('.settings-field'))),
-      nextGap: bounds(document.getElementById('patron-code-eligibility')).top - bounds(field).bottom };
+    return { help: paragraph(help.id), status: paragraph(control.id) };
   });
   const reload = async available => {
     setChoicesAvailable(available);
@@ -417,7 +443,7 @@ async function verifyPromotionTomLayout(page, scan, captureView, setChoicesAvail
       await page.waitForFunction(value => window.accessibilitySettings.currentScope() === value &&
         window.accessibilitySettings.isReady(), scope);
     }
-    assert.equal(await select.getAttribute('aria-describedby'), 'promotion-toms-help promotion-toms-status');
+    assert.equal(await checklist.getAttribute('aria-describedby'), 'promotion-toms-help promotion-toms-status');
     assert.equal(await status.getAttribute('role'), 'status');
     await reload(false);
     const unavailable = await measure();
@@ -427,7 +453,9 @@ async function verifyPromotionTomLayout(page, scan, captureView, setChoicesAvail
     assert.ok(unavailable.help.lines > 0 && unavailable.status.lines > 0);
     assert.ok(unavailable.help.readable && unavailable.status.readable, `${name}: every text line must be visible`);
     if (width === 390) assert.ok(unavailable.help.lines > 1 && unavailable.status.lines > 1, `${name}: both paragraphs wrap`);
-    assert.equal(await select.isDisabled(), true);
+    assert.equal(await page.locator('#promotion-toms-search').isDisabled(), true);
+    assert.equal(await checklist.isVisible(), scope === 'system');
+    if (scope !== 'system') assert.match(await page.locator('#promotion-toms-summary').innerText(), /System level.*2 selected/);
     await scan(`${name}-unavailable`);
 
     await reload(true);
@@ -435,14 +463,81 @@ async function verifyPromotionTomLayout(page, scan, captureView, setChoicesAvail
     const availableImage = await captureView(`${name}-available`);
     assert.equal(await status.textContent(), '');
     assert.equal(available.status.height, 0);
-    assert.ok(Math.abs(available.field.bottom - available.help.bottom) <= 1, `${name}: empty status leaves no extra space`);
     assert.ok(available.help.lines > 0 && available.help.readable);
-    assert.deepEqual(available.nearby, unavailable.nearby, `${name}: adjacent controls stay aligned`);
-    assert.ok(available.nextGap >= 0 && Math.abs(available.nextGap - unavailable.nextGap) <= 1);
-    assert.equal(await select.isDisabled(), scope !== 'system');
+    assert.equal(await search.isVisible(), scope === 'system');
     await scan(`${name}-available`);
     results.push({ name, width, height, colorScheme, scope, available, availableImage, unavailable, unavailableImage });
   }
+  return results;
+}
+
+async function verifyPromotionTomEnter(page, writes) {
+  const search = page.getByRole('searchbox', { name: 'Search material types' });
+  const options = page.locator('#promotion-tom-options');
+  const save = page.locator('#settings-save');
+  const checkedCodes = () => options.locator('input:checked').evaluateAll(inputs => inputs.map(input => input.value).sort());
+  const settled = () => page.waitForFunction(() => window.accessibilitySettings.isReady() &&
+    document.getElementById('settings-save-title').textContent === 'No unsaved changes');
+  await page.locator('#settings-form').evaluate(form => {
+    window.settingsSubmissions = 0;
+    form.addEventListener('submit', () => window.settingsSubmissions++);
+  });
+  const results = [];
+  for (const [name, editor, value] of [
+    ['clean', null, null],
+    ['exclusions', null, null],
+    ['workflow', page.locator('#suggestion-limit'), '29'],
+    ['patron', page.locator('#patron-success-message'), 'Your suggestion has been received.']
+  ]) {
+    if (editor) {
+      await page.locator(name === 'workflow' ? '#settings-nav-workflow' : '#settings-nav-patron').click();
+      await editor.fill(value);
+    }
+    await page.locator('#settings-nav-workflow').click();
+    await search.fill('EBOOK');
+    if (name === 'exclusions') await options.getByRole('checkbox', { name: 'eBook', exact: true }).press('Space');
+    const selected = await checkedCodes();
+    assert.deepEqual(selected, name === 'clean' ? ['aeb', 'ebk'] : ['aeb']);
+    assert.equal(await save.isEnabled(), name !== 'clean');
+    const before = writes.length, submissions = await page.evaluate(() => window.settingsSubmissions);
+    await search.scrollIntoViewIfNeeded();
+    await search.press('Enter');
+    assert.equal(await page.evaluate(() => window.settingsSubmissions), submissions, name);
+    assert.equal(writes.length, before, name);
+    assert.equal(await search.evaluate(input => input === document.activeElement && input.matches(':focus-visible')), true);
+    assert.equal(await search.inputValue(), 'EBOOK');
+    assert.equal(await options.getByRole('checkbox').count(), 1);
+    assert.deepEqual(await checkedCodes(), selected);
+    assert.equal(await page.locator('#promotion-toms-count').textContent(), `· ${selected.length} selected`);
+    assert.equal(await page.locator('#settings-scope').inputValue(), 'system');
+    assert.equal(await page.locator('#settings-save-scope').textContent(), 'System level');
+    assert.equal(await page.locator('#settings-nav-workflow').getAttribute('aria-selected'), 'true');
+    assert.equal(await save.isEnabled(), name !== 'clean');
+    if (editor) assert.equal(await editor.inputValue(), value);
+    if (name !== 'clean') {
+      await save.click();
+      await settled();
+      assert.equal(writes.length, before + 1);
+      const payload = writes.at(-1);
+      assert.equal(payload.orgId, 'system');
+      assert.deepEqual(payload.workflow.excludedPromotionToms, name === 'exclusions' ? selected : undefined);
+      if (name === 'workflow') assert.equal(payload.workflow.suggestionLimit, Number(value));
+      if (name === 'patron') assert.equal(payload.patron.successMessage, value);
+      await page.locator('#settings-refresh').click();
+      await settled();
+      assert.deepEqual(await checkedCodes(), selected);
+      if (editor) assert.equal(await editor.inputValue(), value);
+    }
+    results.push(name);
+  }
+  const limit = page.locator('#suggestion-limit');
+  const before = writes.length;
+  await limit.fill('30');
+  assert.equal(await save.isEnabled(), true);
+  await limit.press('Enter');
+  await settled();
+  assert.equal(writes.length, before + 1);
+  assert.equal(writes.at(-1).workflow.suggestionLimit, 30);
   return results;
 }
 
@@ -653,10 +748,14 @@ async function verifyShortFooterOutcomes(page, pointerClick, scan, writes) {
   await scan('short-viewport-save-success');
 
   const reset = async () => {
+    await pointerClick(page.locator('#settings-reset-trigger'));
     const [response] = await Promise.all([
       page.waitForResponse(response => new URL(response.url()).pathname === '/api/asap/staff/settings/reset' &&
         response.request().method() === 'POST'),
-      decideConfirmation(page, () => pointerClick(page.locator('#settings-reset')), dialog => dialog.accept())
+      decideConfirmation(page, () => pointerClick(page.locator('#settings-reset')), async dialog => {
+        assert.match(await page.locator('#confirmation-title').innerText(), /Library Two/);
+        await dialog.accept();
+      })
     ]);
     assert.equal(new URL(response.url()).searchParams.get('organizationId'), '2');
     return response;
@@ -671,6 +770,9 @@ async function verifyShortFooterOutcomes(page, pointerClick, scan, writes) {
   assert.equal(await loginNote.inputValue(), inheritedLoginNote);
   assert.equal(await formNote.inputValue(), '');
   assert.equal(await save.isDisabled(), true);
+  const refresh = page.locator('#settings-refresh');
+  await assertVisibleWithoutScrolling(refresh);
+  assert.equal(await refresh.evaluate(node => node === document.activeElement), true);
   await scan('short-viewport-reset-success');
 
   await loginNote.fill(correctedLoginNote);
@@ -712,6 +814,11 @@ async function verifyPatronClipboard(page, prove, beforeLibraryRead) {
   };
 
   await patronTab.click();
+  const openPortal = page.getByRole('link', { name: 'Open portal', exact: true });
+  assert.equal(await openPortal.getAttribute('href'), await page.locator('#patron-public-url').inputValue());
+  assert.equal(await openPortal.getAttribute('target'), '_blank');
+  assert.match(await openPortal.getAttribute('rel'), /noopener/);
+  assert.ok(await page.getByRole('heading', { name: 'Embed on your website' }).isVisible());
   const previousMessage = await settingsMessage.textContent();
   await page.evaluate(() => Object.defineProperty(navigator, 'clipboard', {
     configurable: true, value: { writeText: async () => { throw new Error('Clipboard denied'); } }
@@ -901,7 +1008,7 @@ async function runSourceComponents(artifacts) {
     });
     const errors = [], external = [], writes = [];
     let tomChoicesAvailable = true, shortFooterFixtures = false;
-    let savedPatronOverrides, libraryVersion = 'settings-v1';
+    let savedPatronOverrides, libraryVersion = 'settings-v1', systemSaveFixture;
     let rosterRead, releaseRosterRead, beforeLibraryRead;
     try {
       await context.route('**/*', async route => {
@@ -912,6 +1019,13 @@ async function runSourceComponents(artifacts) {
           if (route.request().method() !== 'GET') {
             const body = route.request().postDataJSON();
             writes.push(body);
+            if (body.orgId === 'system' && systemSaveFixture) {
+              const configured = systemSaveFixture.stored.configuredSystem;
+              Object.assign(configured.workflow, body.workflow);
+              Object.assign(configured.patron, body.patron);
+              systemSaveFixture.version = `settings-v${writes.length + 1}`;
+              return route.fulfill({ json: { code: 'saved', data: { orgId: body.orgId, version: systemSaveFixture.version } } });
+            }
             if (body.orgId === '2') {
               if (body.patron.loginNote === rejectedLoginNote) {
                 return route.fulfill({ status: 400, json: { code: 'settings_invalid', message: loginNoteError } });
@@ -921,8 +1035,10 @@ async function runSourceComponents(artifacts) {
             }
             return route.fulfill({ json: { code: 'saved', data: { orgId: body.orgId, version: 'settings-v2' } } });
           }
-          const data = settingsData(url.searchParams.get('orgId'));
+          const scope = url.searchParams.get('orgId');
+          const data = scope === 'system' && systemSaveFixture || settingsData(scope);
           if (shortFooterFixtures) {
+            if (data.organization) data.organization.name = 'Library Two ' + 'LongLibraryName'.repeat(6);
             data.stored.configuredSystem.patron.loginNote = inheritedLoginNote;
             data.stored.templates[0].body = shortTemplateBody;
           }
@@ -1097,6 +1213,8 @@ async function runSourceComponents(artifacts) {
         await scan(`consolidated-${name}`);
         await captureView(`consolidated-${name}`);
       }
+      await verifySectionJumps(page, prove);
+      assert.equal(await page.locator('#open-patron-portal').isHidden(), true);
       if (configuration.name === 'desktop') {
         for (const [width, orientation, display] of [[760, 'horizontal', 'flex'], [1280, 'vertical', 'grid']]) {
           await page.setViewportSize({ width, height: 900 });
@@ -1121,11 +1239,27 @@ async function runSourceComponents(artifacts) {
         await prove(enabled);
         await page.keyboard.press('Space');
       }
-      const promotionToms = page.getByRole('listbox', { name: 'Excluded TOMs for automatic promotion' });
+      const promotionToms = page.locator('#excluded-promotion-toms');
+      const searchToms = promotionToms.getByRole('searchbox', { name: 'Search material types' });
+      const ebook = promotionToms.getByRole('checkbox', { name: 'eBook', exact: true });
       await page.locator('#auto-promote').focus();
       await page.keyboard.press('Tab');
-      assert.equal(await promotionToms.evaluate(node => node === document.activeElement), true);
-      assert.deepEqual(await promotionToms.evaluate(node => Array.from(node.selectedOptions, opt => opt.textContent)), ['eBook', 'eAudiobook']);
+      await prove(searchToms);
+      assert.equal(await promotionToms.getByRole('checkbox', { checked: true }).count(), 2);
+      await searchToms.fill('EBOOK');
+      assert.equal(await promotionToms.getByRole('checkbox').count(), 1);
+      assert.equal(await ebook.isChecked(), true);
+      assert.equal(await page.locator('#promotion-toms-count').textContent(), '· 2 selected');
+      assert.equal(await page.locator('#settings-save').isDisabled(), true);
+      await page.keyboard.press('Tab');
+      await prove(ebook);
+      await page.keyboard.press('Space');
+      assert.equal(await page.locator('#promotion-toms-count').textContent(), '· 1 selected');
+      assert.equal(await page.locator('#settings-save').isEnabled(), true);
+      await page.keyboard.press('Space');
+      await searchToms.fill('');
+      assert.equal(await promotionToms.getByRole('checkbox', { checked: true }).count(), 2);
+      assert.equal(await page.locator('#settings-save').isDisabled(), true);
       if (configuration.name === 'desktop') {
         receipt.promotionTomLayout = await verifyPromotionTomLayout(page, scan, captureView, value => { tomChoicesAvailable = value; });
       }
@@ -1636,6 +1770,11 @@ async function runSourceComponents(artifacts) {
       await page.waitForFunction(() => window.accessibilitySettings.currentScope() === '2' && window.accessibilitySettings.isReady());
       if (configuration.zoom === 1) await verifyShortcuts('2');
       if (shortFooterFixtures) {
+        await page.setViewportSize({ width: 320, height: 844 });
+        assert.match(await page.locator('#settings-save-scope').textContent(), /LongLibraryName/);
+        await page.locator('#settings-save-scope').evaluate(node => node.scrollIntoView({ block: 'nearest' }));
+        await scan('library-footer-long-name-reflow');
+        await page.setViewportSize({ width: 390, height: 844 });
         await verifyShortFooterFocus(page, prove, scan);
         assert.equal(writes.length, 1, 'The short-viewport keyboard checks do not save drafts.');
         await verifyShortFooterOutcomes(page, pointerClick, scan, writes);
@@ -1664,20 +1803,26 @@ async function runSourceComponents(artifacts) {
         assert.equal((await prove(note)).caret?.visible, true);
         assert.equal(await note.inputValue(), 'x');
         receipt.libraryFooterResize = { clean, short, tall, shortAgain };
-        assert.equal(await page.locator('#settings-reset').isEnabled(), true);
+        const resetTrigger = page.locator('#settings-reset-trigger');
+        await resetTrigger.press('Enter');
+        assert.equal(await page.locator('#settings-reset').isVisible(), true);
         assert.equal(await page.locator('#settings-reset-individual').isEnabled(), true);
+        await page.keyboard.press('Escape');
+        await prove(resetTrigger);
         await decideConfirmation(page, () => page.locator('#settings-discard').click(), dialog => dialog.accept());
         await page.waitForFunction(() => document.getElementById('settings-save-title').textContent === 'No unsaved changes');
         assert.equal(await note.inputValue(), '');
       }
       await firstTab.click();
-      assert.equal(await page.locator('#excluded-promotion-toms').isDisabled(), true);
-      assert.equal(await page.locator('#manage-library-participation').isDisabled(), true);
+      assert.equal(await page.locator('#promotion-toms-search').isDisabled(), true);
+      assert.equal(await page.locator('#excluded-promotion-toms').isHidden(), true);
+      assert.equal(await page.locator('#manage-library-participation').innerText(), 'Open System participation settings');
       const summary = await contrast(page, '#organizations-status-message'); receipt.contrasts.push({ selector: '#organizations-status-message', ...summary });
       assert.ok(summary.ratios[0] >= 4.5, JSON.stringify(summary));
       await page.locator('#settings-nav-polaris').click();
       assert.equal(await page.locator('#polaris-host').isDisabled(), true);
-      for (const selector of ['#polaris-api-key-status', '#polaris-admin-pass-status']) {
+      assert.equal(await page.locator('#polaris-host').isHidden(), true);
+      for (const selector of ['#settings-polaris .settings-managed-summary p:first-child', '#polaris-library-participation']) {
         const result = await contrast(page, selector); receipt.contrasts.push({ selector, ...result });
         assert.ok(result.ratios[0] >= 4.5, `${selector}: ${JSON.stringify(result)}`);
       }
@@ -1695,6 +1840,15 @@ async function runSourceComponents(artifacts) {
         browser: navigator.userAgent }));
       Object.assign(receipt, layout); assert.equal(layout.overflow, false); assert.equal(layout.images, true);
       assert.equal(layout.scale, 1); assert.equal(layout.htmlZoom, '1'); assert.equal(layout.bodyZoom, '1'); assert.deepEqual(layout.violations, []);
+      if (configuration.name === 'desktop') {
+        systemSaveFixture = settingsData('system');
+        await page.locator('#settings-scope').selectOption('system');
+        await page.waitForFunction(() => window.accessibilitySettings.currentScope() === 'system' && window.accessibilitySettings.isReady());
+        receipt.promotionTomEnter = await verifyPromotionTomEnter(page, writes);
+        systemSaveFixture = undefined;
+        await page.locator('#settings-scope').selectOption('2');
+        await page.waitForFunction(() => window.accessibilitySettings.currentScope() === '2' && window.accessibilitySettings.isReady());
+      }
       if (configuration.name === 'desktop' || configuration.name === 'mobile') {
         await verifyPatronClipboard(page, prove, callback => { beforeLibraryRead = callback; });
         receipt.clipboardOwnership = true;

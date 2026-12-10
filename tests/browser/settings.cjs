@@ -7,7 +7,7 @@ const path = require('node:path');
 const { URL } = require('node:url');
 const { isReadRequest } = require('../acceptance/helpers/staff-queue.cjs');
 const { runLibraryFormatRuleDrafts } = require('./settings-format-rule-drafts.cjs');
-const { verifyEmailTemplateCards } = require('./email-template-cards.cjs');
+const { verifyDistinctTemplateSummaries, verifyEmailTemplateCards, verifyTemplateSummary } = require('./email-template-cards.cjs');
 const { verifyInheritanceInteractions } = require('./settings-inheritance-interactions.cjs');
 const { verifySettingsDraftBlockers } = require('./settings-draft-blockers.cjs');
 const { contrast, focusProof, settingsLayout } = require('./settings-accessibility.cjs');
@@ -362,6 +362,83 @@ async function verifyTemplateResetOnlyDrafts(page, args, report, saveSettings, r
     await post('system', sources.map(row => ({ templateKey: row.templateKey, subject: row.subject, body: row.body })));
     await reload();
   }
+}
+
+async function verifyRejectionEmailRecovery(page, library, staffId, ready) {
+  const workflow = page.locator('#settings-nav-workflow');
+  const row = page.locator(`.settings-staff-row[data-staff-id="${staffId}"]`);
+  const rosterToggle = row.locator('.settings-staff-summary');
+  const staffName = row.getByLabel(/^Display name/);
+  const staffSave = row.getByRole('button', { name: 'Save changes', exact: true });
+  const timeout = page.locator('#outstanding-timeout-enabled');
+  const email = page.locator('#outstanding-timeout-email');
+  const summary = email.locator('summary');
+  const send = email.locator('#outstanding-timeout-send-email');
+  const template = email.locator('#outstanding-timeout-rejection-template-id');
+  const ownership = template.locator('..').locator('.settings-inheritance-status');
+  const writes = [];
+  const record = request => { if (!isReadRequest(request)) writes.push(request.url()); };
+  const recover = async (scope, label, control, target) => {
+    await page.locator('#settings-nav-staff').click();
+    await row.waitFor();
+    await page.locator('#staff-refresh:not([disabled])').waitFor();
+    if (await rosterToggle.getAttribute('aria-expanded') === 'false') await rosterToggle.click();
+    await staffName.fill('Staff draft competing with rejection email');
+    assert.equal(await staffSave.isEnabled(), true);
+    await staffSave.press('Enter');
+    await page.getByRole('button', { name: `Go to Workflow — ${label}`, exact: true }).press('Enter');
+    assert.equal(await email.evaluate(node => node.open), true);
+    assert.equal(await control.isVisible(), true);
+    const focus = await focusProof(target);
+    assert.ok(focus.active && focus.focusVisible && focus.unobscured, JSON.stringify(focus));
+    assert.match(await page.locator('#app-status').textContent(), /Showing .*Unsaved changes are preserved/);
+    assert.equal(await staffName.inputValue(), 'Staff draft competing with rejection email');
+    assert.equal(await page.locator('#settings-scope').inputValue(), scope);
+    assert.equal(await page.locator('#settings-save').isEnabled(), true);
+    assert.deepEqual(writes, []);
+  };
+  const scope = page.locator('#settings-scope');
+  page.on('request', record);
+  try {
+    await workflow.click();
+    await timeout.check();
+    await send.check();
+    const templateId = await template.locator('option').filter({ hasText: 'Reset lineage witness' }).getAttribute('value');
+    await template.selectOption(templateId);
+    await timeout.uncheck();
+    assert.equal(await email.evaluate(node => node.open), false);
+    await recover(library, 'Rejection template', template, summary);
+    assert.equal(await timeout.isChecked(), false);
+    assert.equal(await send.isDisabled(), true);
+    assert.equal(await send.isChecked(), true);
+    assert.equal(await template.inputValue(), templateId);
+    assert.equal(await template.isDisabled(), true);
+    assert.equal(await ownership.innerText(), 'Library setting · Unsaved');
+    await timeout.check();
+    await send.uncheck();
+    await recover(library, 'Rejection template', template, send);
+    assert.equal(await send.isChecked(), false);
+    assert.equal(await template.isDisabled(), true);
+    assert.equal(await template.inputValue(), templateId);
+    assert.equal(await ownership.innerText(), 'Library setting · Unsaved');
+    await discardSettingsDraft(page);
+    await scope.selectOption('system'); await ready('system');
+
+    await timeout.check();
+    const pendingSend = !await send.isChecked();
+    await send.setChecked(pendingSend);
+    await recover('system', 'Send auto-rejection email', send, send);
+    await timeout.uncheck();
+    assert.equal(await email.evaluate(node => node.open), false);
+    await recover('system', 'Send auto-rejection email', send, summary);
+    assert.equal(await timeout.isChecked(), false);
+    assert.equal(await send.isDisabled(), true);
+    assert.equal(await send.isChecked(), pendingSend);
+    assert.equal(await email.locator('.settings-inheritance-status').count(), 0);
+    await discardSettingsDraft(page);
+    await scope.selectOption(library); await ready(library);
+    assert.deepEqual(writes, []);
+  } finally { page.off('request', record); }
 }
 
 async function runLibraryOverrideMetadataEditor(page, args, report, saveSettings, waitForSettingsReady) {
@@ -837,6 +914,305 @@ async function verifyDirtyTemplateCaret(page) {
   await page.setViewportSize(viewport);
 }
 
+async function verifySystemDuplicateTemplates(page, suffix, saveSettings, ready) {
+  await page.locator('#settings-nav-templates').click();
+  const editor = page.locator('#email-templates-editor');
+  const cardFor = key => editor.locator(`[data-template-key="${key}"]`);
+  const toggleFor = card => card.locator('[data-template-toggle]');
+  const duplicateName = 'Duplicate rejection';
+  const spacedName = 'Duplicate  rejection';
+  const label = (name, qualifier) => `${name}${qualifier ? ` (${qualifier})` : ''} · System template`;
+  const duplicates = ['A', 'B'].map(letter => ({
+    key: `rejection:audit_duplicate_${letter.toLowerCase()}_${suffix}`,
+    subject: `System duplicate ${letter}`,
+    body: `System body ${letter}`
+  }));
+  const [first, second] = duplicates;
+  for (const duplicate of duplicates) {
+    const card = cardFor(duplicate.key);
+    duplicate.id = await card.getAttribute('data-template-id');
+    assert.match(duplicate.id, /^\d+$/);
+    const name = label(duplicateName, duplicate.subject);
+    await verifyTemplateSummary(page, card, name, { subjectText: duplicate.subject });
+    await page.getByRole('button', { name, exact: true }).press('Enter');
+    assert.equal(await card.locator('.template-body').isVisible(), true);
+    assert.equal(await card.locator('.template-body').inputValue(), duplicate.body);
+    await card.locator('.template-body').fill(`Edited ${duplicate.body}`);
+    if (duplicate === first) await toggleFor(card).press('Space');
+  }
+  assert.notEqual(first.id, second.id);
+  const firstCard = cardFor(first.key), secondCard = cardFor(second.key);
+  const subject = secondCard.locator('.template-subject');
+  const verifySecond = (name, qualifier, subjectText) =>
+    verifyTemplateSummary(page, secondCard, label(name, qualifier), { expanded: true, subjectText });
+  await subject.focus();
+  await subject.evaluate(input => input.setSelectionRange(7, 7));
+  await page.keyboard.insertText('!');
+  const editedSubject = 'System !duplicate B';
+  await verifySecond(duplicateName, editedSubject, editedSubject);
+  assert.deepEqual(await subject.evaluate(input => [input === document.activeElement, input.selectionStart, input.selectionEnd]),
+    [true, 8, 8], 'Updating the summary keeps the focused subject and its caret.');
+  await page.keyboard.press('Control+Z');
+  await verifySecond(duplicateName, second.subject, second.subject);
+  await page.keyboard.press('Control+Shift+Z');
+  await verifySecond(duplicateName, editedSubject, editedSubject);
+
+  await subject.fill(first.subject);
+  await verifyTemplateSummary(page, firstCard, label(duplicateName, `Template ${first.id}`), { subjectText: first.subject });
+  await verifySecond(duplicateName, `Template ${second.id}`, first.subject);
+  await subject.fill(second.subject);
+  await verifyTemplateSummary(page, firstCard, label(duplicateName, first.subject), { subjectText: first.subject });
+  await verifySecond(duplicateName, second.subject, second.subject);
+
+  const displayName = secondCard.locator('.template-display-name');
+  await displayName.fill('Renamed rejection');
+  await verifyTemplateSummary(page, firstCard, label(duplicateName));
+  await verifySecond('Renamed rejection', null, second.subject);
+  await displayName.fill(spacedName);
+  await verifyTemplateSummary(page, firstCard, label(duplicateName, first.subject));
+  await verifySecond(duplicateName, second.subject, second.subject);
+  await subject.fill(first.subject);
+  await verifySecond(duplicateName, `Template ${second.id}`, first.subject);
+  await toggleFor(secondCard).press('Space');
+
+  const builtinName = 'Submission confirmation';
+  const namedSubject = `Named ${suffix}`;
+  await page.locator('#add-email-template').click();
+  const draft = editor.locator('[data-template-id=""]');
+  const namedCard = cardFor(await draft.getAttribute('data-template-key'));
+  await draft.locator('.template-display-name').fill(builtinName);
+  await draft.locator('.template-subject').fill(namedSubject);
+  await draft.locator('.template-body').fill('Named template with the same name as a built-in');
+  await verifyTemplateSummary(page, draft, label(builtinName, namedSubject), { expanded: true, subjectText: namedSubject });
+
+  const payload = await saveSettings();
+  const idLabel = duplicate => label(duplicateName, `Template ${duplicate.id}`);
+  for (const duplicate of duplicates) {
+    assert.equal(payload.templates.find(row => row.templateKey === duplicate.key)?.body, `Edited ${duplicate.body}`);
+    await verifyTemplateSummary(page, cardFor(duplicate.key), idLabel(duplicate), { subjectText: first.subject });
+  }
+  await verifyTemplateSummary(page, page.locator('[data-template-key="suggestion_submitted"]'), label(builtinName));
+  await verifyTemplateSummary(page, namedCard, label(builtinName, namedSubject));
+
+  await page.reload({ waitUntil: 'networkidle' });
+  await ready('system');
+  for (const duplicate of duplicates) {
+    const card = cardFor(duplicate.key);
+    assert.equal(await card.getAttribute('data-template-id'), duplicate.id);
+    await verifyTemplateSummary(page, card, idLabel(duplicate), { subjectText: first.subject });
+    const toggle = page.getByRole('button', { name: idLabel(duplicate), exact: true });
+    await toggle.press('Enter');
+    assert.equal(await card.locator('.template-subject').isVisible(), true);
+    assert.equal(await card.locator('.template-display-name').inputValue(), duplicate === second ? spacedName : duplicateName);
+    assert.equal(await card.locator('.template-subject').inputValue(), first.subject);
+    assert.equal(await card.locator('.template-body').inputValue(), `Edited ${duplicate.body}`);
+    await toggle.press('Space');
+  }
+
+  const closing = cardFor(`rejection:audit_label_a_${suffix}`);
+  const closingId = await closing.getAttribute('data-template-id');
+  const alias = cardFor(`rejection:audit_label_alias_${suffix}`);
+  const aliasId = await alias.getAttribute('data-template-id');
+  const closingName = label('Timeout notice', `Template ${closingId}`);
+  const aliasName = label('Timeout notice (Closed)', `Template ${aliasId}`);
+  for (const [card, name, body] of [[closing, closingName, 'Closure body'], [alias, aliasName, 'Alias body']]) {
+    await verifyTemplateSummary(page, card, name, { subjectText: 'Closed' });
+    await page.getByRole('button', { name, exact: true }).press('Enter');
+    assert.equal(await card.locator('.template-body').inputValue(), body);
+    await toggleFor(card).press('Space');
+  }
+  await page.locator('#add-email-template').click();
+  const idLookalike = editor.locator('[data-template-id=""]');
+  await idLookalike.locator('.template-display-name').fill(`Timeout notice (Template ${closingId})`);
+  await idLookalike.locator('.template-subject').fill('Closed');
+  await verifyDistinctTemplateSummaries(page);
+  await idLookalike.getByRole('button', { name: 'Delete', exact: true }).press('Enter');
+  await verifyTemplateSummary(page, cardFor(`rejection:audit_label_b_${suffix}`), label('Timeout notice', 'Limited hours'));
+  await verifyDistinctTemplateSummaries(page);
+}
+
+async function verifyLibraryDuplicateDrafts(page, scope, suffix, saveSettings, ready) {
+  await page.locator('#settings-nav-templates').click();
+  const name = 'New rejection template', subject = `Draft ${suffix}`;
+  const spacedName = 'New  rejection template';
+  const label = qualifier => `${name}${qualifier ? ` (${qualifier})` : ''} · Library template`;
+  const drafts = page.locator('#email-templates-editor [data-template-id=""]');
+  const addDraft = async (body, displayName = name) => {
+    await page.locator('#add-email-template').click();
+    const key = await drafts.last().getAttribute('data-template-key');
+    const card = page.locator(`#email-templates-editor [data-template-key="${key}"]`);
+    await card.locator('.template-display-name').fill(displayName);
+    await card.locator('.template-body').fill(body);
+    return { key, card, body, displayName };
+  };
+  const toggleFor = draft => draft.card.locator('[data-template-toggle]');
+  const kept = await addDraft('Retained draft body');
+  const removed = await addDraft('Removed draft body', spacedName);
+  const qualifierFor = async draft => {
+    const text = await draft.card.locator('[data-template-name-qualifier]').textContent();
+    assert.match(text, /^ \(New template [1-9]\d*\)$/);
+    return text.slice(2, -1);
+  };
+  const keptQualifier = await qualifierFor(kept);
+  const removedQualifier = await qualifierFor(removed);
+  assert.notEqual(keptQualifier, removedQualifier);
+  for (const draft of [kept, removed]) await draft.card.locator('.template-subject').fill(subject);
+  await verifyTemplateSummary(page, kept.card, label(keptQualifier), { expanded: true, subjectText: subject });
+  await verifyTemplateSummary(page, removed.card, label(removedQualifier), { expanded: true, subjectText: subject });
+  const draftLookalike = await addDraft('Draft number lookalike body', `${name} (${keptQualifier})`);
+  await draftLookalike.card.locator('.template-subject').fill(subject);
+  const lookalikeName = `${draftLookalike.displayName} (${await qualifierFor(draftLookalike)}) · Library template`;
+  await verifyDistinctTemplateSummaries(page);
+  await toggleFor(draftLookalike).press('Space');
+  await page.getByRole('button', { name: lookalikeName, exact: true }).press('Enter');
+  assert.equal(await draftLookalike.card.locator('.template-body').inputValue(), draftLookalike.body);
+  await draftLookalike.card.getByRole('button', { name: 'Delete', exact: true }).press('Enter');
+  const draftOrder = () => drafts.evaluateAll(rows => rows.map(row => row.dataset.templateKey));
+  assert.deepEqual(await draftOrder(), [kept.key, removed.key]);
+  await removed.card.getByRole('button', { name: 'Move up', exact: true }).press('Enter');
+  assert.deepEqual(await draftOrder(), [removed.key, kept.key]);
+  await verifyTemplateSummary(page, removed.card, label(removedQualifier), { expanded: true, subjectText: subject });
+  await toggleFor(kept).press('Space');
+  await verifyTemplateSummary(page, kept.card, label(keptQualifier), { subjectText: subject });
+  await page.getByRole('button', { name: label(keptQualifier), exact: true }).press('Enter');
+  assert.equal(await kept.card.locator('.template-body').inputValue(), kept.body);
+  await removed.card.getByRole('button', { name: 'Delete', exact: true }).press('Enter');
+  assert.equal(await removed.card.count(), 0);
+  await verifyTemplateSummary(page, kept.card, label(), { expanded: true, subjectText: subject });
+  const replacement = await addDraft('Replacement draft body', spacedName);
+  await replacement.card.locator('.template-subject').fill(subject);
+  assert.notEqual(await qualifierFor(replacement), keptQualifier);
+  await verifyTemplateSummary(page, kept.card, label(keptQualifier), { expanded: true, subjectText: subject });
+  assert.equal(await page.locator('#settings-save-title').textContent(), 'Unsaved changes');
+
+  const payload = await saveSettings();
+  assert.equal(payload.orgId, scope);
+  assert.equal(payload.templates.length, 2);
+  for (const draft of [kept, replacement]) {
+    const row = payload.templates.find(template => template.templateKey === draft.key);
+    assert.equal(row?.isCustom, true);
+    assert.equal(row.body, draft.body);
+    assert.equal(row.displayName, draft.displayName);
+    draft.id = await draft.card.getAttribute('data-template-id');
+    assert.match(draft.id, /^\d+$/);
+    await verifyTemplateSummary(page, draft.card, label(`Template ${draft.id}`), { subjectText: subject });
+  }
+  assert.notEqual(kept.id, replacement.id);
+
+  await page.reload({ waitUntil: 'networkidle' });
+  await ready(scope);
+  for (const { card, id, body, displayName } of [kept, replacement]) {
+    const expected = label(`Template ${id}`);
+    assert.equal(await card.getAttribute('data-template-id'), id);
+    await verifyTemplateSummary(page, card, expected, { subjectText: subject });
+    const toggle = page.getByRole('button', { name: expected, exact: true });
+    await toggle.press('Enter');
+    assert.equal(await card.locator('.template-subject').isVisible(), true);
+    assert.equal(await card.locator('.template-display-name').inputValue(), displayName);
+    assert.equal(await card.locator('.template-subject').inputValue(), subject);
+    assert.equal(await card.locator('.template-body').inputValue(), body);
+    await toggle.press('Space');
+  }
+  return [kept.id, replacement.id];
+}
+
+async function verifyRejectionTemplatePicker(page, suffix, scope, saveSettings, ready, draftIds = []) {
+  const system = scope === 'system';
+  const workflow = page.locator('#settings-nav-workflow');
+  const templates = page.locator('#settings-nav-templates');
+  const picker = page.locator('#outstanding-timeout-rejection-template-id');
+  const card = part => page.locator(`#email-templates-editor [data-template-key="rejection:audit_label_${part}_${suffix}"]`);
+  const id = async row => await row.getAttribute('data-template-source-id') || await row.getAttribute('data-template-id');
+  const a = await id(card('a')), b = await id(card('b')), alias = await id(card('alias'));
+  const expected = system ? [
+    [a, `Timeout notice (Template ${a})`],
+    [b, 'Timeout notice (Limited hours)'],
+    [alias, `Timeout notice (Closed) (Template ${alias})`]
+  ] : [
+    [a, 'Library timeout notice (Library closed)'],
+    [b, 'Library timeout notice (Library limited hours)'],
+    [alias, 'Timeout notice (Closed)']
+  ];
+  const options = async () => {
+    const items = await picker.locator('option').evaluateAll(rows => rows.map(row => [row.value, row.label, row.disabled]));
+    assert.deepEqual(items[0], ['', 'Use no rejection template', false]);
+    assert.equal(new Set(items.map(([, label]) => label.trim().replace(/\s+/g, ' ').toLowerCase())).size, items.length,
+      JSON.stringify(items));
+    return items;
+  };
+  await workflow.click();
+  const accepted = await options();
+  assert.deepEqual(accepted.filter(([value]) => [a, b, alias].includes(value)), expected.map(row => [...row, false]),
+    'The picker preserves eligible IDs and ordering while qualifying their effective saved labels.');
+  if (system) {
+    await templates.click();
+    return;
+  }
+
+  const custom = await id(card('custom'));
+  assert.deepEqual(accepted.find(([value]) => value === custom), [custom, `Use no rejection template (Template ${custom})`, false]);
+  for (const draft of draftIds) {
+    assert.deepEqual(accepted.find(([value]) => value === draft), [draft, `New rejection template (Template ${draft})`, false]);
+  }
+  await templates.click();
+  await card('b').locator('[data-template-toggle]').press('Enter');
+  await card('b').locator('.template-display-name').fill('Pending template name');
+  await card('b').locator('.template-subject').fill('Pending template subject');
+  await page.locator('#add-email-template').click();
+  await workflow.click();
+  assert.deepEqual(await options(), accepted, 'Pending names, subjects, and new templates stay out of the saved picker.');
+  await discardSettingsDraft(page);
+  await page.locator('#outstanding-timeout-enabled').check();
+  await page.locator('#outstanding-timeout-days').fill('30');
+  await page.locator('#outstanding-timeout-send-email').check();
+  await picker.selectOption({ label: expected[1][1] });
+  assert.equal(await picker.inputValue(), b);
+  const payload = await saveSettings();
+  assert.equal(payload.workflow.outstandingTimeoutRejectionTemplateId, b);
+  await page.reload({ waitUntil: 'networkidle' });
+  await ready(scope);
+  assert.equal(await picker.inputValue(), b);
+  assert.deepEqual(await options(), accepted);
+
+  const unavailable = `Unavailable rejection template (${b})`;
+  await page.route(url => url.pathname === '/api/asap/staff/settings' && url.searchParams.get('orgId') === scope, async route => {
+    const response = await route.fetch();
+    const data = await response.json();
+    data.stored.templates.find(row => row.sourceTemplateId === b).enabled = false;
+    data.stored.templates.find(row => row.id === custom).displayName = unavailable;
+    await route.fulfill({ response, json: data });
+  }, { times: 1 });
+  await page.reload({ waitUntil: 'networkidle' });
+  await ready(scope);
+  const unavailableOptions = await options();
+  assert.equal(await picker.inputValue(), b);
+  assert.deepEqual(unavailableOptions.at(-1), [b, unavailable, true]);
+  assert.deepEqual(unavailableOptions.find(([value]) => value === custom), [custom, `${unavailable} (Template ${custom})`, false]);
+  await templates.click();
+}
+
+async function verifyRetiredPromotionExclusion(page, saveSettings) {
+  await page.locator('#settings-nav-workflow').click();
+  const retired = page.locator('#promotion-tom-retired');
+  const book = page.locator('#promotion-tom-bks');
+  const search = page.locator('#promotion-toms-search');
+  const count = page.locator('#promotion-toms-count');
+  assert.equal(await retired.isVisible(), true);
+  assert.equal(await retired.isChecked(), true);
+  assert.equal(await count.textContent(), '· 2 selected');
+  await search.fill('bks');
+  assert.equal(await retired.isHidden(), true);
+  await book.check();
+  assert.equal(await retired.isChecked(), true);
+  assert.equal(await count.textContent(), '· 3 selected');
+  const saved = await saveSettings();
+  assert.deepEqual([...saved.workflow.excludedPromotionToms].sort(), ['bks', 'ebk', 'retired']);
+  assert.equal(await retired.isChecked(), true);
+  assert.equal(await book.isChecked(), true);
+  assert.equal(await count.textContent(), '· 3 selected');
+  assert.equal(await page.locator('#settings-save').isDisabled(), true);
+}
+
 async function runCampaign2Editor(page, axeSource, args, report, saveSettings, ready) {
   await verifyEmailTemplateCards({ page, report,
     scan: (name, fullPage = false) => scan(page, axeSource, args.artifactRoot, report, name, false, fullPage) });
@@ -908,22 +1284,21 @@ async function runCampaign2Editor(page, axeSource, args, report, saveSettings, r
     await openPicker(control);
   };
   const assertLibraryContext = async () => {
-    assert.match(await page.locator('#settings-system-context').textContent(), /Campaign 2 library/);
-    assert.equal(await page.locator('#settings-library-context-guidance').innerText(), 'Change settings marked System only at System level.');
-    assert.equal(await page.locator('#settings-nav-polaris .settings-scope-badge').isVisible(), true);
+    assert.match(await page.locator('#settings-save-scope').textContent(), /Campaign 2 library/);
     await page.locator('#settings-nav-polaris').click();
-    assert.match(await page.locator('#settings-polaris .settings-scope-explanation').first().textContent(), /Campaign 2 library/);
+    assert.match(await page.locator('#settings-polaris .settings-managed-summary').innerText(), /managed at System level/);
     assert.equal(await page.locator('#polaris-host').isDisabled(), true);
+    assert.equal(await page.locator('#polaris-host').isHidden(), true);
     await page.locator('#settings-nav-smtp').click();
     assert.equal(await page.locator('#email-postmark-token').isDisabled(), true);
+    assert.equal(await page.locator('#email-postmark-token').isHidden(), true);
     assert.equal(await page.locator('#email-clear-postmark-token').isDisabled(), true);
     assert.equal(await page.locator('[data-setting-key="postmarkToken"] .settings-override-toggle').count(), 0);
-    assert.equal(await page.locator('#settings-nav-smtp .settings-scope-badge').count(), 0);
   };
 
   if (args.mode === 'campaign2-library-admin') {
     await assertLibraryContext();
-    assert.equal(await page.locator('#settings-switch-system').isVisible(), false);
+    assert.equal(await page.locator('[data-settings-system-shortcut]:visible').count(), 0);
     assert.equal(await page.locator('#settings-scope-field').isVisible(), false);
     await page.locator('#settings-nav-templates').click();
     const inherited = await row('rejection:template_1');
@@ -1126,8 +1501,48 @@ async function runCampaign2Editor(page, axeSource, args, report, saveSettings, r
     await reload('system');
 
     await switchScope(library);
+    const libraryName = await page.locator('#settings-save-scope').innerText();
+    const historyEntry = () => page.evaluate(() => ({ href: location.href, index: history.state.asapStaff.index, length: history.length }));
+    const expectRoute = async (scope, panel) => {
+      await page.waitForURL(url => url.searchParams.get('stage') === 'settings' &&
+        url.searchParams.get('settingsScope') === scope && url.hash === `#settings-${panel}`);
+      await page.waitForFunction(({ scope, panel }) => {
+        const form = document.getElementById('settings-form');
+        return !form.hidden && !form.inert && document.getElementById('settings-scope').value === scope &&
+          !document.getElementById(`settings-${panel}`).hidden;
+      }, { scope, panel });
+      assert.equal(await page.locator(`#settings-nav-${panel}`).getAttribute('aria-selected'), 'true');
+      assert.equal(await page.locator(`#settings-${panel}`).isVisible(), true);
+      assert.equal(await page.locator('#settings-save-scope').innerText(), scope === 'system' ? 'System level' : libraryName);
+      const editor = page.locator(panel === 'smtp' ? '#email-postmark-token' : '#polaris-host');
+      assert.equal(await editor.isEnabled(), scope === 'system');
+      assert.equal(await editor.isVisible(), scope === 'system');
+      return historyEntry();
+    };
+    const verifyTraversal = async (before, sourcePanel, systemPanel) => {
+      const destination = await expectRoute('system', systemPanel);
+      assert.equal(destination.index, before.index + 1);
+      await page.goBack();
+      assert.equal((await expectRoute(library, sourcePanel)).href, before.href);
+      await page.goForward();
+      assert.deepEqual(await expectRoute('system', systemPanel), destination);
+    };
+    for (const [fromPanel, label, heading] of [
+      ['start', 'Open System participation settings', '#settings-organization-catalog-heading'],
+      ['polaris', 'Open System Polaris settings', '#settings-polaris-heading']
+    ]) {
+      await page.locator(`#settings-nav-${fromPanel}`).click();
+      const before = await expectRoute(library, fromPanel);
+      await page.getByRole('button', { name: label, exact: true }).press('Enter');
+      await expectRoute('system', 'polaris');
+      const focus = await focusProof(page.locator(heading));
+      assert.ok(focus.active && focus.unobscured, JSON.stringify(focus));
+      await verifyTraversal(before, fromPanel, 'polaris');
+      await switchScope(library);
+    }
     await assertLibraryContext();
     await page.locator('#settings-nav-templates').click();
+    await verifyTemplateSummary(page, page.locator(`[data-template-key="${createdKey}"]`), 'Campaign 2 added template · Inherited template');
     const inherited = await row(createdKey);
     assert.equal(await inherited.locator('.template-subject').isDisabled(), false);
 
@@ -1147,14 +1562,34 @@ async function runCampaign2Editor(page, axeSource, args, report, saveSettings, r
     // draft untouched, acceptance switches and discards only after consent.
     await openCard(inherited);
     await inherited.locator('.template-subject').fill('Unsaved library draft');
-    await decideConfirmation(page, () => page.locator('#settings-switch-system').click(), dialog => dialog.dismiss());
-    assert.equal(await page.locator('#settings-scope').inputValue(), library);
+    await page.locator('#settings-nav-smtp').click();
+    const systemPostmark = page.getByRole('button', { name: 'Open System Postmark settings' });
+    const beforePostmark = await expectRoute(library, 'smtp');
+    assert.equal(await page.locator('#settings-save').isEnabled(), true);
+    await decideConfirmation(page, () => systemPostmark.press('Enter'), dialog => dialog.dismiss());
+    assert.deepEqual(await expectRoute(library, 'smtp'), beforePostmark);
+    assert.equal((await focusProof(systemPostmark)).unobscured, true);
+    assert.equal(await systemPostmark.evaluate(node => node === document.activeElement), true);
     assert.equal(await inherited.locator('.template-subject').inputValue(), 'Unsaved library draft');
-    await decideConfirmation(page, () => page.locator('#settings-switch-system').click(), dialog => dialog.accept());
-    await page.waitForFunction(() => document.getElementById('settings-scope').value === 'system' &&
-      !document.getElementById('settings-form').inert);
-    await page.waitForLoadState('networkidle');
-    await ready('system');
+    await page.route(url => url.pathname === '/api/asap/staff/settings' && url.searchParams.get('orgId') === 'system',
+      route => route.fulfill({ status: 503, json: { message: 'System settings could not be loaded for this shortcut.' } }), { times: 1 });
+    await decideConfirmation(page, () => systemPostmark.press('Enter'), dialog => dialog.accept());
+    await page.locator('#settings-message').filter({ hasText: 'System settings could not be loaded for this shortcut.' }).waitFor();
+    assert.deepEqual(await expectRoute(library, 'smtp'), beforePostmark);
+    assert.equal(await inherited.locator('.template-subject').inputValue(), 'Unsaved library draft');
+    assert.equal(await page.locator('#settings-save').isEnabled(), true);
+    const readiness = page.waitForRequest(request => {
+      const url = new URL(request.url());
+      return url.pathname === '/api/asap/staff/email-readiness' && !url.searchParams.has('organizationId');
+    });
+    await decideConfirmation(page, () => systemPostmark.press('Enter'), dialog => dialog.accept());
+    await readiness;
+    await expectRoute('system', 'smtp');
+    const postmarkFocus = await focusProof(page.locator('#settings-postmark-connection-heading'));
+    assert.ok(postmarkFocus.active && postmarkFocus.unobscured, JSON.stringify(postmarkFocus));
+    await verifyTraversal(beforePostmark, 'smtp', 'smtp');
+    assert.equal(await page.locator('#settings-save').isDisabled(), true);
+    report.systemShortcutHistory = true;
     await page.locator('#settings-nav-templates').click();
     await openCard(page.locator('#email-submit-subject'));
     assert.equal(await page.locator('#email-submit-subject').isEditable(), true,
@@ -1168,9 +1603,9 @@ async function runCampaign2Editor(page, axeSource, args, report, saveSettings, r
     await page.locator('#settings-nav-templates').click();
     assert.equal(await (await row(createdKey)).locator('.template-subject').inputValue(), 'Updated System subject {{title}}');
     assert.equal(await (await row(createdKey)).locator('.template-body').inputValue(), 'Library body: {{title}}');
-    const badgeCounts = await page.locator('.settings-scope-badge').count();
+    const summaries = await page.locator('[data-settings-library-summary]').count();
     await switchScope('system'); await switchScope(library);
-    assert.equal(await page.locator('.settings-scope-badge').count(), badgeCounts, 'Repeated scope changes must not duplicate indicators.');
+    assert.equal(await page.locator('[data-settings-library-summary]').count(), summaries, 'Repeated scope changes must not duplicate summaries.');
     report.campaign2SystemAndInheritance = true;
   }
   await page.locator('#settings-nav-templates').click();
@@ -1191,6 +1626,8 @@ async function runCampaign2Editor(page, axeSource, args, report, saveSettings, r
   }, { library, version: compatibilityBaseline.version, templates: compatibilityTemplates });
   assert.equal(compatibilityResponse.status, 200, compatibilityResponse.body);
   await reload(library); await page.locator('#settings-nav-templates').click();
+  await verifyTemplateSummary(page, page.locator('#email-templates-editor [data-template-key="purchase_approved"]'),
+    'Custom purchase_approved · Library template');
   const beforeCustomSave = await read(library);
   const builtinBeforeCustomSave = await page.locator('#settings-template-editor').evaluate(container =>
     [...container.querySelectorAll('.settings-template[data-template-audience] [data-template-field]')]
@@ -2191,6 +2628,8 @@ async function runLibraryParticipation(page, axeSource, args, report, ready, pos
     const libraries = accepted.filter(isLibrary), active = libraries.filter(row => row.isActive).length;
     assert.equal(await page.locator('#organizations-status-message').textContent(),
       `${active} of ${libraries.length} synchronized libraries active in ASAP; ${libraries.length - active} inactive.`);
+    assert.equal(await page.locator('#settings-participation-count').textContent(),
+      `${active} of ${libraries.length} libraries active`);
   };
   try {
     await page.locator('#settings-nav-start').click();
@@ -2231,7 +2670,7 @@ async function runLibraryParticipation(page, axeSource, args, report, ready, pos
     assertReferenceParents(catalog, 5);
     for (const id of [5, 6, 7]) assert.equal(initial.find(row => row.id === id).status, 'Inactive');
     const descriptions = await page.locator('#settings-organization-catalog').textContent();
-    assert.match(descriptions, /Changes apply to ASAP only/);
+    assert.match(descriptions, /Participation changes save immediately and apply to ASAP only/);
     await page.setViewportSize({ width: 1280, height: 900 });
     await scan(page, axeSource, args.artifactRoot, report, 'organizations-system-desktop');
     await page.setViewportSize({ width: 390, height: 844 });
@@ -2294,13 +2733,13 @@ async function runLibraryParticipation(page, axeSource, args, report, ready, pos
       catalog.filter(row => isLibrary(row) && !ownedLibraries.has(row.id)).map(row => [row.id, row.isActive]),
       'Participation actions preserve other legitimate libraries in the shared catalog.');
     await assertSummary(current);
+    assertCatalog(await visibleCatalog(), current);
     assert.equal(postedPayloads.length, beforeSettingsPosts, 'Participation changes never submit the global Settings form.');
     report.systemParticipationRoundTrip = true;
 
     await page.locator('#settings-scope').selectOption('2'); await ready('2');
     await page.locator('#settings-nav-start').click();
-    assert.equal(await page.locator('#manage-library-participation').isDisabled(), true);
-    await page.locator('#manage-library-participation').evaluate(button => button.click());
+    assert.equal(await page.locator('#manage-library-participation').innerText(), 'Open System participation settings');
     assert.equal(await page.locator('#settings-scope').inputValue(), '2');
     assert.equal(await page.locator('#settings-start').isVisible(), true);
     assert.match(await page.locator('#organizations-status-message').textContent(), /^This library is active in ASAP/);
@@ -2310,7 +2749,10 @@ async function runLibraryParticipation(page, axeSource, args, report, ready, pos
     assert.equal(writes.length, librarySummaryWrites, 'Capturing the library summary does not submit any changes.');
     assert.equal(await page.locator('#settings-save').isDisabled(), true);
     await page.locator('#settings-nav-polaris').click();
-    for (const control of await page.locator('#settings-organizations-list [role="switch"]').all()) assert.equal(await control.isDisabled(), true);
+    for (const control of await page.locator('#settings-organizations-list [role="switch"]').all()) {
+      assert.equal(await control.isDisabled(), true);
+      assert.equal(await control.isHidden(), true);
+    }
     await scan(page, axeSource, args.artifactRoot, report, 'organizations-library-mobile');
     await page.setViewportSize({ width: 1280, height: 900 });
     await page.locator('#settings-scope').selectOption('system'); await ready('system');
@@ -2469,8 +2911,9 @@ async function main() {
     if (args.mode.startsWith('campaign2')) {
       if (args.mode === 'campaign2-library-admin') {
         assert.equal(await page.locator('#settings-scope-field').isHidden(), true);
-        const trigger = page.locator('#settings-reset-individual');
+        const trigger = page.locator('#settings-reset-trigger');
         await trigger.click();
+        await page.locator('#settings-reset-individual').click();
         const chooser = page.locator('#settings-reset-chooser');
         assert.match(await chooser.textContent(), /This library has no saved individual overrides to reset/);
         await chooser.getByRole('button', { name: 'Close' }).click();
@@ -2488,12 +2931,32 @@ async function main() {
     if (args.mode === 'library-metadata') {
       await verifySettingsDraftBlockers(page, args, report, waitForSettingsReady,
         name => scan(page, axeSource, args.artifactRoot, report, name, false, false));
+      await verifyRejectionEmailRecovery(page, args.scopeId, report.draftBlockers.staffIds[0], waitForSettingsReady);
+      report.rejectionEmailRecovery = true;
+      await page.locator('#settings-nav-templates').click();
+      for (const [suffix, subject] of [['a', 'Library duplicate A'], ['b', 'Library duplicate B']]) {
+        const card = page.locator(`[data-template-key="rejection:audit_duplicate_${suffix}_${args.formatCode}"]`);
+        assert.equal(await card.locator('.settings-template-subject-excerpt').innerText(), `Subject: ${subject}`);
+        await verifyTemplateSummary(page, card, `Duplicate rejection (${subject}) · Customized`);
+      }
       await verifyInheritanceInteractions(page, args, report, waitForSettingsReady,
         name => scan(page, axeSource, args.artifactRoot, report, name, false, false), saveSettings);
       await runLibraryOverrideMetadataEditor(page, args, report, saveSettings, waitForSettingsReady);
+      const draftIds = await verifyLibraryDuplicateDrafts(page, args.scopeId, args.formatCode, saveSettings, waitForSettingsReady);
+      await verifyRejectionTemplatePicker(page, args.formatCode, args.scopeId, saveSettings, waitForSettingsReady, draftIds);
       await scan(page, axeSource, args.artifactRoot, report, 'desktop');
       await page.setViewportSize({ width: 390, height: 844 });
       await scan(page, axeSource, args.artifactRoot, report, 'mobile');
+      await page.setViewportSize({ width: 1280, height: 900 });
+      await page.locator('#settings-scope').selectOption('system');
+      await waitForSettingsReady('system');
+      await verifySystemDuplicateTemplates(page, args.formatCode, saveSettings, waitForSettingsReady);
+      await verifyRejectionTemplatePicker(page, args.formatCode, 'system', saveSettings, waitForSettingsReady);
+      report.savedRejectionTemplateChoices = true;
+      await scan(page, axeSource, args.artifactRoot, report, 'system-duplicate-templates');
+      report.systemDuplicateTemplateSummaries = true;
+      await verifyRetiredPromotionExclusion(page, saveSettings);
+      report.retiredTomRoundTrip = true;
       assert.deepEqual(pageErrors, [], 'The library metadata journey raised browser errors.');
       assert.equal(traffic.externalRequests, 0, 'The library metadata journey requested external assets.');
       await page.close();
@@ -2683,14 +3146,18 @@ async function main() {
     assert.equal(await outstandingDaysInput.isDisabled(), true);
     assert.equal(await outstandingEmailInput.isDisabled(), true);
     assert.equal(await rejectionTemplateInput.isDisabled(), true);
+    assert.equal(await outstandingEmailInput.isHidden(), true);
+    assert.equal(await rejectionTemplateInput.isHidden(), true);
     assert.equal(await outstandingDaysInput.inputValue(), '43');
     assert.equal(await outstandingEmailInput.isChecked(), true);
     assert.equal(await rejectionTemplateInput.inputValue(), testTemplateId);
     await keyboardToggle(page.locator('#outstanding-timeout-enabled'));
     assert.equal(await outstandingDaysInput.isDisabled(), false);
     assert.equal(await outstandingEmailInput.isDisabled(), false);
+    assert.equal(await rejectionTemplateInput.isVisible(), true);
     await keyboardToggle(outstandingEmailInput);
     assert.equal(await rejectionTemplateInput.isDisabled(), true);
+    assert.equal(await rejectionTemplateInput.isHidden(), true);
     assert.equal(await rejectionTemplateInput.inputValue(), testTemplateId);
     const emailOffTimeoutPayload = await saveSettings();
     assert.equal(emailOffTimeoutPayload.workflow.outstandingTimeoutEnabled, undefined, 'The unchanged main flag is preserved by omission.');
@@ -2785,11 +3252,15 @@ async function main() {
     await setTimeoutSnapshot(preservedSystemTimeouts);
     await timeoutMessage.fill(savedTimeoutMessage);
     await saveSettings();
+    const savedSendEmail = await outstandingEmailInput.isChecked();
+    await outstandingEmailInput.check();
     await page.setViewportSize({ width: 1280, height: 900 });
     await scan(page, axeSource, args.artifactRoot, report, 'system-desktop', true);
     await page.setViewportSize({ width: 390, height: 844 });
     await scan(page, axeSource, args.artifactRoot, report, 'system-mobile', true);
     await page.setViewportSize({ width: 1280, height: 900 });
+    await outstandingEmailInput.setChecked(savedSendEmail);
+    assert.equal(await page.locator('#settings-save').isDisabled(), true);
 
     await runLibraryParticipation(page, axeSource, args, report, waitForSettingsReady, postedPayloads);
 

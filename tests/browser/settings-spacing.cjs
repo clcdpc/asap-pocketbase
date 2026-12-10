@@ -48,6 +48,7 @@ module.exports = function settingsSpacingRecorder(page, artifactRoot) {
         return { container: name(container), bounds: bounds(container),
           domain: container.classList.contains('settings-domain-block'),
           grid: container.classList.contains('settings-grid'),
+          roster: container.classList.contains('settings-staff-roster'),
           layout: layout(container), children: children.map(node => ({ name: name(node), bounds: bounds(node), layout: layout(node) })),
           gaps: children.slice(1).map((node, index) => {
             const before = children[index].getBoundingClientRect(), after = node.getBoundingClientRect();
@@ -135,7 +136,7 @@ module.exports = function settingsSpacingRecorder(page, artifactRoot) {
       // receipt; control ownership and popup/focus checks still apply below.
       for (const gap of stack.gaps.filter(gap => gap.vertical && gap.normalFlow)) {
         // The roster's column headings and rows intentionally share a border.
-        if (stack.container === 'settings-staff-roster' &&
+        if (stack.roster &&
             gap.before === 'settings-staff-columns settings-staff-column-headings' && gap.after === 'settings-staff-users-list') continue;
         const detail = `${description}/${stack.container}: ${gap.before} → ${gap.after} (${gap.gap / scale}px)`;
         assert.ok(gap.gap / scale >= 7.8, `${detail}: independent vertical groups need at least 8px`);

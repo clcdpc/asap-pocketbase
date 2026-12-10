@@ -324,8 +324,9 @@ const scenarios = [
       const before = await json(t.context, t.origin, '/api/asap/staff/settings?orgId=2');
       assert.equal(before.orgId, '2', 'Authoritative Settings read uses Review Library scope');
       await input.fill('Synthetic draft before inherited reset review');
+      await t.page.locator('#settings-reset-trigger').click();
       await t.page.locator('#settings-reset').click();
-      await confirmationKeyboard(t.page, 'Reset inherited overrides?', 'Reset inherited overrides');
+      await confirmationKeyboard(t.page, 'Reset all inherited overrides for Review Library?', 'Reset all inherited overrides');
       assert.match(await confirmation(t.page).innerText(), /Discard unsaved settings changes and reset/);
       assert.match(await confirmation(t.page).innerText(), /Library-owned custom fields, formats, rejection templates, auto-claim rules and their history are preserved/);
       await checkpoint(t.page, t.directory, t.id + '-reset-review');
@@ -367,8 +368,9 @@ const scenarios = [
           }
         }).observe(document.body, { subtree: true, attributes: true, attributeFilter: ['open'], attributeOldValue: true });
       });
+      await t.page.locator('#settings-reset-trigger').click();
       await t.page.locator('#settings-reset').click();
-      await confirmationKeyboard(t.page, 'Reset inherited overrides?', 'Reset inherited overrides');
+      await confirmationKeyboard(t.page, 'Reset all inherited overrides for Review Library?', 'Reset all inherited overrides');
       assert.equal(await confirmation(t.page).count(), 1);
       const warning = await confirmation(t.page).innerText();
       assert.match(warning, /Discard unsaved settings changes and reset this library's inherited overrides to the current system values/);
@@ -387,7 +389,7 @@ const scenarios = [
       });
       const resetResponse = t.page.waitForResponse(isReset);
       const reloadResponse = t.page.waitForResponse(isReload);
-      await confirm(t.page, 'Reset inherited overrides');
+      await confirm(t.page, 'Reset all inherited overrides');
       const response = await resetResponse;
       assert.equal(response.status(), 200);
       const accepted = await response.json();

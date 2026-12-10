@@ -37,6 +37,66 @@ async function geometry(card, stacked) {
   return result;
 }
 
+async function verifyTemplateSummary(page, card, name, { expanded = false, subjectText } = {}) {
+  const toggle = card.locator('[data-template-toggle]');
+  const subject = card.locator('.settings-template-subject-excerpt');
+  assert.equal(await toggle.getAttribute('aria-expanded'), String(expanded));
+  assert.equal(await card.locator('.settings-template-title').innerText(), name);
+  assert.equal(await subject.isVisible(), true);
+  assert.equal(await toggle.getAttribute('aria-describedby'), await subject.getAttribute('id'));
+  const description = await subject.innerText();
+  if (subjectText !== undefined) assert.equal(description, `Subject: ${subjectText}`);
+  const id = await toggle.getAttribute('aria-controls');
+  const session = await page.context().newCDPSession(page);
+  try {
+    const { root } = await session.send('DOM.getDocument');
+    const { nodeId } = await session.send('DOM.querySelector', { nodeId: root.nodeId, selector: `button[aria-controls="${id}"]` });
+    const { nodes: [button] } = await session.send('Accessibility.getPartialAXTree', { nodeId, fetchRelatives: false });
+    assert.equal(button.role.value, 'button');
+    assert.equal(button.name.value, name);
+    assert.equal(button.description?.value, description);
+  } finally {
+    await session.detach();
+  }
+  await verifyUniqueSubjectIds(page);
+  return subject.getAttribute('id');
+}
+
+async function verifyUniqueSubjectIds(page) {
+  const ids = await page.locator('.settings-template-subject-excerpt').evaluateAll(subjects =>
+    subjects.map(subject => [subject.id, [...document.querySelectorAll('[id]')].filter(node => node.id === subject.id).length]));
+  for (const [id, count] of ids) {
+    assert.ok(id, 'Each template subject has an ID.');
+    assert.equal(count, 1, `Unique template subject ID ${id}`);
+  }
+}
+
+async function verifyDistinctTemplateSummaries(page) {
+  const selector = '#settings-template-editor [data-template-toggle]';
+  const visible = await page.locator(selector).evaluateAll(toggles => toggles.map(toggle => ({
+    name: toggle.querySelector('.settings-template-title').innerText,
+    description: toggle.querySelector('.settings-template-subject-excerpt').innerText
+  })));
+  assert.ok(visible.length > 1);
+  const session = await page.context().newCDPSession(page);
+  try {
+    const { root } = await session.send('DOM.getDocument');
+    const { nodeIds } = await session.send('DOM.querySelectorAll', { nodeId: root.nodeId, selector });
+    const names = [];
+    for (const [index, nodeId] of nodeIds.entries()) {
+      const { nodes: [button] } = await session.send('Accessibility.getPartialAXTree', { nodeId, fetchRelatives: false });
+      assert.equal(button.role.value, 'button');
+      assert.equal(button.name.value, visible[index].name);
+      assert.equal(button.description?.value, visible[index].description);
+      names.push(button.name.value.toLowerCase().replace(/\s+/g, ' '));
+    }
+    assert.equal(names.length, visible.length);
+    assert.equal(new Set(names).size, names.length, JSON.stringify(names));
+  } finally {
+    await session.detach();
+  }
+}
+
 async function verifyEmailTemplateCards({ page, scan, report }) {
   const settleLayout = () => page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
   await page.locator('#settings-nav-templates').click();
@@ -110,6 +170,12 @@ async function verifyEmailTemplateCards({ page, scan, report }) {
   try {
     const card = page.locator('[data-template-key="suggestion_submitted"]');
     const toggle = card.locator('[data-template-toggle]');
+    assert.match(await toggle.innerText(), /Subject:/);
+    assert.doesNotMatch(await toggle.innerText(), /Body:/);
+    const library = await page.locator('#settings-scope').inputValue() !== 'system';
+    const builtinName = `Submission confirmation · ${library ? 'Inherited template' : 'System template'}`;
+    await verifyTemplateSummary(page, card, builtinName);
+    assert.equal(await card.locator('.settings-template-preview').isHidden(), true);
     await toggle.focus(); await toggle.press('Enter');
     const secondToggle = page.locator('[data-template-key="purchase_approved"] [data-template-toggle]');
     await secondToggle.press('Space');
@@ -117,7 +183,6 @@ async function verifyEmailTemplateCards({ page, scan, report }) {
     assert.equal(await secondToggle.getAttribute('aria-expanded'), 'true');
     assert.equal(await page.locator('#settings-save').isDisabled(), true, 'Opening multiple cards is presentation only.');
     assert.deepEqual(mutations, []);
-    const library = await page.locator('#settings-scope').inputValue() !== 'system';
     const subject = page.locator('#email-submit-subject');
     const body = page.locator('#email-submit-body');
     const trigger = card.getByRole('button', { name: 'Insert placeholder into Submission confirmation Subject', exact: true });
@@ -185,6 +250,7 @@ async function verifyEmailTemplateCards({ page, scan, report }) {
     await toggle.click();
     assert.equal(await subject.isVisible(), false);
     assert.match(await card.locator('.settings-template-subject-excerpt').textContent(), /{{title}} extra/);
+    await verifyTemplateSummary(page, card, builtinName);
     await toggle.click();
     assert.equal(await subject.inputValue(), `${prefix}${adjacent}${suffix}`);
     await trigger.scrollIntoViewIfNeeded(); await settleLayout(); await trigger.focus(); await trigger.press('Enter');
@@ -236,6 +302,7 @@ async function verifyEmailTemplateCards({ page, scan, report }) {
     assert.equal(await added.locator('.template-display-name').evaluate(node => node === document.activeElement), true);
     await added.locator('.template-body').fill('Body with {{title}}');
     await added.locator('[data-template-toggle]').click();
+    const addedSubjectId = await verifyTemplateSummary(page, added, `New rejection template · ${library ? 'Library template' : 'System template'}`);
     await page.locator('#settings-nav-workflow').click();
     await page.locator('#settings-save').click();
     assert.equal(await page.locator('#settings-templates').isVisible(), true);
@@ -293,6 +360,8 @@ async function verifyEmailTemplateCards({ page, scan, report }) {
     if (await moved.locator('[aria-label="Delete"]').count()) {
       await moved.locator('[aria-label="Delete"]').click();
       assert.equal(await page.evaluate(() => document.activeElement?.matches('[data-template-toggle], #add-email-template')), true);
+      assert.equal(await page.locator(`#${addedSubjectId}`).count(), 0);
+      await verifyUniqueSubjectIds(page);
     }
     receipt.stableRows = true;
     assert.deepEqual(mutations, [], 'Disclosure, editing, insertion, validation and row actions never autosave.');
@@ -309,4 +378,4 @@ async function verifyEmailTemplateCards({ page, scan, report }) {
   report.emailTemplateCards = receipt;
 }
 
-module.exports = { geometry, verifyEmailTemplateCards };
+module.exports = { geometry, verifyDistinctTemplateSummaries, verifyEmailTemplateCards, verifyTemplateSummary };

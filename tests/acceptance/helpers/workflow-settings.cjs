@@ -60,7 +60,7 @@ async function chipGeometry(page) {
 }
 
 // Deliberately recreate native focus scrolling's blind spot: an input that is
-// in the available viewport, with its lower half clipped by the pane or footer.
+// in the available viewport, with one edge clipped by the scroll region.
 async function obscurePicker(page) {
   // A different draft field can still own focus; settle that native view
   // change before arranging an intentionally obscured picker.
@@ -79,9 +79,17 @@ async function obscurePicker(page) {
       const r = input.getBoundingClientRect();
       owner.scrollTop += r.top - (bottom() - r.height / 2);
     }
-    return { input: input.getBoundingClientRect().toJSON(), bottom: bottom() };
+    const top = bounded ? pane.getBoundingClientRect().top : visualViewport.offsetTop;
+    let bounds = input.getBoundingClientRect();
+    if (bounds.bottom <= bottom() + 1) {
+      // The input may be too near the beginning to reach the lower edge.
+      owner.scrollTop += bounds.top + bounds.height / 2 - top;
+      bounds = input.getBoundingClientRect();
+    }
+    return { input: bounds.toJSON(), top, bottom: bottom() };
   });
-  assert.ok(overlap.input.top < overlap.bottom && overlap.input.bottom - overlap.bottom > 1,
+  assert.ok(overlap.input.top < overlap.bottom && overlap.input.bottom > overlap.top &&
+    (overlap.input.bottom - overlap.bottom > 1 || overlap.top - overlap.input.top > 1),
     'The regression starts with a partially clipped input: ' + JSON.stringify(overlap));
 }
 

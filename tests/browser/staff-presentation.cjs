@@ -6,7 +6,7 @@ const fs = require('node:fs/promises');
 const path = require('node:path');
 const { chromium } = require('playwright');
 const { providerGeometry } = require('../acceptance/helpers/workflow-settings.cjs');
-const { runSourceComponents, settingsLayout, assertBoundedSettings } = require('./settings-accessibility.cjs');
+const { runSourceComponents, settingsLayout, assertBoundedSettings, focusProof } = require('./settings-accessibility.cjs');
 const settingsSpacingRecorder = require('./settings-spacing.cjs');
 const materialFormatsLayout = require('./material-formats-layout.cjs');
 const [baseURL, artifacts, staffId, tenantId, email] = process.argv.slice(2);
@@ -47,6 +47,7 @@ async function verifyPolarisSettings(page, width, scope, scan, report) {
   if (scope !== 'system') {
     for (const control of [key, password, page.locator('#btn-test-polaris'), page.locator('#btn-sync-organizations')]) {
       assert.equal(await control.isDisabled(), true, 'Polaris credentials and actions remain System only');
+      assert.equal(await control.isHidden(), true);
     }
     await scan(`settings-polaris-library-${scope}`);
     return;
@@ -103,7 +104,7 @@ async function verifyPolarisSettings(page, width, scope, scan, report) {
   const geometry = () => page.locator('#settings-polaris > .settings-panel-heading').evaluate(group => {
     const rect = node => { const r = node.getBoundingClientRect(); return { top: r.top, bottom: r.bottom, left: r.left, right: r.right, height: r.height }; };
     return { group: rect(group), buttons: [...group.querySelectorAll('button')].map(rect),
-      title: rect(group.querySelector('h2')), feedback: rect(group.nextElementSibling),
+      title: rect(group.querySelector('h2')), feedback: rect(document.querySelector('#settings-polaris .settings-operation-feedback')),
       liveOutsideForm: !document.getElementById('polaris-action-announcement').closest('form'),
       livePosition: getComputedStyle(document.getElementById('polaris-action-announcement')).position };
   });
@@ -863,37 +864,37 @@ async function verifyPolarisSettings(page, width, scope, scan, report) {
           const staffUrlInput = page.locator('#system-staff-url');
           const useCurrentAddress = page.getByRole('button', { name: 'Use current address', exact: true });
           const staffUrlPreview = page.locator('#system-staff-url-candidate');
-          assert.equal(await page.getByLabel('Staff URL', { exact: true }).count(), 1,
-            `${width}px/${scope}: Staff URL retains its accessible label`);
-          assert.equal(await staffUrlPreview.getAttribute('role'), 'status');
-          assert.equal(await staffUrlPreview.getAttribute('aria-live'), 'polite');
-          assert.equal(await staffUrlPreview.isVisible(), true);
-          assert.equal(await useCurrentAddress.isVisible(), true,
-            `${width}px/${scope}: a supported current address has an explicit action`);
-          const suggestionGeometry = await page.evaluate(() => {
-            const input = document.getElementById('system-staff-url').getBoundingClientRect();
-            const button = document.getElementById('use-current-staff-url').getBoundingClientRect();
-            const preview = document.getElementById('system-staff-url-candidate');
-            const bounds = preview.getBoundingClientRect();
-            return { width: innerWidth, scrollWidth: document.documentElement.scrollWidth,
-              input: { top: input.top, right: input.right, bottom: input.bottom },
-              button: { top: button.top, left: button.left, bottom: button.bottom },
-              preview: { top: bounds.top, bottom: bounds.bottom, width: bounds.width,
-                scrollWidth: preview.scrollWidth, overflowWrap: getComputedStyle(preview).overflowWrap } };
-          });
-          if (width > 760) {
-            assert.ok(suggestionGeometry.button.left >= suggestionGeometry.input.right,
-              `${width}px/${scope}: action sits beside Staff URL`);
-          } else {
-            assert.ok(suggestionGeometry.button.top >= suggestionGeometry.input.bottom,
-              `${width}px/${scope}: action stacks below Staff URL on mobile`);
-          }
-          assert.ok(suggestionGeometry.preview.top >= suggestionGeometry.button.bottom,
-            `${width}px/${scope}: candidate is visible below the input/action`);
-          assert.ok(suggestionGeometry.scrollWidth <= suggestionGeometry.width,
-            `${width}px/${scope}: suggestion controls have no horizontal overflow`);
-
           if (scope === 'system') {
+            assert.equal(await page.getByLabel('Staff URL', { exact: true }).count(), 1,
+              `${width}px/${scope}: Staff URL retains its accessible label`);
+            assert.equal(await staffUrlPreview.getAttribute('role'), 'status');
+            assert.equal(await staffUrlPreview.getAttribute('aria-live'), 'polite');
+            assert.equal(await staffUrlPreview.isVisible(), true);
+            assert.equal(await useCurrentAddress.isVisible(), true,
+              `${width}px/${scope}: a different current address has an explicit action`);
+            const suggestionGeometry = await page.evaluate(() => {
+              const input = document.getElementById('system-staff-url').getBoundingClientRect();
+              const button = document.getElementById('use-current-staff-url').getBoundingClientRect();
+              const preview = document.getElementById('system-staff-url-candidate');
+              const bounds = preview.getBoundingClientRect();
+              return { width: innerWidth, scrollWidth: document.documentElement.scrollWidth,
+                input: { top: input.top, right: input.right, bottom: input.bottom },
+                button: { top: button.top, left: button.left, bottom: button.bottom },
+                preview: { top: bounds.top, bottom: bounds.bottom, width: bounds.width,
+                  scrollWidth: preview.scrollWidth, overflowWrap: getComputedStyle(preview).overflowWrap } };
+            });
+            if (width > 760) {
+              assert.ok(suggestionGeometry.button.left >= suggestionGeometry.input.right,
+                `${width}px/${scope}: action sits beside Staff URL`);
+            } else {
+              assert.ok(suggestionGeometry.button.top >= suggestionGeometry.input.bottom,
+                `${width}px/${scope}: action stacks below Staff URL on mobile`);
+            }
+            assert.ok(suggestionGeometry.preview.top >= suggestionGeometry.button.bottom,
+              `${width}px/${scope}: candidate is visible below the input/action`);
+            assert.ok(suggestionGeometry.scrollWidth <= suggestionGeometry.width,
+              `${width}px/${scope}: suggestion controls have no horizontal overflow`);
+
             const expectedCandidate = await page.evaluate(() => new URL('/staff/', window.location.href).href);
             assert.equal(await staffUrlPreview.textContent(), `Current address candidate: ${expectedCandidate}`,
               'The displayed candidate uses only the browser origin and canonical Staff path.');
@@ -917,8 +918,9 @@ async function verifyPolarisSettings(page, width, scope, scan, report) {
             assert.equal(await page.locator('#settings-save').isEnabled(), changed,
               `${width}px/${scope}: applying the candidate updates only a changed draft`);
             assert.equal(await page.locator('#settings-save-title').textContent(), changed ? 'Unsaved changes' : 'No unsaved changes');
-            assert.match(await staffUrlPreview.textContent(), changed
-              ? /Staff URL draft updated/ : /Staff URL already matches/);
+            assert.match(await staffUrlPreview.textContent(), /Staff URL draft updated/);
+            assert.equal(await useCurrentAddress.isHidden(), true);
+            assert.equal((await focusProof(staffUrlInput)).unobscured, true);
             await scan(`settings-current-address-${scope}`);
             if (width === 390) {
               const originalPreview = await staffUrlPreview.textContent();
@@ -968,8 +970,11 @@ async function verifyPolarisSettings(page, width, scope, scan, report) {
               mobileLongCandidateWrapped: width === 390 });
           } else {
             assert.equal(await staffUrlInput.isDisabled(), true, `${width}px/${scope}: the system field remains disabled in Library scope`);
-            assert.equal(await useCurrentAddress.evaluate(node => node.matches(':disabled')), true,
-              `${width}px/${scope}: the suggestion action is disabled in Library scope`);
+            assert.equal(await staffUrlInput.isHidden(), true);
+            assert.equal(await useCurrentAddress.isHidden(), true);
+            const staffUrlSummary = page.locator('#settings-staff .settings-managed-summary');
+            assert.match(await staffUrlSummary.textContent(), /managed at System level/);
+            assert.equal(await staffUrlSummary.evaluate(node => node.previousElementSibling.matches('.settings-staff-roster')), true);
           }
           await verifyPolarisSettings(page, width, scope, scan, report);
           await page.locator('#settings-nav-workflow').click();
@@ -1023,7 +1028,8 @@ async function verifyPolarisSettings(page, width, scope, scan, report) {
           const brandingPlacement = await page.evaluate(() => {
             const panel = document.getElementById('settings-patron');
             const intro = panel.querySelector('.settings-panel-heading');
-            const fieldsets = [...panel.children].filter(node => node.matches('fieldset.settings-fieldset'));
+            const fieldsets = [...panel.children].filter(node =>
+              node.matches('fieldset.settings-fieldset') && node.getClientRects().length);
             const rect = node => {
               const bounds = node.getBoundingClientRect();
               return { top: bounds.top, bottom: bounds.bottom, left: bounds.left, right: bounds.right,
@@ -1040,7 +1046,8 @@ async function verifyPolarisSettings(page, width, scope, scan, report) {
             };
           });
           assert.deepEqual(brandingPlacement.legends, [
-            'Public patron portal', 'Branding', 'Patron text', 'Status labels', 'System messages',
+            'Public patron portal', 'Branding', 'Patron text', 'Status labels',
+            ...(scope === 'system' ? ['System messages'] : []),
             'Publication options', 'Material formats', 'Custom fields', 'Format rules', 'Auto-claim rules'
           ], `${width}px/${scope}: Patron experience groups keep their heading order`);
           assert.deepEqual(brandingPlacement.brandingIds, [
@@ -1055,13 +1062,20 @@ async function verifyPolarisSettings(page, width, scope, scan, report) {
           }
           assert.ok(brandingPlacement.scrollWidth <= brandingPlacement.viewportWidth,
             `${width}px/${scope}: Branding placement has no horizontal page overflow`);
+          const jumps = page.getByRole('navigation', { name: 'Patron experience sections' }).getByRole('link');
+          assert.deepEqual(await jumps.allTextContents(), ['Patron text', 'Form setup', 'Auto-claim rules']);
+          for (const jump of await jumps.all()) {
+            await page.keyboard.press('Tab');
+            const proof = await focusProof(jump);
+            assert.ok(proof.active && proof.focusVisible && proof.unobscured, JSON.stringify(proof));
+          }
           await page.keyboard.press('Tab');
           const portalFocus = await page.evaluate(() => {
             const first = document.getElementById('settings-public-patron');
             return { insidePortal: first.contains(document.activeElement), visible: document.activeElement.matches(':focus-visible'),
               id: document.activeElement.id };
           });
-          assert.equal(portalFocus.insidePortal, true, `${width}px/${scope}: keyboard focus enters the public portal first`);
+          assert.equal(portalFocus.insidePortal, true, `${width}px/${scope}: keyboard focus enters the public portal after the section links`);
           assert.equal(portalFocus.visible, true, `${width}px/${scope}: first portal control has visible keyboard focus`);
           report.brandingPlacements.push({ width, scope, legends: brandingPlacement.legends,
             fieldsetBounds: brandingPlacement.fieldsets, focusedControl: portalFocus.id });

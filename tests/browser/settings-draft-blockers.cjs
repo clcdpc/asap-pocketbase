@@ -334,6 +334,7 @@ async function verifyNative200(args, staffId, witness) {
       }, args.baseOrigin);
       assert.equal(zoom, 2); await page.waitForFunction(prior => Math.abs(devicePixelRatio / prior - 2) < 0.01, ratio);
       const chooser = page.locator('#settings-reset-chooser');
+      await page.locator('#settings-reset-trigger').press('Enter');
       await page.locator('#settings-reset-individual').press('Enter');
       await page.evaluate(axe);
       const chooserLayout = await chooser.evaluate(async dialog => {
