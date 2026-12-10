@@ -11,6 +11,13 @@ On the production web server, install:
 - [Microsoft ODBC Driver for SQL Server](https://learn.microsoft.com/en-us/sql/connect/odbc/download-odbc-driver-for-sql-server) — install before sqlcmd.
 - [Microsoft Command Line Utilities for SQL Server (ODBC sqlcmd)](https://learn.microsoft.com/en-us/sql/tools/sqlcmd/sqlcmd-download-install#download-and-install-sqlcmd-odbc) — use the Windows x64 ODBC version, not Go sqlcmd.
 
+On existing production and test IIS hosts, schedule a maintenance window to
+install the ASP.NET Core Hosting Bundle for .NET 10.0.16 or a later .NET 10 patch.
+Restart IIS and use `dotnet --list-runtimes` to verify that both
+`Microsoft.NETCore.App` and `Microsoft.AspNetCore.App` are at 10.0.16 or later
+on the .NET 10 line. This updates the shared runtime used by the deployed
+application. [Microsoft security advisory](https://github.com/advisories/GHSA-jhxf-6qff-p2jg)
+
 ## 2. Provision service accounts
 
 Provision two dedicated Windows service accounts. The operator creates the

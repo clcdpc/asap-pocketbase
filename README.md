@@ -8,7 +8,7 @@ See the [documentation index](docs/README.md), [architecture](ARCHITECTURE.md), 
 
 ## Prerequisites
 
-- .NET SDK 10.0.303 or the compatible SDK selected by `global.json`.
+- .NET SDK 10.0.405 or the compatible SDK selected by `global.json`.
 - SQL Server 2022 for development and real-SQL tests.
 - Node.js 24 for frontend tests; installed Chromium for browser suites.
 - Python 3 on Linux for owned test subprocess cleanup (hosted CI supplies it).

@@ -181,7 +181,7 @@ See [suite coverage and developer checks](../../tests/acceptance/README.md).
 
 `Containerfile` publishes the selected application's Web/DACPAC/Hangfire assets
 and the current review initializer/providers/bootstrap in an SDK build stage.
-The final SQL Server 2022 CU27 Ubuntu 22.04 image contains ASP.NET Core 10.0.13,
+The final SQL Server 2022 CU27 Ubuntu 22.04 image contains ASP.NET Core 10.0.16,
 Node 24, the locked npm dependencies and matching Playwright/Chromium binaries.
 It contains no SDK, real configuration, credentials or initialized database.
 Dependency/browser layers remain reusable when application or tooling changes.

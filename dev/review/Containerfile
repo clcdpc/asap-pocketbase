@@ -1,6 +1,6 @@
 # syntax=docker/dockerfile:1
 # Acceptance tooling and the selected application's Git archive are separate inputs.
-FROM mcr.microsoft.com/dotnet/sdk:10.0.403-noble AS build
+FROM mcr.microsoft.com/dotnet/sdk:10.0.405-noble AS build
 WORKDIR /src
 # Use this image's pinned SDK; do not copy the checkout's host SDK selection.
 COPY app/Directory.Build.props app/Directory.Packages.props ./
@@ -13,7 +13,7 @@ RUN dotnet publish dev/review/src/Asap.ReviewInit/Asap.ReviewInit.csproj -c Rele
     && dotnet publish dev/review/src/Asap.ReviewBootstrap/Asap.ReviewBootstrap.csproj -c Release -o /out/bootstrap -p:UseAppHost=false \
     && dotnet publish dev/review/src/Asap.ReviewProviders/Asap.ReviewProviders.csproj -c Release -o /out/providers
 
-FROM mcr.microsoft.com/dotnet/aspnet:10.0.13-noble AS dotnet-runtime
+FROM mcr.microsoft.com/dotnet/aspnet:10.0.16-noble AS dotnet-runtime
 FROM node:24-bookworm-slim AS node-runtime
 
 FROM mcr.microsoft.com/mssql/server:2022-CU27-ubuntu-22.04 AS acceptance

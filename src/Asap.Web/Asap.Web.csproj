@@ -13,6 +13,8 @@
     <PackageReference Include="Microsoft.SqlServer.DacFx" />
     <PackageReference Include="Clc.Configuration" />
     <PackageReference Include="Clc.Logging" />
+    <!-- Override IdentityModel's vulnerable transitive dependency (GHSA-jhxf-6qff-p2jg). -->
+    <PackageReference Include="Microsoft.Bcl.Cryptography" />
     <!-- Override SqlClient's vulnerable transitive CMS dependency. -->
     <PackageReference Include="System.Security.Cryptography.Pkcs" />
   </ItemGroup>
