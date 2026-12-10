@@ -194,6 +194,7 @@ async function flush() {
           title: document.getElementById('settings-save-title').textContent,
           scope: document.getElementById('settings-save-scope').textContent,
           attention: document.querySelector('.settings-save-bar').classList.contains('attention'),
+          footerHidden: document.querySelector('.settings-save-bar').hidden,
           saveDisabled: document.getElementById('settings-save').disabled,
           discardHidden: document.getElementById('settings-discard').hidden,
           resetDisabled: document.getElementById('settings-reset').disabled
@@ -220,6 +221,10 @@ async function flush() {
     const chooser = document.getElementById('settings-reset-chooser');
     const patronBadge = () => document.querySelector('#patron-text-heading .settings-customized');
     assert.strictEqual(saveBar.classList.contains('attention'), false);
+    assert.strictEqual(saveBar.hidden, true);
+    const libraryScope = document.getElementById('settings-library-scope');
+    assert.equal(libraryScope.hidden, false);
+    assert.equal(libraryScope.textContent, 'Library Two');
     assert.strictEqual(save.disabled, true, document.getElementById('settings-message').textContent);
     assert.strictEqual(discard.hidden, true);
     assert.strictEqual(resetTrigger.hidden, false);
@@ -232,6 +237,7 @@ async function flush() {
     note.value = 'Saved library note';
     note.dispatchEvent(new dom.window.Event('input', { bubbles: true }));
     assert.strictEqual(saveBar.classList.contains('attention'), true);
+    assert.strictEqual(saveBar.hidden, false);
     assert.strictEqual(save.disabled, false);
     assert.strictEqual(saveDetail.textContent, '');
     assert.strictEqual(discard.hidden, false);
@@ -254,10 +260,11 @@ async function flush() {
     assert.strictEqual(saveDetail.textContent, '');
     assert.strictEqual(controller.isDirty(), false);
     assert.deepStrictEqual(savingRefreshes, [{
-      dirty: false, title: 'Saving settings…', scope: 'Library Two', attention: true,
+      dirty: false, title: 'Saving settings…', scope: 'Library Two', attention: true, footerHidden: false,
       saveDisabled: true, discardHidden: true, resetDisabled: true
     }], 'an active save must retain attention after reload clears dirty and awaiting-reload state');
     assert.strictEqual(saveBar.classList.contains('attention'), false);
+    assert.strictEqual(saveBar.hidden, true);
     assert.strictEqual(discard.hidden, true);
     assert.strictEqual(reset.hidden, false);
     assert.strictEqual(reset.disabled, false);
@@ -284,9 +291,11 @@ async function flush() {
     assert.strictEqual(controller.isDirty(), false);
     assert.strictEqual(saveBar.classList.contains('attention'), true,
       'awaiting reload must retain attention even after the committed save clears dirty state');
+    assert.strictEqual(saveBar.hidden, false);
     assert.strictEqual(discard.hidden, true);
     assert.strictEqual(reset.hidden, false);
     assert.strictEqual(reset.disabled, true);
+    assert.strictEqual(resetTrigger.disabled, true);
     assert.ok(patronBadge(), 'An unavailable refresh preserves the last accepted summary.');
 
     refreshFailureStatus = 0;

@@ -4275,6 +4275,9 @@ for (const failure of ['failed load', 'changed draft']) {
       ui.get('#settings-scope').value = '2'; ui.get('#settings-scope').dispatchEvent(new ui.dom.window.Event('change'));
       await until(() => complete, 'scope target pending');
       assert.equal(ui.get('#settings-form').hidden, false); assert.equal(ui.get('#patron-login-note').value, 'Scope source draft');
+      assert.equal(ui.get('#settings-scope').value, 'system');
+      assert.equal(ui.get('#settings-save-scope').textContent, 'System level');
+      assert.equal(ui.get('.settings-save-bar').hidden, false);
       if (failure === 'failed load') complete(response(500, { message: 'Scope unavailable' }));
       else {
         ui.edit('#patron-login-note', 'New scope draft'); require('./helpers/confirmation.cjs').answerConfirmations(ui.dom.window, () => false);
@@ -4283,6 +4286,7 @@ for (const failure of ['failed load', 'changed draft']) {
       await settle();
       assert.equal(ui.get('#patron-login-note').value, failure === 'failed load' ? 'Scope source draft' : 'New scope draft');
       assert.equal(ui.get('#settings-scope').value, 'system'); assert.equal(ui.dom.window.location.href, url);
+      assert.equal(ui.get('#settings-save-scope').textContent, 'System level');
       assert.equal(protectedUnload(ui), true);
     }));
 }

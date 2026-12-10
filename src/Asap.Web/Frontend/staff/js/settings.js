@@ -300,6 +300,7 @@ export function createSettingsController({
     outstandingTimeoutEmail: root.querySelector('#outstanding-timeout-email'),
     scopeField: root.querySelector('#settings-scope-field'),
     scope: root.querySelector('#settings-scope'),
+    libraryScope: root.querySelector('#settings-library-scope'),
     systemStaffUrl: root.querySelector('#system-staff-url'),
     useCurrentStaffUrl: root.querySelector('#use-current-staff-url'),
     staffUrlCandidate: root.querySelector('#system-staff-url-candidate'),
@@ -1033,6 +1034,7 @@ export function createSettingsController({
     closeWorkflowPickers();
     state.pendingMutation = operation;
     dom.saveBar.inert = dom.form.inert = true;
+    dom.resetTrigger.disabled = true;
     dom.form.setAttribute('aria-busy', 'true');
     dom.refresh.disabled = false;
   }
@@ -1243,6 +1245,12 @@ export function createSettingsController({
     }
   }
 
+  function restoreFooterFocus(hadFocus) {
+    const focus = document.activeElement;
+    if (hadFocus && state.visible && dom.saveBar.hidden &&
+        (focus === document.body || dom.saveBar.contains(focus))) dom.refresh.focus();
+  }
+
   function hasSettingsDraft() {
     return state.data !== null && !state.awaitingReloadMutation &&
       (!sameSnapshot(state.baselineSnapshot, snapshotForm(dom.form)) || state.baselineOwnership !== ownershipSnapshot());
@@ -1291,8 +1299,10 @@ export function createSettingsController({
     }
     const dirty = isDirty();
     const settingsDirty = hasSettingsDraft();
-    const needsAttention = dirty || state.conflict || state.awaitingReload || state.outcomeUncertain || state.saving;
+    const catalogUnavailable = state.data !== null && isSystem() && !state.organizationsReady && !state.loading;
+    const needsAttention = dirty || state.conflict || state.awaitingReload || state.outcomeUncertain || state.saving || catalogUnavailable;
     dom.saveBar.classList.toggle('attention', needsAttention);
+    dom.saveBar.hidden = !needsAttention;
     dom.save.disabled = !settingsDirty || state.conflict || state.awaitingReload || state.saving || (isSystem() && !state.organizationsReady);
     const brandingLocked = state.conflict || state.awaitingReload || Boolean(state.pendingMutation);
     const logoReset = state.scalarIntents.has(LOGO_RESET_KEY);
@@ -1302,22 +1312,22 @@ export function createSettingsController({
     dom.saveTitle.textContent = state.outcomeUncertain ? 'Outcome uncertain; reload needed'
       : state.conflict ? 'Conflict; edits retained'
       : state.awaitingReload ? 'Saved; reload needed'
-      : state.saving ? 'Saving settings…' : dirty ? 'Unsaved changes' : 'No unsaved changes';
+      : state.saving ? 'Saving settings…' : dirty ? 'Unsaved changes' : catalogUnavailable ? 'Reload needed' : 'No unsaved changes';
     dom.saveDetail.textContent = state.outcomeUncertain
       ? 'The request may have committed. Reload current settings before retrying.'
       : state.conflict
       ? 'Copy any edits you need to keep, then discard changes and reload current settings before saving again.'
       : state.awaitingReload
       ? 'The save committed. Reload current settings before editing again.'
-      : isSystem() && !state.organizationsReady
+      : catalogUnavailable
       ? 'The organization list is unavailable or incomplete. Reload settings before saving.'
       : dirty && !settingsDirty
       ? 'Save changes in each staff editor, or cancel the edits.'
       : '';
-    dom.resetTrigger.hidden = isSystem();
+    dom.resetTrigger.hidden = isSystem() || !state.data;
     dom.reset.disabled = !canResetAll();
     dom.resetIndividual.disabled = !canChooseReset();
-    dom.resetTrigger.disabled = dom.reset.disabled && dom.resetIndividual.disabled;
+    dom.resetTrigger.disabled = dom.form.inert || dom.reset.disabled && dom.resetIndividual.disabled;
     for (const row of staffRows.values()) row.sync();
     emailTest.sync();
   }
@@ -2291,7 +2301,7 @@ export function createSettingsController({
   }
 
   function restoreResetFocus() {
-    if (state.visible) (dom.resetTrigger.disabled || dom.saveBar.inert ? dom.refresh : dom.resetTrigger).focus();
+    if (state.visible) (dom.resetTrigger.hidden || dom.resetTrigger.disabled || dom.form.inert ? dom.refresh : dom.resetTrigger).focus();
   }
 
   function closeResetActions(restoreFocus = false) {
@@ -2437,6 +2447,8 @@ export function createSettingsController({
     patronPlaceholders.refresh();
     suggestionLimitPlaceholders.refresh();
     dom.saveScope.textContent = isSystem() ? 'System level' : data.organization?.name || scopedStaffLabel();
+    dom.libraryScope.textContent = dom.saveScope.textContent;
+    dom.libraryScope.hidden = isSystem() || state.staff?.role === 'super_admin';
     dom.clearLogo.textContent = isSystem() ? 'Clear system image' : 'Clear image (use inherited image)';
     renderSavedCustomizations();
     updateScopeOptionLabels();
@@ -3027,6 +3039,7 @@ export function createSettingsController({
     } finally {
       templateValidationTarget = null;
     }
+    const footerHadFocus = dom.saveBar.contains(document.activeElement);
     const mutation = beginSettingsMutation('administration-settings-save', settingsDraft);
     if (!mutation) return;
     state.saving = true;
@@ -3121,7 +3134,10 @@ export function createSettingsController({
     } finally {
       if (isSettingsContextCurrent(mutation.context)) state.saving = false;
       finishSettingsMutation(mutation);
-      if (isSettingsContextCurrent(mutation.context)) updateDirtyState();
+      if (isSettingsContextCurrent(mutation.context)) {
+        updateDirtyState();
+        restoreFooterFocus(footerHadFocus);
+      }
     }
   }
 
@@ -3551,6 +3567,7 @@ export function createSettingsController({
       state.organizations = [];
       state.organizationsReady = false;
       dom.form.hidden = true;
+      dom.libraryScope.hidden = dom.resetTrigger.hidden = true;
       dom.staffRole.value = 'staff'; dom.staffOrganization.value = '';
     }
     state.staff = staff;
@@ -3579,6 +3596,7 @@ export function createSettingsController({
     releaseLogoDraft();
     state.visible = false;
     dom.form.hidden = true;
+    dom.libraryScope.hidden = true;
     state.staff = null;
     state.data = null;
     renderSavedCustomizations();
@@ -3779,11 +3797,15 @@ export function createSettingsController({
         notify('Wait for the settings change to finish before discarding changes.', 'warning');
         return;
       }
+      const footerHadFocus = dom.saveBar.contains(document.activeElement);
       if (!await confirmSettings('Discard settings changes?', 'Discard unsaved settings changes?', 'Discard changes', 'danger')) return;
-      await load({ silent: true });
+      if (await load({ silent: true })) {
+        restoreFooterFocus(footerHadFocus);
+        notifyFooterOutcome('Settings changes discarded.', 'success');
+      }
     });
     listen(dom.resetTrigger, 'click', () => {
-      if (state.visible && !dom.resetTrigger.disabled && !dom.resetTrigger.hidden && !dom.saveBar.inert) {
+      if (state.visible && !dom.resetTrigger.disabled && !dom.resetTrigger.hidden && !dom.form.inert) {
         dom.resetActions.showModal();
       }
     });

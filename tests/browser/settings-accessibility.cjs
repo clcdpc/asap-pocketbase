@@ -112,6 +112,13 @@ function assertBoundedSettings(layout) {
     'A global status message stays above the Settings workspace and its footer.');
 }
 
+async function assertHiddenSettingsFooter(page) {
+  const layout = await settingsLayout(page);
+  assert.equal(layout.footer.width, 0, JSON.stringify(layout));
+  assert.equal(layout.footer.height, 0, JSON.stringify(layout));
+  return layout;
+}
+
 async function verifyOverviewShortcuts(page, scope, bounded) {
   const start = page.locator('#settings-nav-start');
   const overview = page.locator('#settings-start');
@@ -1215,8 +1222,9 @@ async function verifyFocusAfterFooterGrowth(page, prove, scan) {
     const pane = node.closest('#settings-scroll');
     pane.scrollTop += node.getBoundingClientRect().bottom - pane.getBoundingClientRect().bottom + 10;
   });
-  const before = await settingsLayout(page);
-  assertBoundedSettings(before);
+  const before = await assertHiddenSettingsFooter(page);
+  assert.ok(before.bounded && !before.pageScrolls && Math.abs(before.pane.bottom - before.innerHeight) <= 1,
+    JSON.stringify(before));
   const focused = await focusProof(checkbox);
   assert.ok(focused.active && focused.fullVertical && before.pane.bottom - focused.bounds.bottom <= 11,
     'The focused checkbox starts fully visible near the lower edge of the pane.');
@@ -1226,12 +1234,18 @@ async function verifyFocusAfterFooterGrowth(page, prove, scan) {
   assert.equal(after.fullVertical, true, 'The first Space keeps the whole focus outline above the footer.');
   const shrunk = await settingsLayout(page);
   assertBoundedSettings(shrunk);
-  assert.ok(shrunk.footer.height > before.footer.height && shrunk.pane.height < before.pane.height);
+  assert.ok(shrunk.footer.height > 0 && Math.abs(before.pane.height - shrunk.pane.height - shrunk.footer.height) <= 1);
   assert.equal(await checkbox.isChecked(), !initial);
 
   await page.keyboard.press('Space');
   assert.equal(await checkbox.isChecked(), initial, 'A second Space toggles the same checkbox.');
-  assert.equal(await page.locator('#settings-save-title').textContent(), 'No unsaved changes');
+  const restored = await assertHiddenSettingsFooter(page);
+  assert.equal(restored.pane.height, before.pane.height);
+  assert.equal(await checkbox.evaluate(node => node === document.activeElement), true);
+  assert.ok(await checkbox.evaluate((node, scroll) => {
+    const pane = node.closest('#settings-scroll');
+    return Math.abs(pane.scrollTop - Math.min(scroll, pane.scrollHeight - pane.clientHeight)) <= 1;
+  }, shrunk.settingsY), 'Reverting the final edit keeps the editor scroll position within its new range.');
   await scan('workflow-checkbox-after-toggle');
   await page.locator('#settings-nav-start').click();
 }
@@ -1395,6 +1409,7 @@ async function verifyShortFooterOutcomes(page, pointerClick, scan, writes) {
   assert.equal(rejection.status(), 400);
   await page.waitForFunction(message => document.getElementById('settings-message').textContent === message, loginNoteError);
   await assertVisibleWithoutScrolling(feedback);
+  assert.equal(await page.locator('#settings-save-title').isVisible(), true);
   assert.equal(writes.length, before + 1);
   assert.equal(await loginNote.inputValue(), rejectedLoginNote);
   assert.equal(await formNote.inputValue(), formDraft);
@@ -1403,8 +1418,10 @@ async function verifyShortFooterOutcomes(page, pointerClick, scan, writes) {
   await loginNote.fill(correctedLoginNote);
   await pointerClick(save);
   await page.waitForFunction(() => document.getElementById('settings-message').textContent === 'Settings saved.' &&
-    document.getElementById('settings-save-title').textContent === 'No unsaved changes');
+    document.querySelector('.settings-save-bar').hidden);
   await assertVisibleWithoutScrolling(feedback);
+  await assertHiddenSettingsFooter(page);
+  assert.equal(await page.locator('#settings-refresh').evaluate(node => node === document.activeElement), true);
   assert.equal(writes.length, before + 2, 'The corrected draft saves on the next click.');
   assert.equal(writes.at(-1).orgId, '2');
   assert.deepEqual(writes.at(-1).patron, { loginNote: correctedLoginNote, suggestionFormNote: formDraft });
@@ -1430,7 +1447,7 @@ async function verifyShortFooterOutcomes(page, pointerClick, scan, writes) {
   assert.equal(accepted.request().postDataJSON().version, 'settings-v2');
   await page.waitForFunction(() => document.getElementById('settings-message').textContent === 'Inherited overrides reset.' &&
     document.getElementById('settings-version').value === 'settings-v3' &&
-    document.getElementById('settings-save-title').textContent === 'No unsaved changes');
+    document.querySelector('.settings-save-bar').hidden);
   await assertVisibleWithoutScrolling(feedback);
   assert.equal(await loginNote.inputValue(), inheritedLoginNote);
   assert.equal(await formNote.inputValue(), '');
@@ -1445,6 +1462,8 @@ async function verifyShortFooterOutcomes(page, pointerClick, scan, writes) {
   assert.equal(stale.status(), 409);
   assert.equal(stale.request().postDataJSON().version, 'settings-v3');
   await page.waitForFunction(() => document.getElementById('settings-save-title').textContent === 'Conflict; edits retained');
+  assert.match(await page.locator('#settings-save-detail').innerText(), /discard changes and reload current settings/);
+  assert.equal(await page.locator('#settings-save-detail').isVisible(), true);
   assert.match(await feedback.textContent(), /Your edits are retained.*reload before resetting/);
   await assertVisibleWithoutScrolling(feedback);
   const reload = page.locator('#settings-refresh');
@@ -1678,6 +1697,7 @@ async function runSourceComponents(artifacts) {
     let tomChoicesAvailable = true, shortFooterFixtures = false;
     let savedPatronOverrides, libraryVersion = 'settings-v1', systemSaveFixture;
     let rosterRead, releaseRosterRead, beforeLibraryRead;
+    let organizationCatalog = organizations;
     try {
       await context.route('**/*', async route => {
         const url = new URL(route.request().url());
@@ -1727,7 +1747,7 @@ async function runSourceComponents(artifacts) {
           libraryVersion = 'settings-v3';
           return route.fulfill({ json: { code: 'reset', data: { orgId: '2', version: libraryVersion } } });
         }
-        if (url.pathname === '/api/asap/staff/organizations') return route.fulfill({ json: { data: organizations } });
+        if (url.pathname === '/api/asap/staff/organizations') return route.fulfill({ json: { data: organizationCatalog } });
         if (url.pathname === '/api/asap/staff/polaris/promotion-toms') return route.fulfill({ json: { data: tomChoicesAvailable ? [
           { searchCode: 'ebk', description: 'eBook' }, { searchCode: 'aeb', description: 'eAudiobook' },
           ...Array.from({ length: 50 }, (_, index) => ({
@@ -1802,7 +1822,7 @@ async function runSourceComponents(artifacts) {
           overflow: document.documentElement.scrollWidth > innerWidth,
           missingImages: [...document.images].filter(node => node.getClientRects().length &&
             (!node.complete || node.naturalWidth === 0)).map(node => node.src),
-          clippedControls: [...document.querySelectorAll('#settings-form :is(input, select, textarea, button), .settings-save-bar button')]
+          clippedControls: [...document.querySelectorAll('#settings-form :is(input, select, textarea, button), .settings-toolbar :is(select, button), .settings-save-bar button')]
             .filter(node => node.getClientRects().length && !node.closest('[popover]')).filter(node => {
               const bounds = node.getBoundingClientRect(), owner = (node.closest('fieldset, .settings-field, .settings-template-field, .settings-save-bar') || node.parentElement).getBoundingClientRect();
               return bounds.left < -1 || bounds.right > innerWidth + 1 || bounds.left < owner.left - 1 || bounds.right > owner.right + 1;
@@ -1825,6 +1845,26 @@ async function runSourceComponents(artifacts) {
           true, JSON.stringify(proof));
         return proof;
       };
+      const footer = page.locator('.settings-save-bar');
+      const resetTrigger = page.locator('#settings-reset-trigger');
+      const scopeSelector = page.getByRole('combobox', { name: 'Settings scope', exact: true });
+      const reload = page.locator('#settings-refresh');
+      receipt.cleanSystem = await assertHiddenSettingsFooter(page);
+      assert.equal(await scopeSelector.locator('option:checked').textContent(), 'System level');
+      assert.equal(await resetTrigger.isHidden(), true);
+      if (configuration.name === 'desktop') {
+        await captureView('clean-system-settings');
+        organizationCatalog = organizations.slice(0, 1);
+        await reload.click();
+        await page.locator('#settings-save-detail').filter({ hasText: 'The organization list is unavailable or incomplete.' }).waitFor();
+        assert.equal(await page.evaluate(() => window.accessibilitySettings.isDirty()), false);
+        assert.equal(await page.locator('#settings-save').isDisabled(), true);
+        await scan('clean-settings-incomplete-organization-list');
+        organizationCatalog = organizations;
+        await reload.click();
+        await page.waitForFunction(() => window.accessibilitySettings.isReady());
+        await assertHiddenSettingsFooter(page);
+      }
       if (configuration.name === 'mobile') await verifyFocusAfterFooterGrowth(page, prove, scan);
       const orientation = configuration.width / zoom <= 760 ? 'horizontal' : 'vertical';
       assert.equal(await page.locator('#settings-nav').getAttribute('aria-orientation'), orientation);
@@ -1837,7 +1877,7 @@ async function runSourceComponents(artifacts) {
         await verifyOverviewShortcuts(page, scope, configuration.zoom === 1 ? true : undefined);
         if (configuration.name !== 'mobile') return;
         const viewport = page.viewportSize();
-        await page.setViewportSize({ width: 390, height: 325 });
+        await page.setViewportSize({ width: 390, height: 260 });
         await page.waitForFunction(() => !document.getElementById('settings-view').classList.contains('bounded'));
         await verifyOverviewShortcuts(page, scope, false);
         await page.setViewportSize(viewport);
@@ -2262,9 +2302,12 @@ async function runSourceComponents(artifacts) {
       await page.evaluate(() => window.accessibilitySettings.discardDraft());
       await page.locator('[data-template-key="suggestion_submitted"] [data-template-toggle]').press('Enter');
       await page.locator('#email-submit-subject').focus(); await page.keyboard.press('Tab'); await page.keyboard.press('Tab');
+      const originalBody = await body.inputValue();
       const cleanBody = await focusProof(body);
-      await page.keyboard.type('First dirty Body');
+      await assertHiddenSettingsFooter(page);
+      await page.keyboard.type('x');
       const dirtyBody = await prove(body);
+      assert.equal(await footer.isVisible(), true);
       if (['desktop', 'mobile'].includes(configuration.name)) {
         const showEditor = cleanBody.bounds.bottom + cleanBody.outlineExtent > dirtyBody.limits.bottom;
         const allowance = showEditor ? Math.max(0, cleanBody.limits.bottom - dirtyBody.limits.bottom) : 0;
@@ -2274,11 +2317,21 @@ async function runSourceComponents(artifacts) {
         receipt.dirtyLayout = await settingsLayout(page);
         assertBoundedSettings(receipt.dirtyLayout);
       }
+      if (configuration.name === 'desktop') await captureView('dirty-settings');
+      const typedBody = await body.evaluate(node => [node.value, node.selectionStart, node.selectionEnd]);
+      await page.keyboard.press('Control+Z');
+      assert.equal(await body.inputValue(), originalBody);
+      await assertHiddenSettingsFooter(page);
+      assert.equal(await body.evaluate(node => node === document.activeElement), true);
+      await page.keyboard.press('Control+Shift+Z');
+      assert.deepEqual(await body.evaluate(node => [node.value, node.selectionStart, node.selectionEnd]), typedBody);
+      assert.equal(await footer.isVisible(), true);
       await scan('first-dirty-body');
       await page.evaluate(() => window.accessibilitySettings.discardDraft());
       await page.locator('[data-template-key="suggestion_submitted"] [data-template-toggle]').press('Enter');
       const bodyTrigger = page.getByRole('button', { name: 'Insert placeholder into Submission confirmation Body', exact: true });
       await bodyTrigger.focus(); await bodyTrigger.press('Enter');
+      const beforeBodyInsertion = await focusProof(body);
       const beforeInsertion = await body.evaluate(node => ({
         page: [scrollX, scrollY, node.closest('#settings-scroll').scrollTop], editor: [node.scrollTop, node.scrollLeft],
       }));
@@ -2291,7 +2344,19 @@ async function runSourceComponents(artifacts) {
         page: [scrollX, scrollY, node.closest('#settings-scroll').scrollTop], editor: [node.scrollTop, node.scrollLeft],
       }));
       assert.deepEqual(afterInsertion.editor, beforeInsertion.editor, 'Insertion preserves both editor scroll offsets.');
-      assert.deepEqual(afterInsertion.page, beforeInsertion.page, 'Insertion preserves the current Settings view.');
+      const lostSpace = beforeBodyInsertion.limits.bottom - bodyFocus.limits.bottom;
+      if (lostSpace > 0 && beforeBodyInsertion.bounds.bottom + bodyFocus.outlineExtent > bodyFocus.limits.bottom) {
+        const movedUp = beforeBodyInsertion.bounds.top - bodyFocus.bounds.top;
+        const revealInset = await body.evaluate(node =>
+          parseFloat(getComputedStyle(node.closest('#settings-scroll')).scrollPaddingBottom) +
+          parseFloat(getComputedStyle(node).scrollMarginBottom));
+        const revealDistance = beforeBodyInsertion.bounds.bottom + revealInset - bodyFocus.limits.bottom;
+        assert.ok(movedUp >= -1 && movedUp <= revealDistance + 1,
+          `The first insertion can scroll far enough to reveal the editor: ${JSON.stringify({ movedUp, revealDistance })}`);
+        assert.deepEqual(afterInsertion.page.slice(0, 2), beforeInsertion.page.slice(0, 2));
+      } else {
+        assert.deepEqual(afterInsertion.page, beforeInsertion.page, 'Insertion preserves the current Settings view.');
+      }
       await scan('direct-body-picker-insertion');
       await page.evaluate(() => window.accessibilitySettings.discardDraft());
       if (configuration.name === 'native-200-wrapped') {
@@ -2310,12 +2375,15 @@ async function runSourceComponents(artifacts) {
         assert.equal(wrapped, true, 'The roster actions wrap inside the narrow native viewport.');
       }
       const rowSummary = row.locator('.settings-staff-summary');
+      await assertHiddenSettingsFooter(page);
       await rowSummary.press('Shift+Tab');
       await prove(page.locator('#staff-audit-history'));
       await page.keyboard.press('Tab');
       await prove(rowSummary);
       await page.keyboard.press('Enter'); await page.keyboard.press('Tab');
       const email = row.locator('input[type="email"]'); await page.keyboard.type('x'); await prove(email);
+      assert.equal(await footer.isVisible(), true);
+      assert.match(await page.locator('#settings-save-detail').innerText(), /Save changes in each staff editor/);
       if (rosterRead) {
         const draftEmail = await email.inputValue();
         assert.notEqual(draftEmail, 'fixture@example.org');
@@ -2483,9 +2551,12 @@ async function runSourceComponents(artifacts) {
         await page.mouse.up();
       };
       await pointerClick(page.locator('#settings-save'));
-      await page.waitForFunction(() => document.getElementById('settings-save-title').textContent === 'No unsaved changes')
+      await page.waitForFunction(() => document.getElementById('settings-message').textContent === 'Settings saved.' &&
+        document.querySelector('.settings-save-bar').hidden)
         .catch(async error => { throw new Error(`${error.message}: ${JSON.stringify({ writes, message: await page.locator('#settings-message').textContent(),
           invalid: await page.locator('#settings-form :invalid').evaluateAll(nodes => nodes.map(node => ({ id: node.id, validation: node.validationMessage }))) })}`); });
+      await assertHiddenSettingsFooter(page);
+      assert.equal(await reload.evaluate(node => node === document.activeElement), true);
       assert.equal(writes.length, 1, 'One pointer click dispatches exactly one settings save');
       await page.locator('#suggestion-limit-message').fill('Pointer discard draft');
       await pointerClick(page.locator('#settings-discard'));
@@ -2494,16 +2565,38 @@ async function runSourceComponents(artifacts) {
       assert.equal(await page.locator('#settings-discard').evaluate(node => node === document.activeElement), true);
       assert.equal(await page.locator('#suggestion-limit-message').inputValue(), 'Pointer discard draft');
       await decideConfirmation(page, () => pointerClick(page.locator('#settings-discard')), dialog => dialog.accept());
-      await page.waitForFunction(() => document.getElementById('settings-save-title').textContent === 'No unsaved changes');
+      await page.locator('#settings-message').filter({ hasText: 'Settings changes discarded.' }).waitFor();
+      await assertHiddenSettingsFooter(page);
+      assert.equal(await reload.evaluate(node => node === document.activeElement), true);
       shortFooterFixtures = configuration.name === 'mobile';
       await page.locator('#settings-scope').selectOption('2');
       await page.waitForFunction(() => window.accessibilitySettings.currentScope() === '2' && window.accessibilitySettings.isReady());
+      receipt.cleanLibrary = await assertHiddenSettingsFooter(page);
+      assert.equal(await scopeSelector.locator('option:checked').textContent(), 'Library Two');
+      assert.equal(await resetTrigger.isEnabled(), true);
+      assert.equal(await resetTrigger.isVisible(), true);
+      if (configuration.name === 'desktop') {
+        await firstTab.click();
+        await captureView('clean-library-settings');
+        await resetTrigger.press('Enter');
+        await page.keyboard.press('Escape');
+        await prove(resetTrigger);
+        await resetTrigger.press('Enter');
+        await page.locator('#settings-reset-individual').press('Enter');
+        await page.locator('#settings-reset-chooser').waitFor();
+        await page.keyboard.press('Escape');
+        await prove(resetTrigger);
+        await assertHiddenSettingsFooter(page);
+      }
       if (configuration.zoom === 1) await verifyShortcuts('2');
       if (shortFooterFixtures) {
         await page.setViewportSize({ width: 320, height: 844 });
+        await page.locator('#settings-nav-patron').click();
+        await page.locator('#patron-login-note').fill('A library-specific draft');
         assert.match(await page.locator('#settings-save-scope').textContent(), /LongLibraryName/);
         await page.locator('#settings-save-scope').evaluate(node => node.scrollIntoView({ block: 'nearest' }));
         await scan('library-footer-long-name-reflow');
+        await page.evaluate(() => window.accessibilitySettings.discardDraft());
         await page.setViewportSize({ width: 390, height: 844 });
         await verifyShortFooterFocus(page, prove, scan);
         assert.equal(writes.length, 1, 'The short-viewport keyboard checks do not save drafts.');
@@ -2514,6 +2607,7 @@ async function runSourceComponents(artifacts) {
         const note = page.locator('#patron-login-note');
         await note.focus();
         const clean = await settingsLayout(page);
+        assert.equal(clean.footer.height, 0);
         await page.keyboard.type('x');
         assert.equal((await prove(note)).caret?.visible, true);
         const short = await settingsLayout(page);
@@ -2540,7 +2634,8 @@ async function runSourceComponents(artifacts) {
         await page.keyboard.press('Escape');
         await prove(resetTrigger);
         await decideConfirmation(page, () => page.locator('#settings-discard').click(), dialog => dialog.accept());
-        await page.waitForFunction(() => document.getElementById('settings-save-title').textContent === 'No unsaved changes');
+        await page.locator('#settings-message').filter({ hasText: 'Settings changes discarded.' }).waitFor();
+        await assertHiddenSettingsFooter(page);
         assert.equal(await note.inputValue(), '');
       }
       await firstTab.click();
