@@ -1327,7 +1327,7 @@ export function createSettingsController({
     dom.resetTrigger.hidden = isSystem() || !state.data;
     dom.reset.disabled = !canResetAll();
     dom.resetIndividual.disabled = !canChooseReset();
-    dom.resetTrigger.disabled = dom.form.inert || dom.reset.disabled && dom.resetIndividual.disabled;
+    dom.resetTrigger.disabled = dom.reset.disabled && dom.resetIndividual.disabled;
     for (const row of staffRows.values()) row.sync();
     emailTest.sync();
   }

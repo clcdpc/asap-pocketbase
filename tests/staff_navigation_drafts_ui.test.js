@@ -347,6 +347,63 @@ test('Requests navigation shares an outstanding initial count with queue entry a
     api: ({ pathname }) => pathname.endsWith('/title-requests/queue') && !complete ? new Promise(resolve => { complete = resolve; }) : undefined });
 });
 for (const scope of ['system', '2']) {
+  test(`Settings navigation recovery: ${scope} committed save restores Reset after switching to a library`, () =>
+    fixture(`?stage=settings&settingsScope=${scope}#settings-patron`, async ui => {
+      const form = ui.get('#settings-form');
+      const trigger = ui.get('#settings-reset-trigger');
+      const actions = ui.get('#settings-reset-actions');
+      const resetAll = ui.get('#settings-reset');
+      const resetIndividual = ui.get('#settings-reset-individual');
+      let finishSave, targetReads = 0;
+      ui.setApi(({ pathname, init, parsed }) => {
+        if (!pathname.endsWith('/settings')) return;
+        if (init.method === 'POST') {
+          assert.equal(JSON.parse(init.body).orgId, scope);
+          return new Promise(resolve => { finishSave = resolve; });
+        }
+        const requested = parsed.searchParams.get('orgId');
+        if (requested === scope) return response(503, { message: 'Saved Settings could not be reloaded' });
+        if (requested === '3') targetReads++;
+      });
+
+      assert.equal(trigger.hidden, scope === 'system');
+      assert.equal(trigger.disabled, scope === 'system');
+      ui.edit('#patron-login-note', 'Committed note before a failed reload');
+      ui.get('#settings-save').click();
+      await until(() => finishSave, 'save is pending');
+      assert.equal(trigger.disabled, true);
+      assert.equal(form.inert, true);
+      finishSave(response(200, { code: 'saved', data: { orgId: scope, version: 'saved-v2' } }));
+      await until(() => ui.get('#settings-save-title').textContent === 'Saved; reload needed' &&
+        !form.hasAttribute('aria-busy'), 'committed save awaits an authoritative reload');
+      assert.match(ui.get('#settings-message').textContent, /Settings saved, but current values could not be refreshed/);
+      assert.equal(form.inert, true);
+      assert.equal(trigger.hidden, scope === 'system');
+      assert.equal(trigger.disabled, true);
+
+      const scopeSelector = ui.get('#settings-scope');
+      scopeSelector.value = '3';
+      scopeSelector.dispatchEvent(new ui.dom.window.Event('change'));
+      await until(() => ui.params().get('settingsScope') === '3', 'library scope is accepted');
+      assert.equal(form.hidden, false);
+      assert.equal(form.inert, false);
+      assert.equal(ui.get('#patron-login-note').value, 'Saved login note');
+      assert.equal(ui.get('#patron-login-note').disabled, false);
+      assert.equal(trigger.hidden, false);
+      assert.equal(trigger.disabled, false, 'Reset is available as soon as the library is accepted');
+
+      trigger.click();
+      assert.equal(actions.open, true);
+      assert.equal(resetAll.disabled, false);
+      assert.equal(resetIndividual.disabled, false);
+      resetIndividual.focus();
+      actions.dispatchEvent(new ui.dom.window.Event('cancel', { cancelable: true }));
+      assert.equal(actions.open, false);
+      assert.equal(ui.dom.window.document.activeElement, trigger);
+      assert.equal(targetReads, 1, 'Reset works after the one scope read');
+      assert.equal(ui.calls.some(call => call.url.includes('/settings/reset')), false, 'Cancel sends no reset');
+    }));
+
   test(`Settings navigation recovery: ${scope} conflict discard requires a current version`, () =>
     fixture(`?stage=settings&settingsScope=${scope}#settings-patron`, async ui => {
       const submit = () => ui.get('#settings-form').dispatchEvent(new ui.dom.window.Event('submit', { cancelable: true }));
