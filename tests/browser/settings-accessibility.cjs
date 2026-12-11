@@ -2674,6 +2674,7 @@ async function runSourceComponents(artifacts) {
         await page.keyboard.press('Escape');
         await prove(resetTrigger);
         await decideConfirmation(page, () => page.locator('#settings-discard').click(), dialog => dialog.accept());
+        await footer.waitFor({ state: 'hidden' });
         await page.locator('#settings-message').filter({ hasText: 'Settings changes discarded.' }).waitFor();
         await assertHiddenSettingsFooter(page);
         assert.equal(await note.inputValue(), '');
