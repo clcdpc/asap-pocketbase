@@ -586,6 +586,64 @@ test('Settings discard feedback survives failure and retires with its scope', ()
     await until(() => message.textContent === 'New library reload failed', 'newer feedback remains current');
   }));
 
+test('completed Settings Discard feedback follows the accepted library', () =>
+  fixture('?stage=settings&settingsScope=2#settings-patron', async ui => {
+    const scope = ui.get('#settings-scope');
+    const settingsScope = () => ui.params().get('settingsScope');
+    const messages = () => ['#settings-message', '#app-status'].map(selector => ui.get(selector).textContent);
+    const success = 'Settings changes discarded.';
+    const failure = 'Library B settings unavailable';
+    let targetRead;
+    ui.setApi(({ pathname, parsed }) => {
+      if (pathname.endsWith('/settings') && parsed.searchParams.get('orgId') === '3') {
+        targetRead = Promise.withResolvers();
+        return targetRead.promise;
+      }
+    });
+    const selectScope = value => {
+      scope.value = value;
+      scope.dispatchEvent(new ui.dom.window.Event('change'));
+    };
+    const discard = async () => {
+      ui.edit('#patron-login-note', 'A Library A draft');
+      ui.allowDiscard();
+      ui.get('#settings-discard').click();
+      await until(() => messages().every(message => message === success), 'Discard announces completion in both locations');
+      assert.equal(ui.get('.settings-save-bar').hidden, true);
+    };
+    const requestLibraryB = async message => {
+      targetRead = null;
+      selectScope('3');
+      await until(() => targetRead, 'Library B read is pending');
+      assert.equal(settingsScope(), '2');
+      assert.deepEqual(messages(), [message, message]);
+    };
+
+    await discard();
+    await requestLibraryB(success);
+    targetRead.reject(new ui.dom.window.DOMException('Scope read cancelled', 'AbortError'));
+    await settle();
+    assert.equal(settingsScope(), '2');
+    assert.deepEqual(messages(), [success, success], 'A cancelled scope read preserves the accepted scope feedback.');
+
+    await requestLibraryB(success);
+    targetRead.resolve(response(503, { message: failure }));
+    await until(() => messages().every(message => message === failure), 'failed transition publishes its error');
+    assert.equal(settingsScope(), '2');
+    await requestLibraryB(failure);
+    targetRead.resolve(response(200, settingsSnapshot('3')));
+    await until(() => settingsScope() === '3', 'Library B is accepted');
+    assert.deepEqual(messages(), [failure, failure], 'The Discard cleanup cannot clear newer feedback.');
+
+    selectScope('2');
+    await until(() => settingsScope() === '2', 'Library A is accepted again');
+    await discard();
+    await requestLibraryB(success);
+    targetRead.resolve(response(200, settingsSnapshot('3')));
+    await until(() => settingsScope() === '3', 'Library B is accepted after Discard');
+    assert.deepEqual(messages(), ['', ''], 'Both status locations retire the previous library Discard success.');
+  }));
+
 test('a Settings draft created during session preflight cancels the test email', () =>
   fixture('?stage=settings&settingsScope=system#settings-smtp', async ui => {
     const send = ui.get('#settings-email-test [data-email-test="send"]');

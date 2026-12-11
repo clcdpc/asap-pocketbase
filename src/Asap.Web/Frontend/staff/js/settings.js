@@ -446,6 +446,7 @@ export function createSettingsController({
   let copyGeneration = 0, copyFocusEvents = null;
   let notificationGeneration = 0, staffStatusGeneration = 0;
   let clearGlobalNotification = null;
+  let clearDiscardNotification = null;
   let blockedDraftNotice = null;
   let pendingInheritanceNotice = null;
   let settingsValidationNotice = null;
@@ -1051,7 +1052,11 @@ export function createSettingsController({
     suggestionLimitPlaceholders.refresh();
   }
 
-  function cancelSettingsOperations() {
+  function cancelSettingsOperations({ keepDiscardFeedback = false } = {}) {
+    if (!keepDiscardFeedback) {
+      clearDiscardNotification?.();
+      clearDiscardNotification = null;
+    }
     retireCopyAttempt();
     closeResetActions();
     closeResetChooser();
@@ -2561,7 +2566,9 @@ export function createSettingsController({
         state.awaitingReload = false; state.awaitingReloadMutation = null; state.outcomeUncertain = false; state.unconfirmedMutation = null;
       }
       state.conflict = false;
-      populate(data, String(state.data?.orgId) === context.scope && String(data.orgId) === context.scope);
+      const sameScope = String(state.data?.orgId) === context.scope && String(data.orgId) === context.scope;
+      const restoreCreatorFocus = options.preserveCreatorFocus && sameScope ? domainEditors.captureCreatorFocus() : null;
+      populate(data, sameScope);
       onRefreshed(context.owner, { kind: 'settings', scope: context.scope,
         changed: !staffReview && review?.outcome === 'uncertain',
         catalogChanged: review?.outcome === 'uncertain' &&
@@ -2569,6 +2576,7 @@ export function createSettingsController({
       dom.form.hidden = false;
       dom.saveBar.inert = dom.form.inert = Boolean(state.pendingMutation || state.awaitingReload);
       restoreCommonAuthorsFocus();
+      if (state.visible && isSettingsContextCurrent(context)) restoreCreatorFocus?.();
       patronPlaceholders.refresh();
       if (wasHidden) dom.panels.find(item => item.dataset.settingsPanelContent === state.activePanel)?.focus({ preventScroll: true });
       if (staffReview) {
@@ -3470,8 +3478,9 @@ export function createSettingsController({
       if (!current()) return null;
       const organizations = validateOrganizationCatalog(organizationsResponse, scope, data, state.staff?.role === 'super_admin');
       return { isCurrent: current, accept() {
-        const staffReview = scope === state.scope && state.awaitingReloadMutation?.slot === 'administration-staff-mutation';
-        cancelSettingsOperations(); releaseLogoDraft();
+        const sameScope = scope === state.scope;
+        const staffReview = sameScope && state.awaitingReloadMutation?.slot === 'administration-staff-mutation';
+        cancelSettingsOperations({ keepDiscardFeedback: sameScope }); releaseLogoDraft();
         state.scope = scope;
         if (!staffReview) { state.awaitingReload = false; state.awaitingReloadMutation = null; }
         acceptOrganizationCatalog(organizations);
@@ -3812,9 +3821,11 @@ export function createSettingsController({
       }
       const footerHadFocus = dom.saveBar.contains(document.activeElement);
       if (!await confirmSettings('Discard settings changes?', 'Discard unsaved settings changes?', 'Discard changes', 'danger')) return;
-      if (await load({ loadingMessage: 'Discarding settings changes...' })) {
+      const context = captureSettingsContext();
+      if (await load({ loadingMessage: 'Discarding settings changes...', preserveCreatorFocus: true }) &&
+          state.visible && isSettingsContextCurrent(context)) {
         restoreFooterFocus(footerHadFocus);
-        notify('Settings changes discarded.', 'success');
+        clearDiscardNotification = notify('Settings changes discarded.', 'success');
       }
     });
     listen(dom.resetTrigger, 'click', () => {

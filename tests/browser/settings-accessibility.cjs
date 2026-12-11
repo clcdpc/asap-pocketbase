@@ -1519,6 +1519,52 @@ async function verifyShortDiscardFocus(page, prove, scan, beforeLibraryRead) {
   await page.setViewportSize(viewport);
 }
 
+async function verifyShortCreatorDiscardFocus(page, prove, scan, beforeLibraryRead) {
+  const viewport = page.viewportSize();
+  await page.setViewportSize({ width: 390, height: 260 });
+  const rows = page.locator('#common-creators-editor .settings-creator-row');
+  const inputs = rows.getByRole('textbox', { name: 'Creator' });
+  const values = () => inputs.evaluateAll(nodes => nodes.map(node => node.value));
+  const saved = await values();
+  const discard = page.locator('#settings-discard');
+  const status = page.locator('#settings-message');
+  const reload = page.locator('#settings-refresh');
+
+  for (const savedRow of [true, false]) {
+    const target = savedRow ? inputs.first() : inputs.last();
+    if (savedRow) {
+      await rows.last().getByRole('button', { name: 'Move up' }).click();
+      assert.equal(await target.inputValue(), saved.at(-1));
+      await target.fill('Edited saved creator');
+    } else {
+      await rows.last().getByRole('button', { name: 'Delete' }).click();
+      await page.getByRole('button', { name: 'Add creator' }).click();
+      await target.fill(saved.at(-1));
+    }
+
+    const readHeld = Promise.withResolvers();
+    beforeLibraryRead(() => readHeld.promise);
+    try {
+      await decideConfirmation(page, () => discard.press('Enter'), dialog => dialog.accept());
+      await page.locator('#settings-refresh:disabled').waitFor();
+      for (let step = 0; step < 20 && !await target.evaluate(node => node === document.activeElement); step++) {
+        await page.keyboard.press('Shift+Tab');
+      }
+      assert.equal((await prove(target)).fullVertical, true);
+    } finally {
+      beforeLibraryRead(null);
+      readHeld.resolve();
+    }
+
+    await status.filter({ hasText: 'Settings changes discarded.' }).waitFor();
+    assert.deepEqual(await values(), saved);
+    await assertHiddenSettingsFooter(page);
+    assert.equal((await prove(savedRow ? inputs.last() : reload)).fullVertical, true);
+    await scan(savedRow ? 'short-discard-restores-saved-creator-focus' : 'short-discard-draft-creator-focus-fallback');
+  }
+  await page.setViewportSize(viewport);
+}
+
 async function verifyShortPatronCodeDiscardFocus(page, prove, scan, beforeLibraryRead, setPatronCodeLookupAvailable) {
   const viewport = page.viewportSize();
   await page.setViewportSize({ width: 390, height: 260 });
@@ -2701,6 +2747,7 @@ async function runSourceComponents(artifacts) {
         assert.equal(writes.length, 1, 'The short-viewport keyboard checks do not save drafts.');
         await verifyShortFooterOutcomes(page, pointerClick, scan, writes);
         await verifyShortDiscardFocus(page, prove, scan, callback => { beforeLibraryRead = callback; });
+        await verifyShortCreatorDiscardFocus(page, prove, scan, callback => { beforeLibraryRead = callback; });
         await verifyShortPatronCodeDiscardFocus(page, prove, scan, callback => { beforeLibraryRead = callback; },
           available => { patronCodeLookupAvailable = available; });
       }
