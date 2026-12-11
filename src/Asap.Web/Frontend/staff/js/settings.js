@@ -3801,7 +3801,7 @@ export function createSettingsController({
       if (!await confirmSettings('Discard settings changes?', 'Discard unsaved settings changes?', 'Discard changes', 'danger')) return;
       if (await load({ silent: true })) {
         restoreFooterFocus(footerHadFocus);
-        notifyFooterOutcome('Settings changes discarded.', 'success');
+        notify('Settings changes discarded.', 'success');
       }
     });
     listen(dom.resetTrigger, 'click', () => {

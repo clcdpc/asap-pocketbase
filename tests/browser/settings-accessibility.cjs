@@ -1481,6 +1481,39 @@ async function verifyShortFooterOutcomes(page, pointerClick, scan, writes) {
   await page.setViewportSize(viewport);
 }
 
+async function verifyShortDiscardFocus(page, prove, scan, beforeLibraryRead) {
+  const viewport = page.viewportSize();
+  await page.setViewportSize({ width: 390, height: 260 });
+  await page.locator('#settings-nav-workflow').click();
+  const label = page.getByRole('textbox', { name: 'Common creators label', exact: true });
+  const savedLabel = await label.inputValue();
+  const draftLabel = 'Edited common creators label';
+  await label.fill(draftLabel);
+
+  const readHeld = Promise.withResolvers();
+  beforeLibraryRead(() => readHeld.promise);
+  try {
+    const discard = page.locator('#settings-discard');
+    await decideConfirmation(page, () => discard.press('Enter'), dialog => dialog.accept());
+    await page.locator('#settings-refresh:disabled').waitFor();
+    for (let step = 0; step < 20 && !await label.evaluate(node => node === document.activeElement); step++) {
+      await page.keyboard.press('Shift+Tab');
+    }
+    assert.equal((await prove(label)).fullVertical, true);
+    assert.equal(await label.inputValue(), draftLabel);
+  } finally {
+    beforeLibraryRead(null);
+    readHeld.resolve();
+  }
+
+  await page.locator('#settings-message').filter({ hasText: 'Settings changes discarded.' }).waitFor();
+  assert.equal(await label.inputValue(), savedLabel);
+  await assertHiddenSettingsFooter(page);
+  assert.equal((await prove(label)).fullVertical, true, 'Discard completion keeps the focused editor fully visible.');
+  await scan('short-viewport-discard-keeps-editor-focus');
+  await page.setViewportSize(viewport);
+}
+
 async function verifyPatronClipboard(page, prove, beforeLibraryRead) {
   const patronTab = page.locator('#settings-nav-patron');
   const iframeButton = page.locator('#copy-patron-iframe');
@@ -2607,6 +2640,7 @@ async function runSourceComponents(artifacts) {
         await verifyShortFooterFocus(page, prove, scan);
         assert.equal(writes.length, 1, 'The short-viewport keyboard checks do not save drafts.');
         await verifyShortFooterOutcomes(page, pointerClick, scan, writes);
+        await verifyShortDiscardFocus(page, prove, scan, callback => { beforeLibraryRead = callback; });
       }
       if (configuration.name === 'native-400') {
         await page.locator('#settings-nav-patron').click();
