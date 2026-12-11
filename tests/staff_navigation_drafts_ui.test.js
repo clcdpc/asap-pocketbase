@@ -511,11 +511,13 @@ for (const scope of ['system', '2']) {
         ui.allowDiscard(); ui.get('#settings-discard').click();
         await until(() => pending.length === 3, 'Discard can confirm and reload after recovery');
         assert.equal(ui.get('#settings-refresh').disabled, true);
+        assert.equal(ui.get('#settings-message').textContent, 'Discarding settings changes...');
         if (late === 'during newer refresh') {
           await completeRetired();
           assert.equal(ui.get('#settings-version').value, 'recovered-v2');
           assert.equal(ui.get('#patron-login-note').value, 'Discard after interrupted refresh');
           assert.equal(ui.get('#settings-refresh').disabled, true, 'retired finally cannot release the newer read');
+          assert.equal(ui.get('#settings-message').textContent, 'Discarding settings changes...');
         }
         pending[2].resolve(response(200, { ...settingsSnapshot(scope), version: 'recovered-v3' }));
         await until(() => ui.get('#settings-discard').hidden && !ui.get('#settings-refresh').disabled, 'Discard accepts current values and clears loading');
@@ -532,6 +534,57 @@ for (const scope of ['system', '2']) {
       }));
   }
 }
+
+test('Settings discard feedback survives failure and retires with its scope', () =>
+  fixture('?stage=settings&settingsScope=2#settings-patron', async ui => {
+    const pending = [];
+    const discard = ui.get('#settings-discard');
+    const message = ui.get('#settings-message');
+    const progress = 'Discarding settings changes...';
+    let holdNewScope = false;
+    ui.setApi(({ pathname, init, parsed }) => {
+      if (!pathname.endsWith('/settings')) return;
+      if (parsed.searchParams.get('orgId') === '3' && !holdNewScope) return;
+      return new Promise(resolve => pending.push({ signal: init.signal, resolve }));
+    });
+
+    const before = message.textContent;
+    const draft = 'Draft awaiting discard';
+    ui.edit('#patron-login-note', draft);
+    discard.click();
+    await settle();
+    assert.equal(pending.length, 0, 'Cancelling Discard sends no request');
+    assert.equal(message.textContent, before);
+
+    ui.allowDiscard();
+    discard.click();
+    await until(() => pending.length === 1, 'confirmed discard starts a reload');
+    assert.equal(message.textContent, progress);
+    pending[0].resolve(response(503, { message: 'Current settings unavailable' }));
+    await until(() => message.textContent === 'Current settings unavailable', 'failed discard reports the reload error');
+    assert.equal(ui.get('#patron-login-note').value, draft);
+    assert.equal(ui.get('.settings-save-bar').hidden, false);
+
+    discard.click();
+    await until(() => pending.length === 2, 'second discard reload is pending');
+    assert.equal(message.textContent, progress);
+    const scope = ui.get('#settings-scope');
+    scope.value = '3';
+    scope.dispatchEvent(new ui.dom.window.Event('change'));
+    await until(() => ui.params().get('settingsScope') === '3', 'new scope supersedes the unfinished discard');
+    assert.equal(pending[1].signal.aborted, true);
+    assert.notEqual(message.textContent, progress, 'retired progress clears before the old transport settles');
+
+    holdNewScope = true;
+    ui.get('#settings-refresh').click();
+    await until(() => pending.length === 3, 'new library reload has started');
+    pending[1].resolve(response(200, { ...settingsSnapshot('2'), version: 'retired-discard' }));
+    await settle();
+    assert.equal(message.textContent, 'Loading settings...');
+    assert.notEqual(ui.get('#settings-version').value, 'retired-discard');
+    pending[2].resolve(response(503, { message: 'New library reload failed' }));
+    await until(() => message.textContent === 'New library reload failed', 'newer feedback remains current');
+  }));
 
 test('a Settings draft created during session preflight cancels the test email', () =>
   fixture('?stage=settings&settingsScope=system#settings-smtp', async ui => {

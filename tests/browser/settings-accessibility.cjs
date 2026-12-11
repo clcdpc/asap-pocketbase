@@ -435,14 +435,18 @@ async function verifyOffscreenPickerEnter(page, input, activeId) {
 }
 
 function pickerScrollbarGeometry(list) {
-  return list.evaluate(node => {
+  return list.evaluate(async node => {
+    // Let the keyboard highlight's scroll reset reach the painted scrollbar.
+    await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
     const box = node.getBoundingClientRect();
     const border = parseFloat(getComputedStyle(node).borderRightWidth);
     const gutter = node.offsetWidth - node.clientWidth - node.clientLeft - border;
     const x = box.right - border - gutter / 2;
-    // Start within the thumb, below the native scrollbar's upper arrow.
-    const y = box.top + node.clientTop + gutter + 7;
-    return { gutter, x, y, bottom: box.top + node.clientTop + node.clientHeight - 1,
+    const top = box.top + node.clientTop;
+    const trackHeight = node.clientHeight - gutter * 2;
+    const thumbHeight = Math.max(gutter, trackHeight * node.clientHeight / node.scrollHeight);
+    const y = top + gutter + thumbHeight / 2;
+    return { gutter, x, y, bottom: top + node.clientHeight - 1,
       scrollTop: node.scrollTop, range: node.scrollHeight - node.clientHeight,
       hitScrollbar: document.elementFromPoint(x, y) === node };
   });
@@ -455,21 +459,22 @@ async function dragPickerScrollbar(page, input, option) {
   await page.keyboard.press('ArrowDown');
   const activeId = await input.getAttribute('aria-activedescendant');
   assert.ok(activeId, `${listId} has a keyboard highlight before dragging.`);
-  const geometry = await pickerScrollbarGeometry(list);
   const optionIsReachable = () => option.evaluate(node => {
     const box = node.getBoundingClientRect();
     return node.contains(document.elementFromPoint(box.left + 16, box.top + box.height / 2));
   });
+  assert.equal(await optionIsReachable(), false, 'The option starts outside the visible list.');
+  const geometry = await pickerScrollbarGeometry(list);
   assert.ok(geometry.range > 0 && geometry.gutter > 0 && geometry.hitScrollbar, JSON.stringify(geometry));
   assert.equal(geometry.scrollTop, 0);
-  assert.equal(await optionIsReachable(), false, 'The option starts outside the visible list.');
   await page.mouse.move(geometry.x, geometry.y);
   await page.mouse.down();
   try {
     assert.equal(await input.getAttribute('aria-expanded'), 'true', `${listId} stays open when grabbing its scrollbar.`);
     assert.equal(await list.evaluate(node => node.scrollTop), 0, 'The pointer grabbed the thumb.');
     await page.mouse.move(geometry.x, geometry.bottom, { steps: 12 });
-    await page.waitForFunction(id => document.getElementById(id).scrollTop > 0, listId, { timeout: 5000 });
+    await page.waitForFunction(id => document.getElementById(id).scrollTop > 0, listId, { timeout: 5000 })
+      .catch(error => { throw new Error(`${listId} did not scroll after dragging from ${JSON.stringify(geometry)}.`, { cause: error }); });
     assert.equal(await list.isVisible(), true, 'Dragging keeps the list open.');
   } finally {
     await page.mouse.up();
@@ -1514,6 +1519,57 @@ async function verifyShortDiscardFocus(page, prove, scan, beforeLibraryRead) {
   await page.setViewportSize(viewport);
 }
 
+async function verifyShortPatronCodeDiscardFocus(page, prove, scan, beforeLibraryRead, setPatronCodeLookupAvailable) {
+  const viewport = page.viewportSize();
+  await page.setViewportSize({ width: 390, height: 260 });
+  const label = page.locator('#common-authors-label');
+  const savedLabel = await label.inputValue();
+  const discard = page.locator('#settings-discard');
+  const status = page.locator('#settings-message');
+  const eligibility = page.locator('#patron-code-eligibility-enabled');
+  const configuration = page.locator('#patron-code-configuration');
+  const summary = configuration.locator('summary');
+  const picker = page.locator('#patron-code-picker');
+
+  for (const [target, lookupAvailable] of [[page.locator('#patron-code-eligibility-message'), true], [picker, false]]) {
+    assert.equal(await eligibility.isChecked(), false);
+    assert.equal(await status.textContent(), 'Settings changes discarded.');
+    if (await configuration.evaluate(node => node.open)) await summary.press('Enter');
+    const draftLabel = 'Edited while patron-code eligibility is disabled';
+    await label.fill(draftLabel);
+    setPatronCodeLookupAvailable(lookupAvailable);
+    const readHeld = Promise.withResolvers();
+    beforeLibraryRead(() => readHeld.promise);
+    try {
+      await decideConfirmation(page, () => discard.press('Enter'), dialog => dialog.accept());
+      await page.locator('#settings-refresh:disabled').waitFor();
+      assert.equal(await status.textContent(), 'Discarding settings changes...');
+      assert.equal(await label.inputValue(), draftLabel);
+      await summary.press('Enter');
+      for (let step = 0; step < 20 && !await target.evaluate(node => node === document.activeElement); step++) {
+        await page.keyboard.press('Tab');
+      }
+      assert.equal((await prove(target)).fullVertical, true);
+    } finally {
+      beforeLibraryRead(null);
+      readHeld.resolve();
+    }
+    await status.filter({ hasText: 'Settings changes discarded.' }).waitFor();
+    assert.equal(await label.inputValue(), savedLabel);
+    assert.equal(await eligibility.isChecked(), false);
+    await assertHiddenSettingsFooter(page);
+    if (!lookupAvailable) assert.equal(await picker.isDisabled(), true);
+    assert.equal(await configuration.evaluate(node => node.open), true);
+    assert.equal((await prove(lookupAvailable ? target : summary)).fullVertical, true);
+    await scan(lookupAvailable ? 'short-discard-keeps-patron-code-focus' : 'short-discard-restores-patron-code-summary-focus');
+  }
+  setPatronCodeLookupAvailable(true);
+  await page.locator('#settings-refresh').click();
+  await page.waitForFunction(() => window.accessibilitySettings.isReady() && !document.getElementById('patron-code-picker').disabled);
+  assert.equal(await configuration.evaluate(node => node.open), false);
+  await page.setViewportSize(viewport);
+}
+
 async function verifyPatronClipboard(page, prove, beforeLibraryRead) {
   const patronTab = page.locator('#settings-nav-patron');
   const iframeButton = page.locator('#copy-patron-iframe');
@@ -1730,6 +1786,7 @@ async function runSourceComponents(artifacts) {
     const wrappedPickerLabel = configuration.name === 'native-200-wrapped'
       ? ' · Extended catalog details describe this option and its use across participating libraries.'.repeat(24) : '';
     let tomChoicesAvailable = true, shortFooterFixtures = false;
+    let patronCodeLookupAvailable = true;
     let savedPatronOverrides, libraryVersion = 'settings-v1', systemSaveFixture;
     let rosterRead, releaseRosterRead, beforeLibraryRead;
     let organizationCatalog = organizations;
@@ -1789,12 +1846,15 @@ async function runSourceComponents(artifacts) {
             searchCode: `mt${index}`, description: `Material type ${index}${index === 47 ? wrappedPickerLabel : ''}`
           }))
         ] : [] } });
-        if (url.pathname === '/api/asap/staff/polaris/patron-codes') return route.fulfill({ json: { data: [
-          { id: 1, description: 'Adult' }, { id: 2, description: 'Child' }, { id: 3, description: 'Visitor' },
-          ...Array.from({ length: 16 }, (_, index) => ({
-            id: index + 4, description: `Walk-in card ${String(index + 4).padStart(2, '0')}${index + 4 === 18 ? wrappedPickerLabel : ''}`
-          }))
-        ] } });
+        if (url.pathname === '/api/asap/staff/polaris/patron-codes') {
+          if (!patronCodeLookupAvailable) return route.fulfill({ status: 503, json: { message: 'Patron-code lookup unavailable' } });
+          return route.fulfill({ json: { data: [
+            { id: 1, description: 'Adult' }, { id: 2, description: 'Child' }, { id: 3, description: 'Visitor' },
+            ...Array.from({ length: 16 }, (_, index) => ({
+              id: index + 4, description: `Walk-in card ${String(index + 4).padStart(2, '0')}${index + 4 === 18 ? wrappedPickerLabel : ''}`
+            }))
+          ] } });
+        }
         if (url.pathname === '/api/asap/staff/email-operations/test-context') {
           const organizationId = Number(url.searchParams.get('organizationId'));
           return route.fulfill({ json: { code: 'ok', data: { organizationId, configurationVersion: 'a'.repeat(64),
@@ -2641,6 +2701,8 @@ async function runSourceComponents(artifacts) {
         assert.equal(writes.length, 1, 'The short-viewport keyboard checks do not save drafts.');
         await verifyShortFooterOutcomes(page, pointerClick, scan, writes);
         await verifyShortDiscardFocus(page, prove, scan, callback => { beforeLibraryRead = callback; });
+        await verifyShortPatronCodeDiscardFocus(page, prove, scan, callback => { beforeLibraryRead = callback; },
+          available => { patronCodeLookupAvailable = available; });
       }
       if (configuration.name === 'native-400') {
         await page.locator('#settings-nav-patron').click();

@@ -1290,8 +1290,8 @@ export function createSettingsController({
       .map(control => [controlValue(control), control.checked]));
   }
 
-  function updateDirtyState() {
-    syncPatronCodeConfiguration();
+  function updateDirtyState(keepPatronCodeOpen = false) {
+    syncPatronCodeConfiguration(keepPatronCodeOpen);
     if (blockedDraftNotice) {
       const admission = drafts.admit(blockedDraftNotice.declaration);
       if (admission.allowed || admission.reason === 'invalid_owner' || admission.reason === 'invalid_preservation') clearBlockedDraftNotice();
@@ -1504,11 +1504,11 @@ export function createSettingsController({
       baseline.get(dom.promotionTomSelection.id) !== dom.promotionTomSelection.value;
   }
 
-  function syncPatronCodeConfiguration() {
+  function syncPatronCodeConfiguration(keepOpen = false) {
     const enabled = dom.patronCodeEnabled.checked;
     const summary = dom.patronCodeConfiguration.querySelector('summary');
     if (summary.hidden !== enabled) {
-      dom.patronCodeConfiguration.open = enabled;
+      dom.patronCodeConfiguration.open = enabled || keepOpen;
       summary.hidden = enabled;
       if (!enabled) domainEditors.closeCodePicker();
     }
@@ -2386,9 +2386,13 @@ export function createSettingsController({
       : `${entry.label}: the reset is already pending. Save settings to apply it.`);
   }
 
-  function populate(data) {
+  function populate(data, preservePatronCodeFocus = false) {
     pendingInheritanceNotice?.(); pendingInheritanceNotice = null;
     clearSettingsValidation();
+    const codeSummary = dom.patronCodeConfiguration.querySelector('summary');
+    const codeFocus = document.activeElement;
+    const keepPatronCodeOpen = preservePatronCodeFocus && dom.patronCodeConfiguration.open &&
+      codeFocus !== codeSummary && dom.patronCodeConfiguration.contains(codeFocus);
     const commonAuthorsOptionsHadFocus = dom.commonAuthorsOptions?.contains(document.activeElement) === true;
     pendingCommonAuthorsFocus = false;
     commonAuthorsResetReveal = false;
@@ -2426,7 +2430,7 @@ export function createSettingsController({
     const polaris = configuredSystem.polaris || stored.polaris;
     setPolarisFields(polaris);
     for (const [key, id, kind] of WORKFLOW_FIELDS) writeControl(document.getElementById(id), property(workflow, key));
-    dom.patronCodeConfiguration.open = dom.patronCodeEnabled.checked;
+    dom.patronCodeConfiguration.open = dom.patronCodeEnabled.checked || keepPatronCodeOpen;
     renderCrossLibraryHelp();
     renderPromotionToms(data.promotionToms, systemWorkflow.excludedPromotionToms);
     setScopedFields(patron, PATRON_FIELDS);
@@ -2461,7 +2465,12 @@ export function createSettingsController({
     renderTimeoutEmail(document.getElementById('outstanding-timeout-enabled').checked,
       document.getElementById('outstanding-timeout-send-email').checked);
     state.baselineOwnership = ownershipSnapshot();
-    updateDirtyState();
+    updateDirtyState(keepPatronCodeOpen);
+    const focus = document.activeElement;
+    if (keepPatronCodeOpen && (focus === document.body || focus === codeFocus &&
+        (codeFocus.matches(':disabled') || codeFocus.closest('[hidden], [inert]') || codeFocus.checkVisibility?.() === false))) {
+      focusSettingControl(codeSummary.hidden ? dom.patronCodeEnabled : codeSummary);
+    }
   }
 
   function currentScopeForRequest() {
@@ -2532,7 +2541,8 @@ export function createSettingsController({
     state.organizationsReady = false;
     updateDirtyState();
     dom.refresh.disabled = true;
-    const clearLoading = !options.silent ? notify('Loading settings...') : null;
+    const clearLoading = !options.silent ? notify(options.loadingMessage ?? 'Loading settings...') : null;
+    if (clearLoading) loadState.signal.addEventListener('abort', clearLoading, { once: true });
     try {
       const { data, organizationsResponse } = await fetchSettingsData(context.scope || 'system', loadState.signal);
       if (!loadState.isCurrent() || !isSettingsContextCurrent(context) || !state.visible ||
@@ -2551,7 +2561,7 @@ export function createSettingsController({
         state.awaitingReload = false; state.awaitingReloadMutation = null; state.outcomeUncertain = false; state.unconfirmedMutation = null;
       }
       state.conflict = false;
-      populate(data);
+      populate(data, String(state.data?.orgId) === context.scope && String(data.orgId) === context.scope);
       onRefreshed(context.owner, { kind: 'settings', scope: context.scope,
         changed: !staffReview && review?.outcome === 'uncertain',
         catalogChanged: review?.outcome === 'uncertain' &&
@@ -2580,7 +2590,10 @@ export function createSettingsController({
       }
       return false;
     } finally {
-      clearLoading?.();
+      if (clearLoading) {
+        loadState.signal.removeEventListener('abort', clearLoading);
+        clearLoading();
+      }
       if (loadState.isCurrent() && isSettingsContextCurrent(context)) {
         state.loading = false; dom.refresh.disabled = false; updateDirtyState(); placeholders.refresh(); suggestionLimitPlaceholders.refresh();
       }
@@ -3799,7 +3812,7 @@ export function createSettingsController({
       }
       const footerHadFocus = dom.saveBar.contains(document.activeElement);
       if (!await confirmSettings('Discard settings changes?', 'Discard unsaved settings changes?', 'Discard changes', 'danger')) return;
-      if (await load({ silent: true })) {
+      if (await load({ loadingMessage: 'Discarding settings changes...' })) {
         restoreFooterFocus(footerHadFocus);
         notify('Settings changes discarded.', 'success');
       }
