@@ -2026,6 +2026,10 @@ async function runSourceComponents(artifacts) {
           await searchToms.fill('MT49');
           await searchToms.press('ArrowDown');
           await searchToms.press('Enter');
+          if (name === 'short-dark') {
+            await page.waitForFunction(() => !document.getElementById('settings-view').classList.contains('bounded'),
+              undefined, { timeout: 5000 });
+          }
           const layout = await pickerGeometry(page, { selector: '#promotion-toms-search' });
           if (name === 'short-dark') assert.equal(layout.bounded, false, 'Short windows use native document scrolling.');
           await scan(`promotion-picker-${name}`);
