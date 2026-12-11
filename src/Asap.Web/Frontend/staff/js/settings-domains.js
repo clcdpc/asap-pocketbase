@@ -1031,21 +1031,48 @@ export function createSettingsDomainEditors({ root, onChange = () => {}, onRetry
     return creatorInputs().map(input => ({ value: clean(input.value), savedValue: input.dataset.savedCreator }));
   }
 
-  function captureCreatorFocus() {
-    const input = document.activeElement;
-    if (!dom.creators.contains(input) || !input.matches('input[data-domain-editable]')) return null;
+  function availableRowControl(control) {
+    return control && !control.matches(':disabled, [readonly]') &&
+      !control.closest('[hidden], [inert]') && control.checkVisibility?.() !== false;
+  }
+
+  function captureCreatorFocus(focus) {
+    const row = focus.closest('[data-domain-row]');
+    const input = row?.querySelector('input[data-domain-editable]');
+    const moveUp = focus.matches('[data-row-action="up"]');
+    if (!input || (focus !== input && !moveUp)) return null;
     // The saved value follows its row through draft edits and reordering.
     const savedValue = input.dataset.savedCreator;
     if (!savedValue || state.models.creators.filter(value => value === savedValue).length !== 1) return null;
     return () => {
-      if (document.activeElement !== document.body) return;
       const inputs = creatorInputs();
       const matches = inputs.filter(input => input.dataset.savedCreator === savedValue);
       const [target] = matches;
-      if (matches.length !== 1 || target.matches(':disabled, [readonly]') ||
-          target.closest('[hidden], [inert]') || target.checkVisibility?.() === false) return;
-      focusSetRow(inputs.indexOf(target));
+      if (matches.length !== 1 || !availableRowControl(target)) return;
+      const action = moveUp && target.closest('[data-domain-row]').querySelector('[data-row-action="up"]');
+      focusSetRow(inputs.indexOf(target), availableRowControl(action) ? 'up' : null);
     };
+  }
+
+  function capturePublicationFocus(focus) {
+    if (!focus.matches('[data-publication-field="label"]')) return null;
+    const id = focus.closest('[data-option-id]')?.dataset.optionId;
+    if (!state.models.publication.some(option => option.id === id)) return null;
+    return () => {
+      const rows = [...dom.publication.querySelectorAll('[data-domain-row]')];
+      const matches = rows.filter(row => row.dataset.optionId === id);
+      const [row] = matches;
+      if (matches.length === 1 && availableRowControl(row.querySelector('[data-publication-field="label"]'))) {
+        focusPublicationRow(rows.indexOf(row));
+      }
+    };
+  }
+
+  function captureSavedRowFocus() {
+    const focus = document.activeElement;
+    const restore = dom.creators?.contains(focus) ? captureCreatorFocus(focus)
+      : dom.publication?.contains(focus) ? capturePublicationFocus(focus) : null;
+    return restore && (() => { if (document.activeElement === document.body) restore(); });
   }
 
   function updateCodeWarning() {
@@ -2833,7 +2860,7 @@ export function createSettingsDomainEditors({ root, onChange = () => {}, onRetry
 
   return {
     dispose() { if (disposed) return; disposed = true; events.abort(); },
-    captureCreatorFocus,
+    captureSavedRowFocus,
     populate,
     collect,
     setBaseline: () => { state.baseline = readSnapshot(); },

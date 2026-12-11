@@ -1391,7 +1391,7 @@ async function assertVisibleWithoutScrolling(control) {
   assert.ok(feedback.visible, `Expected visible feedback or reload without scrolling: ${JSON.stringify(feedback)}`);
 }
 
-async function verifyShortFooterOutcomes(page, pointerClick, scan, writes) {
+async function verifyShortFooterOutcomes(page, pointerClick, prove, scan, writes, beforeLibraryRead) {
   const viewport = page.viewportSize();
   await page.setViewportSize({ width: 390, height: 325 });
   await page.locator('#settings-nav-patron').click();
@@ -1401,6 +1401,8 @@ async function verifyShortFooterOutcomes(page, pointerClick, scan, writes) {
   const correctedLoginNote = 'Bring your library card to sign in.';
   const save = page.locator('#settings-save');
   const feedback = page.locator('#settings-message');
+  const detail = page.locator('#settings-save-detail');
+  const refresh = page.locator('#settings-refresh');
   const before = writes.length;
   await loginNote.fill(rejectedLoginNote);
   await formNote.fill(formDraft);
@@ -1409,11 +1411,13 @@ async function verifyShortFooterOutcomes(page, pointerClick, scan, writes) {
 
   const [rejection] = await Promise.all([
     page.waitForResponse(response => response.url().endsWith('/api/asap/staff/settings') && response.request().method() === 'POST'),
-    pointerClick(save)
+    save.press('Enter')
   ]);
   assert.equal(rejection.status(), 400);
   await page.waitForFunction(message => document.getElementById('settings-message').textContent === message, loginNoteError);
-  await assertVisibleWithoutScrolling(feedback);
+  assert.equal((await prove(save)).fullVertical, true);
+  assert.equal(await detail.textContent(), loginNoteError);
+  await assertVisibleWithoutScrolling(detail);
   assert.equal(await page.locator('#settings-save-title').isVisible(), true);
   assert.equal(writes.length, before + 1);
   assert.equal(await loginNote.inputValue(), rejectedLoginNote);
@@ -1433,6 +1437,25 @@ async function verifyShortFooterOutcomes(page, pointerClick, scan, writes) {
   assert.equal(await loginNote.inputValue(), correctedLoginNote);
   assert.equal(await formNote.inputValue(), formDraft);
   await scan('short-viewport-save-success');
+
+  const committedLoginNote = 'Library card sign-in remains available.';
+  await loginNote.fill(committedLoginNote);
+  beforeLibraryRead(() => ({ status: 503, json: { message: 'Library settings could not be read.' } }));
+  try {
+    await save.press('Enter');
+    await feedback.filter({ hasText: 'Settings saved, but current values could not be refreshed.' }).waitFor();
+  } finally {
+    beforeLibraryRead(null);
+  }
+  assert.equal((await prove(refresh)).fullVertical, true);
+  assert.equal(await save.isDisabled(), true);
+  assert.match(await detail.textContent(), /The save committed. Reload current settings/);
+  assert.equal(writes.length, before + 3);
+  await scan('short-viewport-save-reload-needed');
+  await refresh.press('Enter');
+  await page.waitForFunction(() => window.accessibilitySettings.isReady());
+  assert.equal(await loginNote.inputValue(), committedLoginNote);
+  await assertHiddenSettingsFooter(page);
 
   const reset = async () => {
     await pointerClick(page.locator('#settings-reset-trigger'));
@@ -1457,7 +1480,6 @@ async function verifyShortFooterOutcomes(page, pointerClick, scan, writes) {
   assert.equal(await loginNote.inputValue(), inheritedLoginNote);
   assert.equal(await formNote.inputValue(), '');
   assert.equal(await save.isDisabled(), true);
-  const refresh = page.locator('#settings-refresh');
   await assertVisibleWithoutScrolling(refresh);
   const resetFocus = page.locator('#settings-reset-trigger:focus, #settings-refresh:focus');
   assert.equal(await resetFocus.count(), 1, 'The completed reset restores focus to a Settings header action.');
@@ -1484,6 +1506,80 @@ async function verifyShortFooterOutcomes(page, pointerClick, scan, writes) {
   assert.equal(await loginNote.inputValue(), inheritedLoginNote);
 
   await page.setViewportSize(viewport);
+}
+
+async function verifyLogoDraftProtection(page, scan, beforeLibraryRead) {
+  await page.locator('#settings-nav-patron').click();
+  const logo = page.locator('#branding-logo');
+  const preview = page.locator('#branding-preview');
+  const scope = page.locator('#settings-scope');
+  const discard = page.locator('#settings-discard');
+  const message = page.locator('#settings-message');
+  const ready = wanted => page.waitForFunction(id => window.accessibilitySettings.currentScope() === id &&
+    window.accessibilitySettings.isReady(), wanted);
+  const pickLogo = async palette => {
+    await logo.evaluate((input, color) => {
+      const bytes = Uint8Array.from(atob('R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7'), char => char.charCodeAt(0));
+      bytes[13] = color;
+      const selection = new DataTransfer();
+      selection.items.add(new File([bytes], 'logo.gif', { type: 'image/gif', lastModified: 0 }));
+      input.files = selection.files;
+      input.dispatchEvent(new Event('input', { bubbles: true }));
+      input.dispatchEvent(new Event('change', { bubbles: true }));
+    }, palette);
+    await preview.waitFor();
+    return preview.getAttribute('src');
+  };
+  const expectReplacement = async src => {
+    const palette = await logo.evaluate(async input => input.files[0] &&
+      new Uint8Array(await input.files[0].arrayBuffer())[13]);
+    assert.equal(palette, 180, 'The replacement file is still selected.');
+    assert.equal(await preview.getAttribute('src'), src, 'The replacement preview is preserved.');
+    assert.equal(await preview.isVisible(), true);
+  };
+  const holdRead = () => {
+    const started = Promise.withResolvers(), held = Promise.withResolvers();
+    beforeLibraryRead(() => { started.resolve(); return held.promise; });
+    return { started: started.promise, release() { beforeLibraryRead(null); held.resolve(); } };
+  };
+
+  await pickLogo(30);
+  let read = holdRead();
+  let replacement;
+  try {
+    await decideConfirmation(page, () => scope.selectOption('2'), dialog => dialog.accept());
+    await read.started;
+    replacement = await pickLogo(180);
+  } finally {
+    read.release();
+  }
+  await page.waitForFunction(() => document.getElementById('confirmation-dialog').open ||
+    window.accessibilitySettings.currentScope() === '2');
+  assert.equal(await page.evaluate(() => window.accessibilitySettings.currentScope()), 'system',
+    'Approval for the first logo cannot accept another scope after replacement.');
+  await page.locator('#confirmation-dialog[open] .form-actions button').first().click();
+  await expectReplacement(replacement);
+  await decideConfirmation(page, () => scope.selectOption('2'), dialog => dialog.accept());
+  await ready('2');
+  assert.equal(await logo.evaluate(input => input.files.length), 0, 'Fresh approval can discard the unchanged selection.');
+
+  await pickLogo(30);
+  read = holdRead();
+  try {
+    await decideConfirmation(page, () => discard.press('Enter'), dialog => dialog.accept());
+    await read.started;
+    replacement = await pickLogo(180);
+  } finally {
+    read.release();
+  }
+  await page.locator('#settings-refresh:not(:disabled)').waitFor();
+  await expectReplacement(replacement);
+  assert.match(await message.textContent(), /Settings edits changed during reload/);
+  await scan('discard-retains-same-name-logo-replacement');
+  await decideConfirmation(page, () => discard.press('Enter'), dialog => dialog.accept());
+  await message.filter({ hasText: 'Settings changes discarded.' }).waitFor();
+  assert.equal(await logo.evaluate(input => input.files.length), 0);
+  await assertHiddenSettingsFooter(page);
 }
 
 async function verifyShortDiscardFocus(page, prove, scan, beforeLibraryRead) {
@@ -1519,48 +1615,109 @@ async function verifyShortDiscardFocus(page, prove, scan, beforeLibraryRead) {
   await page.setViewportSize(viewport);
 }
 
-async function verifyShortCreatorDiscardFocus(page, prove, scan, beforeLibraryRead) {
+async function verifyShortDiscardFeedback(page, prove, scan, beforeLibraryRead) {
+  const viewport = page.viewportSize();
+  await page.setViewportSize({ width: 390, height: 240 });
+  await page.locator('#settings-nav-patron').click();
+  const note = page.locator('#patron-login-note');
+  const saved = await note.inputValue();
+  const discard = page.locator('#settings-discard');
+  const detail = page.locator('#settings-save-detail');
+  const message = page.locator('#settings-message');
+  const reset = page.locator('#settings-reset-trigger');
+  const approval = page.locator('#confirmation-dialog .form-actions button').last();
+  const accept = () => decideConfirmation(page, () => page.keyboard.press('Enter'), async () => {
+    await page.keyboard.press('Tab');
+    assert.equal(await approval.evaluate(button => button === document.activeElement), true);
+    await page.keyboard.press('Enter');
+  });
+  const draft = 'Draft after a failed Discard reload';
+  const error = 'Library settings could not be read.';
+  await note.fill(draft);
+  await page.locator('#settings-save').focus();
+  await page.keyboard.press('Shift+Tab');
+  await prove(discard);
+  const read = Promise.withResolvers();
+  beforeLibraryRead(() => read.promise);
+  try {
+    await accept();
+    await page.locator('#settings-refresh:disabled').waitFor();
+    assert.equal(await message.textContent(), 'Discarding settings changes...');
+    assert.equal(await detail.textContent(), 'Discarding settings changes...');
+    await prove(discard);
+    await assertVisibleWithoutScrolling(detail);
+    assert.equal(await reset.isDisabled(), true, 'Reset is unavailable while Settings reloads.');
+  } finally {
+    beforeLibraryRead(null);
+    read.resolve({ status: 503, json: { message: error } });
+  }
+  await message.filter({ hasText: error }).waitFor();
+  assert.equal(await note.inputValue(), draft);
+  assert.match(await detail.textContent(), /could not be read.*Discard changes again/);
+  await prove(discard);
+  await assertVisibleWithoutScrolling(detail);
+  assert.equal(await reset.isEnabled(), true);
+  await scan('short-discard-failure-feedback');
+  await accept();
+  await message.filter({ hasText: 'Settings changes discarded.' }).waitFor();
+  await assertHiddenSettingsFooter(page);
+  assert.equal(await note.inputValue(), saved);
+  await prove(page.locator('#settings-refresh'));
+  await page.setViewportSize(viewport);
+}
+
+async function verifyShortSavedRowReloadFocus(page, prove, scan, beforeLibraryRead) {
   const viewport = page.viewportSize();
   await page.setViewportSize({ width: 390, height: 260 });
-  const rows = page.locator('#common-creators-editor .settings-creator-row');
-  const inputs = rows.getByRole('textbox', { name: 'Creator' });
-  const values = () => inputs.evaluateAll(nodes => nodes.map(node => node.value));
-  const saved = await values();
   const discard = page.locator('#settings-discard');
   const status = page.locator('#settings-message');
   const reload = page.locator('#settings-refresh');
 
-  for (const savedRow of [true, false]) {
-    const target = savedRow ? inputs.first() : inputs.last();
-    if (savedRow) {
-      await rows.last().getByRole('button', { name: 'Move up' }).click();
-      assert.equal(await target.inputValue(), saved.at(-1));
-      await target.fill('Edited saved creator');
-    } else {
-      await rows.last().getByRole('button', { name: 'Delete' }).click();
-      await page.getByRole('button', { name: 'Add creator' }).click();
-      await target.fill(saved.at(-1));
-    }
-
-    const readHeld = Promise.withResolvers();
-    beforeLibraryRead(() => readHeld.promise);
-    try {
-      await decideConfirmation(page, () => discard.press('Enter'), dialog => dialog.accept());
-      await page.locator('#settings-refresh:disabled').waitFor();
-      for (let step = 0; step < 20 && !await target.evaluate(node => node === document.activeElement); step++) {
-        await page.keyboard.press('Shift+Tab');
+  for (const initiator of [reload, discard]) {
+    for (const control of ['creator-textbox', 'creator-move-up', 'publication-label', 'draft-only-creator']) {
+      const publication = control === 'publication-label';
+      await page.locator(publication ? '#settings-nav-patron' : '#settings-nav-workflow').click();
+      const rows = page.locator(publication ? '#publication-options-editor [data-domain-row]' : '#common-creators-editor [data-domain-row]');
+      const inputs = rows.getByRole('textbox');
+      const values = () => inputs.evaluateAll(nodes => nodes.map(node => node.value));
+      const saved = await values();
+      const moveUp = rows.last().locator('[data-row-action="up"]');
+      let target = inputs.first(), restored = inputs.last();
+      if (control === 'draft-only-creator') {
+        await rows.last().getByRole('button', { name: 'Delete' }).click();
+        await page.getByRole('button', { name: 'Add creator' }).click();
+        target = inputs.last(); restored = reload;
+        await target.fill(saved.at(-1));
+      } else if (control === 'creator-move-up') {
+        await inputs.last().fill('Edited creator with focus on its action');
+        target = restored = moveUp;
+      } else {
+        await moveUp.click();
+        assert.equal(await target.inputValue(), saved.at(-1));
+        await target.fill('Edited saved row after reordering');
       }
-      assert.equal((await prove(target)).fullVertical, true);
-    } finally {
-      beforeLibraryRead(null);
-      readHeld.resolve();
-    }
 
-    await status.filter({ hasText: 'Settings changes discarded.' }).waitFor();
-    assert.deepEqual(await values(), saved);
-    await assertHiddenSettingsFooter(page);
-    assert.equal((await prove(savedRow ? inputs.last() : reload)).fullVertical, true);
-    await scan(savedRow ? 'short-discard-restores-saved-creator-focus' : 'short-discard-draft-creator-focus-fallback');
+      const readHeld = Promise.withResolvers();
+      beforeLibraryRead(() => readHeld.promise);
+      try {
+        await decideConfirmation(page, () => initiator.press('Enter'), dialog => dialog.accept());
+        await page.locator('#settings-refresh:disabled').waitFor();
+        for (let step = 0; step < 60 && !await target.evaluate(node => node === document.activeElement); step++) {
+          await page.keyboard.press(initiator === discard ? 'Shift+Tab' : 'Tab');
+        }
+        assert.equal((await prove(target)).fullVertical, true);
+      } finally {
+        beforeLibraryRead(null);
+        readHeld.resolve();
+      }
+
+      await page.locator('#settings-refresh:not(:disabled)').waitFor();
+      if (initiator === discard) await status.filter({ hasText: 'Settings changes discarded.' }).waitFor();
+      assert.deepEqual(await values(), saved);
+      await assertHiddenSettingsFooter(page);
+      assert.equal((await prove(restored)).fullVertical, true, control);
+      await scan(`short-${initiator === discard ? 'discard' : 'reload'}-${control}-focus`);
+    }
   }
   await page.setViewportSize(viewport);
 }
@@ -1866,10 +2023,15 @@ async function runSourceComponents(artifacts) {
           if (shortFooterFixtures) {
             if (data.organization) data.organization.name = 'Library Two ' + 'LongLibraryName'.repeat(6);
             data.stored.configuredSystem.patron.loginNote = inheritedLoginNote;
+            data.stored.configuredSystem.publicationOptions = { exists: true, values: [
+              { id: 'book', label: 'Printed book', enabled: true, sortOrder: 10 },
+              { id: 'video', label: 'Video', enabled: true, sortOrder: 20 }
+            ] };
             data.stored.templates[0].body = shortTemplateBody;
           }
           if (data.orgId === '2') {
-            if (beforeLibraryRead) await beforeLibraryRead();
+            const response = await beforeLibraryRead?.();
+            if (response) return route.fulfill(response);
             if (savedPatronOverrides) data.stored.libraryOverride.patron = savedPatronOverrides;
             data.version = libraryVersion;
           }
@@ -1937,13 +2099,14 @@ async function runSourceComponents(artifacts) {
         document.getElementById('settings-view').hidden = false;
         document.getElementById('app-status').textContent = '';
         const { createSettingsController } = await import('/staff/js/settings.js');
+        const { createNavigationController } = await import('/staff/js/navigation.js');
+        const actor = { id: '1', role: 'super_admin', organizationId: 1 };
+        const navigation = createNavigationController({ router: { busy: () => false }, sessionIdentity: { actor: () => actor }, announce() {},
+          getFeatures: () => [{ key: 'settings', inspectDeparture: window.accessibilitySettings.inspectDeparture,
+            discardDeparture: () => { if (window.accessibilitySettings.isDirty()) window.accessibilitySettings.discardDraft(); } }] });
         window.accessibilitySettings = createSettingsController({ root: document.getElementById('settings-view'),
-          tab: document.getElementById('settings-view-tab'), announce() {},
-          prepareDeparture: async () => {
-            if (window.accessibilitySettings.isDirty()) throw new Error('The component scope transition requires a clean editor.');
-            return { revalidate: async () => true, commit: () => true };
-          } });
-        window.accessibilitySettings.bind(); window.accessibilitySettings.setStaff({ id: '1', role: 'super_admin', organizationId: 1 });
+          tab: document.getElementById('settings-view-tab'), announce() {}, prepareDeparture: navigation.prepareDeparture });
+        window.accessibilitySettings.bind(); window.accessibilitySettings.setStaff(actor);
         await window.accessibilitySettings.activate();
       });
       assert.equal(await page.evaluate(() => window.accessibilitySettings.isReady()), true,
@@ -2714,7 +2877,8 @@ async function runSourceComponents(artifacts) {
       await assertHiddenSettingsFooter(page);
       assert.equal(await reload.evaluate(node => node === document.activeElement), true);
       shortFooterFixtures = configuration.name === 'mobile';
-      await page.locator('#settings-scope').selectOption('2');
+      if (shortFooterFixtures) await verifyLogoDraftProtection(page, scan, callback => { beforeLibraryRead = callback; });
+      else await page.locator('#settings-scope').selectOption('2');
       await page.waitForFunction(() => window.accessibilitySettings.currentScope() === '2' && window.accessibilitySettings.isReady());
       receipt.cleanLibrary = await assertHiddenSettingsFooter(page);
       assert.equal(await scopeSelector.locator('option:checked').textContent(), 'Library Two');
@@ -2745,9 +2909,10 @@ async function runSourceComponents(artifacts) {
         await page.setViewportSize({ width: 390, height: 844 });
         await verifyShortFooterFocus(page, prove, scan);
         assert.equal(writes.length, 1, 'The short-viewport keyboard checks do not save drafts.');
-        await verifyShortFooterOutcomes(page, pointerClick, scan, writes);
+        await verifyShortFooterOutcomes(page, pointerClick, prove, scan, writes, callback => { beforeLibraryRead = callback; });
         await verifyShortDiscardFocus(page, prove, scan, callback => { beforeLibraryRead = callback; });
-        await verifyShortCreatorDiscardFocus(page, prove, scan, callback => { beforeLibraryRead = callback; });
+        await verifyShortDiscardFeedback(page, prove, scan, callback => { beforeLibraryRead = callback; });
+        await verifyShortSavedRowReloadFocus(page, prove, scan, callback => { beforeLibraryRead = callback; });
         await verifyShortPatronCodeDiscardFocus(page, prove, scan, callback => { beforeLibraryRead = callback; },
           available => { patronCodeLookupAvailable = available; });
       }

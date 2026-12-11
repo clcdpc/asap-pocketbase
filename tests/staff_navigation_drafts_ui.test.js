@@ -593,9 +593,14 @@ test('completed Settings Discard feedback follows the accepted library', () =>
     const messages = () => ['#settings-message', '#app-status'].map(selector => ui.get(selector).textContent);
     const success = 'Settings changes discarded.';
     const failure = 'Library B settings unavailable';
+    const unrelatedFailure = 'Library A could not be reloaded';
     let targetRead;
+    let failSourceReload = false;
     ui.setApi(({ pathname, parsed }) => {
-      if (pathname.endsWith('/settings') && parsed.searchParams.get('orgId') === '3') {
+      if (!pathname.endsWith('/settings')) return;
+      const requested = parsed.searchParams.get('orgId');
+      if (requested === '2' && failSourceReload) return response(503, { message: unrelatedFailure });
+      if (requested === '3') {
         targetRead = Promise.withResolvers();
         return targetRead.promise;
       }
@@ -631,9 +636,27 @@ test('completed Settings Discard feedback follows the accepted library', () =>
     await until(() => messages().every(message => message === failure), 'failed transition publishes its error');
     assert.equal(settingsScope(), '2');
     await requestLibraryB(failure);
+    targetRead.reject(new ui.dom.window.DOMException('Scope read cancelled', 'AbortError'));
+    await settle();
+    assert.deepEqual(messages(), [failure, failure], 'Cancelling a retry leaves its unresolved error visible.');
+    await requestLibraryB(failure);
     targetRead.resolve(response(200, settingsSnapshot('3')));
     await until(() => settingsScope() === '3', 'Library B is accepted');
-    assert.deepEqual(messages(), [failure, failure], 'The Discard cleanup cannot clear newer feedback.');
+    assert.deepEqual(messages(), ['', ''], 'Successful scope retry retires its prior failure in both locations.');
+
+    selectScope('2');
+    await until(() => settingsScope() === '2', 'Library A is ready for a new attempt');
+    await requestLibraryB('');
+    targetRead.resolve(response(503, { message: failure }));
+    await until(() => messages().every(message => message === failure), 'second transition failure is visible');
+    await requestLibraryB(failure);
+    failSourceReload = true;
+    ui.get('#settings-refresh').click();
+    await until(() => messages().every(message => message === unrelatedFailure), 'a newer reload error replaces the scope error');
+    failSourceReload = false;
+    targetRead.resolve(response(200, settingsSnapshot('3')));
+    await until(() => settingsScope() === '3', 'Library B is accepted after the unrelated error');
+    assert.deepEqual(messages(), [unrelatedFailure, unrelatedFailure], 'Scope cleanup preserves newer feedback.');
 
     selectScope('2');
     await until(() => settingsScope() === '2', 'Library A is accepted again');
