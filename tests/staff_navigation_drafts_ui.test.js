@@ -535,6 +535,63 @@ for (const scope of ['system', '2']) {
   }
 }
 
+test('Settings Discard keeps a newer System draft savable after a valid read', () =>
+  fixture('?stage=settings&settingsScope=system#settings-patron', async ui => {
+    const retained = 'Newer System login note';
+    const snapshot = settingsSnapshot('system');
+    const read = Promise.withResolvers();
+    const refresh = ui.get('#settings-refresh');
+    const save = ui.get('#settings-save');
+    const message = ui.get('#settings-message');
+    const detail = ui.get('#settings-save-detail');
+    let holdRead = true;
+    let payload;
+    ui.setApi(({ pathname, init }) => {
+      if (!pathname.endsWith('/settings')) return;
+      if (init.method !== 'POST') return holdRead ? read.promise : response(200, snapshot);
+      payload = JSON.parse(init.body);
+      snapshot.stored.configuredSystem.patron.loginNote = payload.patron.loginNote;
+      snapshot.version = 'settings-v2';
+      return response(200, { code: 'saved', data: { orgId: 'system', version: snapshot.version } });
+    });
+
+    ui.edit('#patron-login-note', 'Initial System draft');
+    assert.equal(save.disabled, false);
+    ui.allowDiscard();
+    ui.get('#settings-discard').click();
+    await until(() => refresh.disabled, 'confirmed Discard starts a reload');
+    assert.equal(save.disabled, true, 'System Save waits for the organization catalog read');
+    ui.edit('#patron-login-note', retained);
+    holdRead = false;
+    read.resolve(response(200, { ...snapshot, version: 'unaccepted-version' }));
+    await until(() => !refresh.disabled, 'reload settles without applying the response');
+    assert.match(message.textContent, /Settings edits changed during reload/);
+    assert.doesNotMatch(detail.textContent, /organization list is unavailable or incomplete/i);
+    assert.equal(ui.get('#patron-login-note').value, retained);
+    assert.equal(save.disabled, false, 'the retained draft can still use the accepted catalog');
+
+    save.click();
+    await until(() => message.textContent === 'Settings saved.' && ui.get('.settings-save-bar').hidden,
+      'the retained draft is saved and reloaded');
+    assert.equal(payload.patron.loginNote, retained);
+    assert.equal(payload.version, 'settings-v1', 'Save uses the version of the accepted Settings snapshot');
+    assert.equal(ui.get('#patron-login-note').value, retained);
+
+    const incompleteRead = Promise.withResolvers();
+    ui.setApi(({ pathname }) => {
+      if (pathname.endsWith('/organizations')) return incompleteRead.promise;
+    });
+    ui.edit('#patron-login-note', 'Next System draft');
+    ui.get('#settings-discard').click();
+    await until(() => refresh.disabled, 'a second Discard starts a reload');
+    ui.edit('#patron-login-note', 'Newer draft during the incomplete read');
+    incompleteRead.resolve(response(200, { code: 'ok', data: [systemOrganization] }));
+    await until(() => !refresh.disabled, 'incomplete catalog is rejected');
+    assert.match(message.textContent, /organization list is missing library rows/i);
+    assert.equal(ui.get('#patron-login-note').value, 'Newer draft during the incomplete read');
+    assert.equal(save.disabled, true, 'an incomplete catalog blocks Save even with a previously accepted catalog');
+  }));
+
 test('Settings discard feedback survives failure and retires with its scope', () =>
   fixture('?stage=settings&settingsScope=2#settings-patron', async ui => {
     const pending = [];
@@ -649,6 +706,15 @@ test('completed Settings Discard feedback follows the accepted library', () =>
     await requestLibraryB('');
     targetRead.resolve(response(503, { message: failure }));
     await until(() => messages().every(message => message === failure), 'second transition failure is visible');
+    selectScope('system');
+    await until(() => scope.value === 'system', 'System is accepted after the failed library read');
+    assert.deepEqual(messages(), ['', ''], 'Accepting a different destination also retires the scope error.');
+
+    selectScope('2');
+    await until(() => settingsScope() === '2', 'Library A is accepted again');
+    await requestLibraryB('');
+    targetRead.resolve(response(503, { message: failure }));
+    await until(() => messages().every(message => message === failure), 'transition failure is visible before a newer notice');
     await requestLibraryB(failure);
     failSourceReload = true;
     ui.get('#settings-refresh').click();
@@ -666,6 +732,49 @@ test('completed Settings Discard feedback follows the accepted library', () =>
     await until(() => settingsScope() === '3', 'Library B is accepted after Discard');
     assert.deepEqual(messages(), ['', ''], 'Both status locations retire the previous library Discard success.');
   }));
+
+for (const newerNotice of [false, true]) {
+  test(`Settings rejected Save feedback follows the accepted scope (newer notice: ${newerNotice})`, () =>
+    fixture('?stage=settings&settingsScope=2#settings-patron', async ui => {
+      const status = () => ['#settings-message', '#app-status'].map(selector => ui.get(selector).textContent);
+      const detail = ui.get('#settings-save-detail');
+      const save = ui.get('#settings-save');
+      const error = 'Library A rejected the login note';
+      const unrelated = 'Library A could not be reloaded';
+      let targetRead;
+      ui.setApi(({ pathname, init, parsed }) => {
+        if (!pathname.endsWith('/settings')) return;
+        if (init.method === 'POST') return response(400, { message: error });
+        if (parsed.searchParams.get('orgId') === '2') return response(503, { message: unrelated });
+        targetRead = Promise.withResolvers();
+        return targetRead.promise;
+      });
+
+      ui.edit('#patron-login-note', 'Rejected Library A draft');
+      save.focus();
+      save.click();
+      await until(() => detail.textContent === error && !save.disabled, 'Save rejection is shown by the retry control');
+      assert.deepEqual(status(), [error, error]);
+
+      ui.allowDiscard();
+      const scope = ui.get('#settings-scope');
+      scope.value = '3';
+      scope.dispatchEvent(new ui.dom.window.Event('change'));
+      await until(() => targetRead, 'Library B read stays pending');
+      assert.deepEqual(status(), [error, error]);
+      assert.equal(detail.textContent, error);
+      if (newerNotice) {
+        ui.get('#settings-refresh').click();
+        await until(() => status().every(message => message === unrelated), 'a newer reload error is announced');
+      }
+      targetRead.resolve(response(200, settingsSnapshot('3')));
+      await until(() => ui.params().get('settingsScope') === '3', 'Library B is accepted');
+      ui.edit('#patron-login-note', 'New Library B draft');
+      const expected = newerNotice ? unrelated : '';
+      assert.deepEqual(status(), [expected, expected]);
+      assert.equal(detail.textContent, '', 'the rejected Save cannot reappear in a new scope’s footer');
+    }));
+}
 
 test('a Settings draft created during session preflight cancels the test email', () =>
   fixture('?stage=settings&settingsScope=system#settings-smtp', async ui => {

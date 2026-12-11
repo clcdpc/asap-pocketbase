@@ -1452,6 +1452,25 @@ async function verifyShortFooterOutcomes(page, pointerClick, prove, scan, writes
   assert.match(await detail.textContent(), /The save committed. Reload current settings/);
   assert.equal(writes.length, before + 3);
   await scan('short-viewport-save-reload-needed');
+
+  await page.setViewportSize({ width: 390, height: 260 });
+  const retryRead = Promise.withResolvers();
+  const retryError = 'The library settings reload could not be completed.';
+  beforeLibraryRead(() => retryRead.promise);
+  try {
+    await page.keyboard.press('Enter');
+    await page.locator('#settings-refresh:disabled').waitFor();
+    retryRead.resolve({ status: 503, json: { message: retryError } });
+    await feedback.filter({ hasText: retryError }).waitFor();
+    await page.locator('#settings-refresh:not(:disabled)').waitFor();
+    assert.equal((await prove(refresh)).fullVertical, true, 'A failed keyboard reload returns visible focus to Reload.');
+    await scan('short-viewport-reload-failure-focus');
+  } finally {
+    retryRead.resolve();
+    beforeLibraryRead(null);
+    await page.setViewportSize({ width: 390, height: 325 });
+  }
+
   await refresh.press('Enter');
   await page.waitForFunction(() => window.accessibilitySettings.isReady());
   assert.equal(await loginNote.inputValue(), committedLoginNote);
