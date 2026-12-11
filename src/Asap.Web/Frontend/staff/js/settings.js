@@ -1358,9 +1358,11 @@ export function createSettingsController({
       ? 'The organization list is unavailable or incomplete. Reload settings before saving.'
       : '';
     const detail = footerFeedback?.message || '';
-    dom.saveDetail.textContent = (recovery && state.loading ? detail || 'Loading settings...' : recovery) ||
-      (canRetryDiscard ? `${detail} Try Discard changes again.` : detail) ||
-      (dirty && !settingsDirty ? 'Save changes in each staff editor, or cancel the edits.' : '');
+    const discardGuidance = recovery || (canRetryDiscard ? 'Try Discard changes again.' : '');
+    dom.saveDetail.textContent = footerFeedback?.retryDiscard && !state.loading
+      ? `${detail} ${discardGuidance}`.trimEnd()
+      : (recovery && state.loading ? detail || 'Loading settings...' : recovery) || detail ||
+        (dirty && !settingsDirty ? 'Save changes in each staff editor, or cancel the edits.' : '');
     dom.resetTrigger.hidden = isSystem() || !state.data;
     dom.reset.disabled = !canResetAll();
     dom.resetIndividual.disabled = !canChooseReset();
@@ -3081,6 +3083,8 @@ export function createSettingsController({
       dom.saveLogo.focus();
       return;
     }
+    const focus = document.activeElement;
+    const saveHadFocus = dom.saveBar.contains(focus) || dom.form.contains(focus);
     let payload;
     templateValidationTarget = {};
     try {
@@ -3090,14 +3094,18 @@ export function createSettingsController({
       if (templateValidationTarget?.message === message) {
         placeholders.ownValidationNotice(templateValidationTarget.control, message, notifyOperation(message, 'error'));
       } else {
-        notifyFooterOutcome(message, 'error');
+        notifyOperation(message, 'error', { message });
+        if (saveHadFocus && focus.isConnected && !focus.matches(':disabled, [readonly]') &&
+            !focus.closest('[hidden], [inert]') && focus.checkVisibility?.() !== false) {
+          focusSettingControl(focus);
+        } else {
+          restoreSettingsActionFocus(saveHadFocus, dom.save.disabled ? dom.refresh : dom.save);
+        }
       }
       return;
     } finally {
       templateValidationTarget = null;
     }
-    const focus = document.activeElement;
-    const saveHadFocus = dom.saveBar.contains(focus) || dom.form.contains(focus);
     const mutation = beginSettingsMutation('administration-settings-save', settingsDraft);
     if (!mutation) return;
     state.saving = true;

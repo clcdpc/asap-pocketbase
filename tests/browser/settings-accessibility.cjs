@@ -1566,6 +1566,39 @@ async function verifyShortFormSaveFocus(page, prove, scan, writes) {
   await page.setViewportSize(viewport);
 }
 
+async function verifyShortLocalSaveValidation(page, prove, scan, writes) {
+  const viewport = page.viewportSize();
+  await page.setViewportSize({ width: 390, height: 260 });
+  await page.locator('#settings-nav-workflow').click();
+  const creator = page.locator('#common-creators-editor [data-domain-row] input').last();
+  const save = page.locator('#settings-save');
+  const feedback = page.locator('#settings-message');
+  const detail = page.locator('#settings-save-detail');
+  const error = 'Remove or complete blank creator rows before saving.';
+  for (const [source, action] of [['textbox', creator], ['footer', save]]) {
+    const before = writes.length;
+    await creator.fill('');
+    await action.press('Enter');
+    await feedback.filter({ hasText: error }).waitFor();
+    assert.equal((await prove(action)).fullVertical, true, source);
+    assert.equal(await detail.textContent(), error);
+    if (action === save) await assertVisibleWithoutScrolling(detail);
+    assert.equal(await creator.inputValue(), '');
+    assert.equal(writes.length, before, 'Local validation sends no Save request.');
+    await scan(`short-local-save-validation-${source}`);
+
+    const corrected = `Corrected creator from the ${source}`;
+    await creator.fill(corrected);
+    await action.press('Enter');
+    await feedback.filter({ hasText: 'Settings saved.' }).waitFor();
+    await assertHiddenSettingsFooter(page);
+    assert.equal(writes.length, before + 1);
+    assert.equal(writes.at(-1).workflow.commonAuthorsList.at(-1), corrected);
+    assert.equal(await creator.inputValue(), corrected);
+  }
+  await page.setViewportSize(viewport);
+}
+
 async function verifyLogoDraftProtection(page, scan, beforeLibraryRead) {
   await page.locator('#settings-nav-patron').click();
   const logo = page.locator('#branding-logo');
@@ -1721,6 +1754,58 @@ async function verifyShortDiscardFeedback(page, prove, scan, beforeLibraryRead) 
   await assertHiddenSettingsFooter(page);
   assert.equal(await note.inputValue(), saved);
   await prove(page.locator('#settings-refresh'));
+  await page.setViewportSize(viewport);
+}
+
+async function verifyShortConflictDiscardFeedback(page, prove, scan, beforeLibraryRead) {
+  const viewport = page.viewportSize();
+  await page.setViewportSize({ width: 390, height: 260 });
+  await page.locator('#settings-nav-patron').click();
+  const note = page.locator('#patron-login-note');
+  const saved = await note.inputValue();
+  const draft = 'Draft retained after a reset conflict';
+  const error = 'Library settings could not be read.';
+  const discard = page.locator('#settings-discard');
+  const reload = page.locator('#settings-refresh');
+  const status = page.locator('#settings-message');
+  const detail = page.locator('#settings-save-detail');
+  const save = page.locator('#settings-save');
+  const confirmDiscard = () => decideConfirmation(page, () => discard.press('Enter'), async () => {
+    await page.keyboard.press('Tab');
+    await page.keyboard.press('Enter');
+  });
+  await page.route('**/api/asap/staff/settings/reset?organizationId=2', route => route.fulfill({
+    status: 409,
+    json: { code: 'stale_version', message: 'These settings changed in another session.' }
+  }), { times: 1 });
+  await note.fill(draft);
+  await page.locator('#settings-reset-trigger').press('Enter');
+  await decideConfirmation(page, () => page.locator('#settings-reset').press('Enter'), dialog => dialog.accept());
+  const title = page.locator('#settings-save-title');
+  await title.filter({ hasText: 'Conflict; edits retained' }).waitFor();
+
+  beforeLibraryRead(() => ({ status: 503, json: { message: error } }));
+  try {
+    await confirmDiscard();
+    await status.filter({ hasText: error }).waitFor();
+    await page.locator('#settings-refresh:not(:disabled)').waitFor();
+  } finally {
+    beforeLibraryRead(null);
+  }
+  assert.equal(await detail.textContent(), `${error} Copy any edits you need to keep, then discard changes and reload current settings before saving again.`);
+  assert.equal(await title.textContent(), 'Conflict; edits retained');
+  assert.equal(await note.inputValue(), draft);
+  assert.equal(await save.isDisabled(), true);
+  assert.equal((await prove(discard)).fullVertical, true);
+  await assertVisibleWithoutScrolling(detail);
+  await scan('short-conflict-discard-error');
+
+  await confirmDiscard();
+  await status.filter({ hasText: 'Settings changes discarded.' }).waitFor();
+  await assertHiddenSettingsFooter(page);
+  assert.equal(await detail.textContent(), '');
+  assert.equal(await note.inputValue(), saved);
+  assert.equal((await prove(reload)).fullVertical, true);
   await page.setViewportSize(viewport);
 }
 
@@ -2057,7 +2142,7 @@ async function runSourceComponents(artifacts) {
       ? ' · Extended catalog details describe this option and its use across participating libraries.'.repeat(24) : '';
     let tomChoicesAvailable = true, shortFooterFixtures = false;
     let patronCodeLookupAvailable = true;
-    let savedPatronOverrides, libraryVersion = 'settings-v1', systemSaveFixture;
+    let savedPatronOverrides, savedCommonCreators, libraryVersion = 'settings-v1', systemSaveFixture;
     let rosterRead, releaseRosterRead, beforeLibraryRead;
     let organizationCatalog = organizations;
     try {
@@ -2081,6 +2166,7 @@ async function runSourceComponents(artifacts) {
                 return route.fulfill({ status: 400, json: { code: 'settings_invalid', message: loginNoteError } });
               }
               savedPatronOverrides = body.patron;
+              if (Array.isArray(body.workflow.commonAuthorsList)) savedCommonCreators = body.workflow.commonAuthorsList;
               libraryVersion = 'settings-v2';
             }
             return route.fulfill({ json: { code: 'saved', data: { orgId: body.orgId, version: 'settings-v2' } } });
@@ -2100,6 +2186,7 @@ async function runSourceComponents(artifacts) {
             const response = await beforeLibraryRead?.();
             if (response) return route.fulfill(response);
             if (savedPatronOverrides) data.stored.libraryOverride.patron = savedPatronOverrides;
+            if (savedCommonCreators) data.stored.libraryOverride.commonCreators = { exists: true, values: savedCommonCreators };
             data.version = libraryVersion;
           }
           return route.fulfill({ json: data });
@@ -2111,6 +2198,7 @@ async function runSourceComponents(artifacts) {
             return route.fulfill({ status: 409, json: { code: 'stale_version', message: 'These settings changed in another session.' } });
           }
           savedPatronOverrides = undefined;
+          savedCommonCreators = undefined;
           libraryVersion = 'settings-v3';
           return route.fulfill({ json: { code: 'reset', data: { orgId: '2', version: libraryVersion } } });
         }
@@ -2979,10 +3067,12 @@ async function runSourceComponents(artifacts) {
         await verifyShortFooterOutcomes(page, pointerClick, prove, scan, writes, callback => { beforeLibraryRead = callback; });
         await verifyShortDiscardFocus(page, prove, scan, callback => { beforeLibraryRead = callback; });
         await verifyShortDiscardFeedback(page, prove, scan, callback => { beforeLibraryRead = callback; });
+        await verifyShortConflictDiscardFeedback(page, prove, scan, callback => { beforeLibraryRead = callback; });
         await verifyShortSavedRowReloadFocus(page, prove, scan, callback => { beforeLibraryRead = callback; });
         await verifyShortPatronCodeDiscardFocus(page, prove, scan, callback => { beforeLibraryRead = callback; },
           available => { patronCodeLookupAvailable = available; });
         await verifyShortFormSaveFocus(page, prove, scan, writes);
+        await verifyShortLocalSaveValidation(page, prove, scan, writes);
       }
       if (configuration.name === 'native-400') {
         await page.locator('#settings-nav-patron').click();
