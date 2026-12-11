@@ -1039,8 +1039,8 @@ export function createSettingsDomainEditors({ root, onChange = () => {}, onRetry
   function captureCreatorFocus(focus) {
     const row = focus.closest('[data-domain-row]');
     const input = row?.querySelector('input[data-domain-editable]');
-    const moveUp = focus.matches('[data-row-action="up"]');
-    if (!input || (focus !== input && !moveUp)) return null;
+    const action = focus.dataset.rowAction;
+    if (!input || (focus !== input && !action)) return null;
     // The saved value follows its row through draft edits and reordering.
     const savedValue = input.dataset.savedCreator;
     if (!savedValue || state.models.creators.filter(value => value === savedValue).length !== 1) return null;
@@ -1049,8 +1049,8 @@ export function createSettingsDomainEditors({ root, onChange = () => {}, onRetry
       const matches = inputs.filter(input => input.dataset.savedCreator === savedValue);
       const [target] = matches;
       if (matches.length !== 1 || !availableRowControl(target)) return;
-      const action = moveUp && target.closest('[data-domain-row]').querySelector('[data-row-action="up"]');
-      focusSetRow(inputs.indexOf(target), availableRowControl(action) ? 'up' : null);
+      const actionControl = action && target.closest('[data-domain-row]').querySelector(`[data-row-action="${action}"]`);
+      focusSetRow(inputs.indexOf(target), availableRowControl(actionControl) ? action : null);
     };
   }
 

@@ -1527,6 +1527,45 @@ async function verifyShortFooterOutcomes(page, pointerClick, prove, scan, writes
   await page.setViewportSize(viewport);
 }
 
+async function verifyShortFormSaveFocus(page, prove, scan, writes) {
+  const viewport = page.viewportSize();
+  await page.setViewportSize({ width: 390, height: 260 });
+  await page.locator('#settings-nav-patron').click();
+  const title = page.getByRole('textbox', { name: 'Success title', exact: true });
+  const note = page.locator('#patron-login-note');
+  const feedback = page.locator('#settings-message');
+  const detail = page.locator('#settings-save-detail');
+  const save = page.locator('#settings-save');
+  const draft = 'Library suggestion received';
+  const before = writes.length;
+
+  await note.fill(rejectedLoginNote);
+  await title.fill(draft);
+  await title.press('Enter');
+  await feedback.filter({ hasText: loginNoteError }).waitFor();
+  assert.equal((await prove(save)).fullVertical, true);
+  assert.equal(await detail.textContent(), loginNoteError);
+  await assertVisibleWithoutScrolling(detail);
+  assert.equal(await title.inputValue(), draft);
+  assert.equal(await note.inputValue(), rejectedLoginNote);
+  assert.equal(writes.length, before + 1);
+  await scan('short-form-enter-save-rejection');
+
+  const corrected = 'Bring your library card to sign in.';
+  await note.fill(corrected);
+  await title.press('Enter');
+  await feedback.filter({ hasText: 'Settings saved.' }).waitFor();
+  await assertHiddenSettingsFooter(page);
+  assert.equal((await prove(page.locator('#settings-refresh'))).fullVertical, true);
+  await assertVisibleWithoutScrolling(feedback);
+  assert.equal(writes.length, before + 2);
+  assert.deepEqual(writes.at(-1).patron, { loginNote: corrected, successTitle: draft });
+  assert.equal(await title.inputValue(), draft);
+  assert.equal(await note.inputValue(), corrected);
+  await scan('short-form-enter-save-success');
+  await page.setViewportSize(viewport);
+}
+
 async function verifyLogoDraftProtection(page, scan, beforeLibraryRead) {
   await page.locator('#settings-nav-patron').click();
   const logo = page.locator('#branding-logo');
@@ -1693,7 +1732,8 @@ async function verifyShortSavedRowReloadFocus(page, prove, scan, beforeLibraryRe
   const reload = page.locator('#settings-refresh');
 
   for (const initiator of [reload, discard]) {
-    for (const control of ['creator-textbox', 'creator-move-up', 'publication-label', 'draft-only-creator']) {
+    for (const control of ['creator-textbox', 'creator-move-up', 'creator-move-down', 'creator-move-down-boundary',
+      'publication-label', 'draft-only-creator']) {
       const publication = control === 'publication-label';
       await page.locator(publication ? '#settings-nav-patron' : '#settings-nav-workflow').click();
       const rows = page.locator(publication ? '#publication-options-editor [data-domain-row]' : '#common-creators-editor [data-domain-row]');
@@ -1710,6 +1750,13 @@ async function verifyShortSavedRowReloadFocus(page, prove, scan, beforeLibraryRe
       } else if (control === 'creator-move-up') {
         await inputs.last().fill('Edited creator with focus on its action');
         target = restored = moveUp;
+      } else if (control === 'creator-move-down') {
+        await inputs.first().fill('Edited creator with focus on its action');
+        target = restored = rows.first().locator('[data-row-action="down"]');
+      } else if (control === 'creator-move-down-boundary') {
+        await moveUp.click();
+        assert.equal(await inputs.first().inputValue(), saved.at(-1));
+        target = rows.first().locator('[data-row-action="down"]');
       } else {
         await moveUp.click();
         assert.equal(await target.inputValue(), saved.at(-1));
@@ -1733,6 +1780,7 @@ async function verifyShortSavedRowReloadFocus(page, prove, scan, beforeLibraryRe
       await page.locator('#settings-refresh:not(:disabled)').waitFor();
       if (initiator === discard) await status.filter({ hasText: 'Settings changes discarded.' }).waitFor();
       assert.deepEqual(await values(), saved);
+      if (control === 'creator-move-down-boundary') assert.equal(await rows.last().locator('[data-row-action="down"]').isDisabled(), true);
       await assertHiddenSettingsFooter(page);
       assert.equal((await prove(restored)).fullVertical, true, control);
       await scan(`short-${initiator === discard ? 'discard' : 'reload'}-${control}-focus`);
@@ -2934,6 +2982,7 @@ async function runSourceComponents(artifacts) {
         await verifyShortSavedRowReloadFocus(page, prove, scan, callback => { beforeLibraryRead = callback; });
         await verifyShortPatronCodeDiscardFocus(page, prove, scan, callback => { beforeLibraryRead = callback; },
           available => { patronCodeLookupAvailable = available; });
+        await verifyShortFormSaveFocus(page, prove, scan, writes);
       }
       if (configuration.name === 'native-400') {
         await page.locator('#settings-nav-patron').click();
