@@ -853,6 +853,71 @@ for (const exit of ['retry', 'scope change']) {
     }, { api: ({ pathname }) => pathname.endsWith('/patron-codes') ? response(503, { message: 'Codes unavailable' }) : undefined }));
 }
 
+for (const failure of ['local validation', 'native validation', 'server rejection']) {
+  test('Settings feedback ownership keeps ' + failure + ' through an unrelated lookup until the draft changes', () => {
+    const snapshot = settingsSnapshot('system');
+    snapshot.stored.configuredSystem.workflow.commonAuthorsEnabled = true;
+    snapshot.stored.configuredSystem.commonCreators = { exists: true, values: ['Saved creator'] };
+    const native = failure === 'native validation';
+    const rejected = failure === 'server rejection';
+    const rejection = 'That creator is unavailable.';
+    const lookup = 'Could not load patron codes.';
+    let writes = 0;
+    return fixture('?stage=settings&settingsScope=system#settings-workflow', async ui => {
+      const editor = native ? '#email-from-address' : '#common-creators-editor input[data-domain-editable]';
+      const saved = ui.get(editor).value;
+      const save = ui.get('#settings-save');
+      const detail = ui.get('#settings-save-detail');
+      const status = () => ['#settings-message', '#app-status'].map(selector => ui.get(selector).textContent);
+      ui.edit(editor, native ? 'invalid sender' : rejected ? 'Rejected creator' : '');
+      save.focus();
+      save.click();
+      await until(() => status().every(text => text) && !save.disabled, 'The draft can be corrected or retried');
+      const [error] = status();
+      if (native) assert.match(error, /Correct From email address/);
+      else assert.equal(error, rejected ? rejection : 'Remove or complete blank creator rows before saving.');
+      assert.deepEqual(status(), [error, error]);
+      assert.equal(detail.textContent, error);
+      ui.get('#patron-code-retry').click();
+      await until(() => status().every(text => text === lookup), 'The unrelated lookup announces its own failure');
+      assert.equal(detail.textContent, error, 'The current draft keeps its correction');
+      ui.edit(editor, saved);
+      assert.equal(ui.get('.settings-save-bar').hidden, true);
+      ui.edit('#patron-login-note', 'Another draft');
+      assert.equal(detail.textContent, '');
+      assert.deepEqual(status(), [lookup, lookup]);
+      assert.equal(writes, rejected ? 1 : 0);
+    }, { api: ({ pathname, init }) => {
+      if (pathname.endsWith('/patron-codes')) return response(503, { message: lookup });
+      if (!pathname.endsWith('/settings')) return;
+      if (init.method !== 'POST') return response(200, snapshot);
+      writes++;
+      return response(400, { message: rejection });
+    } });
+  });
+}
+
+test('Settings feedback ownership retires a server rejection on revert before another draft', () =>
+  fixture('?stage=settings&settingsScope=system#settings-patron', async ui => {
+    const rejection = 'Login note rejected.';
+    const save = ui.get('#settings-save');
+    const note = '#patron-login-note';
+    const saved = ui.get(note).value;
+    ui.setApi(({ pathname, init }) => pathname.endsWith('/settings') && init.method === 'POST'
+      ? response(400, { message: rejection }) : undefined);
+    ui.edit(note, 'Rejected login note');
+    save.focus();
+    save.click();
+    await until(() => ui.get('#settings-save-detail').textContent === rejection && !save.disabled, 'Rejected editable draft');
+    ui.edit(note, saved);
+    assert.equal(ui.get('.settings-save-bar').hidden, true);
+    ui.edit('#patron-suggestion-form-note', 'New form note');
+    assert.equal(ui.get('.settings-save-bar').hidden, false);
+    for (const selector of ['#settings-save-detail', '#settings-message', '#app-status']) {
+      assert.equal(ui.get(selector).textContent, '', selector);
+    }
+  }));
+
 for (const failedDiscard of [false, true]) {
   test('Settings feedback ownership retires payload validation with its draft (failed Discard: ' + failedDiscard + ')', () => {
     const scope = failedDiscard ? '2' : 'system';

@@ -1274,6 +1274,9 @@ export function createSettingsController({
   }
 
   function notifyFooterOutcome(message, kind) {
+    if (state.awaitingReloadMutation && recoveryFeedback) {
+      message = `${message} ${recoveryFeedback.message}`;
+    }
     notifyOperation(message, kind);
     if (state.visible && !root.classList.contains('bounded')) {
       dom.message.scrollIntoView?.({ block: 'center', inline: 'nearest' });
@@ -1365,7 +1368,7 @@ export function createSettingsController({
       : canRetryDiscard ? 'Try Discard changes again.'
       : recoveryFeedback ? 'Try Reload again.' : '';
     const detail = state.loading && guidance ? footerNotice || 'Loading settings...'
-      : [recoveryFeedback?.message, guidance, footerNotice].filter(Boolean).join(' ');
+      : [recoveryFeedback?.message, guidance, footerNotice, settingsValidationNotice?.message].filter(Boolean).join(' ');
     dom.saveDetail.textContent = detail || (dirty && !settingsDirty ? 'Save changes in each staff editor, or cancel the edits.' : '');
     dom.resetTrigger.hidden = isSystem() || !state.data;
     dom.reset.disabled = !canResetAll();
@@ -3087,6 +3090,28 @@ export function createSettingsController({
     notice?.clear();
   }
 
+  function reportDraftError(message, { source, control } = {}) {
+    const clear = notifyOperation(message, 'error');
+    let correction;
+    if (dom.form.contains(source) && source.matches('input, textarea, select')) {
+      // Keep the correction out of the wrapping label's name. The explicit
+      // description still includes it alongside any existing field help.
+      correction = node('span', { id: 'settings-draft-error', className: 'settings-message error',
+        'aria-hidden': 'true', text: message });
+      source.after(correction);
+      source.setAttribute('aria-describedby', [source.getAttribute('aria-describedby'), correction.id].filter(Boolean).join(' '));
+    }
+    settingsValidationNotice = { message, control, clear() {
+      clear();
+      if (!correction) return;
+      correction.remove();
+      const remaining = (source.getAttribute('aria-describedby') || '').split(/\s+/).filter(id => id && id !== correction.id);
+      if (remaining.length) source.setAttribute('aria-describedby', remaining.join(' '));
+      else source.removeAttribute('aria-describedby');
+    } };
+    updateDirtyState();
+  }
+
   function revealInvalidSetting() {
     // Roster editors validate on their own actions.
     const control = [...dom.form.elements].find(field => field.willValidate && !field.validity.valid &&
@@ -3101,7 +3126,7 @@ export function createSettingsController({
       return true;
     }
     openSettingEditor(control);
-    settingsValidationNotice = { control, clear: notifyOperation(`Correct ${label} in ${section}. ${control.validationMessage}`, 'error') };
+    reportDraftError(`Correct ${label} in ${section}. ${control.validationMessage}`, { control });
     syncPatronCodeConfiguration();
     focusSettingControl(control);
     control.reportValidity();
@@ -3112,6 +3137,7 @@ export function createSettingsController({
     event?.preventDefault();
     if (!state.visible || !state.data || !isDirty() || state.conflict || state.awaitingReload ||
         state.saving || state.pendingMutation || dom.form.inert) return;
+    clearSettingsValidation();
     if (revealInvalidSetting()) return;
     if (isSystem() && (state.loading || !state.organizationsReady)) {
       notifyFooterOutcome('The organization list is unavailable or incomplete. Reload settings before saving.', 'error');
@@ -3133,7 +3159,7 @@ export function createSettingsController({
       if (templateValidationTarget?.message === message) {
         placeholders.ownValidationNotice(templateValidationTarget.control, message, notifyOperation(message, 'error'));
       } else {
-        settingsValidationNotice = { clear: notifyOperation(message, 'error', message) };
+        reportDraftError(message, { source: focus });
         if (saveHadFocus && focus.isConnected && !focus.matches(':disabled, [readonly]') &&
             !focus.closest('[hidden], [inert]') && focus.checkVisibility?.() !== false) {
           focusSettingControl(focus);
@@ -3235,8 +3261,8 @@ export function createSettingsController({
           message = 'This rejection template is used by auto-rejection. Your edits are retained. Review the workflow setting before deleting it.';
         }
       }
-      if (!state.conflict && saveHadFocus) notifyOperation(message, 'error', message);
-      else notifyFooterOutcome(message, 'error');
+      if (state.conflict) notifyFooterOutcome(message, 'error');
+      else reportDraftError(message);
     } finally {
       if (isSettingsContextCurrent(mutation.context)) state.saving = false;
       finishSettingsMutation(mutation);

@@ -1385,7 +1385,8 @@ async function assertVisibleWithoutScrolling(control) {
   const feedback = await control.evaluate(node => {
     const bounds = node.getBoundingClientRect();
     const hit = document.elementFromPoint(bounds.left + bounds.width / 2, bounds.top + bounds.height / 2);
-    return { id: node.id, visible: bounds.top >= 0 && bounds.bottom <= innerHeight && node.contains(hit),
+    return { id: node.id, visible: bounds.width > 0 && bounds.height > 0 && bounds.left >= 0 && bounds.right <= innerWidth &&
+      bounds.top >= 0 && bounds.bottom <= innerHeight && node.contains(hit),
       top: bounds.top, bottom: bounds.bottom };
   });
   assert.ok(feedback.visible, `Expected visible feedback or reload without scrolling: ${JSON.stringify(feedback)}`);
@@ -1439,8 +1440,9 @@ async function verifyShortFooterOutcomes(page, pointerClick, prove, scan, writes
   await scan('short-viewport-save-success');
 
   const committedLoginNote = 'Library card sign-in remains available.';
+  const refreshError = 'Library settings could not be read.';
   await loginNote.fill(committedLoginNote);
-  beforeLibraryRead(() => ({ status: 503, json: { message: 'Library settings could not be read.' } }));
+  beforeLibraryRead(() => ({ status: 503, json: { message: refreshError } }));
   try {
     await save.press('Enter');
     await feedback.filter({ hasText: 'Settings saved, but current values could not be refreshed.' }).waitFor();
@@ -1448,6 +1450,8 @@ async function verifyShortFooterOutcomes(page, pointerClick, prove, scan, writes
     beforeLibraryRead(null);
   }
   assert.equal((await prove(refresh)).fullVertical, true);
+  assert.ok((await feedback.textContent()).includes(refreshError), 'The saved outcome includes the failed read near Reload.');
+  await assertVisibleWithoutScrolling(feedback);
   assert.equal(await save.isDisabled(), true);
   assert.match(await detail.textContent(), /The save committed. Reload current settings/);
   assert.equal(writes.length, before + 3);
@@ -1473,6 +1477,9 @@ async function verifyShortFooterOutcomes(page, pointerClick, prove, scan, writes
 
   await refresh.press('Enter');
   await page.waitForFunction(() => window.accessibilitySettings.isReady());
+  assert.equal(await feedback.textContent(), '');
+  assert.equal(await detail.textContent(), '');
+  assert.equal(writes.length, before + 3, 'Reload recovers without replaying the committed Save.');
   assert.equal(await loginNote.inputValue(), committedLoginNote);
   await assertHiddenSettingsFooter(page);
 
@@ -1582,13 +1589,34 @@ async function verifyShortLocalSaveValidation(page, prove, scan, writes) {
     await feedback.filter({ hasText: error }).waitFor();
     assert.equal((await prove(action)).fullVertical, true, source);
     assert.equal(await detail.textContent(), error);
-    if (action === save) await assertVisibleWithoutScrolling(detail);
+    if (action === save) {
+      await assertVisibleWithoutScrolling(detail);
+    } else {
+      const correction = page.locator('#settings-draft-error');
+      assert.equal(await correction.count(), 1, 'Enter reports the correction beside the focused editor.');
+      assert.equal(await correction.textContent(), error);
+      assert.ok((await creator.getAttribute('aria-describedby') || '').split(/\s+/).includes('settings-draft-error'));
+      await assertVisibleWithoutScrolling(correction);
+      const session = await page.context().newCDPSession(page);
+      try {
+        const { root } = await session.send('DOM.getDocument');
+        const { nodeId } = await session.send('DOM.querySelector', { nodeId: root.nodeId, selector: '#common-creators-editor input:focus' });
+        const { nodes: [field] } = await session.send('Accessibility.getPartialAXTree', { nodeId, fetchRelatives: false });
+        assert.equal(field.name.value, 'Creator');
+        assert.equal(field.description?.value, error);
+      } finally {
+        await session.detach();
+      }
+    }
     assert.equal(await creator.inputValue(), '');
     assert.equal(writes.length, before, 'Local validation sends no Save request.');
     await scan(`short-local-save-validation-${source}`);
 
     const corrected = `Corrected creator from the ${source}`;
     await creator.fill(corrected);
+    assert.equal(await page.locator('#settings-draft-error').count(), 0);
+    assert.doesNotMatch(await creator.getAttribute('aria-describedby') || '', /settings-draft-error/);
+    assert.equal(await detail.textContent(), '');
     await action.press('Enter');
     await feedback.filter({ hasText: 'Settings saved.' }).waitFor();
     await assertHiddenSettingsFooter(page);
