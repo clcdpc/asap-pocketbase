@@ -1032,47 +1032,36 @@ export function createSettingsDomainEditors({ root, onChange = () => {}, onRetry
   }
 
   function availableRowControl(control) {
-    return control && !control.matches(':disabled, [readonly]') &&
-      !control.closest('[hidden], [inert]') && control.checkVisibility?.() !== false;
-  }
-
-  function captureCreatorFocus(focus) {
-    const row = focus.closest('[data-domain-row]');
-    const input = row?.querySelector('input[data-domain-editable]');
-    const action = focus.dataset.rowAction;
-    if (!input || (focus !== input && !action)) return null;
-    // The saved value follows its row through draft edits and reordering.
-    const savedValue = input.dataset.savedCreator;
-    if (!savedValue || state.models.creators.filter(value => value === savedValue).length !== 1) return null;
-    return () => {
-      const inputs = creatorInputs();
-      const matches = inputs.filter(input => input.dataset.savedCreator === savedValue);
-      const [target] = matches;
-      if (matches.length !== 1 || !availableRowControl(target)) return;
-      const actionControl = action && target.closest('[data-domain-row]').querySelector(`[data-row-action="${action}"]`);
-      focusSetRow(inputs.indexOf(target), availableRowControl(actionControl) ? action : null);
-    };
-  }
-
-  function capturePublicationFocus(focus) {
-    if (!focus.matches('[data-publication-field="label"]')) return null;
-    const id = focus.closest('[data-option-id]')?.dataset.optionId;
-    if (!state.models.publication.some(option => option.id === id)) return null;
-    return () => {
-      const rows = [...dom.publication.querySelectorAll('[data-domain-row]')];
-      const matches = rows.filter(row => row.dataset.optionId === id);
-      const [row] = matches;
-      if (matches.length === 1 && availableRowControl(row.querySelector('[data-publication-field="label"]'))) {
-        focusPublicationRow(rows.indexOf(row));
-      }
-    };
+    return control?.isConnected && !control.matches(':disabled, [readonly]') &&
+      !control.closest('[hidden], [inert]') &&
+      control.checkVisibility?.({ visibilityProperty: true, opacityProperty: true }) !== false;
   }
 
   function captureSavedRowFocus() {
     const focus = document.activeElement;
-    const restore = dom.creators?.contains(focus) ? captureCreatorFocus(focus)
-      : dom.publication?.contains(focus) ? capturePublicationFocus(focus) : null;
-    return restore && (() => { if (document.activeElement === document.body) restore(); });
+    const row = focus?.closest('[data-domain-row]');
+    const container = row?.parentElement;
+    if (!container || (container !== dom.creators && container !== dom.publication)) return null;
+    const controlSelector = '[data-domain-editable], button[data-row-action]';
+    if (!focus.matches(controlSelector)) return null;
+
+    const creator = container === dom.creators;
+    const primary = creator ? 'input[data-domain-editable]' : '[data-publication-field="label"]';
+    const identityOf = creator ? item => item.querySelector(primary)?.dataset.savedCreator : item => item.dataset.optionId;
+    const controlKey = control => control.dataset.rowAction || control.dataset.publicationField || 'creator';
+    const identity = identityOf(row);
+    const savedIdentities = creator ? state.models.creators : state.models.publication.map(option => option.id);
+    // Only a unique identity from the accepted values survives draft edits and reordering.
+    const wasSaved = identity && savedIdentities.filter(value => value === identity).length === 1;
+    const key = controlKey(focus);
+    return () => {
+      if (!wasSaved) return null;
+      const matches = [...container.querySelectorAll('[data-domain-row]')].filter(item => identityOf(item) === identity);
+      if (matches.length !== 1) return null;
+      const [targetRow] = matches;
+      const target = [...targetRow.querySelectorAll(controlSelector)].find(control => controlKey(control) === key);
+      return [target, targetRow.querySelector(primary)].find(availableRowControl);
+    };
   }
 
   function updateCodeWarning() {

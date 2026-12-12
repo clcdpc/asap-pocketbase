@@ -450,7 +450,8 @@ export function createSettingsController({
   let clearGlobalNotification = null;
   let clearOperationNotification = null;
   let clearScopeReadError = null;
-  let footerFeedback = null;
+  let footerNotice = '';
+  let recoveryFeedback = null;
   let blockedDraftNotice = null;
   let pendingInheritanceNotice = null;
   let settingsValidationNotice = null;
@@ -1062,6 +1063,7 @@ export function createSettingsController({
   function cancelSettingsOperations({ keepScopeFeedback = false } = {}) {
     clearScopeReadError?.();
     clearScopeReadError = null;
+    clearRecoveryFeedback();
     if (!keepScopeFeedback) {
       clearOperationNotification?.();
       clearOperationNotification = null;
@@ -1236,37 +1238,39 @@ export function createSettingsController({
     window.requestAnimationFrame?.(reveal);
   }
 
-  function setFooterFeedback(detail) {
-    if (footerFeedback === detail) return;
-    footerFeedback = detail;
+  function clearRecoveryFeedback() {
+    const feedback = recoveryFeedback;
+    recoveryFeedback = null;
+    feedback?.clear?.();
+  }
+
+  function setFooterNotice(message) {
+    if (footerNotice === message) return;
+    footerNotice = message;
     updateDirtyState();
   }
 
-  function notify(message, kind = '', detail = null) {
+  function notify(message, kind = '', footerMessage = '') {
     clearBlockedDraftNotice();
     const generation = ++notificationGeneration;
     dom.message.textContent = message || '';
     dom.message.className = `settings-message${kind ? ` ${kind}` : ''}`;
     const clearAnnouncement = announce(message || '', kind);
     clearGlobalNotification = typeof clearAnnouncement === 'function' ? clearAnnouncement : null;
-    setFooterFeedback(detail);
+    setFooterNotice(footerMessage);
     return () => {
       if (notificationGeneration === generation) {
         dom.message.textContent = '';
         dom.message.className = 'settings-message';
-        setFooterFeedback(null);
+        setFooterNotice('');
       }
       if (typeof clearAnnouncement === 'function') clearAnnouncement();
     };
   }
 
-  function notifyOperation(message, kind, detail) {
-    clearOperationNotification = notify(message, kind, detail);
+  function notifyOperation(message, kind, footerMessage) {
+    clearOperationNotification = notify(message, kind, footerMessage);
     return clearOperationNotification;
-  }
-
-  function notifyDiscard(message, kind) {
-    return notifyOperation(message, kind, { message, retryDiscard: kind === 'error' });
   }
 
   function notifyFooterOutcome(message, kind) {
@@ -1278,7 +1282,8 @@ export function createSettingsController({
 
   function restoreSettingsActionFocus(hadFocus, target = dom.refresh) {
     const focus = document.activeElement;
-    if (hadFocus && state.visible && !target.disabled && !target.closest('[hidden], [inert]') &&
+    if (hadFocus && state.visible && target.isConnected && !target.matches(':disabled') &&
+        !target.closest('[hidden], [inert]') && target.checkVisibility?.({ visibilityProperty: true }) !== false &&
         (focus === document.body || dom.saveBar.contains(focus))) target.focus();
   }
 
@@ -1331,7 +1336,8 @@ export function createSettingsController({
     const dirty = isDirty();
     const settingsDirty = hasSettingsDraft();
     const catalogUnavailable = state.data !== null && isSystem() && !state.organizationsReady && !state.loading;
-    const needsAttention = dirty || state.conflict || state.awaitingReload || state.outcomeUncertain || state.saving || catalogUnavailable;
+    const needsAttention = dirty || state.conflict || state.awaitingReload || state.outcomeUncertain ||
+      state.saving || catalogUnavailable || Boolean(recoveryFeedback);
     dom.saveBar.classList.toggle('attention', needsAttention);
     dom.saveBar.hidden = !needsAttention;
     dom.save.disabled = !settingsDirty || state.conflict || state.awaitingReload || state.saving ||
@@ -1346,8 +1352,8 @@ export function createSettingsController({
       : state.awaitingReload ? 'Saved; reload needed'
       : state.saving ? 'Saving settings…' : dirty ? 'Unsaved changes' : catalogUnavailable ? 'Reload needed' : 'No unsaved changes';
     const canDiscard = dirty && !state.loading && !state.pendingMutation && !state.awaitingReload;
-    const canRetryDiscard = footerFeedback?.retryDiscard && canDiscard;
-    const recovery = state.outcomeUncertain
+    const canRetryDiscard = recoveryFeedback?.action === 'discard' && canDiscard;
+    const guidance = state.outcomeUncertain
       ? 'The request may have committed. Reload current settings before retrying.'
       : state.conflict
       ? canDiscard ? 'Copy any edits you need to keep, then discard changes and reload current settings before saving again.'
@@ -1356,13 +1362,11 @@ export function createSettingsController({
       ? 'The save committed. Reload current settings before editing again.'
       : catalogUnavailable && !canRetryDiscard
       ? 'The organization list is unavailable or incomplete. Reload settings before saving.'
-      : '';
-    const detail = footerFeedback?.message || '';
-    const discardGuidance = recovery || (canRetryDiscard ? 'Try Discard changes again.' : '');
-    dom.saveDetail.textContent = footerFeedback?.retryDiscard && !state.loading
-      ? `${detail} ${discardGuidance}`.trimEnd()
-      : (recovery && state.loading ? detail || 'Loading settings...' : recovery) || detail ||
-        (dirty && !settingsDirty ? 'Save changes in each staff editor, or cancel the edits.' : '');
+      : canRetryDiscard ? 'Try Discard changes again.'
+      : recoveryFeedback ? 'Try Reload again.' : '';
+    const detail = state.loading && guidance ? footerNotice || 'Loading settings...'
+      : [recoveryFeedback?.message, guidance, footerNotice].filter(Boolean).join(' ');
+    dom.saveDetail.textContent = detail || (dirty && !settingsDirty ? 'Save changes in each staff editor, or cancel the edits.' : '');
     dom.resetTrigger.hidden = isSystem() || !state.data;
     dom.reset.disabled = !canResetAll();
     dom.resetIndividual.disabled = !canChooseReset();
@@ -1372,15 +1376,21 @@ export function createSettingsController({
   }
 
   function draftChanged(event) {
-    if (event?.target === dom.staffShowInactive || isPickerSearch(event?.target)) return;
-    if (settingsValidationNotice && event?.target === settingsValidationNotice.control && event.target.validity.valid) {
+    const target = event?.target;
+    if (target === dom.staffShowInactive || isPickerSearch(target)) return;
+    const validatedControl = settingsValidationNotice?.control;
+    if (validatedControl && target === validatedControl && validatedControl.validity.valid) {
       clearSettingsValidation();
     }
-    if (event?.target === dom.crossLibraryLogin) renderCrossLibraryHelp();
+    if (target === dom.crossLibraryLogin) renderCrossLibraryHelp();
     if (commonAuthorsResetReveal) syncCommonAuthorsOptions();
-    drafts.touch(event?.target); updateDirtyState();
+    const before = drafts.stamp();
+    drafts.touch(target);
+    if (event?.resetLabel) drafts.touch();
+    if (settingsValidationNotice && !validatedControl && before !== drafts.stamp() &&
+        !target?.closest('[data-settings-ignore="true"]')) clearSettingsValidation();
+    updateDirtyState();
     if (event?.resetLabel) {
-      drafts.touch();
       pendingInheritanceNotice?.();
       pendingInheritanceNotice = notify(`${event.resetLabel}: using the System value is pending. Save settings to apply.`, '');
     }
@@ -2425,14 +2435,14 @@ export function createSettingsController({
       : `${entry.label}: the reset is already pending. Save settings to apply it.`);
   }
 
-  function populate(data, preservePatronCodeFocus = false) {
+  function populate(data, { preservePatronCodeFocus = false, preserveCommonAuthorsFocus = false } = {}) {
     pendingInheritanceNotice?.(); pendingInheritanceNotice = null;
     clearSettingsValidation();
     const codeSummary = dom.patronCodeConfiguration.querySelector('summary');
     const codeFocus = document.activeElement;
     const keepPatronCodeOpen = preservePatronCodeFocus && dom.patronCodeConfiguration.open &&
       codeFocus !== codeSummary && dom.patronCodeConfiguration.contains(codeFocus);
-    const commonAuthorsOptionsHadFocus = dom.commonAuthorsOptions?.contains(document.activeElement) === true;
+    const commonAuthorsOptionsHadFocus = preserveCommonAuthorsFocus && dom.commonAuthorsOptions?.contains(document.activeElement);
     pendingCommonAuthorsFocus = false;
     commonAuthorsResetReveal = false;
     clearPolarisFeedback();
@@ -2572,16 +2582,21 @@ export function createSettingsController({
     const report = options.report || notify;
     reads.begin('administration-patron-codes').abort();
     const context = captureSettingsContext();
+    const retryingRecovery = Boolean(recoveryFeedback);
     state.loading = true;
     emailTest.invalidate();
     placeholders.clear(); patronPlaceholders.clear(); suggestionLimitPlaceholders.refresh();
     const snapshot = snapshotDrafts();
     const logoFile = dom.logo.files?.[0];
     const loadState = reads.begin('administration-settings');
+    clearRecoveryFeedback();
     updateDirtyState();
     dom.refresh.disabled = true;
-    const clearLoading = !options.silent ? report(options.loadingMessage ?? 'Loading settings...') : null;
+    const loadingMessage = options.discard ? 'Discarding settings changes...' : 'Loading settings...';
+    const clearLoading = !options.silent ? report(loadingMessage, '', options.discard ? loadingMessage : '') : null;
     if (clearLoading) loadState.signal.addEventListener('abort', clearLoading, { once: true });
+    let findSavedRowControl = null;
+    let accepted = false;
     try {
       const { data, organizationsResponse } = await fetchSettingsData(context.scope || 'system', loadState.signal);
       if (!loadState.isCurrent() || !isSettingsContextCurrent(context) || !state.visible ||
@@ -2601,8 +2616,9 @@ export function createSettingsController({
       }
       state.conflict = false;
       const sameScope = String(state.data?.orgId) === context.scope && String(data.orgId) === context.scope;
-      const restoreSavedRowFocus = sameScope ? domainEditors.captureSavedRowFocus() : null;
-      populate(data, sameScope);
+      const resolveRowControl = sameScope ? domainEditors.captureSavedRowFocus() : null;
+      populate(data, { preservePatronCodeFocus: sameScope, preserveCommonAuthorsFocus: sameScope && !resolveRowControl });
+      findSavedRowControl = resolveRowControl;
       onRefreshed(context.owner, { kind: 'settings', scope: context.scope,
         changed: !staffReview && review?.outcome === 'uncertain',
         catalogChanged: review?.outcome === 'uncertain' &&
@@ -2610,7 +2626,6 @@ export function createSettingsController({
       dom.form.hidden = false;
       dom.saveBar.inert = dom.form.inert = Boolean(state.pendingMutation || state.awaitingReload);
       restoreCommonAuthorsFocus();
-      if (state.visible && isSettingsContextCurrent(context)) restoreSavedRowFocus?.();
       patronPlaceholders.refresh();
       if (wasHidden) dom.panels.find(item => item.dataset.settingsPanelContent === state.activePanel)?.focus({ preventScroll: true });
       if (staffReview) {
@@ -2623,14 +2638,22 @@ export function createSettingsController({
           return false;
         }
       } else if (state.activePanel === 'staff') void loadStaffAccess({ silent: true });
+      if (!loadState.isCurrent() || !isSettingsContextCurrent(context) || !state.visible) return false;
+      accepted = true;
+      if (options.discard) report('Settings changes discarded.', 'success');
       return true;
     } catch (error) {
       if (loadState.isCurrent() && isSettingsContextCurrent(context) && state.visible) {
         state.organizationsReady = false;
         if (!isAbortError(error) && error.status !== 401) {
-          report(state.outcomeUncertain
+          const detail = error.message || 'Settings could not be loaded.';
+          const clear = report(state.outcomeUncertain
             ? 'Settings change outcome is still uncertain. Current values could not be reloaded; try again before editing.'
-            : error.message || 'Settings could not be loaded.', 'error');
+            : detail, 'error');
+          if (String(state.data?.orgId) === context.scope &&
+              (options.discard || retryingRecovery || state.conflict || state.awaitingReload || isSystem() || isDirty())) {
+            recoveryFeedback = { action: options.discard ? 'discard' : 'reload', message: detail, clear };
+          }
         }
       }
       return false;
@@ -2641,7 +2664,17 @@ export function createSettingsController({
       }
       if (loadState.isCurrent() && isSettingsContextCurrent(context)) {
         state.loading = false; dom.refresh.disabled = false; updateDirtyState(); placeholders.refresh(); suggestionLimitPlaceholders.refresh();
-        if (document.activeElement === document.body) restoreSettingsActionFocus(options.restoreReloadFocus);
+        const discardedFromFooter = options.discard && accepted && dom.saveBar.hidden && options.restoreReloadFocus;
+        if (state.visible && document.activeElement === document.body) {
+          const target = findSavedRowControl?.();
+          if (target) focusSettingControl(target);
+          if (document.activeElement === document.body) {
+            restoreSettingsActionFocus(Boolean(findSavedRowControl) || discardedFromFooter ||
+              !options.discard && options.restoreReloadFocus);
+          }
+        } else if (discardedFromFooter) {
+          restoreSettingsActionFocus(true);
+        }
       }
       reads.finish('administration-settings', loadState.token);
     }
@@ -3044,8 +3077,9 @@ export function createSettingsController({
   }
 
   function clearSettingsValidation() {
-    settingsValidationNotice?.clear();
+    const notice = settingsValidationNotice;
     settingsValidationNotice = null;
+    notice?.clear();
   }
 
   function revealInvalidSetting() {
@@ -3094,7 +3128,7 @@ export function createSettingsController({
       if (templateValidationTarget?.message === message) {
         placeholders.ownValidationNotice(templateValidationTarget.control, message, notifyOperation(message, 'error'));
       } else {
-        notifyOperation(message, 'error', { message });
+        settingsValidationNotice = { clear: notifyOperation(message, 'error', message) };
         if (saveHadFocus && focus.isConnected && !focus.matches(':disabled, [readonly]') &&
             !focus.closest('[hidden], [inert]') && focus.checkVisibility?.() !== false) {
           focusSettingControl(focus);
@@ -3196,7 +3230,7 @@ export function createSettingsController({
           message = 'This rejection template is used by auto-rejection. Your edits are retained. Review the workflow setting before deleting it.';
         }
       }
-      if (!state.conflict && saveHadFocus) notifyOperation(message, 'error', { message });
+      if (!state.conflict && saveHadFocus) notifyOperation(message, 'error', message);
       else notifyFooterOutcome(message, 'error');
     } finally {
       if (isSettingsContextCurrent(mutation.context)) state.saving = false;
@@ -3533,7 +3567,7 @@ export function createSettingsController({
         state.staffUsers = []; state.staffAccessLoaded = false; state.lastStaffCleanup = null;
         populateScopeOptions();
         state.conflict = false;
-        populate(data);
+        populate(data, { preserveCommonAuthorsFocus: sameScope });
         renderStaffUsers(); dom.form.hidden = false; dom.saveBar.inert = dom.form.inert = state.awaitingReload; dom.refresh.disabled = false;
         restoreCommonAuthorsFocus();
         onRefreshed(operation.context.owner, { kind: 'settings', scope });
@@ -3870,12 +3904,7 @@ export function createSettingsController({
       }
       const footerHadFocus = dom.saveBar.contains(document.activeElement);
       if (!await confirmSettings('Discard settings changes?', 'Discard unsaved settings changes?', 'Discard changes', 'danger')) return;
-      const context = captureSettingsContext();
-      if (await load({ loadingMessage: 'Discarding settings changes...', report: notifyDiscard }) &&
-          state.visible && isSettingsContextCurrent(context)) {
-        if (dom.saveBar.hidden) restoreSettingsActionFocus(footerHadFocus);
-        notifyOperation('Settings changes discarded.', 'success');
-      }
+      await load({ discard: true, restoreReloadFocus: footerHadFocus, report: notifyOperation });
     });
     listen(dom.resetTrigger, 'click', () => {
       if (state.visible && !dom.resetTrigger.disabled && !dom.resetTrigger.hidden && !dom.form.inert) {
@@ -4000,7 +4029,7 @@ export function createSettingsController({
     if (disposed) return false;
     if (state.pendingMutation || state.outcomeUncertain) return false;
     // Cached values discard edits, but cannot resolve a known stale version.
-    if (state.data) populate(state.data);
+    if (state.data) populate(state.data, { preserveCommonAuthorsFocus: true });
     return true;
   }
 

@@ -285,7 +285,7 @@ async function flush() {
     assert.strictEqual(committedCount, 2);
     assert.deepStrictEqual(configurationCommits, ['2', '2'], 'source commit invalidates configuration even when presentation refresh fails');
     assert.strictEqual(document.getElementById('settings-save-title').textContent, 'Saved; reload needed');
-    assert.strictEqual(saveDetail.textContent, 'The save committed. Reload current settings before editing again.');
+    assert.strictEqual(saveDetail.textContent, 'Refresh unavailable The save committed. Reload current settings before editing again.');
     assert.strictEqual(document.getElementById('settings-save').disabled, true);
     assert.match(document.getElementById('settings-message').textContent, /Settings saved, but/);
     assert.strictEqual(controller.isDirty(), false);

@@ -1818,8 +1818,9 @@ async function verifyShortSavedRowReloadFocus(page, prove, scan, beforeLibraryRe
 
   for (const initiator of [reload, discard]) {
     for (const control of ['creator-textbox', 'creator-move-up', 'creator-move-down', 'creator-move-down-boundary',
-      'publication-label', 'draft-only-creator']) {
-      const publication = control === 'publication-label';
+      'publication-label', 'publication-enabled', 'publication-move-up', 'publication-move-down',
+      'publication-move-down-boundary', 'publication-delete', 'draft-only-creator']) {
+      const publication = control.startsWith('publication-');
       await page.locator(publication ? '#settings-nav-patron' : '#settings-nav-workflow').click();
       const rows = page.locator(publication ? '#publication-options-editor [data-domain-row]' : '#common-creators-editor [data-domain-row]');
       const inputs = rows.getByRole('textbox');
@@ -1832,13 +1833,13 @@ async function verifyShortSavedRowReloadFocus(page, prove, scan, beforeLibraryRe
         await page.getByRole('button', { name: 'Add creator' }).click();
         target = inputs.last(); restored = reload;
         await target.fill(saved.at(-1));
-      } else if (control === 'creator-move-up') {
-        await inputs.last().fill('Edited creator with focus on its action');
+      } else if (control.endsWith('-move-up')) {
+        await inputs.last().fill('Edited saved row with focus on Move up');
         target = restored = moveUp;
-      } else if (control === 'creator-move-down') {
-        await inputs.first().fill('Edited creator with focus on its action');
-        target = restored = rows.first().locator('[data-row-action="down"]');
-      } else if (control === 'creator-move-down-boundary') {
+      } else if (control.endsWith('-move-down') || control === 'publication-delete') {
+        await inputs.first().fill('Edited saved row with focus on an available action');
+        target = restored = rows.first().locator(control === 'publication-delete' ? '[data-row-action="delete"]' : '[data-row-action="down"]');
+      } else if (control.endsWith('-move-down-boundary')) {
         await moveUp.click();
         assert.equal(await inputs.first().inputValue(), saved.at(-1));
         target = rows.first().locator('[data-row-action="down"]');
@@ -1846,6 +1847,10 @@ async function verifyShortSavedRowReloadFocus(page, prove, scan, beforeLibraryRe
         await moveUp.click();
         assert.equal(await target.inputValue(), saved.at(-1));
         await target.fill('Edited saved row after reordering');
+        if (control === 'publication-enabled') {
+          target = rows.first().getByRole('checkbox');
+          restored = rows.last().getByRole('checkbox');
+        }
       }
 
       const readHeld = Promise.withResolvers();
@@ -1865,10 +1870,12 @@ async function verifyShortSavedRowReloadFocus(page, prove, scan, beforeLibraryRe
       await page.locator('#settings-refresh:not(:disabled)').waitFor();
       if (initiator === discard) await status.filter({ hasText: 'Settings changes discarded.' }).waitFor();
       assert.deepEqual(await values(), saved);
-      if (control === 'creator-move-down-boundary') assert.equal(await rows.last().locator('[data-row-action="down"]').isDisabled(), true);
+      if (control.endsWith('-move-down-boundary')) assert.equal(await rows.last().locator('[data-row-action="down"]').isDisabled(), true);
       await assertHiddenSettingsFooter(page);
+      const operation = initiator === discard ? 'discard' : 'reload';
+      assert.equal(await restored.evaluate(node => node === document.activeElement), true, operation + ' restores ' + control);
       assert.equal((await prove(restored)).fullVertical, true, control);
-      await scan(`short-${initiator === discard ? 'discard' : 'reload'}-${control}-focus`);
+      await scan('short-' + operation + '-' + control + '-focus');
     }
   }
   await page.setViewportSize(viewport);
