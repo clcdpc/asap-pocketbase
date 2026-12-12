@@ -631,6 +631,7 @@ test('Settings discard feedback survives failure and retires with its scope', ()
     await until(() => ui.params().get('settingsScope') === '3', 'new scope supersedes the unfinished discard');
     assert.equal(pending[1].signal.aborted, true);
     assert.notEqual(message.textContent, progress, 'retired progress clears before the old transport settles');
+    assert.equal(ui.get('#settings-save-detail').textContent, '');
 
     holdNewScope = true;
     ui.get('#settings-refresh').click();
@@ -706,6 +707,221 @@ for (const [operation, focused, accepted] of [
   });
 }
 
+for (const action of ['delete', 'add another']) {
+  test('Settings lifecycle retires provider validation on ' + action, () =>
+    fixture('?stage=settings&settingsScope=system#settings-workflow', async ui => {
+      const url = '#external-search-provider-editor input[type="url"]';
+      const detail = ui.get('#settings-save-detail');
+      ui.get('#add-provider').click();
+      const owner = ui.get(url);
+      ui.edit(url, 'invalid URL');
+      ui.get('#settings-save').click();
+      assert.match(detail.textContent, /Correct URL template/);
+      const error = detail.textContent;
+      ui.edit('#email-from-name', 'Another sender');
+      assert.equal(detail.textContent, error, 'An unrelated edit leaves the invalid field actionable.');
+      ui.edit('#email-from-name', 'System');
+      ui.get(action === 'delete' ? '#external-search-provider-editor [data-row-action="delete"]' : '#add-provider').click();
+      assert.equal(owner.isConnected, false);
+      assert.equal(detail.textContent, '');
+      assert.equal(ui.get('#settings-message').textContent, '');
+      assert.equal(ui.get('#app-status').textContent, '');
+      ui.edit('#patron-login-note', 'Next draft');
+      assert.equal(detail.textContent, '');
+      if (action !== 'delete') {
+        ui.get('#settings-save').click();
+        assert.equal(detail.textContent, error, 'Save validates the replacement field.');
+      }
+    }));
+}
+
+for (const outcome of ['cancel', 'reject', 'commit', 'remove creator']) {
+  test('Settings lifecycle of a Creator correction on ' + outcome, () => {
+    const snapshot = settingsSnapshot('2');
+    snapshot.stored.configuredSystem.workflow.commonAuthorsEnabled = true;
+    snapshot.stored.configuredSystem.commonCreators = { exists: true, values: ['Saved creator'] };
+    return fixture('?stage=settings&settingsScope=2#settings-workflow', async ui => {
+      const selector = '#common-creators-editor input[data-domain-editable]';
+      const creator = ui.get(selector);
+      const detail = ui.get('#settings-save-detail');
+      const form = ui.get('#settings-form');
+      const validation = 'Remove or complete blank creator rows before saving.';
+      creator.setAttribute('aria-describedby', 'existing-help');
+      ui.edit(selector, '');
+      creator.focus();
+      submitForm(ui, form);
+      assert.equal(detail.textContent, validation);
+      const correction = ui.get('#settings-draft-error');
+      assert.equal(correction.textContent, validation);
+      assert.equal(creator.getAttribute('aria-describedby'), 'existing-help settings-draft-error');
+      if (outcome === 'remove creator') {
+        ui.allowDiscard();
+        ui.get('#save-branding-logo').click();
+        const newer = 'Choose an image before saving the logo.';
+        await until(() => ui.get('#app-status').textContent === newer, 'Newer announcement received');
+        ui.get('#common-creators-editor [data-row-action="delete"]').click();
+        assert.equal(creator.isConnected, false);
+        assert.equal(ui.get('#settings-message').textContent, newer);
+        assert.equal(ui.get('#app-status').textContent, newer);
+      } else {
+        let resets = 0;
+        ui.setApi(({ pathname }) => {
+          if (pathname.endsWith('/settings/reset')) {
+            resets++;
+            return outcome === 'commit'
+              ? response(200, { code: 'reset', data: { orgId: '2', version: 'reset-v2' } })
+              : response(400, { message: 'Reset rejected' });
+          }
+          if (pathname.endsWith('/settings')) return response(503, { message: 'Refresh unavailable' });
+        });
+        if (outcome !== 'cancel') ui.allowDiscard();
+        ui.get('#settings-reset-trigger').click();
+        ui.get('#settings-reset').click();
+        await until(() => ui.confirms.length && !form.hasAttribute('aria-busy') &&
+          (outcome === 'cancel' || resets), 'Reset decision settled');
+        if (outcome !== 'commit') {
+          assert.equal(resets, outcome === 'cancel' ? 0 : 1);
+          assert.equal(form.inert, false);
+          assert.equal(creator.value, '');
+          assert.equal(detail.textContent, validation);
+          assert.equal(correction.isConnected, true);
+          assert.equal(ui.get('#settings-save').disabled, false);
+          return;
+        }
+        assert.equal(form.inert, true);
+        assert.equal(ui.get('#settings-save').disabled, true);
+        assert.match(detail.textContent, /Refresh unavailable.*Reload/);
+      }
+      assert.ok(!detail.textContent.includes(validation), 'The discarded draft no longer needs correction.');
+      assert.equal(correction.isConnected, false);
+      assert.equal(creator.getAttribute('aria-describedby'), 'existing-help');
+    }, { api: ({ pathname }) => pathname.endsWith('/settings') ? response(200, snapshot) : undefined });
+  });
+}
+
+test('Settings lifecycle retires inline template validation when Reset consumes the draft', () =>
+  fixture('?stage=settings&settingsScope=2#settings-templates', async ui => {
+    ui.get('#add-email-template').click();
+    const subject = ui.get('#email-templates-editor .template-subject');
+    const alert = ui.get('#email-templates-editor [role="alert"]');
+    const help = subject.getAttribute('aria-describedby');
+    ui.get('#settings-save').click();
+    assert.match(alert.textContent, /Subject is required/);
+    assert.equal(subject.getAttribute('aria-invalid'), 'true');
+    ui.setApi(({ pathname }) => {
+      if (pathname.endsWith('/settings/reset')) return response(200, { code: 'reset', data: { orgId: '2', version: 'reset-v2' } });
+      if (pathname.endsWith('/settings')) return response(503, { message: 'Refresh unavailable' });
+    });
+    ui.allowDiscard();
+    ui.get('#settings-reset-trigger').click();
+    ui.get('#settings-reset').click();
+    await until(() => ui.get('#settings-save-detail').textContent.includes('Refresh unavailable'), 'Committed reset needs recovery');
+    assert.equal(alert.textContent, '');
+    assert.equal(subject.hasAttribute('aria-invalid'), false);
+    assert.equal(subject.getAttribute('aria-describedby'), help);
+  }));
+
+for (const operation of ['save', 'reset']) {
+  test('Settings lifecycle retires the entire failed ' + operation + ' refresh on same-scope return', () =>
+    fixture('?stage=settings&settingsScope=2#settings-patron', async ui => {
+      const error = 'Current library values unavailable.';
+      const status = () => ['#settings-message', '#app-status'].map(selector => ui.get(selector).textContent);
+      ui.setApi(({ pathname, init }) => {
+        if (!pathname.endsWith('/settings') && !pathname.endsWith('/settings/reset')) return;
+        return init.method === 'POST'
+          ? response(200, { code: operation === 'save' ? 'saved' : 'reset', data: { orgId: '2', version: 'committed' } })
+          : response(503, { message: error });
+      });
+      ui.allowDiscard();
+      if (operation === 'save') ui.edit('#patron-login-note', 'Commit this edit');
+      else ui.get('#settings-reset-trigger').click();
+      ui.get('#settings-' + operation).click();
+      await until(() => status().every(message => message.includes('could not be refreshed') && message.includes(error)),
+        'Both announcements include the committed operation and the read failure');
+      assert.ok(ui.get('#settings-save-detail').textContent.includes(error));
+      ui.get('[data-view="queue"]').click();
+      await until(() => !ui.get('#queue-view').hidden, 'Queue accepted');
+      ui.setApi(null);
+      ui.get('[data-view="settings"]').click();
+      await until(() => !ui.get('#settings-view').hidden && !ui.get('#settings-form').inert, 'Same library recovered');
+      assert.equal(ui.params().get('settingsScope'), '2');
+      assert.equal(ui.get('.settings-save-bar').hidden, true);
+      assert.equal(ui.get('#settings-save-detail').textContent, '');
+      assert.deepEqual(status(), ['', '']);
+    }));
+}
+
+test('Settings lifecycle keeps pending Discard progress through an unrelated scope failure', () =>
+  fixture('?stage=settings&settingsScope=2#settings-patron', async ui => {
+    const pending = [];
+    const scope = ui.get('#settings-scope');
+    const detail = ui.get('#settings-save-detail');
+    const progress = 'Discarding settings changes...';
+    const error = 'Library B unavailable.';
+    ui.setApi(({ pathname, parsed, init }) => {
+      if (!pathname.endsWith('/settings')) return;
+      if (parsed.searchParams.get('orgId') === '3') return response(503, { message: error });
+      return new Promise(resolve => pending.push({ resolve, signal: init.signal }));
+    });
+    ui.allowDiscard();
+    ui.edit('#patron-login-note', 'First edit');
+    ui.get('#settings-discard').click();
+    await until(() => pending.length === 1, 'First Discard pending');
+    assert.equal(detail.textContent, progress);
+    scope.value = '3';
+    scope.dispatchEvent(new ui.dom.window.Event('change'));
+    await until(() => ui.get('#settings-message').textContent === error, 'Scope failure reported');
+    assert.equal(ui.get('#app-status').textContent, error);
+    assert.equal(detail.textContent, progress);
+    scope.value = 'system';
+    scope.dispatchEvent(new ui.dom.window.Event('change'));
+    await until(() => pending.length === 2, 'Replacement scope pending');
+    pending[1].resolve(response(200, settingsSnapshot('system')));
+    await until(() => ui.params().get('settingsScope') === 'system', 'Scope accepted');
+    assert.equal(pending[0].signal.aborted, true);
+    assert.equal(detail.textContent, '');
+    ui.edit('#patron-login-note', 'Second edit');
+    ui.get('#settings-discard').click();
+    await until(() => pending.length === 3, 'New Discard pending');
+    pending[0].resolve(response(200, settingsSnapshot('2')));
+    await settle();
+    assert.equal(detail.textContent, progress);
+    ui.edit('#patron-login-note', 'Saved login note');
+    assert.equal(ui.get('#settings-discard').hidden, true);
+    assert.equal(ui.get('.settings-save-bar').hidden, false, 'Progress remains visible even if the draft becomes clean.');
+    assert.equal(detail.textContent, progress);
+    pending[2].resolve(response(200, settingsSnapshot('system')));
+    await until(() => ui.get('.settings-save-bar').hidden, 'New Discard settled');
+    assert.equal(detail.textContent, '');
+  }));
+
+test('Settings lifecycle retires Discard progress as soon as a mutation supersedes the read', () =>
+  fixture('?stage=settings&settingsScope=system#settings-patron', async ui => {
+    const read = Promise.withResolvers();
+    const write = Promise.withResolvers();
+    const detail = ui.get('#settings-save-detail');
+    let signal;
+    ui.setApi(({ pathname, init }) => {
+      if (pathname.endsWith('/settings/logo')) return write.promise;
+      if (pathname.endsWith('/settings')) {
+        signal = init.signal;
+        return read.promise;
+      }
+    });
+    ui.allowDiscard();
+    ui.edit('#patron-login-note', 'Pending edit');
+    ui.get('#settings-discard').click();
+    await until(() => signal && detail.textContent === 'Discarding settings changes...', 'Discard pending');
+    ui.edit('#patron-login-note', 'Saved login note');
+    ui.get('#clear-branding-logo').click();
+    await until(() => signal.aborted && ui.get('#settings-form').inert, 'Logo mutation owns the form');
+    assert.doesNotMatch(detail.textContent, /Discarding/);
+    read.resolve(response(200, settingsSnapshot('system')));
+    write.resolve(response(400, { message: 'Logo change rejected' }));
+    await until(() => !ui.get('#settings-form').inert, 'Mutation settled');
+    assert.doesNotMatch(detail.textContent, /Discarding/);
+  }));
+
 for (const operation of ['system reload', 'save', 'reset']) {
   test('Settings feedback ownership retains failed authoritative reads after ' + operation, () => {
     const scope = operation === 'system reload' ? 'system' : '2';
@@ -743,10 +959,25 @@ for (const operation of ['system reload', 'save', 'reset']) {
       assert.ok(detail.textContent.includes(error), 'The footer retains the specific failure alongside recovery guidance.');
       assert.match(detail.textContent, /reload/i);
       assert.doesNotMatch(detail.textContent, /discard/i);
-      ui.setApi(null);
+      const retry = Promise.withResolvers();
+      ui.setApi(({ pathname, parsed }) => {
+        if (!pathname.endsWith('/settings')) return;
+        if (parsed.searchParams.get('orgId') === '3') return response(503, { message: unrelated });
+        return retry.promise;
+      });
       reload.click();
+      await until(() => reload.disabled, 'Recovery reload pending');
+      if (operation === 'reset') {
+        select.value = '3';
+        select.dispatchEvent(new ui.dom.window.Event('change'));
+        await until(() => ui.get('#settings-message').textContent === unrelated, 'New failure during recovery');
+      }
+      retry.resolve(response(200, settingsSnapshot(scope)));
       await until(() => ui.get('.settings-save-bar').hidden && !reload.disabled, 'Successful Reload retires the failure');
       assert.equal(detail.textContent, '');
+      const expected = operation === 'reset' ? unrelated : '';
+      assert.equal(ui.get('#settings-message').textContent, expected);
+      assert.equal(ui.get('#app-status').textContent, expected);
     });
   });
 }

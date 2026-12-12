@@ -400,7 +400,7 @@ export function createSettingsController({
     outcomeUncertain: false,
     unconfirmedMutation: null,
     saving: false,
-    loading: false,
+    loading: null,
     pendingMutation: null,
     visible: false,
     bound: false
@@ -450,7 +450,6 @@ export function createSettingsController({
   let clearGlobalNotification = null;
   let clearOperationNotification = null;
   let clearScopeReadError = null;
-  let footerNotice = '';
   let recoveryFeedback = null;
   let blockedDraftNotice = null;
   let pendingInheritanceNotice = null;
@@ -995,7 +994,7 @@ export function createSettingsController({
     }
     clearBlockedDraftNotice();
     const context = captureSettingsContext();
-    const operation = { slot, context, owner: context.owner, outcome: 'pending', preserves,
+    const operation = { slot, context, owner: context.owner, outcome: 'pending', consumes, preserves,
       isCurrent: () => isSettingsContextCurrent(context) };
     holdSettingsMutation(operation);
     return operation;
@@ -1008,6 +1007,10 @@ export function createSettingsController({
     if (isSettingsOperationCurrent(operation)) {
       state.awaitingReload = true;
       state.awaitingReloadMutation = operation;
+      if (operation.consumes === settingsDraft) {
+        clearSettingsValidation();
+        placeholders.clearValidation();
+      }
     }
   }
 
@@ -1032,10 +1035,6 @@ export function createSettingsController({
   function holdSettingsMutation(operation) {
     cancelPolarisTest();
     reads.begin('administration-settings').abort();
-    // This mutation supersedes the settings read. Its retired finally block
-    // cannot clear current loading state, including when the mutation is rejected.
-    if (state.loading) state.organizationsReady = false;
-    state.loading = false;
     reads.begin('administration-staff-access').abort();
     reads.begin('administration-patron-codes').abort();
     placeholders.clear();
@@ -1046,6 +1045,12 @@ export function createSettingsController({
     dom.resetTrigger.disabled = true;
     dom.form.setAttribute('aria-busy', 'true');
     dom.refresh.disabled = false;
+    // The superseded read's finally block can no longer retire its progress.
+    if (state.loading) {
+      state.organizationsReady = false;
+      state.loading = null;
+      updateDirtyState();
+    }
   }
 
   function finishSettingsMutation(operation) {
@@ -1075,7 +1080,7 @@ export function createSettingsController({
     clearBlockedDraftNotice();
     clearSettingsValidation();
     emailTest.invalidate();
-    state.loading = false;
+    state.loading = null;
     placeholders.clear(); patronPlaceholders.clear(); suggestionLimitPlaceholders.clear();
     closeWorkflowPickers();
     placeholders.retireValidationNotice();
@@ -1244,40 +1249,34 @@ export function createSettingsController({
     feedback?.clear?.();
   }
 
-  function setFooterNotice(message) {
-    if (footerNotice === message) return;
-    footerNotice = message;
-    updateDirtyState();
-  }
-
-  function notify(message, kind = '', footerMessage = '') {
+  function notify(message, kind = '') {
     clearBlockedDraftNotice();
     const generation = ++notificationGeneration;
     dom.message.textContent = message || '';
     dom.message.className = `settings-message${kind ? ` ${kind}` : ''}`;
     const clearAnnouncement = announce(message || '', kind);
     clearGlobalNotification = typeof clearAnnouncement === 'function' ? clearAnnouncement : null;
-    setFooterNotice(footerMessage);
     return () => {
       if (notificationGeneration === generation) {
         dom.message.textContent = '';
         dom.message.className = 'settings-message';
-        setFooterNotice('');
       }
       if (typeof clearAnnouncement === 'function') clearAnnouncement();
     };
   }
 
-  function notifyOperation(message, kind, footerMessage) {
-    clearOperationNotification = notify(message, kind, footerMessage);
+  function notifyOperation(message, kind) {
+    clearOperationNotification = notify(message, kind);
     return clearOperationNotification;
   }
 
   function notifyFooterOutcome(message, kind) {
     if (state.awaitingReloadMutation && recoveryFeedback) {
-      message = `${message} ${recoveryFeedback.message}`;
+      // The combined announcement replaces the read error's notification generation.
+      recoveryFeedback.clear = notifyOperation(`${message} ${recoveryFeedback.message}`, kind);
+    } else {
+      notifyOperation(message, kind);
     }
-    notifyOperation(message, kind);
     if (state.visible && !root.classList.contains('bounded')) {
       dom.message.scrollIntoView?.({ block: 'center', inline: 'nearest' });
     }
@@ -1329,6 +1328,10 @@ export function createSettingsController({
       .map(control => [controlValue(control), control.checked]));
   }
 
+  function loadingMessage() {
+    return state.loading === 'discard' ? 'Discarding settings changes...' : 'Loading settings...';
+  }
+
   function updateDirtyState(keepPatronCodeOpen = false) {
     syncPatronCodeConfiguration(keepPatronCodeOpen);
     if (blockedDraftNotice) {
@@ -1339,7 +1342,8 @@ export function createSettingsController({
     const dirty = isDirty();
     const settingsDirty = hasSettingsDraft();
     const catalogUnavailable = state.data !== null && isSystem() && !state.organizationsReady && !state.loading;
-    const needsAttention = dirty || state.conflict || state.awaitingReload || state.outcomeUncertain ||
+    const discarding = state.loading === 'discard';
+    const needsAttention = dirty || discarding || state.conflict || state.awaitingReload || state.outcomeUncertain ||
       state.saving || catalogUnavailable || Boolean(recoveryFeedback);
     dom.saveBar.classList.toggle('attention', needsAttention);
     dom.saveBar.hidden = !needsAttention;
@@ -1367,8 +1371,8 @@ export function createSettingsController({
       ? 'The organization list is unavailable or incomplete. Reload settings before saving.'
       : canRetryDiscard ? 'Try Discard changes again.'
       : recoveryFeedback ? 'Try Reload again.' : '';
-    const detail = state.loading && guidance ? footerNotice || 'Loading settings...'
-      : [recoveryFeedback?.message, guidance, footerNotice, settingsValidationNotice?.message].filter(Boolean).join(' ');
+    const detail = state.loading && guidance ? loadingMessage()
+      : [recoveryFeedback?.message, guidance, discarding && loadingMessage(), settingsValidationNotice?.message].filter(Boolean).join(' ');
     dom.saveDetail.textContent = detail || (dirty && !settingsDirty ? 'Save changes in each staff editor, or cancel the edits.' : '');
     dom.resetTrigger.hidden = isSystem() || !state.data;
     dom.reset.disabled = !canResetAll();
@@ -1382,11 +1386,10 @@ export function createSettingsController({
     const target = event?.target;
     if (target === dom.staffShowInactive || isPickerSearch(target)) return;
     const validatedControl = settingsValidationNotice?.control;
-    if (validatedControl && target === validatedControl && validatedControl.validity.valid) {
-      clearSettingsValidation();
-    }
     if (target === dom.crossLibraryLogin) renderCrossLibraryHelp();
     if (commonAuthorsResetReveal) syncCommonAuthorsOptions();
+    // Row edits can replace the owner without another event from that field.
+    if (validatedControl && !isInvalidSetting(validatedControl)) clearSettingsValidation();
     const before = drafts.stamp();
     drafts.touch(target);
     if (event?.resetLabel) drafts.touch();
@@ -1611,7 +1614,6 @@ export function createSettingsController({
         }
       }
       control.disabled = !ruleEnabled;
-      if (control.disabled && settingsValidationNotice?.control === control) clearSettingsValidation();
     }
     renderTimeoutEmail(outstandingEnabled, sendEmailEnabled);
   }
@@ -2586,7 +2588,7 @@ export function createSettingsController({
     reads.begin('administration-patron-codes').abort();
     const context = captureSettingsContext();
     const retryingRecovery = Boolean(recoveryFeedback);
-    state.loading = true;
+    state.loading = options.discard ? 'discard' : 'reload';
     emailTest.invalidate();
     placeholders.clear(); patronPlaceholders.clear(); suggestionLimitPlaceholders.refresh();
     const snapshot = snapshotDrafts();
@@ -2595,8 +2597,7 @@ export function createSettingsController({
     clearRecoveryFeedback();
     updateDirtyState();
     dom.refresh.disabled = true;
-    const loadingMessage = options.discard ? 'Discarding settings changes...' : 'Loading settings...';
-    const clearLoading = !options.silent ? report(loadingMessage, '', options.discard ? loadingMessage : '') : null;
+    const clearLoading = !options.silent ? report(loadingMessage()) : null;
     if (clearLoading) loadState.signal.addEventListener('abort', clearLoading, { once: true });
     let resolveSavedRowFocus = null;
     let accepted = false;
@@ -2655,7 +2656,7 @@ export function createSettingsController({
             : detail, 'error');
           if (String(state.data?.orgId) === context.scope &&
               (options.discard || retryingRecovery || state.conflict || state.awaitingReload || isSystem() || isDirty())) {
-            recoveryFeedback = { action: options.discard ? 'discard' : 'reload', message: detail, clear };
+            recoveryFeedback = { action: state.loading, message: detail, clear };
           }
         }
       }
@@ -2666,7 +2667,7 @@ export function createSettingsController({
         clearLoading();
       }
       if (loadState.isCurrent() && isSettingsContextCurrent(context)) {
-        state.loading = false; dom.refresh.disabled = false; updateDirtyState(); placeholders.refresh(); suggestionLimitPlaceholders.refresh();
+        state.loading = null; dom.refresh.disabled = false; updateDirtyState(); placeholders.refresh(); suggestionLimitPlaceholders.refresh();
         const discardedFromFooter = options.discard && accepted && dom.saveBar.hidden && options.restoreReloadFocus;
         if (state.visible && document.activeElement === document.body) {
           const savedRow = resolveSavedRowFocus?.();
@@ -3112,10 +3113,14 @@ export function createSettingsController({
     updateDirtyState();
   }
 
-  function revealInvalidSetting() {
+  function isInvalidSetting(field) {
     // Roster editors validate on their own actions.
-    const control = [...dom.form.elements].find(field => field.willValidate && !field.validity.valid &&
-      !field.closest('[data-settings-ignore="true"], [inert]'));
+    return field.form === dom.form && field.willValidate && !field.validity.valid &&
+      !field.closest('[data-settings-ignore="true"], [inert]');
+  }
+
+  function revealInvalidSetting() {
+    const control = [...dom.form.elements].find(isInvalidSetting);
     if (!control) return false;
     const panel = control.closest('[data-settings-panel-content]').dataset.settingsPanelContent;
     const section = settingsPanelLabels.get(panel);
@@ -4048,7 +4053,7 @@ export function createSettingsController({
     // Retire the read's loading ownership here; its late finally is no longer
     // current. An interrupted read cannot confirm the catalog.
     if (state.loading) state.organizationsReady = false;
-    state.loading = false;
+    state.loading = null;
     dom.refresh.disabled = false;
     reads.begin('administration-staff-access').abort();
     reads.begin('administration-patron-codes').abort();

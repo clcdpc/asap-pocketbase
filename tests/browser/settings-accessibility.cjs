@@ -2419,6 +2419,25 @@ async function runSourceComponents(artifacts) {
         assert.equal(await days.inputValue(), '14', 'Turning off the rule restores its saved Days after malformed input.');
         assert.equal(await page.locator('#settings-message').innerText(), '');
         assert.equal(await page.locator('#settings-save').isDisabled(), true);
+
+        await page.locator('#add-provider').press('Enter');
+        const url = page.locator('#external-search-provider-editor input[type="url"]');
+        await url.fill('invalid URL');
+        await page.locator('#settings-save').press('Enter');
+        await prove(url);
+        const detail = page.locator('#settings-save-detail');
+        assert.match(await detail.textContent(), /Correct URL template/);
+        await page.locator('#external-search-provider-editor [data-row-action="delete"]').press('Enter');
+        await assertHiddenSettingsFooter(page);
+        await page.locator('#settings-nav-patron').press('Enter');
+        const note = page.locator('#patron-login-note');
+        const saved = await note.inputValue();
+        await note.fill('New draft after provider removal');
+        assert.equal(await detail.textContent(), '');
+        assert.equal(await page.locator('#settings-message').textContent(), '');
+        await scan('provider-validation-retired');
+        await note.fill(saved);
+        await assertHiddenSettingsFooter(page);
       }
       for (const name of ['start', 'polaris', 'smtp', 'staff', 'workflow', 'patron', 'templates']) {
         await page.locator(`#settings-nav-${name}`).click();
