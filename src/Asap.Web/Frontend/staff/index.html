@@ -342,7 +342,9 @@
               <span>Settings scope</span>
               <select id="settings-scope" aria-label="Settings scope"></select>
             </label>
+            <span id="settings-library-scope" hidden></span>
             <button id="settings-refresh" class="secondary-button" type="button" title="Reload settings" aria-label="Reload settings"><i class="fa fa-refresh" aria-hidden="true"></i></button>
+            <button id="settings-reset-trigger" class="secondary-button settings-quiet-button" type="button" aria-haspopup="dialog" aria-controls="settings-reset-actions" hidden>Reset…</button>
             <p id="settings-message" class="settings-message" role="status" aria-live="polite"></p>
           </div>
         </div>
@@ -955,7 +957,7 @@
           </dialog>
         </div>
         </div>
-        <div class="settings-save-bar">
+        <div class="settings-save-bar" hidden>
           <div>
             <span id="settings-save-scope"></span>
             <strong id="settings-save-title">No unsaved changes</strong>
@@ -963,7 +965,6 @@
           </div>
           <div class="form-actions settings-inline-actions">
             <button id="settings-discard" class="secondary-button" type="button" form="settings-form" hidden>Discard changes</button>
-            <button id="settings-reset-trigger" class="secondary-button settings-quiet-button" type="button" aria-haspopup="dialog" aria-controls="settings-reset-actions" hidden>Reset…</button>
             <button id="settings-save" class="primary-button" type="submit" form="settings-form"><i class="fa fa-save" aria-hidden="true"></i> Save settings</button>
           </div>
         </div>

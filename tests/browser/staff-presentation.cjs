@@ -115,12 +115,15 @@ async function verifyPolarisSettings(page, width, scope, scan, report) {
     await key.fill('browser-replacement-key'); await password.fill('browser-replacement-password');
     assert.equal(await keyStatus.textContent(), 'No API key saved.', 'typing leaves the accepted missing indicator unchanged');
     saveRejected = true; await save();
+    assert.equal(await page.locator('.settings-save-bar').isVisible(), true);
     assert.equal(await key.inputValue(), 'browser-replacement-key');
     assert.equal(await password.inputValue(), 'browser-replacement-password');
     assert.equal(await keyStatus.textContent(), 'No API key saved.', 'a rejected replacement is still unsaved');
     saveRejected = false; failedReload = true;
     await page.locator('#settings-save').click();
     await page.locator('#settings-message').filter({ hasText: 'Settings saved, but current values could not be refreshed.' }).waitFor();
+    assert.equal(await page.locator('#settings-save-detail').isVisible(), true);
+    assert.match(await page.locator('#settings-save-detail').innerText(), /Reload current settings/);
     assert.equal(await keyStatus.textContent(), 'API key replacement saved. Reload settings to refresh the credential status.');
     assert.equal(await passwordStatus.textContent(), 'System staff password replacement saved. Reload settings to refresh the credential status.');
     assert.equal(await key.inputValue(), 'browser-replacement-key');
@@ -720,11 +723,8 @@ async function verifyPolarisSettings(page, width, scope, scan, report) {
             const writesBefore = apiWrites.length;
             const draftBefore = await draftStatus();
             await page.setViewportSize({ width: 768, height: 900 });
-            assert.equal(await page.locator('#settings-save-title').evaluate(title => {
-              const text = document.createRange();
-              text.selectNodeContents(title);
-              return text.getClientRects().length;
-            }), 1, `${scope}: the clean footer status fits on one line at 768px`);
+            assert.equal(await page.locator('.settings-save-bar').boundingBox(), null,
+              `${scope}: clean Settings has no footer box at 768px`);
             for (const config of [
               { name: 'desktop', width: 1280, zoom: '', theme: 'light' },
               { name: '760', width: 760, zoom: '', theme: 'light' },
@@ -740,8 +740,7 @@ async function verifyPolarisSettings(page, width, scope, scan, report) {
                 await page.locator(`#settings-nav-${panel}`).click();
                 if (panel === 'staff') await page.locator('#staff-refresh:not([disabled])').waitFor();
                 const state = `audit-${scope}-${config.name}-${panel}`;
-                assert.equal(await page.locator('#settings-save-title').innerText(), 'No unsaved changes', state);
-                assert.equal(await page.locator('#settings-save-detail').isVisible(), false, state);
+                assert.equal(await page.locator('.settings-save-bar').isHidden(), true, state);
                 if (panel === 'workflow') {
                   const login = page.getByRole('checkbox', { name: 'Let eligible patrons use cards from other libraries', exact: true });
                   assert.equal(await login.isVisible(), true);

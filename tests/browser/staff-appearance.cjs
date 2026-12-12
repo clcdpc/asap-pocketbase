@@ -290,7 +290,8 @@ async function verifyStaffAppearance({ page, baseURL, library, staffIds, scan, r
         for (const id of staffIds) {
           if (await row(id).locator('.settings-staff-summary').getAttribute('aria-expanded') !== 'true') await row(id).locator('.settings-staff-summary').click();
         }
-        await check(`roster-scope-${scope}`, { surfaces: ['.settings-staff-list', '.settings-staff-editor', '.settings-save-bar'],
+        assert.equal(await page.locator('.settings-save-bar').isHidden(), true);
+        await check(`roster-scope-${scope}`, { surfaces: ['.settings-staff-list', '.settings-staff-editor'],
           text: ['.settings-staff-email', '.settings-staff-row .status-badge', '#staff-audit-history'],
           controls: [`[data-staff-id="${staffIds[0]}"] input`, '#settings-scope'], actions: ['#staff-add-toggle', '#settings-nav-staff'] });
         await page.locator('#staff-add-toggle').click();

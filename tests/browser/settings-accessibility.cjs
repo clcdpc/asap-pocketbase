@@ -112,6 +112,13 @@ function assertBoundedSettings(layout) {
     'A global status message stays above the Settings workspace and its footer.');
 }
 
+async function assertHiddenSettingsFooter(page) {
+  const layout = await settingsLayout(page);
+  assert.equal(layout.footer.width, 0, JSON.stringify(layout));
+  assert.equal(layout.footer.height, 0, JSON.stringify(layout));
+  return layout;
+}
+
 async function verifyOverviewShortcuts(page, scope, bounded) {
   const start = page.locator('#settings-nav-start');
   const overview = page.locator('#settings-start');
@@ -428,14 +435,18 @@ async function verifyOffscreenPickerEnter(page, input, activeId) {
 }
 
 function pickerScrollbarGeometry(list) {
-  return list.evaluate(node => {
+  return list.evaluate(async node => {
+    // Let the keyboard highlight's scroll reset reach the painted scrollbar.
+    await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
     const box = node.getBoundingClientRect();
     const border = parseFloat(getComputedStyle(node).borderRightWidth);
     const gutter = node.offsetWidth - node.clientWidth - node.clientLeft - border;
     const x = box.right - border - gutter / 2;
-    // Start within the thumb, below the native scrollbar's upper arrow.
-    const y = box.top + node.clientTop + gutter + 7;
-    return { gutter, x, y, bottom: box.top + node.clientTop + node.clientHeight - 1,
+    const top = box.top + node.clientTop;
+    const trackHeight = node.clientHeight - gutter * 2;
+    const thumbHeight = Math.max(gutter, trackHeight * node.clientHeight / node.scrollHeight);
+    const y = top + gutter + thumbHeight / 2;
+    return { gutter, x, y, bottom: top + node.clientHeight - 1,
       scrollTop: node.scrollTop, range: node.scrollHeight - node.clientHeight,
       hitScrollbar: document.elementFromPoint(x, y) === node };
   });
@@ -448,21 +459,22 @@ async function dragPickerScrollbar(page, input, option) {
   await page.keyboard.press('ArrowDown');
   const activeId = await input.getAttribute('aria-activedescendant');
   assert.ok(activeId, `${listId} has a keyboard highlight before dragging.`);
-  const geometry = await pickerScrollbarGeometry(list);
   const optionIsReachable = () => option.evaluate(node => {
     const box = node.getBoundingClientRect();
     return node.contains(document.elementFromPoint(box.left + 16, box.top + box.height / 2));
   });
+  assert.equal(await optionIsReachable(), false, 'The option starts outside the visible list.');
+  const geometry = await pickerScrollbarGeometry(list);
   assert.ok(geometry.range > 0 && geometry.gutter > 0 && geometry.hitScrollbar, JSON.stringify(geometry));
   assert.equal(geometry.scrollTop, 0);
-  assert.equal(await optionIsReachable(), false, 'The option starts outside the visible list.');
   await page.mouse.move(geometry.x, geometry.y);
   await page.mouse.down();
   try {
     assert.equal(await input.getAttribute('aria-expanded'), 'true', `${listId} stays open when grabbing its scrollbar.`);
     assert.equal(await list.evaluate(node => node.scrollTop), 0, 'The pointer grabbed the thumb.');
     await page.mouse.move(geometry.x, geometry.bottom, { steps: 12 });
-    await page.waitForFunction(id => document.getElementById(id).scrollTop > 0, listId, { timeout: 5000 });
+    await page.waitForFunction(id => document.getElementById(id).scrollTop > 0, listId, { timeout: 5000 })
+      .catch(error => { throw new Error(`${listId} did not scroll after dragging from ${JSON.stringify(geometry)}.`, { cause: error }); });
     assert.equal(await list.isVisible(), true, 'Dragging keeps the list open.');
   } finally {
     await page.mouse.up();
@@ -1215,8 +1227,9 @@ async function verifyFocusAfterFooterGrowth(page, prove, scan) {
     const pane = node.closest('#settings-scroll');
     pane.scrollTop += node.getBoundingClientRect().bottom - pane.getBoundingClientRect().bottom + 10;
   });
-  const before = await settingsLayout(page);
-  assertBoundedSettings(before);
+  const before = await assertHiddenSettingsFooter(page);
+  assert.ok(before.bounded && !before.pageScrolls && Math.abs(before.pane.bottom - before.innerHeight) <= 1,
+    JSON.stringify(before));
   const focused = await focusProof(checkbox);
   assert.ok(focused.active && focused.fullVertical && before.pane.bottom - focused.bounds.bottom <= 11,
     'The focused checkbox starts fully visible near the lower edge of the pane.');
@@ -1226,12 +1239,18 @@ async function verifyFocusAfterFooterGrowth(page, prove, scan) {
   assert.equal(after.fullVertical, true, 'The first Space keeps the whole focus outline above the footer.');
   const shrunk = await settingsLayout(page);
   assertBoundedSettings(shrunk);
-  assert.ok(shrunk.footer.height > before.footer.height && shrunk.pane.height < before.pane.height);
+  assert.ok(shrunk.footer.height > 0 && Math.abs(before.pane.height - shrunk.pane.height - shrunk.footer.height) <= 1);
   assert.equal(await checkbox.isChecked(), !initial);
 
   await page.keyboard.press('Space');
   assert.equal(await checkbox.isChecked(), initial, 'A second Space toggles the same checkbox.');
-  assert.equal(await page.locator('#settings-save-title').textContent(), 'No unsaved changes');
+  const restored = await assertHiddenSettingsFooter(page);
+  assert.equal(restored.pane.height, before.pane.height);
+  assert.equal(await checkbox.evaluate(node => node === document.activeElement), true);
+  assert.ok(await checkbox.evaluate((node, scroll) => {
+    const pane = node.closest('#settings-scroll');
+    return Math.abs(pane.scrollTop - Math.min(scroll, pane.scrollHeight - pane.clientHeight)) <= 1;
+  }, shrunk.settingsY), 'Reverting the final edit keeps the editor scroll position within its new range.');
   await scan('workflow-checkbox-after-toggle');
   await page.locator('#settings-nav-start').click();
 }
@@ -1366,13 +1385,14 @@ async function assertVisibleWithoutScrolling(control) {
   const feedback = await control.evaluate(node => {
     const bounds = node.getBoundingClientRect();
     const hit = document.elementFromPoint(bounds.left + bounds.width / 2, bounds.top + bounds.height / 2);
-    return { id: node.id, visible: bounds.top >= 0 && bounds.bottom <= innerHeight && node.contains(hit),
+    return { id: node.id, visible: bounds.width > 0 && bounds.height > 0 && bounds.left >= 0 && bounds.right <= innerWidth &&
+      bounds.top >= 0 && bounds.bottom <= innerHeight && node.contains(hit),
       top: bounds.top, bottom: bounds.bottom };
   });
   assert.ok(feedback.visible, `Expected visible feedback or reload without scrolling: ${JSON.stringify(feedback)}`);
 }
 
-async function verifyShortFooterOutcomes(page, pointerClick, scan, writes) {
+async function verifyShortFooterOutcomes(page, pointerClick, prove, scan, writes, beforeLibraryRead) {
   const viewport = page.viewportSize();
   await page.setViewportSize({ width: 390, height: 325 });
   await page.locator('#settings-nav-patron').click();
@@ -1382,6 +1402,8 @@ async function verifyShortFooterOutcomes(page, pointerClick, scan, writes) {
   const correctedLoginNote = 'Bring your library card to sign in.';
   const save = page.locator('#settings-save');
   const feedback = page.locator('#settings-message');
+  const detail = page.locator('#settings-save-detail');
+  const refresh = page.locator('#settings-refresh');
   const before = writes.length;
   await loginNote.fill(rejectedLoginNote);
   await formNote.fill(formDraft);
@@ -1390,11 +1412,14 @@ async function verifyShortFooterOutcomes(page, pointerClick, scan, writes) {
 
   const [rejection] = await Promise.all([
     page.waitForResponse(response => response.url().endsWith('/api/asap/staff/settings') && response.request().method() === 'POST'),
-    pointerClick(save)
+    save.press('Enter')
   ]);
   assert.equal(rejection.status(), 400);
   await page.waitForFunction(message => document.getElementById('settings-message').textContent === message, loginNoteError);
-  await assertVisibleWithoutScrolling(feedback);
+  assert.equal((await prove(save)).fullVertical, true);
+  assert.equal(await detail.textContent(), loginNoteError);
+  await assertVisibleWithoutScrolling(detail);
+  assert.equal(await page.locator('#settings-save-title').isVisible(), true);
   assert.equal(writes.length, before + 1);
   assert.equal(await loginNote.inputValue(), rejectedLoginNote);
   assert.equal(await formNote.inputValue(), formDraft);
@@ -1403,14 +1428,60 @@ async function verifyShortFooterOutcomes(page, pointerClick, scan, writes) {
   await loginNote.fill(correctedLoginNote);
   await pointerClick(save);
   await page.waitForFunction(() => document.getElementById('settings-message').textContent === 'Settings saved.' &&
-    document.getElementById('settings-save-title').textContent === 'No unsaved changes');
+    document.querySelector('.settings-save-bar').hidden);
   await assertVisibleWithoutScrolling(feedback);
+  await assertHiddenSettingsFooter(page);
+  assert.equal(await page.locator('#settings-refresh').evaluate(node => node === document.activeElement), true);
   assert.equal(writes.length, before + 2, 'The corrected draft saves on the next click.');
   assert.equal(writes.at(-1).orgId, '2');
   assert.deepEqual(writes.at(-1).patron, { loginNote: correctedLoginNote, suggestionFormNote: formDraft });
   assert.equal(await loginNote.inputValue(), correctedLoginNote);
   assert.equal(await formNote.inputValue(), formDraft);
   await scan('short-viewport-save-success');
+
+  const committedLoginNote = 'Library card sign-in remains available.';
+  const refreshError = 'Library settings could not be read.';
+  await loginNote.fill(committedLoginNote);
+  beforeLibraryRead(() => ({ status: 503, json: { message: refreshError } }));
+  try {
+    await save.press('Enter');
+    await feedback.filter({ hasText: 'Settings saved, but current values could not be refreshed.' }).waitFor();
+  } finally {
+    beforeLibraryRead(null);
+  }
+  assert.equal((await prove(refresh)).fullVertical, true);
+  assert.ok((await feedback.textContent()).includes(refreshError), 'The saved outcome includes the failed read near Reload.');
+  await assertVisibleWithoutScrolling(feedback);
+  assert.equal(await save.isDisabled(), true);
+  assert.match(await detail.textContent(), /The save committed. Reload current settings/);
+  assert.equal(writes.length, before + 3);
+  await scan('short-viewport-save-reload-needed');
+
+  await page.setViewportSize({ width: 390, height: 260 });
+  const retryRead = Promise.withResolvers();
+  const retryError = 'The library settings reload could not be completed.';
+  beforeLibraryRead(() => retryRead.promise);
+  try {
+    await page.keyboard.press('Enter');
+    await page.locator('#settings-refresh:disabled').waitFor();
+    retryRead.resolve({ status: 503, json: { message: retryError } });
+    await feedback.filter({ hasText: retryError }).waitFor();
+    await page.locator('#settings-refresh:not(:disabled)').waitFor();
+    assert.equal((await prove(refresh)).fullVertical, true, 'A failed keyboard reload returns visible focus to Reload.');
+    await scan('short-viewport-reload-failure-focus');
+  } finally {
+    retryRead.resolve();
+    beforeLibraryRead(null);
+    await page.setViewportSize({ width: 390, height: 325 });
+  }
+
+  await refresh.press('Enter');
+  await page.waitForFunction(() => window.accessibilitySettings.isReady());
+  assert.equal(await feedback.textContent(), '');
+  assert.equal(await detail.textContent(), '');
+  assert.equal(writes.length, before + 3, 'Reload recovers without replaying the committed Save.');
+  assert.equal(await loginNote.inputValue(), committedLoginNote);
+  await assertHiddenSettingsFooter(page);
 
   const reset = async () => {
     await pointerClick(page.locator('#settings-reset-trigger'));
@@ -1430,14 +1501,15 @@ async function verifyShortFooterOutcomes(page, pointerClick, scan, writes) {
   assert.equal(accepted.request().postDataJSON().version, 'settings-v2');
   await page.waitForFunction(() => document.getElementById('settings-message').textContent === 'Inherited overrides reset.' &&
     document.getElementById('settings-version').value === 'settings-v3' &&
-    document.getElementById('settings-save-title').textContent === 'No unsaved changes');
+    document.querySelector('.settings-save-bar').hidden);
   await assertVisibleWithoutScrolling(feedback);
   assert.equal(await loginNote.inputValue(), inheritedLoginNote);
   assert.equal(await formNote.inputValue(), '');
   assert.equal(await save.isDisabled(), true);
-  const refresh = page.locator('#settings-refresh');
   await assertVisibleWithoutScrolling(refresh);
-  assert.equal(await refresh.evaluate(node => node === document.activeElement), true);
+  const resetFocus = page.locator('#settings-reset-trigger:focus, #settings-refresh:focus');
+  assert.equal(await resetFocus.count(), 1, 'The completed reset restores focus to a Settings header action.');
+  await assertVisibleWithoutScrolling(resetFocus);
   await scan('short-viewport-reset-success');
 
   await loginNote.fill(correctedLoginNote);
@@ -1445,6 +1517,8 @@ async function verifyShortFooterOutcomes(page, pointerClick, scan, writes) {
   assert.equal(stale.status(), 409);
   assert.equal(stale.request().postDataJSON().version, 'settings-v3');
   await page.waitForFunction(() => document.getElementById('settings-save-title').textContent === 'Conflict; edits retained');
+  assert.match(await page.locator('#settings-save-detail').innerText(), /discard changes and reload current settings/);
+  assert.equal(await page.locator('#settings-save-detail').isVisible(), true);
   assert.match(await feedback.textContent(), /Your edits are retained.*reload before resetting/);
   await assertVisibleWithoutScrolling(feedback);
   const reload = page.locator('#settings-refresh');
@@ -1457,6 +1531,432 @@ async function verifyShortFooterOutcomes(page, pointerClick, scan, writes) {
   await page.waitForFunction(() => window.accessibilitySettings.isReady() && document.getElementById('settings-version').value === 'settings-v4');
   assert.equal(await loginNote.inputValue(), inheritedLoginNote);
 
+  await page.setViewportSize(viewport);
+}
+
+async function verifyShortFormSaveFocus(page, prove, scan, writes) {
+  const viewport = page.viewportSize();
+  await page.setViewportSize({ width: 390, height: 260 });
+  await page.locator('#settings-nav-patron').click();
+  const title = page.getByRole('textbox', { name: 'Success title', exact: true });
+  const note = page.locator('#patron-login-note');
+  const feedback = page.locator('#settings-message');
+  const detail = page.locator('#settings-save-detail');
+  const save = page.locator('#settings-save');
+  const draft = 'Library suggestion received';
+  const before = writes.length;
+
+  await note.fill(rejectedLoginNote);
+  await title.fill(draft);
+  await title.press('Enter');
+  await feedback.filter({ hasText: loginNoteError }).waitFor();
+  assert.equal((await prove(save)).fullVertical, true);
+  assert.equal(await detail.textContent(), loginNoteError);
+  await assertVisibleWithoutScrolling(detail);
+  assert.equal(await title.inputValue(), draft);
+  assert.equal(await note.inputValue(), rejectedLoginNote);
+  assert.equal(writes.length, before + 1);
+  await scan('short-form-enter-save-rejection');
+
+  const corrected = 'Bring your library card to sign in.';
+  await note.fill(corrected);
+  await title.press('Enter');
+  await feedback.filter({ hasText: 'Settings saved.' }).waitFor();
+  await assertHiddenSettingsFooter(page);
+  assert.equal((await prove(page.locator('#settings-refresh'))).fullVertical, true);
+  await assertVisibleWithoutScrolling(feedback);
+  assert.equal(writes.length, before + 2);
+  assert.deepEqual(writes.at(-1).patron, { loginNote: corrected, successTitle: draft });
+  assert.equal(await title.inputValue(), draft);
+  assert.equal(await note.inputValue(), corrected);
+  await scan('short-form-enter-save-success');
+  await page.setViewportSize(viewport);
+}
+
+async function verifyShortLocalSaveValidation(page, prove, scan, writes) {
+  const viewport = page.viewportSize();
+  await page.setViewportSize({ width: 390, height: 260 });
+  await page.locator('#settings-nav-workflow').click();
+  const creator = page.locator('#common-creators-editor [data-domain-row] input').last();
+  const save = page.locator('#settings-save');
+  const feedback = page.locator('#settings-message');
+  const detail = page.locator('#settings-save-detail');
+  const error = 'Remove or complete blank creator rows before saving.';
+  for (const [source, action] of [['textbox', creator], ['footer', save]]) {
+    const before = writes.length;
+    await creator.fill('');
+    await action.press('Enter');
+    await feedback.filter({ hasText: error }).waitFor();
+    assert.equal((await prove(action)).fullVertical, true, source);
+    assert.equal(await detail.textContent(), error);
+    if (action === save) {
+      await assertVisibleWithoutScrolling(detail);
+    } else {
+      const correction = page.locator('#settings-draft-error');
+      assert.equal(await correction.count(), 1, 'Enter reports the correction beside the focused editor.');
+      assert.equal(await correction.textContent(), error);
+      assert.ok((await creator.getAttribute('aria-describedby') || '').split(/\s+/).includes('settings-draft-error'));
+      await assertVisibleWithoutScrolling(correction);
+      const session = await page.context().newCDPSession(page);
+      try {
+        const { root } = await session.send('DOM.getDocument');
+        const { nodeId } = await session.send('DOM.querySelector', { nodeId: root.nodeId, selector: '#common-creators-editor input:focus' });
+        const { nodes: [field] } = await session.send('Accessibility.getPartialAXTree', { nodeId, fetchRelatives: false });
+        assert.equal(field.name.value, 'Creator');
+        assert.equal(field.description?.value, error);
+      } finally {
+        await session.detach();
+      }
+    }
+    assert.equal(await creator.inputValue(), '');
+    assert.equal(writes.length, before, 'Local validation sends no Save request.');
+    await scan(`short-local-save-validation-${source}`);
+
+    const corrected = `Corrected creator from the ${source}`;
+    await creator.fill(corrected);
+    assert.equal(await page.locator('#settings-draft-error').count(), 0);
+    assert.doesNotMatch(await creator.getAttribute('aria-describedby') || '', /settings-draft-error/);
+    assert.equal(await detail.textContent(), '');
+    await action.press('Enter');
+    await feedback.filter({ hasText: 'Settings saved.' }).waitFor();
+    await assertHiddenSettingsFooter(page);
+    assert.equal(writes.length, before + 1);
+    assert.equal(writes.at(-1).workflow.commonAuthorsList.at(-1), corrected);
+    assert.equal(await creator.inputValue(), corrected);
+  }
+  await page.setViewportSize(viewport);
+}
+
+async function verifyLogoDraftProtection(page, scan, beforeLibraryRead) {
+  await page.locator('#settings-nav-patron').click();
+  const logo = page.locator('#branding-logo');
+  const preview = page.locator('#branding-preview');
+  const scope = page.locator('#settings-scope');
+  const discard = page.locator('#settings-discard');
+  const message = page.locator('#settings-message');
+  const ready = wanted => page.waitForFunction(id => window.accessibilitySettings.currentScope() === id &&
+    window.accessibilitySettings.isReady(), wanted);
+  const pickLogo = async palette => {
+    await logo.evaluate((input, color) => {
+      const bytes = Uint8Array.from(atob('R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7'), char => char.charCodeAt(0));
+      bytes[13] = color;
+      const selection = new DataTransfer();
+      selection.items.add(new File([bytes], 'logo.gif', { type: 'image/gif', lastModified: 0 }));
+      input.files = selection.files;
+      input.dispatchEvent(new Event('input', { bubbles: true }));
+      input.dispatchEvent(new Event('change', { bubbles: true }));
+    }, palette);
+    await preview.waitFor();
+    return preview.getAttribute('src');
+  };
+  const expectReplacement = async src => {
+    const palette = await logo.evaluate(async input => input.files[0] &&
+      new Uint8Array(await input.files[0].arrayBuffer())[13]);
+    assert.equal(palette, 180, 'The replacement file is still selected.');
+    assert.equal(await preview.getAttribute('src'), src, 'The replacement preview is preserved.');
+    assert.equal(await preview.isVisible(), true);
+  };
+  const holdRead = () => {
+    const started = Promise.withResolvers(), held = Promise.withResolvers();
+    beforeLibraryRead(() => { started.resolve(); return held.promise; });
+    return { started: started.promise, release() { beforeLibraryRead(null); held.resolve(); } };
+  };
+
+  await pickLogo(30);
+  let read = holdRead();
+  let replacement;
+  try {
+    await decideConfirmation(page, () => scope.selectOption('2'), dialog => dialog.accept());
+    await read.started;
+    replacement = await pickLogo(180);
+  } finally {
+    read.release();
+  }
+  await page.waitForFunction(() => document.getElementById('confirmation-dialog').open ||
+    window.accessibilitySettings.currentScope() === '2');
+  assert.equal(await page.evaluate(() => window.accessibilitySettings.currentScope()), 'system',
+    'Approval for the first logo cannot accept another scope after replacement.');
+  await page.locator('#confirmation-dialog[open] .form-actions button').first().click();
+  await expectReplacement(replacement);
+  await decideConfirmation(page, () => scope.selectOption('2'), dialog => dialog.accept());
+  await ready('2');
+  assert.equal(await logo.evaluate(input => input.files.length), 0, 'Fresh approval can discard the unchanged selection.');
+
+  await pickLogo(30);
+  read = holdRead();
+  try {
+    await decideConfirmation(page, () => discard.press('Enter'), dialog => dialog.accept());
+    await read.started;
+    replacement = await pickLogo(180);
+  } finally {
+    read.release();
+  }
+  await page.locator('#settings-refresh:not(:disabled)').waitFor();
+  await expectReplacement(replacement);
+  assert.match(await message.textContent(), /Settings edits changed during reload/);
+  await scan('discard-retains-same-name-logo-replacement');
+  await decideConfirmation(page, () => discard.press('Enter'), dialog => dialog.accept());
+  await message.filter({ hasText: 'Settings changes discarded.' }).waitFor();
+  assert.equal(await logo.evaluate(input => input.files.length), 0);
+  await assertHiddenSettingsFooter(page);
+}
+
+async function verifyShortDiscardFocus(page, prove, scan, beforeLibraryRead) {
+  const viewport = page.viewportSize();
+  await page.setViewportSize({ width: 390, height: 260 });
+  await page.locator('#settings-nav-workflow').click();
+  const label = page.getByRole('textbox', { name: 'Common creators label', exact: true });
+  const savedLabel = await label.inputValue();
+  const draftLabel = 'Edited common creators label';
+  await label.fill(draftLabel);
+
+  const readHeld = Promise.withResolvers();
+  beforeLibraryRead(() => readHeld.promise);
+  try {
+    const discard = page.locator('#settings-discard');
+    await decideConfirmation(page, () => discard.press('Enter'), dialog => dialog.accept());
+    await page.locator('#settings-refresh:disabled').waitFor();
+    for (let step = 0; step < 20 && !await label.evaluate(node => node === document.activeElement); step++) {
+      await page.keyboard.press('Shift+Tab');
+    }
+    assert.equal((await prove(label)).fullVertical, true);
+    assert.equal(await label.inputValue(), draftLabel);
+  } finally {
+    beforeLibraryRead(null);
+    readHeld.resolve();
+  }
+
+  await page.locator('#settings-message').filter({ hasText: 'Settings changes discarded.' }).waitFor();
+  assert.equal(await label.inputValue(), savedLabel);
+  await assertHiddenSettingsFooter(page);
+  assert.equal((await prove(label)).fullVertical, true, 'Discard completion keeps the focused editor fully visible.');
+  await scan('short-viewport-discard-keeps-editor-focus');
+  await page.setViewportSize(viewport);
+}
+
+async function verifyShortDiscardFeedback(page, prove, scan, beforeLibraryRead) {
+  const viewport = page.viewportSize();
+  await page.setViewportSize({ width: 390, height: 240 });
+  await page.locator('#settings-nav-patron').click();
+  const note = page.locator('#patron-login-note');
+  const saved = await note.inputValue();
+  const discard = page.locator('#settings-discard');
+  const detail = page.locator('#settings-save-detail');
+  const message = page.locator('#settings-message');
+  const reset = page.locator('#settings-reset-trigger');
+  const approval = page.locator('#confirmation-dialog .form-actions button').last();
+  const accept = () => decideConfirmation(page, () => page.keyboard.press('Enter'), async () => {
+    await page.keyboard.press('Tab');
+    assert.equal(await approval.evaluate(button => button === document.activeElement), true);
+    await page.keyboard.press('Enter');
+  });
+  const draft = 'Draft after a failed Discard reload';
+  const error = 'Library settings could not be read.';
+  await note.fill(draft);
+  await page.locator('#settings-save').focus();
+  await page.keyboard.press('Shift+Tab');
+  await prove(discard);
+  const read = Promise.withResolvers();
+  beforeLibraryRead(() => read.promise);
+  try {
+    await accept();
+    await page.locator('#settings-refresh:disabled').waitFor();
+    assert.equal(await message.textContent(), 'Discarding settings changes...');
+    assert.equal(await detail.textContent(), 'Discarding settings changes...');
+    await prove(discard);
+    await assertVisibleWithoutScrolling(detail);
+    assert.equal(await reset.isDisabled(), true, 'Reset is unavailable while Settings reloads.');
+  } finally {
+    beforeLibraryRead(null);
+    read.resolve({ status: 503, json: { message: error } });
+  }
+  await message.filter({ hasText: error }).waitFor();
+  assert.equal(await note.inputValue(), draft);
+  assert.match(await detail.textContent(), /could not be read.*Discard changes again/);
+  await prove(discard);
+  await assertVisibleWithoutScrolling(detail);
+  assert.equal(await reset.isEnabled(), true);
+  await scan('short-discard-failure-feedback');
+  await accept();
+  await message.filter({ hasText: 'Settings changes discarded.' }).waitFor();
+  await assertHiddenSettingsFooter(page);
+  assert.equal(await note.inputValue(), saved);
+  await prove(page.locator('#settings-refresh'));
+  await page.setViewportSize(viewport);
+}
+
+async function verifyShortConflictDiscardFeedback(page, prove, scan, beforeLibraryRead) {
+  const viewport = page.viewportSize();
+  await page.setViewportSize({ width: 390, height: 260 });
+  await page.locator('#settings-nav-patron').click();
+  const note = page.locator('#patron-login-note');
+  const saved = await note.inputValue();
+  const draft = 'Draft retained after a reset conflict';
+  const error = 'Library settings could not be read.';
+  const discard = page.locator('#settings-discard');
+  const reload = page.locator('#settings-refresh');
+  const status = page.locator('#settings-message');
+  const detail = page.locator('#settings-save-detail');
+  const save = page.locator('#settings-save');
+  const confirmDiscard = () => decideConfirmation(page, () => discard.press('Enter'), async () => {
+    await page.keyboard.press('Tab');
+    await page.keyboard.press('Enter');
+  });
+  await page.route('**/api/asap/staff/settings/reset?organizationId=2', route => route.fulfill({
+    status: 409,
+    json: { code: 'stale_version', message: 'These settings changed in another session.' }
+  }), { times: 1 });
+  await note.fill(draft);
+  await page.locator('#settings-reset-trigger').press('Enter');
+  await decideConfirmation(page, () => page.locator('#settings-reset').press('Enter'), dialog => dialog.accept());
+  const title = page.locator('#settings-save-title');
+  await title.filter({ hasText: 'Conflict; edits retained' }).waitFor();
+
+  beforeLibraryRead(() => ({ status: 503, json: { message: error } }));
+  try {
+    await confirmDiscard();
+    await status.filter({ hasText: error }).waitFor();
+    await page.locator('#settings-refresh:not(:disabled)').waitFor();
+  } finally {
+    beforeLibraryRead(null);
+  }
+  assert.equal(await detail.textContent(), `${error} Copy any edits you need to keep, then discard changes and reload current settings before saving again.`);
+  assert.equal(await title.textContent(), 'Conflict; edits retained');
+  assert.equal(await note.inputValue(), draft);
+  assert.equal(await save.isDisabled(), true);
+  assert.equal((await prove(discard)).fullVertical, true);
+  await assertVisibleWithoutScrolling(detail);
+  await scan('short-conflict-discard-error');
+
+  await confirmDiscard();
+  await status.filter({ hasText: 'Settings changes discarded.' }).waitFor();
+  await assertHiddenSettingsFooter(page);
+  assert.equal(await detail.textContent(), '');
+  assert.equal(await note.inputValue(), saved);
+  assert.equal((await prove(reload)).fullVertical, true);
+  await page.setViewportSize(viewport);
+}
+
+async function verifyShortSavedRowReloadFocus(page, prove, scan, beforeLibraryRead) {
+  const viewport = page.viewportSize();
+  await page.setViewportSize({ width: 390, height: 260 });
+  const discard = page.locator('#settings-discard');
+  const status = page.locator('#settings-message');
+  const reload = page.locator('#settings-refresh');
+
+  for (const initiator of [reload, discard]) {
+    for (const control of ['creator-textbox', 'creator-move-up', 'creator-move-down', 'creator-move-down-boundary',
+      'publication-label', 'publication-enabled', 'publication-move-up', 'publication-move-down',
+      'publication-move-down-boundary', 'publication-delete', 'draft-only-creator']) {
+      const publication = control.startsWith('publication-');
+      await page.locator(publication ? '#settings-nav-patron' : '#settings-nav-workflow').click();
+      const rows = page.locator(publication ? '#publication-options-editor [data-domain-row]' : '#common-creators-editor [data-domain-row]');
+      const inputs = rows.getByRole('textbox');
+      const values = () => inputs.evaluateAll(nodes => nodes.map(node => node.value));
+      const saved = await values();
+      const moveUp = rows.last().locator('[data-row-action="up"]');
+      let target = inputs.first(), restored = inputs.last();
+      if (control === 'draft-only-creator') {
+        await rows.last().getByRole('button', { name: 'Delete' }).click();
+        await page.getByRole('button', { name: 'Add creator' }).click();
+        target = inputs.last(); restored = reload;
+        await target.fill(saved.at(-1));
+      } else if (control.endsWith('-move-up')) {
+        await inputs.last().fill('Edited saved row with focus on Move up');
+        target = restored = moveUp;
+      } else if (control.endsWith('-move-down') || control === 'publication-delete') {
+        await inputs.first().fill('Edited saved row with focus on an available action');
+        target = restored = rows.first().locator(control === 'publication-delete' ? '[data-row-action="delete"]' : '[data-row-action="down"]');
+      } else if (control.endsWith('-move-down-boundary')) {
+        await moveUp.click();
+        assert.equal(await inputs.first().inputValue(), saved.at(-1));
+        target = rows.first().locator('[data-row-action="down"]');
+      } else {
+        await moveUp.click();
+        assert.equal(await target.inputValue(), saved.at(-1));
+        await target.fill('Edited saved row after reordering');
+        if (control === 'publication-enabled') {
+          target = rows.first().getByRole('checkbox');
+          restored = rows.last().getByRole('checkbox');
+        }
+      }
+
+      const readHeld = Promise.withResolvers();
+      beforeLibraryRead(() => readHeld.promise);
+      try {
+        await decideConfirmation(page, () => initiator.press('Enter'), dialog => dialog.accept());
+        await page.locator('#settings-refresh:disabled').waitFor();
+        for (let step = 0; step < 60 && !await target.evaluate(node => node === document.activeElement); step++) {
+          await page.keyboard.press(initiator === discard ? 'Shift+Tab' : 'Tab');
+        }
+        assert.equal((await prove(target)).fullVertical, true);
+      } finally {
+        beforeLibraryRead(null);
+        readHeld.resolve();
+      }
+
+      await page.locator('#settings-refresh:not(:disabled)').waitFor();
+      if (initiator === discard) await status.filter({ hasText: 'Settings changes discarded.' }).waitFor();
+      assert.deepEqual(await values(), saved);
+      if (control.endsWith('-move-down-boundary')) assert.equal(await rows.last().locator('[data-row-action="down"]').isDisabled(), true);
+      await assertHiddenSettingsFooter(page);
+      const operation = initiator === discard ? 'discard' : 'reload';
+      assert.equal(await restored.evaluate(node => node === document.activeElement), true, operation + ' restores ' + control);
+      assert.equal((await prove(restored)).fullVertical, true, control);
+      await scan('short-' + operation + '-' + control + '-focus');
+    }
+  }
+  await page.setViewportSize(viewport);
+}
+
+async function verifyShortPatronCodeDiscardFocus(page, prove, scan, beforeLibraryRead, setPatronCodeLookupAvailable) {
+  const viewport = page.viewportSize();
+  await page.setViewportSize({ width: 390, height: 260 });
+  const label = page.locator('#common-authors-label');
+  const savedLabel = await label.inputValue();
+  const discard = page.locator('#settings-discard');
+  const status = page.locator('#settings-message');
+  const eligibility = page.locator('#patron-code-eligibility-enabled');
+  const configuration = page.locator('#patron-code-configuration');
+  const summary = configuration.locator('summary');
+  const picker = page.locator('#patron-code-picker');
+
+  for (const [target, lookupAvailable] of [[page.locator('#patron-code-eligibility-message'), true], [picker, false]]) {
+    assert.equal(await eligibility.isChecked(), false);
+    assert.equal(await status.textContent(), 'Settings changes discarded.');
+    if (await configuration.evaluate(node => node.open)) await summary.press('Enter');
+    const draftLabel = 'Edited while patron-code eligibility is disabled';
+    await label.fill(draftLabel);
+    setPatronCodeLookupAvailable(lookupAvailable);
+    const readHeld = Promise.withResolvers();
+    beforeLibraryRead(() => readHeld.promise);
+    try {
+      await decideConfirmation(page, () => discard.press('Enter'), dialog => dialog.accept());
+      await page.locator('#settings-refresh:disabled').waitFor();
+      assert.equal(await status.textContent(), 'Discarding settings changes...');
+      assert.equal(await label.inputValue(), draftLabel);
+      await summary.press('Enter');
+      for (let step = 0; step < 20 && !await target.evaluate(node => node === document.activeElement); step++) {
+        await page.keyboard.press('Tab');
+      }
+      assert.equal((await prove(target)).fullVertical, true);
+    } finally {
+      beforeLibraryRead(null);
+      readHeld.resolve();
+    }
+    await status.filter({ hasText: 'Settings changes discarded.' }).waitFor();
+    assert.equal(await label.inputValue(), savedLabel);
+    assert.equal(await eligibility.isChecked(), false);
+    await assertHiddenSettingsFooter(page);
+    if (!lookupAvailable) assert.equal(await picker.isDisabled(), true);
+    assert.equal(await configuration.evaluate(node => node.open), true);
+    assert.equal((await prove(lookupAvailable ? target : summary)).fullVertical, true);
+    await scan(lookupAvailable ? 'short-discard-keeps-patron-code-focus' : 'short-discard-restores-patron-code-summary-focus');
+  }
+  setPatronCodeLookupAvailable(true);
+  await page.locator('#settings-refresh').click();
+  await page.waitForFunction(() => window.accessibilitySettings.isReady() && !document.getElementById('patron-code-picker').disabled);
+  assert.equal(await configuration.evaluate(node => node.open), false);
   await page.setViewportSize(viewport);
 }
 
@@ -1676,8 +2176,10 @@ async function runSourceComponents(artifacts) {
     const wrappedPickerLabel = configuration.name === 'native-200-wrapped'
       ? ' · Extended catalog details describe this option and its use across participating libraries.'.repeat(24) : '';
     let tomChoicesAvailable = true, shortFooterFixtures = false;
-    let savedPatronOverrides, libraryVersion = 'settings-v1', systemSaveFixture;
+    let patronCodeLookupAvailable = true;
+    let savedPatronOverrides, savedCommonCreators, libraryVersion = 'settings-v1', systemSaveFixture;
     let rosterRead, releaseRosterRead, beforeLibraryRead;
+    let organizationCatalog = organizations;
     try {
       await context.route('**/*', async route => {
         const url = new URL(route.request().url());
@@ -1699,6 +2201,7 @@ async function runSourceComponents(artifacts) {
                 return route.fulfill({ status: 400, json: { code: 'settings_invalid', message: loginNoteError } });
               }
               savedPatronOverrides = body.patron;
+              if (Array.isArray(body.workflow.commonAuthorsList)) savedCommonCreators = body.workflow.commonAuthorsList;
               libraryVersion = 'settings-v2';
             }
             return route.fulfill({ json: { code: 'saved', data: { orgId: body.orgId, version: 'settings-v2' } } });
@@ -1708,11 +2211,17 @@ async function runSourceComponents(artifacts) {
           if (shortFooterFixtures) {
             if (data.organization) data.organization.name = 'Library Two ' + 'LongLibraryName'.repeat(6);
             data.stored.configuredSystem.patron.loginNote = inheritedLoginNote;
+            data.stored.configuredSystem.publicationOptions = { exists: true, values: [
+              { id: 'book', label: 'Printed book', enabled: true, sortOrder: 10 },
+              { id: 'video', label: 'Video', enabled: true, sortOrder: 20 }
+            ] };
             data.stored.templates[0].body = shortTemplateBody;
           }
           if (data.orgId === '2') {
-            if (beforeLibraryRead) await beforeLibraryRead();
+            const response = await beforeLibraryRead?.();
+            if (response) return route.fulfill(response);
             if (savedPatronOverrides) data.stored.libraryOverride.patron = savedPatronOverrides;
+            if (savedCommonCreators) data.stored.libraryOverride.commonCreators = { exists: true, values: savedCommonCreators };
             data.version = libraryVersion;
           }
           return route.fulfill({ json: data });
@@ -1724,22 +2233,26 @@ async function runSourceComponents(artifacts) {
             return route.fulfill({ status: 409, json: { code: 'stale_version', message: 'These settings changed in another session.' } });
           }
           savedPatronOverrides = undefined;
+          savedCommonCreators = undefined;
           libraryVersion = 'settings-v3';
           return route.fulfill({ json: { code: 'reset', data: { orgId: '2', version: libraryVersion } } });
         }
-        if (url.pathname === '/api/asap/staff/organizations') return route.fulfill({ json: { data: organizations } });
+        if (url.pathname === '/api/asap/staff/organizations') return route.fulfill({ json: { data: organizationCatalog } });
         if (url.pathname === '/api/asap/staff/polaris/promotion-toms') return route.fulfill({ json: { data: tomChoicesAvailable ? [
           { searchCode: 'ebk', description: 'eBook' }, { searchCode: 'aeb', description: 'eAudiobook' },
           ...Array.from({ length: 50 }, (_, index) => ({
             searchCode: `mt${index}`, description: `Material type ${index}${index === 47 ? wrappedPickerLabel : ''}`
           }))
         ] : [] } });
-        if (url.pathname === '/api/asap/staff/polaris/patron-codes') return route.fulfill({ json: { data: [
-          { id: 1, description: 'Adult' }, { id: 2, description: 'Child' }, { id: 3, description: 'Visitor' },
-          ...Array.from({ length: 16 }, (_, index) => ({
-            id: index + 4, description: `Walk-in card ${String(index + 4).padStart(2, '0')}${index + 4 === 18 ? wrappedPickerLabel : ''}`
-          }))
-        ] } });
+        if (url.pathname === '/api/asap/staff/polaris/patron-codes') {
+          if (!patronCodeLookupAvailable) return route.fulfill({ status: 503, json: { message: 'Patron-code lookup unavailable' } });
+          return route.fulfill({ json: { data: [
+            { id: 1, description: 'Adult' }, { id: 2, description: 'Child' }, { id: 3, description: 'Visitor' },
+            ...Array.from({ length: 16 }, (_, index) => ({
+              id: index + 4, description: `Walk-in card ${String(index + 4).padStart(2, '0')}${index + 4 === 18 ? wrappedPickerLabel : ''}`
+            }))
+          ] } });
+        }
         if (url.pathname === '/api/asap/staff/email-operations/test-context') {
           const organizationId = Number(url.searchParams.get('organizationId'));
           return route.fulfill({ json: { code: 'ok', data: { organizationId, configurationVersion: 'a'.repeat(64),
@@ -1776,13 +2289,14 @@ async function runSourceComponents(artifacts) {
         document.getElementById('settings-view').hidden = false;
         document.getElementById('app-status').textContent = '';
         const { createSettingsController } = await import('/staff/js/settings.js');
+        const { createNavigationController } = await import('/staff/js/navigation.js');
+        const actor = { id: '1', role: 'super_admin', organizationId: 1 };
+        const navigation = createNavigationController({ router: { busy: () => false }, sessionIdentity: { actor: () => actor }, announce() {},
+          getFeatures: () => [{ key: 'settings', inspectDeparture: window.accessibilitySettings.inspectDeparture,
+            discardDeparture: () => { if (window.accessibilitySettings.isDirty()) window.accessibilitySettings.discardDraft(); } }] });
         window.accessibilitySettings = createSettingsController({ root: document.getElementById('settings-view'),
-          tab: document.getElementById('settings-view-tab'), announce() {},
-          prepareDeparture: async () => {
-            if (window.accessibilitySettings.isDirty()) throw new Error('The component scope transition requires a clean editor.');
-            return { revalidate: async () => true, commit: () => true };
-          } });
-        window.accessibilitySettings.bind(); window.accessibilitySettings.setStaff({ id: '1', role: 'super_admin', organizationId: 1 });
+          tab: document.getElementById('settings-view-tab'), announce() {}, prepareDeparture: navigation.prepareDeparture });
+        window.accessibilitySettings.bind(); window.accessibilitySettings.setStaff(actor);
         await window.accessibilitySettings.activate();
       });
       assert.equal(await page.evaluate(() => window.accessibilitySettings.isReady()), true,
@@ -1802,7 +2316,7 @@ async function runSourceComponents(artifacts) {
           overflow: document.documentElement.scrollWidth > innerWidth,
           missingImages: [...document.images].filter(node => node.getClientRects().length &&
             (!node.complete || node.naturalWidth === 0)).map(node => node.src),
-          clippedControls: [...document.querySelectorAll('#settings-form :is(input, select, textarea, button), .settings-save-bar button')]
+          clippedControls: [...document.querySelectorAll('#settings-form :is(input, select, textarea, button), .settings-toolbar :is(select, button), .settings-save-bar button')]
             .filter(node => node.getClientRects().length && !node.closest('[popover]')).filter(node => {
               const bounds = node.getBoundingClientRect(), owner = (node.closest('fieldset, .settings-field, .settings-template-field, .settings-save-bar') || node.parentElement).getBoundingClientRect();
               return bounds.left < -1 || bounds.right > innerWidth + 1 || bounds.left < owner.left - 1 || bounds.right > owner.right + 1;
@@ -1825,6 +2339,26 @@ async function runSourceComponents(artifacts) {
           true, JSON.stringify(proof));
         return proof;
       };
+      const footer = page.locator('.settings-save-bar');
+      const resetTrigger = page.locator('#settings-reset-trigger');
+      const scopeSelector = page.getByRole('combobox', { name: 'Settings scope', exact: true });
+      const reload = page.locator('#settings-refresh');
+      receipt.cleanSystem = await assertHiddenSettingsFooter(page);
+      assert.equal(await scopeSelector.locator('option:checked').textContent(), 'System level');
+      assert.equal(await resetTrigger.isHidden(), true);
+      if (configuration.name === 'desktop') {
+        await captureView('clean-system-settings');
+        organizationCatalog = organizations.slice(0, 1);
+        await reload.click();
+        await page.locator('#settings-save-detail').filter({ hasText: 'The organization list is unavailable or incomplete.' }).waitFor();
+        assert.equal(await page.evaluate(() => window.accessibilitySettings.isDirty()), false);
+        assert.equal(await page.locator('#settings-save').isDisabled(), true);
+        await scan('clean-settings-incomplete-organization-list');
+        organizationCatalog = organizations;
+        await reload.click();
+        await page.waitForFunction(() => window.accessibilitySettings.isReady());
+        await assertHiddenSettingsFooter(page);
+      }
       if (configuration.name === 'mobile') await verifyFocusAfterFooterGrowth(page, prove, scan);
       const orientation = configuration.width / zoom <= 760 ? 'horizontal' : 'vertical';
       assert.equal(await page.locator('#settings-nav').getAttribute('aria-orientation'), orientation);
@@ -1837,7 +2371,7 @@ async function runSourceComponents(artifacts) {
         await verifyOverviewShortcuts(page, scope, configuration.zoom === 1 ? true : undefined);
         if (configuration.name !== 'mobile') return;
         const viewport = page.viewportSize();
-        await page.setViewportSize({ width: 390, height: 325 });
+        await page.setViewportSize({ width: 390, height: 260 });
         await page.waitForFunction(() => !document.getElementById('settings-view').classList.contains('bounded'));
         await verifyOverviewShortcuts(page, scope, false);
         await page.setViewportSize(viewport);
@@ -1885,6 +2419,25 @@ async function runSourceComponents(artifacts) {
         assert.equal(await days.inputValue(), '14', 'Turning off the rule restores its saved Days after malformed input.');
         assert.equal(await page.locator('#settings-message').innerText(), '');
         assert.equal(await page.locator('#settings-save').isDisabled(), true);
+
+        await page.locator('#add-provider').press('Enter');
+        const url = page.locator('#external-search-provider-editor input[type="url"]');
+        await url.fill('invalid URL');
+        await page.locator('#settings-save').press('Enter');
+        await prove(url);
+        const detail = page.locator('#settings-save-detail');
+        assert.match(await detail.textContent(), /Correct URL template/);
+        await page.locator('#external-search-provider-editor [data-row-action="delete"]').press('Enter');
+        await assertHiddenSettingsFooter(page);
+        await page.locator('#settings-nav-patron').press('Enter');
+        const note = page.locator('#patron-login-note');
+        const saved = await note.inputValue();
+        await note.fill('New draft after provider removal');
+        assert.equal(await detail.textContent(), '');
+        assert.equal(await page.locator('#settings-message').textContent(), '');
+        await scan('provider-validation-retired');
+        await note.fill(saved);
+        await assertHiddenSettingsFooter(page);
       }
       for (const name of ['start', 'polaris', 'smtp', 'staff', 'workflow', 'patron', 'templates']) {
         await page.locator(`#settings-nav-${name}`).click();
@@ -1984,6 +2537,10 @@ async function runSourceComponents(artifacts) {
           await searchToms.fill('MT49');
           await searchToms.press('ArrowDown');
           await searchToms.press('Enter');
+          if (name === 'short-dark') {
+            await page.waitForFunction(() => !document.getElementById('settings-view').classList.contains('bounded'),
+              undefined, { timeout: 5000 });
+          }
           const layout = await pickerGeometry(page, { selector: '#promotion-toms-search' });
           if (name === 'short-dark') assert.equal(layout.bounded, false, 'Short windows use native document scrolling.');
           await scan(`promotion-picker-${name}`);
@@ -2262,9 +2819,12 @@ async function runSourceComponents(artifacts) {
       await page.evaluate(() => window.accessibilitySettings.discardDraft());
       await page.locator('[data-template-key="suggestion_submitted"] [data-template-toggle]').press('Enter');
       await page.locator('#email-submit-subject').focus(); await page.keyboard.press('Tab'); await page.keyboard.press('Tab');
+      const originalBody = await body.inputValue();
       const cleanBody = await focusProof(body);
-      await page.keyboard.type('First dirty Body');
+      await assertHiddenSettingsFooter(page);
+      await page.keyboard.type('x');
       const dirtyBody = await prove(body);
+      assert.equal(await footer.isVisible(), true);
       if (['desktop', 'mobile'].includes(configuration.name)) {
         const showEditor = cleanBody.bounds.bottom + cleanBody.outlineExtent > dirtyBody.limits.bottom;
         const allowance = showEditor ? Math.max(0, cleanBody.limits.bottom - dirtyBody.limits.bottom) : 0;
@@ -2274,11 +2834,21 @@ async function runSourceComponents(artifacts) {
         receipt.dirtyLayout = await settingsLayout(page);
         assertBoundedSettings(receipt.dirtyLayout);
       }
+      if (configuration.name === 'desktop') await captureView('dirty-settings');
+      const typedBody = await body.evaluate(node => [node.value, node.selectionStart, node.selectionEnd]);
+      await page.keyboard.press('Control+Z');
+      assert.equal(await body.inputValue(), originalBody);
+      await assertHiddenSettingsFooter(page);
+      assert.equal(await body.evaluate(node => node === document.activeElement), true);
+      await page.keyboard.press('Control+Shift+Z');
+      assert.deepEqual(await body.evaluate(node => [node.value, node.selectionStart, node.selectionEnd]), typedBody);
+      assert.equal(await footer.isVisible(), true);
       await scan('first-dirty-body');
       await page.evaluate(() => window.accessibilitySettings.discardDraft());
       await page.locator('[data-template-key="suggestion_submitted"] [data-template-toggle]').press('Enter');
       const bodyTrigger = page.getByRole('button', { name: 'Insert placeholder into Submission confirmation Body', exact: true });
       await bodyTrigger.focus(); await bodyTrigger.press('Enter');
+      const beforeBodyInsertion = await focusProof(body);
       const beforeInsertion = await body.evaluate(node => ({
         page: [scrollX, scrollY, node.closest('#settings-scroll').scrollTop], editor: [node.scrollTop, node.scrollLeft],
       }));
@@ -2291,7 +2861,19 @@ async function runSourceComponents(artifacts) {
         page: [scrollX, scrollY, node.closest('#settings-scroll').scrollTop], editor: [node.scrollTop, node.scrollLeft],
       }));
       assert.deepEqual(afterInsertion.editor, beforeInsertion.editor, 'Insertion preserves both editor scroll offsets.');
-      assert.deepEqual(afterInsertion.page, beforeInsertion.page, 'Insertion preserves the current Settings view.');
+      const lostSpace = beforeBodyInsertion.limits.bottom - bodyFocus.limits.bottom;
+      if (lostSpace > 0 && beforeBodyInsertion.bounds.bottom + bodyFocus.outlineExtent > bodyFocus.limits.bottom) {
+        const movedUp = beforeBodyInsertion.bounds.top - bodyFocus.bounds.top;
+        const revealInset = await body.evaluate(node =>
+          parseFloat(getComputedStyle(node.closest('#settings-scroll')).scrollPaddingBottom) +
+          parseFloat(getComputedStyle(node).scrollMarginBottom));
+        const revealDistance = beforeBodyInsertion.bounds.bottom + revealInset - bodyFocus.limits.bottom;
+        assert.ok(movedUp >= -1 && movedUp <= revealDistance + 1,
+          `The first insertion can scroll far enough to reveal the editor: ${JSON.stringify({ movedUp, revealDistance })}`);
+        assert.deepEqual(afterInsertion.page.slice(0, 2), beforeInsertion.page.slice(0, 2));
+      } else {
+        assert.deepEqual(afterInsertion.page, beforeInsertion.page, 'Insertion preserves the current Settings view.');
+      }
       await scan('direct-body-picker-insertion');
       await page.evaluate(() => window.accessibilitySettings.discardDraft());
       if (configuration.name === 'native-200-wrapped') {
@@ -2310,12 +2892,15 @@ async function runSourceComponents(artifacts) {
         assert.equal(wrapped, true, 'The roster actions wrap inside the narrow native viewport.');
       }
       const rowSummary = row.locator('.settings-staff-summary');
+      await assertHiddenSettingsFooter(page);
       await rowSummary.press('Shift+Tab');
       await prove(page.locator('#staff-audit-history'));
       await page.keyboard.press('Tab');
       await prove(rowSummary);
       await page.keyboard.press('Enter'); await page.keyboard.press('Tab');
       const email = row.locator('input[type="email"]'); await page.keyboard.type('x'); await prove(email);
+      assert.equal(await footer.isVisible(), true);
+      assert.match(await page.locator('#settings-save-detail').innerText(), /Save changes in each staff editor/);
       if (rosterRead) {
         const draftEmail = await email.inputValue();
         assert.notEqual(draftEmail, 'fixture@example.org');
@@ -2483,9 +3068,12 @@ async function runSourceComponents(artifacts) {
         await page.mouse.up();
       };
       await pointerClick(page.locator('#settings-save'));
-      await page.waitForFunction(() => document.getElementById('settings-save-title').textContent === 'No unsaved changes')
+      await page.waitForFunction(() => document.getElementById('settings-message').textContent === 'Settings saved.' &&
+        document.querySelector('.settings-save-bar').hidden)
         .catch(async error => { throw new Error(`${error.message}: ${JSON.stringify({ writes, message: await page.locator('#settings-message').textContent(),
           invalid: await page.locator('#settings-form :invalid').evaluateAll(nodes => nodes.map(node => ({ id: node.id, validation: node.validationMessage }))) })}`); });
+      await assertHiddenSettingsFooter(page);
+      assert.equal(await reload.evaluate(node => node === document.activeElement), true);
       assert.equal(writes.length, 1, 'One pointer click dispatches exactly one settings save');
       await page.locator('#suggestion-limit-message').fill('Pointer discard draft');
       await pointerClick(page.locator('#settings-discard'));
@@ -2494,26 +3082,58 @@ async function runSourceComponents(artifacts) {
       assert.equal(await page.locator('#settings-discard').evaluate(node => node === document.activeElement), true);
       assert.equal(await page.locator('#suggestion-limit-message').inputValue(), 'Pointer discard draft');
       await decideConfirmation(page, () => pointerClick(page.locator('#settings-discard')), dialog => dialog.accept());
-      await page.waitForFunction(() => document.getElementById('settings-save-title').textContent === 'No unsaved changes');
+      await page.locator('#settings-message').filter({ hasText: 'Settings changes discarded.' }).waitFor();
+      await assertHiddenSettingsFooter(page);
+      assert.equal(await reload.evaluate(node => node === document.activeElement), true);
       shortFooterFixtures = configuration.name === 'mobile';
-      await page.locator('#settings-scope').selectOption('2');
+      if (shortFooterFixtures) await verifyLogoDraftProtection(page, scan, callback => { beforeLibraryRead = callback; });
+      else await page.locator('#settings-scope').selectOption('2');
       await page.waitForFunction(() => window.accessibilitySettings.currentScope() === '2' && window.accessibilitySettings.isReady());
+      receipt.cleanLibrary = await assertHiddenSettingsFooter(page);
+      assert.equal(await scopeSelector.locator('option:checked').textContent(), 'Library Two');
+      assert.equal(await resetTrigger.isEnabled(), true);
+      assert.equal(await resetTrigger.isVisible(), true);
+      if (configuration.name === 'desktop') {
+        await firstTab.click();
+        await captureView('clean-library-settings');
+        await resetTrigger.press('Enter');
+        await page.keyboard.press('Escape');
+        await prove(resetTrigger);
+        await resetTrigger.press('Enter');
+        await page.locator('#settings-reset-individual').press('Enter');
+        await page.locator('#settings-reset-chooser').waitFor();
+        await page.keyboard.press('Escape');
+        await prove(resetTrigger);
+        await assertHiddenSettingsFooter(page);
+      }
       if (configuration.zoom === 1) await verifyShortcuts('2');
       if (shortFooterFixtures) {
         await page.setViewportSize({ width: 320, height: 844 });
+        await page.locator('#settings-nav-patron').click();
+        await page.locator('#patron-login-note').fill('A library-specific draft');
         assert.match(await page.locator('#settings-save-scope').textContent(), /LongLibraryName/);
         await page.locator('#settings-save-scope').evaluate(node => node.scrollIntoView({ block: 'nearest' }));
         await scan('library-footer-long-name-reflow');
+        await page.evaluate(() => window.accessibilitySettings.discardDraft());
         await page.setViewportSize({ width: 390, height: 844 });
         await verifyShortFooterFocus(page, prove, scan);
         assert.equal(writes.length, 1, 'The short-viewport keyboard checks do not save drafts.');
-        await verifyShortFooterOutcomes(page, pointerClick, scan, writes);
+        await verifyShortFooterOutcomes(page, pointerClick, prove, scan, writes, callback => { beforeLibraryRead = callback; });
+        await verifyShortDiscardFocus(page, prove, scan, callback => { beforeLibraryRead = callback; });
+        await verifyShortDiscardFeedback(page, prove, scan, callback => { beforeLibraryRead = callback; });
+        await verifyShortConflictDiscardFeedback(page, prove, scan, callback => { beforeLibraryRead = callback; });
+        await verifyShortSavedRowReloadFocus(page, prove, scan, callback => { beforeLibraryRead = callback; });
+        await verifyShortPatronCodeDiscardFocus(page, prove, scan, callback => { beforeLibraryRead = callback; },
+          available => { patronCodeLookupAvailable = available; });
+        await verifyShortFormSaveFocus(page, prove, scan, writes);
+        await verifyShortLocalSaveValidation(page, prove, scan, writes);
       }
       if (configuration.name === 'native-400') {
         await page.locator('#settings-nav-patron').click();
         const note = page.locator('#patron-login-note');
         await note.focus();
         const clean = await settingsLayout(page);
+        assert.equal(clean.footer.height, 0);
         await page.keyboard.type('x');
         assert.equal((await prove(note)).caret?.visible, true);
         const short = await settingsLayout(page);
@@ -2540,7 +3160,9 @@ async function runSourceComponents(artifacts) {
         await page.keyboard.press('Escape');
         await prove(resetTrigger);
         await decideConfirmation(page, () => page.locator('#settings-discard').click(), dialog => dialog.accept());
-        await page.waitForFunction(() => document.getElementById('settings-save-title').textContent === 'No unsaved changes');
+        await footer.waitFor({ state: 'hidden' });
+        await page.locator('#settings-message').filter({ hasText: 'Settings changes discarded.' }).waitFor();
+        await assertHiddenSettingsFooter(page);
         assert.equal(await note.inputValue(), '');
       }
       await firstTab.click();
