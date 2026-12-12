@@ -2595,7 +2595,7 @@ export function createSettingsController({
     const loadingMessage = options.discard ? 'Discarding settings changes...' : 'Loading settings...';
     const clearLoading = !options.silent ? report(loadingMessage, '', options.discard ? loadingMessage : '') : null;
     if (clearLoading) loadState.signal.addEventListener('abort', clearLoading, { once: true });
-    let findSavedRowControl = null;
+    let resolveSavedRowFocus = null;
     let accepted = false;
     try {
       const { data, organizationsResponse } = await fetchSettingsData(context.scope || 'system', loadState.signal);
@@ -2616,9 +2616,9 @@ export function createSettingsController({
       }
       state.conflict = false;
       const sameScope = String(state.data?.orgId) === context.scope && String(data.orgId) === context.scope;
-      const resolveRowControl = sameScope ? domainEditors.captureSavedRowFocus() : null;
-      populate(data, { preservePatronCodeFocus: sameScope, preserveCommonAuthorsFocus: sameScope && !resolveRowControl });
-      findSavedRowControl = resolveRowControl;
+      const resolveRow = sameScope ? domainEditors.captureSavedRowFocus() : null;
+      populate(data, { preservePatronCodeFocus: sameScope, preserveCommonAuthorsFocus: sameScope && !resolveRow });
+      resolveSavedRowFocus = resolveRow;
       onRefreshed(context.owner, { kind: 'settings', scope: context.scope,
         changed: !staffReview && review?.outcome === 'uncertain',
         catalogChanged: review?.outcome === 'uncertain' &&
@@ -2666,10 +2666,15 @@ export function createSettingsController({
         state.loading = false; dom.refresh.disabled = false; updateDirtyState(); placeholders.refresh(); suggestionLimitPlaceholders.refresh();
         const discardedFromFooter = options.discard && accepted && dom.saveBar.hidden && options.restoreReloadFocus;
         if (state.visible && document.activeElement === document.body) {
-          const target = findSavedRowControl?.();
-          if (target) focusSettingControl(target);
+          const savedRow = resolveSavedRowFocus?.();
+          if (savedRow?.control) {
+            focusSettingControl(savedRow.control);
+          } else if (savedRow && dom.commonAuthorsOptions?.hidden && dom.commonAuthorsOptions.contains(savedRow.row)) {
+            const toggle = commonAuthorsFocusTarget();
+            if (toggle) restoreSettingsActionFocus(true, toggle);
+          }
           if (document.activeElement === document.body) {
-            restoreSettingsActionFocus(Boolean(findSavedRowControl) || discardedFromFooter ||
+            restoreSettingsActionFocus(Boolean(resolveSavedRowFocus) || discardedFromFooter ||
               !options.discard && options.restoreReloadFocus);
           }
         } else if (discardedFromFooter) {

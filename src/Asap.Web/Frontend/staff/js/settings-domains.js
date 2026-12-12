@@ -1060,7 +1060,7 @@ export function createSettingsDomainEditors({ root, onChange = () => {}, onRetry
       if (matches.length !== 1) return null;
       const [targetRow] = matches;
       const target = [...targetRow.querySelectorAll(controlSelector)].find(control => controlKey(control) === key);
-      return [target, targetRow.querySelector(primary)].find(availableRowControl);
+      return { row: targetRow, control: [target, targetRow.querySelector(primary)].find(availableRowControl) };
     };
   }
 
