@@ -350,6 +350,7 @@ for (const scope of ['system', '2']) {
   test(`Settings navigation recovery: ${scope} committed save restores Reset after switching to a library`, () =>
     fixture(`?stage=settings&settingsScope=${scope}#settings-patron`, async ui => {
       const form = ui.get('#settings-form');
+      const saveActions = ui.get('.settings-save-bar .form-actions');
       const trigger = ui.get('#settings-reset-trigger');
       const actions = ui.get('#settings-reset-actions');
       const resetAll = ui.get('#settings-reset');
@@ -373,11 +374,13 @@ for (const scope of ['system', '2']) {
       await until(() => finishSave, 'save is pending');
       assert.equal(trigger.disabled, true);
       assert.equal(form.inert, true);
+      assert.equal(saveActions.inert, true);
       finishSave(response(200, { code: 'saved', data: { orgId: scope, version: 'saved-v2' } }));
       await until(() => ui.get('#settings-save-title').textContent === 'Saved; reload needed' &&
         !form.hasAttribute('aria-busy'), 'committed save awaits an authoritative reload');
       assert.match(ui.get('#settings-message').textContent, /Settings saved, but current values could not be refreshed/);
       assert.equal(form.inert, true);
+      assert.equal(saveActions.inert, true);
       assert.equal(trigger.hidden, scope === 'system');
       assert.equal(trigger.disabled, true);
 
@@ -387,6 +390,7 @@ for (const scope of ['system', '2']) {
       await until(() => ui.params().get('settingsScope') === '3', 'library scope is accepted');
       assert.equal(form.hidden, false);
       assert.equal(form.inert, false);
+      assert.equal(saveActions.inert, false);
       assert.equal(ui.get('#patron-login-note').value, 'Saved login note');
       assert.equal(ui.get('#patron-login-note').disabled, false);
       assert.equal(trigger.hidden, false);
@@ -1128,6 +1132,32 @@ for (const failure of ['local validation', 'native validation', 'server rejectio
   });
 }
 
+for (const clear of [true, false]) {
+  test('Settings feedback after population ' + (clear ? 'retires on clearing an untouched field' : 'survives unchanged events'), () =>
+    fixture('?stage=settings&settingsScope=system#settings-patron', async ui => {
+      const rejection = 'Form note rejected.';
+      const save = ui.get('#settings-save');
+      const note = ui.get('#patron-login-note');
+      const feedback = () => ['#settings-message', '#settings-save-detail', '#app-status'].map(selector => ui.get(selector).textContent);
+      ui.setApi(({ pathname, init }) => pathname.endsWith('/settings') && init.method === 'POST'
+        ? response(400, { message: rejection }) : undefined);
+      ui.edit('#patron-suggestion-form-note', 'Rejected draft');
+      save.click();
+      await until(() => feedback().every(text => text === rejection) && !save.disabled, 'Rejected editable draft');
+      assert.equal(note.value, 'Saved login note');
+      if (clear) {
+        ui.edit('#patron-login-note', '');
+        assert.deepEqual(feedback(), ['', '', '']);
+        assert.equal(save.disabled, false);
+      } else {
+        for (const type of ['input', 'change']) {
+          note.dispatchEvent(new ui.dom.window.Event(type, { bubbles: true }));
+          assert.deepEqual(feedback(), [rejection, rejection, rejection], type);
+        }
+      }
+    }));
+}
+
 test('Settings feedback ownership retires a server rejection on revert before another draft', () =>
   fixture('?stage=settings&settingsScope=system#settings-patron', async ui => {
     const rejection = 'Login note rejected.';
@@ -1192,7 +1222,12 @@ for (const failedDiscard of [false, true]) {
         ui.get('#settings-nav-staff').click();
         await until(() => ui.get('[aria-label="Display name for Roster reader"]'), 'Staff roster mounts its own editor.');
         assert.equal(detail.textContent, error, 'Mounting a roster editor leaves the invalid Settings draft unchanged.');
+        ui.edit('[aria-label="Display name for Roster reader"]', 'Edited name');
+        assert.equal(detail.textContent, error, 'Roster edits do not change the Settings draft.');
+        ui.edit('[aria-label="Display name for Roster reader"]', 'Roster reader');
         ui.get('#settings-nav-workflow').click();
+        ui.edit('#promotion-toms-search', 'book');
+        assert.equal(detail.textContent, error, 'Picker searches do not change the Settings draft.');
         ui.get(creator).dispatchEvent(new ui.dom.window.Event('change', { bubbles: true }));
         assert.deepEqual(status(), [error, error], 'An unchanged value does not retire its validation.');
       }

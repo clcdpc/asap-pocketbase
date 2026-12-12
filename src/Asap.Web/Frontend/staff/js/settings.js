@@ -319,6 +319,7 @@ export function createSettingsController({
     panels: [...root.querySelectorAll('[data-settings-panel-content]')],
     refresh: root.querySelector('#settings-refresh'),
     saveBar: root.querySelector('.settings-save-bar'),
+    saveActions: root.querySelector('.settings-save-bar .form-actions'),
     save: root.querySelector('#settings-save'),
     discard: root.querySelector('#settings-discard'),
     resetTrigger: root.querySelector('#settings-reset-trigger'),
@@ -1032,6 +1033,10 @@ export function createSettingsController({
     report(message, 'error');
   }
 
+  function syncMutationLock() {
+    dom.saveActions.inert = dom.form.inert = Boolean(state.pendingMutation || state.awaitingReload);
+  }
+
   function holdSettingsMutation(operation) {
     cancelPolarisTest();
     reads.begin('administration-settings').abort();
@@ -1041,7 +1046,7 @@ export function createSettingsController({
     suggestionLimitPlaceholders.clear();
     closeWorkflowPickers();
     state.pendingMutation = operation;
-    dom.saveBar.inert = dom.form.inert = true;
+    syncMutationLock();
     dom.resetTrigger.disabled = true;
     dom.form.setAttribute('aria-busy', 'true');
     dom.refresh.disabled = false;
@@ -1057,7 +1062,7 @@ export function createSettingsController({
     if (state.pendingMutation !== operation) return;
     state.pendingMutation = null;
     if (!isSettingsContextCurrent(operation.context)) return;
-    dom.saveBar.inert = dom.form.inert = state.awaitingReload;
+    syncMutationLock();
     dom.form.removeAttribute('aria-busy');
     dom.refresh.disabled = false;
     restoreCommonAuthorsFocus();
@@ -2519,6 +2524,7 @@ export function createSettingsController({
     renderTimeoutEmail(document.getElementById('outstanding-timeout-enabled').checked,
       document.getElementById('outstanding-timeout-send-email').checked);
     state.baselineOwnership = ownershipSnapshot();
+    drafts.syncControlValues(settingsDraft);
     updateDirtyState(keepPatronCodeOpen);
     const focus = document.activeElement;
     if (keepPatronCodeOpen && (focus === document.body || focus === codeFocus &&
@@ -2628,7 +2634,7 @@ export function createSettingsController({
         catalogChanged: review?.outcome === 'uncertain' &&
           ['administration-settings-organization-sync', 'administration-settings-participation'].includes(review.slot) });
       dom.form.hidden = false;
-      dom.saveBar.inert = dom.form.inert = Boolean(state.pendingMutation || state.awaitingReload);
+      syncMutationLock();
       restoreCommonAuthorsFocus();
       patronPlaceholders.refresh();
       if (wasHidden) dom.panels.find(item => item.dataset.settingsPanelContent === state.activePanel)?.focus({ preventScroll: true });
@@ -2720,7 +2726,7 @@ export function createSettingsController({
       if (review?.slot === 'administration-staff-mutation') {
         state.unconfirmedMutation = null; state.outcomeUncertain = false; state.awaitingReload = false; state.awaitingReloadMutation = null;
       }
-      dom.saveBar.inert = dom.form.inert = Boolean(state.pendingMutation || state.awaitingReload);
+      syncMutationLock();
       if (options.discard) resetStaffCreateDraft();
       renderStaffUsers({ discard: options.discard === true });
       updateDirtyState();
@@ -3604,7 +3610,7 @@ export function createSettingsController({
         populateScopeOptions();
         state.conflict = false;
         populate(data, { preserveCommonAuthorsFocus: sameScope });
-        renderStaffUsers(); dom.form.hidden = false; dom.saveBar.inert = dom.form.inert = state.awaitingReload; dom.refresh.disabled = false;
+        renderStaffUsers(); dom.form.hidden = false; syncMutationLock(); dom.refresh.disabled = false;
         restoreCommonAuthorsFocus();
         onRefreshed(operation.context.owner, { kind: 'settings', scope });
       } };
@@ -3700,7 +3706,7 @@ export function createSettingsController({
       cancelSettingsOperations();
       pendingCommonAuthorsFocus = false;
       state.pendingMutation = null; state.saving = false; state.conflict = false; state.outcomeUncertain = false; state.awaitingReload = false; state.awaitingReloadMutation = null; state.unconfirmedMutation = null;
-      dom.saveBar.inert = dom.form.inert = false; dom.form.removeAttribute('aria-busy');
+      syncMutationLock(); dom.form.removeAttribute('aria-busy');
       releaseLogoDraft();
       state.data = null;
       renderSavedCustomizations();

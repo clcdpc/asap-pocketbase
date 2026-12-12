@@ -1392,7 +1392,7 @@ async function assertVisibleWithoutScrolling(control) {
   assert.ok(feedback.visible, `Expected visible feedback or reload without scrolling: ${JSON.stringify(feedback)}`);
 }
 
-async function verifyShortFooterOutcomes(page, pointerClick, prove, scan, writes, beforeLibraryRead) {
+async function verifyShortFooterOutcomes(page, pointerClick, prove, scan, writes, beforeLibraryRead, evidence) {
   const viewport = page.viewportSize();
   await page.setViewportSize({ width: 390, height: 325 });
   await page.locator('#settings-nav-patron').click();
@@ -1457,6 +1457,29 @@ async function verifyShortFooterOutcomes(page, pointerClick, prove, scan, writes
   assert.equal(writes.length, before + 3);
   await scan('short-viewport-save-reload-needed');
 
+  const scopeError = 'System settings could not be loaded.';
+  await page.route('**/staff/settings?orgId=system', route =>
+    route.fulfill({ status: 503, json: { message: scopeError } }), { times: 1 });
+  const scope = page.locator('#settings-scope');
+  await scope.selectOption('system');
+  await feedback.filter({ hasText: scopeError }).waitFor();
+  assert.equal(await scope.inputValue(), '2');
+  const accessibleText = async () => {
+    const { nodes } = await evidence.send('Accessibility.getFullAXTree');
+    return nodes.filter(node => !node.ignored && node.role.value === 'StaticText').map(node => node.name.value).join(' ');
+  };
+  const recovery = await accessibleText();
+  assert.ok(recovery.includes(refreshError), 'The refresh failure remains accessible after the scope announcement.');
+  assert.ok(recovery.includes('The save committed. Reload current settings before editing again.'));
+  assert.equal(await page.locator('#settings-form').evaluate(form => form.inert), true);
+  await refresh.focus();
+  const actions = [save, page.locator('#settings-discard')];
+  for (const action of actions) {
+    assert.equal(await action.evaluate(button => Boolean(button.closest('[inert]'))), true);
+    await action.evaluate(button => button.focus());
+    assert.equal(await refresh.evaluate(button => button === document.activeElement), true);
+  }
+
   await page.setViewportSize({ width: 390, height: 260 });
   const retryRead = Promise.withResolvers();
   const retryError = 'The library settings reload could not be completed.';
@@ -1482,6 +1505,12 @@ async function verifyShortFooterOutcomes(page, pointerClick, prove, scan, writes
   assert.equal(writes.length, before + 3, 'Reload recovers without replaying the committed Save.');
   assert.equal(await loginNote.inputValue(), committedLoginNote);
   await assertHiddenSettingsFooter(page);
+  const recovered = await accessibleText();
+  assert.ok(!recovered.includes(refreshError) && !recovered.includes(retryError) && !recovered.includes('The save committed.'));
+  assert.equal(await loginNote.isEditable(), true);
+  for (const action of actions) {
+    assert.equal(await action.evaluate(button => Boolean(button.closest('[inert]'))), false);
+  }
 
   const reset = async () => {
     await pointerClick(page.locator('#settings-reset-trigger'));
@@ -3118,7 +3147,7 @@ async function runSourceComponents(artifacts) {
         await page.setViewportSize({ width: 390, height: 844 });
         await verifyShortFooterFocus(page, prove, scan);
         assert.equal(writes.length, 1, 'The short-viewport keyboard checks do not save drafts.');
-        await verifyShortFooterOutcomes(page, pointerClick, prove, scan, writes, callback => { beforeLibraryRead = callback; });
+        await verifyShortFooterOutcomes(page, pointerClick, prove, scan, writes, callback => { beforeLibraryRead = callback; }, evidence);
         await verifyShortDiscardFocus(page, prove, scan, callback => { beforeLibraryRead = callback; });
         await verifyShortDiscardFeedback(page, prove, scan, callback => { beforeLibraryRead = callback; });
         await verifyShortConflictDiscardFeedback(page, prove, scan, callback => { beforeLibraryRead = callback; });
