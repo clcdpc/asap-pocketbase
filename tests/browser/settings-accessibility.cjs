@@ -1602,6 +1602,43 @@ async function verifyShortFormSaveFocus(page, prove, scan, writes) {
   await page.setViewportSize(viewport);
 }
 
+async function verifyCreatorDeletionFocus(page, prove, scan, writes) {
+  const before = writes.length;
+  const rows = page.locator('#common-creators-editor [data-domain-row]');
+  const remove = rows.last().locator('[data-row-action="delete"]');
+  const toggle = page.getByRole('checkbox', { name: 'Show common creators' });
+  const add = page.locator('#add-common-creator');
+  await remove.press('Enter');
+  assert.equal(await rows.count(), 1);
+  const survivor = rows.locator('input');
+  assert.equal((await prove(survivor)).fullVertical, true);
+  assert.equal(await survivor.inputValue(), 'Fixture creator one');
+  await page.keyboard.press('Tab');
+  await prove(remove);
+  await page.keyboard.press('Enter');
+  assert.equal(await rows.count(), 0);
+  assert.equal((await prove(add)).fullVertical, true);
+
+  await page.keyboard.press('Enter');
+  await rows.locator('input').fill('');
+  await toggle.press('Space');
+  assert.equal(await rows.isVisible(), false);
+  await page.locator('#settings-save').press('Enter');
+  await page.locator('#settings-draft-error').filter({ hasText: 'Remove or complete blank creator rows' }).waitFor();
+  assert.equal(await add.evaluate(button => button.inert), true);
+  await remove.press('Enter');
+  assert.equal(await rows.count(), 0);
+  assert.equal(await page.locator('#settings-draft-error').count(), 0);
+  assert.equal(await add.evaluate(button => button.inert), true);
+  assert.equal(await page.evaluate(() => document.activeElement.id || document.activeElement.tagName), 'common-authors-enabled');
+  assert.equal((await prove(toggle)).fullVertical, true);
+  await page.keyboard.press('Tab');
+  assert.equal((await prove(page.locator('#add-provider'))).fullVertical, true);
+  assert.equal(writes.length, before);
+  await scan('disabled-creators-after-deletion');
+  await page.evaluate(() => window.accessibilitySettings.discardDraft());
+}
+
 async function verifyShortLocalSaveValidation(page, prove, scan, writes, evidence) {
   const viewport = page.viewportSize();
   await page.setViewportSize({ width: 390, height: 260 });
@@ -2612,6 +2649,7 @@ async function runSourceComponents(artifacts) {
         }
         await page.setViewportSize({ width: configuration.width, height: configuration.height });
         await page.emulateMedia({ colorScheme: 'light', forcedColors: 'none' });
+        await verifyCreatorDeletionFocus(page, prove, scan, writes);
       }
       const addCreator = page.locator('#add-common-creator');
       await addCreator.press('Enter');

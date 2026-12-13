@@ -631,6 +631,7 @@ export function createSettingsController({
 
   const domainEditors = createSettingsDomainEditors({
     root,
+    commonAuthorsFocusTarget,
     onChange: draftChanged,
     onTemplatesRendered: () => placeholders.refresh(),
     onInvalidTemplate: (control, message) => placeholders.showError(control, message),

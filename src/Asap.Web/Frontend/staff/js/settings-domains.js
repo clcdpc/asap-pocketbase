@@ -649,7 +649,7 @@ function validPositiveIdentity(value) {
 
 export function createSettingsDomainEditors({ root, onChange = () => {}, onRetryCodes = () => {},
   canRemoveTemplate = () => true, onTemplatesRendered = () => {}, onInvalidTemplate = () => {},
-  confirmReset = async () => true }) {
+  confirmReset = async () => true, commonAuthorsFocusTarget }) {
   const events = new window.AbortController();
   let disposed = false;
   function listen(target, name, handler) {
@@ -1014,9 +1014,9 @@ export function createSettingsDomainEditors({ root, onChange = () => {}, onRetry
 
   function focusSetRow(index, action) {
     const row = dom.creators.querySelectorAll('[data-domain-row]')[index];
-    const target = action ? row?.querySelector(`[data-row-action="${action}"]:not(:disabled)`) : null;
+    const target = action ? row?.querySelector(`[data-row-action="${action}"]`) : null;
     const input = row?.querySelector('input');
-    const focusTarget = target || input || addButtons.creators;
+    const focusTarget = [target, input, addButtons.creators, commonAuthorsFocusTarget?.()].find(availableRowControl);
     focusTarget?.focus();
     if (!row || focusTarget !== input) return;
     row.scrollIntoView?.({ block: 'nearest', inline: 'nearest' });
@@ -1110,8 +1110,8 @@ export function createSettingsDomainEditors({ root, onChange = () => {}, onRetry
           markGroup('creators');
           current.splice(from, 1);
           renderSetRows(container, current, type);
-          if (type === 'creator') focusSetRow(Math.min(from, current.length - 1));
           onChange();
+          if (type === 'creator') focusSetRow(Math.min(from, current.length - 1));
         })
       ]);
       container.append(row);
