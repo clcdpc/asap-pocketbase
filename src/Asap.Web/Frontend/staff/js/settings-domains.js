@@ -2426,8 +2426,13 @@ export function createSettingsDomainEditors({ root, onChange = () => {}, onRetry
         requireControls(option, ['input[data-option-field="label"]', 'input[type="checkbox"][data-option-field="enabled"]']);
       }
     }
-    if (readSetRows(dom.creators, 'creator').some(value => !value)) {
-      throw new Error('Remove or complete blank creator rows before saving.');
+    for (const row of dom.creators.querySelectorAll('[data-domain-row]')) {
+      const input = row.querySelector('input[data-domain-editable]');
+      if (!input) throw new Error('The creator editor is incomplete. Reload settings before saving.');
+      if (clean(input.value)) continue;
+      const error = new Error('Remove or complete blank creator rows before saving.');
+      error.validationControl = input;
+      throw error;
     }
     if (readPublication().some(option => !option.id || !option.label)) {
       throw new Error('Publication options require stable IDs and labels. Delete a row to remove it.');

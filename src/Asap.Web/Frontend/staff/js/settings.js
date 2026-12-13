@@ -410,7 +410,7 @@ export function createSettingsController({
   let acceptedPostmarkToken = false;
   let savedSender = [];
   let pendingCommonAuthorsFocus = false;
-  let commonAuthorsResetReveal = false;
+  let commonAuthorsReveal = null;
   const commonAuthorsReadOnlyControls = new Set();
   const savedResetEntries = new Map();
   let resetChooserOwner = null;
@@ -1296,7 +1296,11 @@ export function createSettingsController({
 
   function hasSettingsDraft() {
     return state.data !== null && !state.awaitingReloadMutation &&
-      (!sameSnapshot(state.baselineSnapshot, snapshotForm(dom.form)) || state.baselineOwnership !== ownershipSnapshot());
+      settingsDraftChanged(state.baselineSnapshot, state.baselineOwnership);
+  }
+
+  function settingsDraftChanged(snapshot, ownership) {
+    return !sameSnapshot(snapshot, snapshotForm(dom.form)) || ownership !== ownershipSnapshot();
   }
 
   function ownershipSnapshot() {
@@ -1390,16 +1394,13 @@ export function createSettingsController({
   function draftChanged(event) {
     const target = event?.target;
     if (target === dom.staffShowInactive || isPickerSearch(target)) return;
-    const validatedControl = settingsValidationNotice?.control;
     if (target === dom.crossLibraryLogin) renderCrossLibraryHelp();
-    if (commonAuthorsResetReveal) syncCommonAuthorsOptions();
-    // Row edits can replace the owner without another event from that field.
-    if (validatedControl && !isInvalidSetting(validatedControl)) clearSettingsValidation();
-    const before = drafts.stamp();
+    if (commonAuthorsReveal) syncCommonAuthorsOptions();
     drafts.touch(target);
     if (event?.resetLabel) drafts.touch();
-    if (settingsValidationNotice && !validatedControl && before !== drafts.stamp() &&
-        !target?.closest('[data-settings-ignore="true"]')) clearSettingsValidation();
+    const notice = settingsValidationNotice;
+    if (notice && (notice.nativeControl ? !isInvalidSetting(notice.nativeControl)
+      : settingsDraftChanged(notice.snapshot, notice.ownership))) clearSettingsValidation();
     updateDirtyState();
     if (event?.resetLabel) {
       pendingInheritanceNotice?.();
@@ -1648,7 +1649,8 @@ export function createSettingsController({
   function syncCommonAuthorsOptions(focusedBeforePopulate = false) {
     if (!dom.commonAuthorsEnabled || !dom.commonAuthorsOptions) return;
     const enabled = dom.commonAuthorsEnabled.checked;
-    const reveal = !enabled && commonAuthorsResetReveal;
+    if (enabled) commonAuthorsReveal = null;
+    const reveal = Boolean(commonAuthorsReveal);
     if (!enabled && !reveal && (focusedBeforePopulate || dom.commonAuthorsOptions.contains(document.activeElement))) {
       if (dom.form.inert || dom.form.hidden) {
         pendingCommonAuthorsFocus = true;
@@ -1660,9 +1662,10 @@ export function createSettingsController({
     dom.commonAuthorsOptions.hidden = !enabled && !reveal;
     for (const control of commonAuthorsReadOnlyControls) control.inert = false;
     commonAuthorsReadOnlyControls.clear();
-    // A chooser can reveal a saved reset even while the feature is off.
+    // While the feature is off, allow only resets or correction of the invalid list.
     if (reveal) {
       for (const control of dom.commonAuthorsOptions.querySelectorAll('input, select, textarea, button:not(.settings-use-system)')) {
+        if (commonAuthorsReveal === 'validation' && control.closest('#common-creators-editor')) continue;
         if (control.inert) continue;
         control.inert = true;
         commonAuthorsReadOnlyControls.add(control);
@@ -2431,7 +2434,7 @@ export function createSettingsController({
     }
     openSettingEditor(status);
     if (dom.commonAuthorsOptions.hidden && dom.commonAuthorsOptions.contains(status)) {
-      commonAuthorsResetReveal = true;
+      commonAuthorsReveal = 'reset';
       syncCommonAuthorsOptions();
     }
     const hiddenRule = status.closest('.settings-inheritance-field[hidden]');
@@ -2454,7 +2457,7 @@ export function createSettingsController({
       codeFocus !== codeSummary && dom.patronCodeConfiguration.contains(codeFocus);
     const commonAuthorsOptionsHadFocus = preserveCommonAuthorsFocus && dom.commonAuthorsOptions?.contains(document.activeElement);
     pendingCommonAuthorsFocus = false;
-    commonAuthorsResetReveal = false;
+    commonAuthorsReveal = null;
     clearPolarisFeedback();
     releaseLogoDraft();
     dom.logo.value = '';
@@ -3097,24 +3100,27 @@ export function createSettingsController({
     notice?.clear();
   }
 
-  function reportDraftError(message, { source, control } = {}) {
+  function reportDraftError(message, { inlineControl, nativeControl } = {}) {
     const clear = notifyOperation(message, 'error');
     let correction;
-    if (dom.form.contains(source) && source.matches('input, textarea, select')) {
+    if (inlineControl) {
       // Keep the correction out of the wrapping label's name. The explicit
       // description still includes it alongside any existing field help.
       correction = node('span', { id: 'settings-draft-error', className: 'settings-message error',
         'aria-hidden': 'true', text: message });
-      source.after(correction);
-      source.setAttribute('aria-describedby', [source.getAttribute('aria-describedby'), correction.id].filter(Boolean).join(' '));
+      inlineControl.after(correction);
+      const help = inlineControl.getAttribute('aria-describedby');
+      inlineControl.setAttribute('aria-describedby', [help, correction.id].filter(Boolean).join(' '));
     }
-    settingsValidationNotice = { message, control, clear() {
+    // Programmatic dependency writes need not emit events or advance the consent revision.
+    const owner = nativeControl ? { nativeControl } : { snapshot: snapshotForm(dom.form), ownership: ownershipSnapshot() };
+    settingsValidationNotice = { message, ...owner, clear() {
       clear();
       if (!correction) return;
       correction.remove();
-      const remaining = (source.getAttribute('aria-describedby') || '').split(/\s+/).filter(id => id && id !== correction.id);
-      if (remaining.length) source.setAttribute('aria-describedby', remaining.join(' '));
-      else source.removeAttribute('aria-describedby');
+      const remaining = (inlineControl.getAttribute('aria-describedby') || '').split(/\s+/).filter(id => id && id !== correction.id);
+      if (remaining.length) inlineControl.setAttribute('aria-describedby', remaining.join(' '));
+      else inlineControl.removeAttribute('aria-describedby');
     } };
     updateDirtyState();
   }
@@ -3125,19 +3131,34 @@ export function createSettingsController({
       !field.closest('[data-settings-ignore="true"], [inert]');
   }
 
+  function revealValidationControl(control) {
+    const panel = control.closest('[data-settings-panel-content]').dataset.settingsPanelContent;
+    const section = settingsPanelLabels.get(panel);
+    if (state.activePanel !== panel && !activatePanel(panel, true)) {
+      const label = settingLabel(control);
+      notifyOperation(`Resolve the email test recovery notice before opening ${section} to correct ${label}.`, 'error');
+      return null;
+    }
+    openSettingEditor(control);
+    if (dom.commonAuthorsOptions.contains(control) && !dom.commonAuthorsEnabled.checked) {
+      commonAuthorsReveal = 'validation';
+      syncCommonAuthorsOptions();
+    }
+    return section;
+  }
+
+  function settingLabel(control) {
+    return settingsFields.find(field => field.control === control)?.label ||
+      control.labels?.[0]?.textContent.trim() || 'the highlighted setting';
+  }
+
   function revealInvalidSetting() {
     const control = [...dom.form.elements].find(isInvalidSetting);
     if (!control) return false;
-    const panel = control.closest('[data-settings-panel-content]').dataset.settingsPanelContent;
-    const section = settingsPanelLabels.get(panel);
-    const label = settingsFields.find(field => field.control === control)?.label ||
-      control.labels?.[0]?.textContent.trim() || 'the highlighted setting';
-    if (state.activePanel !== panel && !activatePanel(panel, true)) {
-      notifyOperation(`Resolve the email test recovery notice before opening ${section} to correct ${label}.`, 'error');
-      return true;
-    }
-    openSettingEditor(control);
-    reportDraftError(`Correct ${label} in ${section}. ${control.validationMessage}`, { control });
+    const section = revealValidationControl(control);
+    if (!section) return true;
+    const label = settingLabel(control);
+    reportDraftError(`Correct ${label} in ${section}. ${control.validationMessage}`, { nativeControl: control });
     syncPatronCodeConfiguration();
     focusSettingControl(control);
     control.reportValidity();
@@ -3170,13 +3191,11 @@ export function createSettingsController({
       if (templateValidationTarget?.message === message) {
         placeholders.ownValidationNotice(templateValidationTarget.control, message, notifyOperation(message, 'error'));
       } else {
-        reportDraftError(message, { source: focus });
-        if (saveHadFocus && focus.isConnected && !focus.matches(':disabled, [readonly]') &&
-            !focus.closest('[hidden], [inert]') && focus.checkVisibility?.() !== false) {
-          focusSettingControl(focus);
-        } else {
-          restoreSettingsActionFocus(saveHadFocus, dom.save.disabled ? dom.refresh : dom.save);
-        }
+        const control = error.validationControl;
+        if (control && !revealValidationControl(control)) return;
+        reportDraftError(message, { inlineControl: control });
+        if (control && !dom.saveBar.contains(focus)) focusSettingControl(control);
+        else focusSettingControl(dom.save.disabled ? dom.refresh : dom.save);
       }
       return;
     } finally {
@@ -3631,8 +3650,8 @@ export function createSettingsController({
       if (state.activePanel === 'patron') retireCopyAttempt();
       closeResetActions();
       closeResetChooser();
-      if (commonAuthorsResetReveal) {
-        commonAuthorsResetReveal = false;
+      if (commonAuthorsReveal) {
+        commonAuthorsReveal = null;
         syncCommonAuthorsOptions();
       }
       placeholders.clear(); patronPlaceholders.clear(); suggestionLimitPlaceholders.clear();

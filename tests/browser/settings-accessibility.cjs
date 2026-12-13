@@ -1602,7 +1602,7 @@ async function verifyShortFormSaveFocus(page, prove, scan, writes) {
   await page.setViewportSize(viewport);
 }
 
-async function verifyShortLocalSaveValidation(page, prove, scan, writes) {
+async function verifyShortLocalSaveValidation(page, prove, scan, writes, evidence) {
   const viewport = page.viewportSize();
   await page.setViewportSize({ width: 390, height: 260 });
   await page.locator('#settings-nav-workflow').click();
@@ -1611,48 +1611,82 @@ async function verifyShortLocalSaveValidation(page, prove, scan, writes) {
   const feedback = page.locator('#settings-message');
   const detail = page.locator('#settings-save-detail');
   const error = 'Remove or complete blank creator rows before saving.';
-  for (const [source, action] of [['textbox', creator], ['footer', save]]) {
+  const title = page.locator('#patron-success-title');
+  const label = page.locator('#common-authors-label');
+  const textbox = async (name, index = 0) => {
+    const { nodes } = await evidence.send('Accessibility.getFullAXTree');
+    const field = nodes.filter(node => !node.ignored && node.role?.value === 'textbox' && node.name?.value === name).at(index);
+    assert.ok(field, 'Expected accessible textbox ' + name);
+    return field.description?.value || '';
+  };
+  for (const [source, action] of [['textbox', creator], ['other-panel', title], ['same-panel', label], ['footer', save]]) {
     const before = writes.length;
     await creator.fill('');
+    if (action === title) {
+      await page.locator('#settings-nav-patron').click();
+      await title.fill('Your request was received');
+    }
+    const description = action === title || action === label ? await action.getAttribute('aria-describedby') : null;
     await action.press('Enter');
     await feedback.filter({ hasText: error }).waitFor();
-    assert.equal((await prove(action)).fullVertical, true, source);
+    if (action === title || action === label) {
+      assert.equal(await action.getAttribute('aria-describedby'), description, source);
+    }
+    assert.equal((await prove(action === save ? save : creator)).fullVertical, true, source);
     assert.equal(await detail.textContent(), error);
+    const correction = page.locator('#settings-draft-error');
+    assert.equal(await correction.count(), 1);
+    assert.equal(await correction.textContent(), error);
+    assert.ok((await creator.getAttribute('aria-describedby') || '').split(/\s+/).includes('settings-draft-error'));
+    assert.equal(await textbox('Creator', -1), error);
+    assert.ok(!(await textbox('Creator')).includes(error));
+    assert.ok(!(await textbox('Common creators label')).includes(error));
     if (action === save) {
       await assertVisibleWithoutScrolling(detail);
     } else {
-      const correction = page.locator('#settings-draft-error');
-      assert.equal(await correction.count(), 1, 'Enter reports the correction beside the focused editor.');
-      assert.equal(await correction.textContent(), error);
-      assert.ok((await creator.getAttribute('aria-describedby') || '').split(/\s+/).includes('settings-draft-error'));
       await assertVisibleWithoutScrolling(correction);
-      const session = await page.context().newCDPSession(page);
-      try {
-        const { root } = await session.send('DOM.getDocument');
-        const { nodeId } = await session.send('DOM.querySelector', { nodeId: root.nodeId, selector: '#common-creators-editor input:focus' });
-        const { nodes: [field] } = await session.send('Accessibility.getPartialAXTree', { nodeId, fetchRelatives: false });
-        assert.equal(field.name.value, 'Creator');
-        assert.equal(field.description?.value, error);
-      } finally {
-        await session.detach();
-      }
     }
     assert.equal(await creator.inputValue(), '');
     assert.equal(writes.length, before, 'Local validation sends no Save request.');
     await scan(`short-local-save-validation-${source}`);
+    if (action === title) {
+      await page.locator('#settings-nav-patron').click();
+      assert.ok(!(await textbox('Success title')).includes(error));
+      await page.locator('#settings-nav-workflow').click();
+      assert.equal(await textbox('Creator', -1), error);
+    }
 
     const corrected = `Corrected creator from the ${source}`;
     await creator.fill(corrected);
     assert.equal(await page.locator('#settings-draft-error').count(), 0);
     assert.doesNotMatch(await creator.getAttribute('aria-describedby') || '', /settings-draft-error/);
+    assert.ok(!(await textbox('Creator', -1)).includes(error));
+    assert.equal(await feedback.textContent(), '');
     assert.equal(await detail.textContent(), '');
-    await action.press('Enter');
+    await (action === save ? save : creator).press('Enter');
     await feedback.filter({ hasText: 'Settings saved.' }).waitFor();
     await assertHiddenSettingsFooter(page);
     assert.equal(writes.length, before + 1);
     assert.equal(writes.at(-1).workflow.commonAuthorsList.at(-1), corrected);
     assert.equal(await creator.inputValue(), corrected);
   }
+  const before = writes.length;
+  await page.locator('#settings-nav-patron').click();
+  const options = page.locator('#publication-options-editor input[data-publication-field="label"]');
+  await options.first().fill('');
+  await options.last().fill('');
+  await title.press('Enter');
+  await feedback.filter({ hasText: 'Publication options require' }).waitFor();
+  assert.equal((await prove(save)).fullVertical, true);
+  assert.equal(await detail.textContent(), await feedback.textContent());
+  await assertVisibleWithoutScrolling(detail);
+  assert.equal(await page.locator('#settings-draft-error').count(), 0);
+  assert.doesNotMatch(await textbox('Success title'), /Publication options require/);
+  assert.equal(writes.length, before);
+  await scan('short-form-level-validation');
+  await options.first().fill('Paperback');
+  assert.equal(await detail.textContent(), '');
+  await page.evaluate(() => window.accessibilitySettings.discardDraft());
   await page.setViewportSize(viewport);
 }
 
@@ -3155,7 +3189,7 @@ async function runSourceComponents(artifacts) {
         await verifyShortPatronCodeDiscardFocus(page, prove, scan, callback => { beforeLibraryRead = callback; },
           available => { patronCodeLookupAvailable = available; });
         await verifyShortFormSaveFocus(page, prove, scan, writes);
-        await verifyShortLocalSaveValidation(page, prove, scan, writes);
+        await verifyShortLocalSaveValidation(page, prove, scan, writes, evidence);
       }
       if (configuration.name === 'native-400') {
         await page.locator('#settings-nav-patron').click();

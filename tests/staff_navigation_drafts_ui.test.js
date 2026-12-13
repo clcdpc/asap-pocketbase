@@ -739,6 +739,60 @@ for (const action of ['delete', 'add another']) {
     }));
 }
 
+for (const collapsed of [false, true]) {
+  test('Settings feedback targets the blank Creator from Success title (collapsed: ' + collapsed + ')', () => {
+    const snapshot = settingsSnapshot('system');
+    snapshot.stored.configuredSystem.workflow.commonAuthorsEnabled = true;
+    snapshot.stored.configuredSystem.commonCreators = { exists: true, values: ['Saved creator'] };
+    return fixture('?stage=settings&settingsScope=system#settings-workflow', async ui => {
+      const selector = '#common-creators-editor input[data-domain-editable]';
+      const creator = ui.get(selector);
+      const title = ui.get('#patron-success-title');
+      const feedback = () => ['#settings-message', '#settings-save-detail', '#app-status'].map(id => ui.get(id).textContent);
+      const error = 'Remove or complete blank creator rows before saving.';
+      ui.edit(selector, '');
+      if (collapsed) ui.get('#common-authors-enabled').click();
+      ui.get('#settings-nav-patron').click();
+      ui.edit('#patron-success-title', 'Submitted');
+      title.focus();
+      submitForm(ui, ui.get('#settings-form'));
+      assert.deepEqual(feedback(), [error, error, error]);
+      assert.equal(title.hasAttribute('aria-describedby'), false);
+      assert.equal(ui.get('#settings-workflow').hidden, false);
+      assert.equal(ui.get('#common-authors-enabled').checked, !collapsed);
+      assert.equal(ui.get('#common-authors-options').hidden, false);
+      assert.ok(!creator.inert && !creator.matches(':disabled') && creator === ui.dom.window.document.activeElement);
+      assert.equal(creator.getAttribute('aria-describedby'), 'settings-draft-error');
+      creator.dispatchEvent(new ui.dom.window.Event('change', { bubbles: true }));
+      assert.deepEqual(feedback(), [error, error, error]);
+      ui.edit(selector, ' ');
+      assert.deepEqual(feedback(), ['', '', '']);
+      assert.equal(ui.get('#settings-draft-error'), null);
+      assert.equal(creator.hasAttribute('aria-describedby'), false);
+      assert.equal(ui.calls.filter(postedCommand).length, 0);
+    }, { api: ({ pathname }) => pathname.endsWith('/settings') ? response(200, snapshot) : undefined });
+  });
+}
+
+test('Settings feedback keeps an incomplete Creator row at form level', () => {
+  const snapshot = settingsSnapshot('system');
+  snapshot.stored.configuredSystem.workflow.commonAuthorsEnabled = true;
+  snapshot.stored.configuredSystem.commonCreators = { exists: true, values: ['Saved creator'] };
+  return fixture('?stage=settings&settingsScope=system#settings-workflow', async ui => {
+    ui.edit('#common-authors-label', 'Authors');
+    ui.get('#common-creators-editor input[data-domain-editable]').remove();
+    ui.get('#common-authors-label').focus();
+    submitForm(ui, ui.get('#settings-form'));
+    const error = ui.get('#settings-save-detail').textContent;
+    assert.match(error, /incomplete|blank creator/);
+    assert.equal(ui.get('#settings-message').textContent, error);
+    assert.equal(ui.get('#app-status').textContent, error);
+    assert.equal(ui.get('#settings-draft-error'), null);
+    assert.ok(ui.dom.window.document.activeElement === ui.get('#settings-save'));
+    assert.equal(ui.calls.filter(postedCommand).length, 0);
+  }, { api: ({ pathname }) => pathname.endsWith('/settings') ? response(200, snapshot) : undefined });
+});
+
 for (const outcome of ['cancel', 'reject', 'commit', 'remove creator']) {
   test('Settings lifecycle of a Creator correction on ' + outcome, () => {
     const snapshot = settingsSnapshot('2');
@@ -1129,6 +1183,62 @@ for (const failure of ['local validation', 'native validation', 'server rejectio
       writes++;
       return response(400, { message: rejection });
     } });
+  });
+}
+
+for (const transition of ['restored Days', 'unchanged restored Days', 'automatic Clear uncheck', 'add row', 'remove row', 'same-value inheritance reset']) {
+  test('Settings feedback after ' + transition, () => {
+    const scope = transition === 'same-value inheritance reset' ? '2' : 'system';
+    const snapshot = settingsSnapshot(scope);
+    const system = snapshot.stored.configuredSystem;
+    system.workflow = { commonAuthorsEnabled: true, outstandingTimeoutEnabled: true, outstandingTimeoutDays: 7 };
+    system.commonCreators = { exists: true, values: ['Saved creator'] };
+    if (scope === '2') snapshot.stored.libraryOverride.patron.loginNote = system.patron.loginNote;
+    const rejection = 'Changes rejected.';
+    return fixture('?stage=settings&settingsScope=' + scope + '#settings-workflow', async ui => {
+      const feedback = () => ['#settings-message', '#settings-save-detail', '#app-status'].map(id => ui.get(id).textContent);
+      const save = ui.get('#settings-save');
+      const days = ui.get('#outstanding-timeout-days');
+      const enabled = ui.get('#outstanding-timeout-enabled');
+      const clear = ui.get('#email-clear-postmark-token');
+      const note = ui.get('#patron-login-note');
+      ui.allowDiscard();
+      ui.edit('#patron-suggestion-form-note', 'Keep this draft dirty');
+      if (transition.endsWith('restored Days')) {
+        ui.edit('#outstanding-timeout-days', '0');
+        assert.equal(days.validity.valid, false);
+        enabled.click();
+        enabled.click();
+        assert.equal(days.value, '7');
+        assert.equal(days.disabled, false);
+      } else if (transition === 'automatic Clear uncheck') {
+        clear.click();
+        assert.equal(clear.checked, true);
+        ui.edit('#email-postmark-token', 'synthetic');
+        assert.equal(clear.checked, false);
+      }
+      save.click();
+      await until(() => feedback().every(text => text === rejection) && !save.disabled, 'Rejected editable draft');
+      if (transition === 'unchanged restored Days') {
+        for (const type of ['input', 'change']) {
+          days.dispatchEvent(new ui.dom.window.Event(type, { bubbles: true }));
+          assert.deepEqual(feedback(), [rejection, rejection, rejection], type);
+        }
+        return;
+      }
+      if (transition === 'restored Days') ui.edit('#outstanding-timeout-days', '0');
+      if (transition === 'automatic Clear uncheck') clear.click();
+      if (transition === 'add row') ui.get('#add-common-creator').click();
+      if (transition === 'remove row') ui.get('#common-creators-editor [data-row-action="delete"]').click();
+      if (scope === '2') {
+        ui.get('[data-setting-key="loginNote"] .settings-use-system').click();
+        assert.equal(note.value, 'Saved login note');
+        assert.match(ui.get('#app-status').textContent, /System value is pending/);
+      }
+      assert.deepEqual(feedback().map(text => text.includes(rejection)), [false, false, false]);
+      assert.equal(save.disabled, false);
+    }, { api: ({ pathname, init }) => pathname.endsWith('/settings')
+      ? init.method === 'POST' ? response(400, { message: rejection }) : response(200, snapshot) : undefined });
   });
 }
 
