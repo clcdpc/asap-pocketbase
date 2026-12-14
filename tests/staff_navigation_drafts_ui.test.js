@@ -445,6 +445,38 @@ for (const scope of ['system', '2']) {
   }
 }
 
+test('Settings reentry restores open staff editors only for refreshed rows in the same scope', () =>
+  fixture('?stage=settings&settingsScope=system', async ui => {
+    let loads = 0;
+    ui.setApi(({ pathname, init }) => {
+      if (!pathname.endsWith('/users') || init.method !== 'GET') return;
+      loads++;
+      const user = { id: '30', role: 'staff', organizationId: 2, active: true,
+        userPrincipalName: 'staff@example.org', displayName: 'Name ' + loads, version: 'v' + loads };
+      return response(200, { users: [user] });
+    });
+    const display = () => ui.get('.settings-staff-row input[aria-label^="Display name"]');
+    const summary = () => ui.get('.settings-staff-summary');
+    ui.get('#settings-nav-staff').click();
+    await until(() => display()?.value === 'Name 1', 'initial roster');
+    summary().click();
+    ui.edit('.settings-staff-row input[aria-label^="Display name"]', 'Discard this');
+    ui.allowDiscard();
+    ui.get('[data-view="queue"]').click();
+    await until(() => !ui.get('#queue-view').hidden, 'confirmed departure');
+    ui.get('#settings-view-tab').click();
+    await until(() => display()?.value === 'Name 2', 'fresh roster replaces discarded values');
+    assert.equal(summary().getAttribute('aria-expanded'), 'true');
+    assert.equal(ui.get('.settings-staff-editor').disabled, false);
+    assert.equal(ui.get('.settings-save-bar').hidden, true);
+    ui.get('#settings-scope').value = '2';
+    ui.get('#settings-scope').dispatchEvent(new ui.dom.window.Event('change', { bubbles: true }));
+    await until(() => display()?.value === 'Name 3', 'same user in another scope');
+    assert.equal(summary().getAttribute('aria-expanded'), 'false');
+    assert.equal(ui.get('.settings-staff-editor').hidden, true);
+    assert.equal(ui.calls.filter(postedCommand).length, 0);
+  }));
+
 test('Settings reentry treats the numeric System link as the same scope across category history', () =>
   fixture('?stage=settings&settingsScope=1#settings-patron', async ui => {
     assert.equal(ui.get('#settings-view').hidden, false);

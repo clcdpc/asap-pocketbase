@@ -445,6 +445,7 @@ export function createSettingsController({
   let staffCreateDraft = null;
   let polarisTest = null;
   const staffDrafts = new Map(), rosterDrafts = new Set(), staffRows = new Map();
+  const returningStaffEditors = new Set();
   function listen(target, name, handler, capture = false) {
     target?.addEventListener(name, event => { if (!disposed && target.isConnected !== false) return handler(event); }, { signal: events.signal, capture });
   }
@@ -1075,11 +1076,11 @@ export function createSettingsController({
     suggestionLimitPlaceholders.refresh();
   }
 
-  function cancelSettingsOperations({ keepScopeFeedback = false } = {}) {
+  function cancelSettingsOperations({ sameScope = false } = {}) {
     clearScopeReadError?.();
     clearScopeReadError = null;
     clearRecoveryFeedback();
-    if (!keepScopeFeedback) {
+    if (!sameScope) {
       clearOperationNotification?.();
       clearOperationNotification = null;
     }
@@ -1099,10 +1100,17 @@ export function createSettingsController({
     dom.syncOrganizations.disabled = !isSystem();
     contextGeneration += 1; drafts.dispose(); drafts = createDraftScope();
     settingsDraft = registerSettingsDraft();
+    // Carry only the disclosure state into a fresh roster for this actor and scope.
+    if (!sameScope || state.staffAccessLoaded) returningStaffEditors.clear();
+    if (sameScope) {
+      for (const [id, record] of staffRows) {
+        if (record.summary.getAttribute('aria-expanded') === 'true') returningStaffEditors.add(id);
+      }
+    }
     staffDrafts.clear(); rosterDrafts.clear(); staffRows.clear(); staffCreateDraft = null;
     state.staffCanAssignSuperAdmin = false;
     dom.staffUsers.replaceChildren();
-    dom.staffShowInactive.checked = false;
+    if (!sameScope) dom.staffShowInactive.checked = false;
     dom.staffCounts.textContent = '';
     setStaffCreateOpen(false);
     for (const slot of SETTINGS_OPERATION_SLOTS) reads.begin(slot).abort();
@@ -2280,6 +2288,7 @@ export function createSettingsController({
       state.awaitingReloadMutation.preserves?.includes(record.draft)) && record.dirty());
     rosterDrafts.add(record.draft);
     record.accept(user, true);
+    if (returningStaffEditors.has(id)) setOpen(true);
     return record;
   }
 
@@ -2793,6 +2802,7 @@ export function createSettingsController({
       syncMutationLock();
       if (options.discard) resetStaffCreateDraft();
       renderStaffUsers({ discard: options.discard === true });
+      returningStaffEditors.clear();
       updateDirtyState();
       onRefreshed(loadState.context.owner, { kind: 'staff', scope: loadState.context.scope,
         changed: review?.slot === 'administration-staff-mutation', confirmed: review?.outcome === 'committed' });
@@ -3493,14 +3503,11 @@ export function createSettingsController({
         markUnconfirmedMutation(dom.brandingStatus.textContent);
         return;
       }
-      if (error.status === 409 && error.response?.code === 'stale_version') {
-        dom.brandingStatus.textContent = error.message || 'Logo could not be saved.';
-        reportConflict('saving again');
-        return;
-      }
       if (error.status !== 401 && !isAbortError(error)) {
-        dom.brandingStatus.textContent = `${error.message || 'Logo could not be saved.'} The image preview is still unsaved.`;
-        notify(dom.brandingStatus.textContent, 'error');
+        const preview = file ? ' The image preview is still unsaved.' : '';
+        dom.brandingStatus.textContent = (error.message || 'Logo could not be saved.') + preview;
+        if (error.status === 409 && error.response?.code === 'stale_version') reportConflict('saving again');
+        else notify(dom.brandingStatus.textContent, 'error');
       }
     } finally {
       finishSettingsMutation(mutation);
@@ -3701,7 +3708,7 @@ export function createSettingsController({
         const unchangedLibrary = sameScope && !isSystem() && state.data?.version === data.version &&
           state.organizationsReady && !state.conflict && !state.awaitingReload;
         const staffReview = sameScope && state.awaitingReloadMutation?.slot === 'administration-staff-mutation';
-        cancelSettingsOperations({ keepScopeFeedback: sameScope }); releaseLogoDraft();
+        cancelSettingsOperations({ sameScope }); releaseLogoDraft();
         state.scope = scope;
         if (!staffReview) { state.awaitingReload = false; state.awaitingReloadMutation = null; }
         acceptOrganizationCatalog(organizations);
