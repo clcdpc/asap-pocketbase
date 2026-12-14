@@ -280,6 +280,132 @@ async function fixture(route, journey, options = {}) {
 
 const cases = [];
 const test = (name, body) => cases.push({ name, body });
+async function interruptSettingsRead(ui, scope, action) {
+  const pending = Promise.withResolvers();
+  const latest = settingsSnapshot(scope);
+  latest.version = 'settings-v2';
+  const patron = scope === 'system' ? latest.stored.configuredSystem.patron : latest.stored.libraryOverride.patron;
+  patron.loginNote = latest.ui_text.loginNote = 'Saved by a second admin';
+  const refresh = ui.get('#settings-refresh');
+  ui.setApi(({ pathname }) => {
+    if (pathname.endsWith('/settings')) return pending.promise;
+  });
+  ui.allowDiscard();
+  if (action === 'discard') ui.edit('#patron-login-note', 'First draft');
+  ui.get('#settings-' + action).click();
+  await until(() => refresh.disabled, 'Settings read started');
+  ui.edit('#patron-login-note', 'Edited during the read');
+  pending.resolve(response(200, latest));
+  await until(() => !refresh.disabled, 'Settings read settled');
+  assert.equal(ui.get('#patron-login-note').value, 'Edited during the read');
+  assert.equal(ui.get('#settings-version').value, 'settings-v1');
+  assert.equal(ui.get('#settings-save').disabled, false, 'the accepted catalog still permits Save');
+  return latest;
+}
+
+for (const scope of ['system', '2']) {
+  for (const action of ['refresh', 'discard']) {
+    test(`Settings reentry after editing during ${action} in ${scope}`, () =>
+      fixture(`?stage=settings&settingsScope=${scope}#settings-patron`, async ui => {
+        const latest = await interruptSettingsRead(ui, scope, action);
+        const versions = [];
+        let reads = 0;
+        ui.setApi(({ pathname, init }) => {
+          if (!pathname.endsWith('/settings')) return;
+          if (init.method !== 'POST') {
+            reads++;
+            return response(200, latest);
+          }
+          const payload = JSON.parse(init.body);
+          versions.push(payload.version);
+          if (payload.version !== latest.version) return response(409, { code: 'stale_version' });
+          const patron = scope === 'system' ? latest.stored.configuredSystem.patron : latest.stored.libraryOverride.patron;
+          patron.loginNote = latest.ui_text.loginNote = payload.patron.loginNote;
+          latest.version = 'settings-v3';
+          return response(200, { code: 'saved', data: { orgId: scope, version: latest.version } });
+        });
+
+        ui.denyDiscard();
+        ui.get('[data-view="queue"]').click();
+        await settle();
+        assert.equal(ui.get('#settings-view').hidden, false);
+        assert.equal(ui.get('#patron-login-note').value, 'Edited during the read');
+        assert.equal(ui.get('#settings-save').disabled, false);
+        assert.equal(reads, 0);
+        ui.allowDiscard();
+        ui.get('[data-view="queue"]').click();
+        await until(() => !ui.get('#queue-view').hidden, 'Departure accepted');
+        assert.equal(ui.get('#patron-login-note').value, 'Saved login note');
+        ui.get('[data-view="settings"]').click();
+        await until(() => !ui.get('#settings-view').hidden && !ui.get('#settings-refresh').disabled, 'Settings reentered');
+        assert.equal(reads, 1, 'reentry reads current Settings once');
+        assert.equal(ui.get('#settings-version').value, 'settings-v2');
+        assert.equal(ui.get('#patron-login-note').value, 'Saved by a second admin');
+        ui.edit('#patron-login-note', 'A new edit');
+        ui.get('#settings-save').click();
+        await until(() => versions.length && !ui.get('#settings-form').inert, 'Next Save settled');
+        assert.deepEqual(versions, ['settings-v2']);
+        assert.equal(ui.get('#settings-version').value, 'settings-v3');
+      }));
+  }
+}
+
+test('Settings reentry still needs a read after a superseded request and a failed replacement', () =>
+  fixture('?stage=settings&settingsScope=system#settings-patron', async ui => {
+    const latest = await interruptSettingsRead(ui, 'system', 'refresh');
+    ui.get('[data-view="queue"]').click();
+    await until(() => !ui.get('#queue-view').hidden, 'Departure accepted');
+    const pending = [];
+    ui.setApi(({ pathname, init }) => {
+      if (pathname.endsWith('/settings')) return new Promise(resolve => pending.push({ signal: init.signal, resolve }));
+    });
+    const settings = ui.get('[data-view="settings"]');
+    settings.click();
+    await until(() => pending.length === 1, 'First reentry pending');
+    settings.click();
+    await until(() => pending.length === 2, 'Replacement reentry pending');
+    assert.equal(pending[0].signal.aborted, true);
+    pending[1].resolve(response(503, { message: 'Settings unavailable' }));
+    await until(() => ui.get('#app-status').textContent.includes('Settings unavailable'), 'Failure reported');
+    pending[0].resolve(response(200, { ...latest, version: 'retired' }));
+    await settle();
+    assert.equal(ui.get('#queue-view').hidden, false);
+    assert.equal(ui.get('#settings-version').value, 'settings-v1');
+    settings.click();
+    await until(() => pending.length === 3, 'Retry still requests current Settings');
+    pending[2].resolve(response(200, latest));
+    await until(() => !ui.get('#settings-view').hidden, 'Retry accepted');
+    assert.equal(ui.get('#settings-version').value, 'settings-v2');
+  }));
+
+for (const replacement of ['explicit Reload', 'a different library']) {
+  test(`Settings reentry reuses current values after accepting ${replacement}`, () =>
+    fixture('?stage=settings&settingsScope=2#settings-patron', async ui => {
+      const latest = await interruptSettingsRead(ui, '2', 'discard');
+      const reload = replacement === 'explicit Reload';
+      let reads = 0;
+      ui.setApi(({ pathname }) => {
+        if (!pathname.endsWith('/settings')) return;
+        reads++;
+        return response(200, reload ? latest : { ...settingsSnapshot('3'), version: 'library-b' });
+      });
+      if (reload) ui.get('#settings-refresh').click();
+      else {
+        const scope = ui.get('#settings-scope');
+        scope.value = '3';
+        scope.dispatchEvent(new ui.dom.window.Event('change'));
+      }
+      const version = reload ? 'settings-v2' : 'library-b';
+      await until(() => ui.get('#settings-version').value === version, 'Replacement accepted');
+      ui.get('[data-view="queue"]').click();
+      await until(() => !ui.get('#queue-view').hidden, 'Clean departure accepted');
+      ui.get('[data-view="settings"]').click();
+      await until(() => !ui.get('#settings-view').hidden, 'Settings reentered');
+      assert.equal(ui.get('#settings-version').value, version);
+      assert.equal(reads, 1, 'accepted Settings satisfy the outstanding refresh');
+    }));
+}
+
 test('Failed initial Requests count recovers on an Additional copies refresh without rendering a hidden table', async () => {
   let reads = 0;
   await fixture('?stage=additional_copies&scope=2&request=71', async ui => {

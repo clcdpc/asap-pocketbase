@@ -378,6 +378,7 @@ export function createSettingsController({
   const state = {
     staff: null,
     data: null,
+    settingsRefreshRequired: false,
     organizations: [],
     organizationsReady: false,
     staffUsers: [],
@@ -2620,6 +2621,8 @@ export function createSettingsController({
           state.pendingMutation && state.pendingMutation !== options.owner) return false;
       const organizations = validateOrganizationCatalog(organizationsResponse, context.scope, data, state.staff?.role === 'super_admin');
       if (dom.logo.files?.[0] !== logoFile || snapshot !== snapshotDrafts()) {
+        // The retained draft can still use its catalog and version, but reentry needs current Settings.
+        state.settingsRefreshRequired = true;
         report('Settings edits changed during reload. Save or discard the edits before reloading again.', 'warning');
         return false;
       }
@@ -2635,6 +2638,7 @@ export function createSettingsController({
       const sameScope = String(state.data?.orgId) === context.scope && String(data.orgId) === context.scope;
       const resolveRow = sameScope ? domainEditors.captureSavedRowFocus() : null;
       populate(data, { preservePatronCodeFocus: sameScope, preserveCommonAuthorsFocus: sameScope && !resolveRow });
+      state.settingsRefreshRequired = false;
       resolveSavedRowFocus = resolveRow;
       onRefreshed(context.owner, { kind: 'settings', scope: context.scope,
         changed: !staffReview && review?.outcome === 'uncertain',
@@ -3651,6 +3655,7 @@ export function createSettingsController({
         populateScopeOptions();
         state.conflict = false;
         populate(data, { preserveCommonAuthorsFocus: sameScope });
+        state.settingsRefreshRequired = false;
         renderStaffUsers(); dom.form.hidden = false; syncMutationLock(); dom.refresh.disabled = false;
         restoreCommonAuthorsFocus();
         onRefreshed(operation.context.owner, { kind: 'settings', scope });
@@ -3750,6 +3755,7 @@ export function createSettingsController({
       syncMutationLock(); dom.form.removeAttribute('aria-busy');
       releaseLogoDraft();
       state.data = null;
+      state.settingsRefreshRequired = false;
       renderSavedCustomizations();
       state.organizations = [];
       state.organizationsReady = false;
@@ -3786,6 +3792,7 @@ export function createSettingsController({
     dom.libraryScope.hidden = true;
     state.staff = null;
     state.data = null;
+    state.settingsRefreshRequired = false;
     renderSavedCustomizations();
     state.organizations = [];
     state.organizationsReady = false;
@@ -4061,7 +4068,7 @@ export function createSettingsController({
 
   function isReady() {
     return Boolean(state.data && String(state.data.orgId) === String(state.scope) && state.organizationsReady &&
-      !state.conflict && !state.awaitingReload && !state.loading);
+      !state.settingsRefreshRequired && !state.conflict && !state.awaitingReload && !state.loading);
   }
 
   async function activate(panel = state.activePanel) {
