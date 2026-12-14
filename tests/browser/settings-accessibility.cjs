@@ -975,6 +975,71 @@ async function verifyPromotionTomLayout(page, scan, captureView, setChoicesAvail
   return results;
 }
 
+async function verifyPromotionTomFooter(page, writes, height) {
+  const before = writes.length;
+  const input = page.locator('#promotion-toms-search');
+  const selection = page.locator('#promotion-toms-selection');
+  const frames = () => page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
+  const assertActive = async code => {
+    assert.equal(await input.evaluate(node => document.activeElement === node), true);
+    assert.equal(await input.getAttribute('aria-expanded'), 'true');
+    assert.equal(await input.getAttribute('aria-activedescendant'), 'promotion-tom-option-' + code);
+    assert.equal(await page.locator('#promotion-tom-options [data-active]').getAttribute('data-tom-code'), code);
+  };
+  await page.setViewportSize({ width: 390, height });
+  await frames();
+  await assertHiddenSettingsFooter(page);
+  assert.equal(await page.evaluate(() => window.accessibilitySettings.isDirty()), false);
+  await page.locator('#auto-promote').focus();
+  await page.keyboard.press('Tab');
+  assert.equal(await input.evaluate(node => document.activeElement === node), true);
+  await page.keyboard.type('Material type');
+  await page.keyboard.press('ArrowDown');
+  await assertActive('mt0');
+  await page.keyboard.press('Enter');
+  await frames();
+  assert.deepEqual(JSON.parse(await selection.inputValue()), ['aeb', 'ebk', 'mt0']);
+  await assertActive('mt0');
+  const dirty = await pickerGeometry(page, { selector: '#promotion-toms-search' });
+  assert.equal(dirty.bounded, height === 420);
+  await page.keyboard.press('ArrowDown');
+  await assertActive('mt1');
+  await page.keyboard.press('Enter');
+  assert.deepEqual(JSON.parse(await selection.inputValue()), ['aeb', 'ebk', 'mt0', 'mt1']);
+  await assertActive('mt1');
+
+  await page.keyboard.press('Enter');
+  await page.keyboard.press('ArrowUp');
+  await page.keyboard.press('Enter');
+  await frames();
+  assert.deepEqual(JSON.parse(await selection.inputValue()), ['aeb', 'ebk']);
+  assert.equal((await assertHiddenSettingsFooter(page)).bounded, true);
+  await assertActive('mt0');
+  await input.fill('');
+  await page.keyboard.press('Escape');
+  assert.equal(writes.length, before);
+}
+
+async function verifyPromotionTomPendingScroll(page, writes) {
+  const before = writes.length;
+  await assertHiddenSettingsFooter(page);
+  await page.locator('#settings-scroll').evaluate(pane => { pane.scrollTop = 0; });
+  await page.locator('#promotion-toms-search').evaluate(input => {
+    // Keep the scroll from revealing the input pending until Enter shows the footer.
+    input.focus({ preventScroll: true });
+    input.value = 'MT49';
+    input.dispatchEvent(new Event('input', { bubbles: true }));
+    for (const key of ['ArrowDown', 'Enter']) {
+      input.dispatchEvent(new KeyboardEvent('keydown', { key, bubbles: true, cancelable: true }));
+    }
+  });
+  await page.waitForFunction(() => !document.getElementById('settings-view').classList.contains('bounded'), undefined, { timeout: 5000 });
+  await pickerGeometry(page, { selector: '#promotion-toms-search' });
+  assert.equal(await page.locator('#promotion-toms-search').getAttribute('aria-activedescendant'), 'promotion-tom-option-mt49');
+  assert.equal(writes.length, before);
+  await page.evaluate(() => window.accessibilitySettings.discardDraft());
+}
+
 async function verifyPromotionTomEnter(page, writes) {
   const search = page.getByRole('combobox', { name: 'Search or select material types' });
   const options = page.locator('#promotion-tom-options');
@@ -2574,6 +2639,13 @@ async function runSourceComponents(artifacts) {
       }
       await page.locator('#settings-nav-workflow').click();
       await page.locator('#settings-workflow').waitFor({ state: 'visible' });
+      if (configuration.name === 'desktop') {
+        await verifyPromotionTomFooter(page, writes, 420);
+        await verifyPromotionTomFooter(page, writes, 350);
+        await verifyPromotionTomPendingScroll(page, writes);
+        await page.setViewportSize({ width: configuration.width, height: configuration.height });
+        await page.waitForFunction(() => document.getElementById('settings-view').classList.contains('bounded'));
+      }
       receipt.submissionEligibility = await verifyCompactEligibility(page, captureView, scan);
       if (configuration.name === 'desktop') {
         await verifyCssZoomPickerSelection(page);

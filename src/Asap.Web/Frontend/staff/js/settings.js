@@ -229,7 +229,7 @@ export function bindSettingsScrolling(root, signal) {
   const footer = root.querySelector('.settings-save-bar');
   const scroller = root.querySelector('#settings-scroll');
   let previousHeight = 0;
-  const observer = new window.ResizeObserver(() => {
+  const syncScrolling = () => {
     if (!root.getClientRects().length) {
       previousHeight = 0;
       return;
@@ -258,11 +258,13 @@ export function bindSettingsScrolling(root, signal) {
     }
     if (footerHasFocus) footer.scrollIntoView({ block: 'nearest', inline: 'nearest' });
     if (root.contains(focus)) focus.scrollIntoView({ block: 'nearest', inline: 'nearest' });
-  });
+  };
+  const observer = new window.ResizeObserver(syncScrolling);
   observer.observe(root);
   observer.observe(sidebar);
   observer.observe(footer, { box: 'border-box' });
   signal.addEventListener('abort', () => observer.disconnect(), { once: true });
+  return syncScrolling;
 }
 
 export function createSettingsController({
@@ -418,6 +420,7 @@ export function createSettingsController({
   const reads = createLatestLoad(), events = new window.AbortController();
   let disposed = false, contextGeneration = 0, drafts = createDraftScope(), scopePreparation = null;
   let promotionTomChoices = new Map();
+  let syncSettingsScrolling;
   const isPickerSearch = control => control?.id === 'patron-code-picker' || control === dom.promotionTomSearch;
   const emailTest = createEmailTestController({ root: root.querySelector('#settings-email-test'),
     context: () => ({ ownerKey: actorKey(state.staff), version: state.data?.version,
@@ -1489,11 +1492,12 @@ export function createSettingsController({
 
   function positionPromotionTomPicker(reveal = false) {
     const search = dom.promotionTomSearch;
-    const active = activePromotionTomOption();
-    if (document.activeElement !== search || !search.getClientRects().length) return;
-    const pane = root.classList.contains('bounded') ? dom.scroller : null;
-    if (!positionSettingsPicker(search, dom.promotionTomOptions, pane, reveal)) closePromotionTomPicker();
-    else if (active) activePromotionTomOption();
+    if (document.activeElement === search && search.getClientRects().length) {
+      const pane = root.classList.contains('bounded') ? dom.scroller : null;
+      if (!positionSettingsPicker(search, dom.promotionTomOptions, pane, reveal)) closePromotionTomPicker();
+    }
+    // Validate the final list position, including while its scrollbar owns focus.
+    activePromotionTomOption();
   }
 
   function openPromotionTomPicker() {
@@ -1524,7 +1528,14 @@ export function createSettingsController({
     const hasCode = selected.includes(code);
     renderPromotionTomChips(hasCode ? selected.filter(value => value !== code) : [...selected, code]);
     option.setAttribute('aria-selected', String(!hasCode));
+    const footerHidden = dom.saveBar.hidden;
     draftChanged();
+    if (footerHidden !== dom.saveBar.hidden) {
+      // A pending scroll can run before ResizeObserver and dismiss the open list
+      // against the shrunken pane before Settings switches to document scrolling.
+      syncSettingsScrolling?.();
+      positionPromotionTomPicker();
+    }
   }
 
   function activePromotionTomOption() {
@@ -3810,7 +3821,7 @@ export function createSettingsController({
     if (disposed || state.bound) return;
     state.bound = true;
     listen(dom.form, 'submit', saveSettings);
-    bindSettingsScrolling(root, events.signal);
+    syncSettingsScrolling = bindSettingsScrolling(root, events.signal);
     const trackInheritanceEdit = event => {
       const control = event.target;
       if (isSystem() || !state.data || !control.matches('input, textarea, select') || control.disabled) return;
