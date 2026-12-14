@@ -3834,6 +3834,8 @@ async function runNavigationSupport(browser, args, axeSource, report) {
     assert.equal(await page.locator('#clear-branding-logo').isDisabled(), true,
       'A conflicting Settings version cannot clear the saved logo before explicit resolution');
     assert.equal(await page.locator('#save-branding-logo').isDisabled(), true);
+    assert.doesNotMatch(await page.locator('#branding-preview-source').textContent(), /Save the image to publish/i,
+      'A conflicted preview must not direct staff to a locked Save action');
     assert.equal(await page.locator('#settings-save-title').textContent(), 'Conflict; edits retained');
     const conflictLayout = await settingsLayout(page);
     assertBoundedSettings(conflictLayout);

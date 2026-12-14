@@ -534,7 +534,7 @@ export function createSettingsController({
     const altDescription = altText === effectiveAlt
       ? `Effective alternate text: ${effectiveAlt || 'none'}.`
       : `Unsaved alternate text draft: ${altText || 'none'}. Effective alternate text: ${effectiveAlt || 'none'}.`;
-    dom.brandingPreviewSource.textContent = `${imageSource}. ${logoDraftUrl ? 'Save the image to publish it. ' : ''}${altDescription}`;
+    dom.brandingPreviewSource.textContent = `${imageSource}. ${logoDraftUrl ? 'Only saved images are published. ' : ''}${altDescription}`;
     const generation = ++logoPreviewGeneration;
     dom.brandingPreview.hidden = true;
     dom.brandingPreview.alt = altText;
