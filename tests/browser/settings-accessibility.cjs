@@ -1024,17 +1024,19 @@ async function verifyPromotionTomPendingScroll(page, writes) {
   const before = writes.length;
   await assertHiddenSettingsFooter(page);
   await page.locator('#settings-scroll').evaluate(pane => { pane.scrollTop = 0; });
-  await page.locator('#promotion-toms-search').evaluate(input => {
+  await page.locator('#promotion-toms-search').evaluate(async input => {
     // Keep the scroll from revealing the input pending until Enter shows the footer.
+    const scrolled = new Promise(resolve => window.addEventListener('scroll', resolve, { once: true }));
     input.focus({ preventScroll: true });
     input.value = 'MT49';
     input.dispatchEvent(new Event('input', { bubbles: true }));
     for (const key of ['ArrowDown', 'Enter']) {
       input.dispatchEvent(new KeyboardEvent('keydown', { key, bubbles: true, cancelable: true }));
     }
+    await scrolled;
   });
-  await page.waitForFunction(() => !document.getElementById('settings-view').classList.contains('bounded'), undefined, { timeout: 5000 });
-  await pickerGeometry(page, { selector: '#promotion-toms-search' });
+  const dirty = await pickerGeometry(page, { selector: '#promotion-toms-search' });
+  assert.equal(dirty.bounded, false);
   assert.equal(await page.locator('#promotion-toms-search').getAttribute('aria-activedescendant'), 'promotion-tom-option-mt49');
   assert.equal(writes.length, before);
   await page.evaluate(() => window.accessibilitySettings.discardDraft());
