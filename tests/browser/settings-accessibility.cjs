@@ -975,38 +975,43 @@ async function verifyPromotionTomLayout(page, scan, captureView, setChoicesAvail
   return results;
 }
 
-async function verifyPromotionTomFooter(page, writes, height) {
+async function verifyPromotionTomFooter(page, writes, height, index) {
   const before = writes.length;
   const input = page.locator('#promotion-toms-search');
   const selection = page.locator('#promotion-toms-selection');
+  const first = 'mt' + index, next = 'mt' + (index + 1);
   const frames = () => page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
   const assertActive = async code => {
     assert.equal(await input.evaluate(node => document.activeElement === node), true);
     assert.equal(await input.getAttribute('aria-expanded'), 'true');
-    assert.equal(await input.getAttribute('aria-activedescendant'), 'promotion-tom-option-' + code);
-    assert.equal(await page.locator('#promotion-tom-options [data-active]').getAttribute('data-tom-code'), code);
+    assert.equal(await input.getAttribute('aria-activedescendant'), 'promotion-tom-option-' + code, `390x${height} ${code}`);
+    const active = page.locator('#promotion-tom-options [data-active]');
+    assert.equal(await active.getAttribute('data-tom-code'), code);
+    const row = await pickerOptionGeometry(active);
+    assert.ok(row.midpoint > row.listTop && row.midpoint < row.listBottom, JSON.stringify(row));
   };
   await page.setViewportSize({ width: 390, height });
+  await page.locator('#settings-scroll').evaluate(pane => { pane.scrollTop = 0; });
   await frames();
-  await assertHiddenSettingsFooter(page);
+  assert.equal((await assertHiddenSettingsFooter(page)).bounded, true);
   assert.equal(await page.evaluate(() => window.accessibilitySettings.isDirty()), false);
   await page.locator('#auto-promote').focus();
   await page.keyboard.press('Tab');
   assert.equal(await input.evaluate(node => document.activeElement === node), true);
   await page.keyboard.type('Material type');
-  await page.keyboard.press('ArrowDown');
-  await assertActive('mt0');
+  for (let step = 0; step <= index; step++) await page.keyboard.press('ArrowDown');
+  await assertActive(first);
   await page.keyboard.press('Enter');
   await frames();
-  assert.deepEqual(JSON.parse(await selection.inputValue()), ['aeb', 'ebk', 'mt0']);
-  await assertActive('mt0');
+  assert.deepEqual(JSON.parse(await selection.inputValue()), ['aeb', 'ebk', first]);
+  await assertActive(first);
   const dirty = await pickerGeometry(page, { selector: '#promotion-toms-search' });
-  assert.equal(dirty.bounded, height === 420);
+  assert.equal(dirty.bounded, height !== 350);
   await page.keyboard.press('ArrowDown');
-  await assertActive('mt1');
+  await assertActive(next);
   await page.keyboard.press('Enter');
-  assert.deepEqual(JSON.parse(await selection.inputValue()), ['aeb', 'ebk', 'mt0', 'mt1']);
-  await assertActive('mt1');
+  assert.deepEqual(JSON.parse(await selection.inputValue()), ['aeb', 'ebk', first, next]);
+  await assertActive(next);
 
   await page.keyboard.press('Enter');
   await page.keyboard.press('ArrowUp');
@@ -1014,9 +1019,121 @@ async function verifyPromotionTomFooter(page, writes, height) {
   await frames();
   assert.deepEqual(JSON.parse(await selection.inputValue()), ['aeb', 'ebk']);
   assert.equal((await assertHiddenSettingsFooter(page)).bounded, true);
-  await assertActive('mt0');
+  await assertActive(first);
+  if (dirty.bounded) {
+    // Place the focus outline just inside the future pane. The list still needs its own clearance.
+    await input.evaluate((node, bottom) => {
+      const style = getComputedStyle(node);
+      const outline = parseFloat(style.outlineWidth) + parseFloat(style.outlineOffset);
+      node.closest('#settings-scroll').scrollTop += Math.ceil(node.getBoundingClientRect().bottom + outline - bottom);
+    }, dirty.pane.bottom);
+    await page.keyboard.press('Enter');
+    await frames();
+    await assertActive(first);
+    await pickerGeometry(page, { selector: '#promotion-toms-search' });
+    await page.keyboard.press('Enter');
+    await frames();
+    await assertHiddenSettingsFooter(page);
+    await assertActive(first);
+  }
   await input.fill('');
   await page.keyboard.press('Escape');
+  assert.equal(writes.length, before);
+}
+
+async function verifyPromotionTomRapidSelection(page, writes, height) {
+  const before = writes.length;
+  const input = page.locator('#promotion-toms-search');
+  const list = page.locator('#promotion-tom-options');
+  const selection = page.locator('#promotion-toms-selection');
+  await page.setViewportSize({ width: 390, height });
+  await page.locator('#settings-scroll').evaluate(pane => { pane.scrollTop = 0; });
+  await page.locator('#auto-promote').focus();
+  await page.keyboard.press('Tab');
+  await input.fill('Material type');
+  await input.evaluate(async node => {
+    // Select consecutive rows before Chromium delivers the first list scroll.
+    const options = document.getElementById(node.getAttribute('aria-controls'));
+    const scrolled = new Promise(resolve => options.addEventListener('scroll', resolve, { once: true }));
+    for (const key of [...Array(8).fill('ArrowDown'), 'Enter', 'ArrowDown', 'Enter']) {
+      node.dispatchEvent(new KeyboardEvent('keydown', { key, bubbles: true, cancelable: true }));
+    }
+    if (!options.scrollTop) throw new Error('Consecutive selections must reach a scrolled row.');
+    await scrolled;
+  });
+  const expected = ['aeb', 'ebk', 'mt7', 'mt8'];
+  assert.deepEqual(JSON.parse(await selection.inputValue()), expected);
+  assert.equal(await input.getAttribute('aria-activedescendant'), 'promotion-tom-option-mt8');
+  const dirty = await pickerGeometry(page, { selector: '#promotion-toms-search' });
+
+  if (dirty.bounded) {
+    // Moving the input to the middle of the pane reduces list space independently of selection.
+    const offset = await list.evaluate(node => node.scrollTop);
+    await input.evaluate(node => node.scrollIntoView({ block: 'center' }));
+    await page.waitForFunction(() => !document.getElementById('promotion-toms-search').hasAttribute('aria-activedescendant'),
+      undefined, { timeout: 5000 });
+    assert.equal(await input.getAttribute('aria-expanded'), 'true');
+    assert.equal(await list.evaluate(node => node.scrollTop), offset);
+    await page.keyboard.press('ArrowDown');
+    assert.equal(await input.getAttribute('aria-activedescendant'), 'promotion-tom-option-mt0');
+  }
+
+  // A subsequent list scroll owns its position, even if Enter beats the scroll event.
+  await list.evaluate(async options => {
+    const scrolled = new Promise(resolve => options.addEventListener('scroll', resolve, { once: true }));
+    options.scrollTop = options.scrollHeight;
+    document.activeElement.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true }));
+    await scrolled;
+  });
+  assert.equal(await input.getAttribute('aria-activedescendant'), null);
+  assert.equal(await list.evaluate(node => node.scrollTop + node.clientHeight === node.scrollHeight), true);
+  assert.deepEqual(JSON.parse(await selection.inputValue()), expected);
+  await page.keyboard.press('ArrowUp');
+  assert.equal(await input.getAttribute('aria-activedescendant'), 'promotion-tom-option-mt49');
+  await page.evaluate(bounded => {
+    if (bounded) document.getElementById('settings-scroll').scrollTop = 0;
+    else window.scrollTo(0, 0);
+  }, dirty.bounded);
+  await list.waitFor({ state: 'hidden', timeout: 5000 });
+  assert.equal(await input.getAttribute('aria-activedescendant'), null);
+  await page.keyboard.press('Enter');
+  assert.deepEqual(JSON.parse(await selection.inputValue()), expected);
+  assert.equal(writes.length, before);
+  await page.evaluate(() => window.accessibilitySettings.discardDraft());
+}
+
+async function verifyPromotionTomScrollOrder(page, writes) {
+  const before = writes.length;
+  const input = page.locator('#promotion-toms-search');
+  const list = page.locator('#promotion-tom-options');
+  await page.setViewportSize({ width: 390, height: 420 });
+  for (const immediate of [true, false]) {
+    await input.evaluate(node => node.scrollIntoView({ block: 'center' }));
+    await input.fill('Material type');
+    for (let step = 0; step < 8; step++) await page.keyboard.press('ArrowDown');
+    const option = list.locator('#promotion-tom-option-mt7');
+    const initial = await pickerOptionGeometry(option);
+    assert.equal(await input.getAttribute('aria-activedescendant'), 'promotion-tom-option-mt7');
+    assert.ok(initial.scrollTop >= initial.height && initial.midpoint + initial.height > initial.listBottom);
+    // Queue a pane scroll that will grow the list, then scroll the active midpoint out
+    // of the current list. Enter must ignore that row on either side of event delivery.
+    await input.evaluate(async (node, immediate) => {
+      const options = document.getElementById(node.getAttribute('aria-controls'));
+      const row = options.querySelector('[data-active]');
+      const scrolled = new Promise(resolve => options.addEventListener('scroll', resolve, { once: true }));
+      node.scrollIntoView({ block: 'end' });
+      options.scrollTop -= row.getBoundingClientRect().height;
+      if (immediate) node.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true }));
+      await scrolled;
+    }, immediate);
+    if (!immediate) await page.keyboard.press('Enter');
+    assert.equal(await input.getAttribute('aria-activedescendant'), null);
+    const grown = await pickerOptionGeometry(option);
+    assert.ok(initial.midpoint + initial.scrollTop - grown.scrollTop > initial.listBottom);
+    assert.ok(grown.midpoint > grown.listTop && grown.midpoint < grown.listBottom);
+    assert.deepEqual(JSON.parse(await page.locator('#promotion-toms-selection').inputValue()), ['aeb', 'ebk']);
+    await page.keyboard.press('Escape');
+  }
   assert.equal(writes.length, before);
 }
 
@@ -2642,8 +2759,13 @@ async function runSourceComponents(artifacts) {
       await page.locator('#settings-nav-workflow').click();
       await page.locator('#settings-workflow').waitFor({ state: 'visible' });
       if (configuration.name === 'desktop') {
-        await verifyPromotionTomFooter(page, writes, 420);
-        await verifyPromotionTomFooter(page, writes, 350);
+        // Cover rows still visible, partially clipped and beyond the new list edge.
+        // Near the end, document scrolling clamps scrollTop before the return to a pane.
+        for (const [height, index] of [[420, 0], [420, 2], [420, 3], [500, 4], [500, 25], [350, 0], [350, 48]]) {
+          await verifyPromotionTomFooter(page, writes, height, index);
+        }
+        await verifyPromotionTomScrollOrder(page, writes);
+        for (const height of [420, 350]) await verifyPromotionTomRapidSelection(page, writes, height);
         await verifyPromotionTomPendingScroll(page, writes);
         await page.setViewportSize({ width: configuration.width, height: configuration.height });
         await page.waitForFunction(() => document.getElementById('settings-view').classList.contains('bounded'));

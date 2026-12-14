@@ -1490,14 +1490,19 @@ export function createSettingsController({
     domainEditors.closeCodePicker();
   }
 
-  function positionPromotionTomPicker(reveal = false) {
+  function positionPromotionTomPicker({ reveal = false, keyboardOption } = {}) {
     const search = dom.promotionTomSearch;
+    const list = dom.promotionTomOptions;
+    // An independent reposition can grow the list before its pending scroll event.
+    // Only a row validated by the initiating keystroke can survive its own reflow.
+    const active = keyboardOption ?? activePromotionTomOption();
     if (document.activeElement === search && search.getClientRects().length) {
       const pane = root.classList.contains('bounded') ? dom.scroller : null;
-      if (!positionSettingsPicker(search, dom.promotionTomOptions, pane, reveal)) closePromotionTomPicker();
+      if (!positionSettingsPicker(search, list, pane, reveal)) return closePromotionTomPicker();
+      if (keyboardOption && list.contains(keyboardOption)) scrollPickerOption(list, keyboardOption);
     }
     // Validate the final list position, including while its scrollbar owns focus.
-    activePromotionTomOption();
+    return active && activePromotionTomOption();
   }
 
   function openPromotionTomPicker() {
@@ -1517,10 +1522,10 @@ export function createSettingsController({
     dom.promotionTomOptions.hidden = options.length === 0;
     dom.promotionTomSearch.setAttribute('aria-expanded', String(options.length > 0));
     dom.promotionTomEmpty.textContent = options.length ? '' : 'No material types match this search.';
-    positionPromotionTomPicker(true);
+    positionPromotionTomPicker({ reveal: true });
   }
 
-  function selectPromotionTom(option) {
+  function selectPromotionTom(option, { keyboard = false } = {}) {
     if (!canEditPromotionToms() || !option || dom.promotionTomOptions.hidden ||
         !dom.promotionTomOptions.contains(option)) return;
     const code = option.dataset.tomCode;
@@ -1530,11 +1535,14 @@ export function createSettingsController({
     option.setAttribute('aria-selected', String(!hasCode));
     const footerHidden = dom.saveBar.hidden;
     draftChanged();
-    if (footerHidden !== dom.saveBar.hidden) {
+    const footerChanged = footerHidden !== dom.saveBar.hidden;
+    if (footerChanged) {
       // A pending scroll can run before ResizeObserver and dismiss the open list
       // against the shrunken pane before Settings switches to document scrolling.
       syncSettingsScrolling?.();
-      positionPromotionTomPicker();
+    }
+    if (keyboard || footerChanged) {
+      positionPromotionTomPicker({ reveal: keyboard && footerChanged, keyboardOption: keyboard ? option : null });
     }
   }
 
@@ -1555,8 +1563,7 @@ export function createSettingsController({
     if (event.key === 'Enter' && !event.isComposing) {
       event.preventDefault();
       if (!event.repeat) {
-        positionPromotionTomPicker();
-        selectPromotionTom(activePromotionTomOption());
+        selectPromotionTom(positionPromotionTomPicker(), { keyboard: true });
       }
     } else if (event.key === 'Escape' && (!list.hidden || dom.promotionTomEmpty.textContent)) {
       event.preventDefault();
