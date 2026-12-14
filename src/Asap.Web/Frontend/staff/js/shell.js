@@ -29,6 +29,7 @@ export function createStaffShell({ root, sessionIdentity, getContext, settingsSc
     // error or another feature's announcement retains presentation ownership.
     const current = () => !disposed && sequence === announcementSequence;
     const clear = () => { if (current()) announce(''); };
+    clear.isCurrent = current;
     clear.update = text => { if (current()) dom.status.textContent = text; };
     return clear;
   }

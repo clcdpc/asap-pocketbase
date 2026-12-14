@@ -399,7 +399,7 @@ export function createSettingsController({
     pendingDeletedFormats: [],
     savedRejectionTemplateId: '',
     awaitingReload: false,
-    conflict: false,
+    conflict: null,
     awaitingReloadMutation: null,
     outcomeUncertain: false,
     unconfirmedMutation: null,
@@ -1254,6 +1254,8 @@ export function createSettingsController({
   }
 
   function clearRecoveryFeedback() {
+    state.conflict?.clear();
+    state.conflict = null;
     const feedback = recoveryFeedback;
     recoveryFeedback = null;
     feedback?.clear?.();
@@ -1273,6 +1275,7 @@ export function createSettingsController({
       }
       if (typeof clearAnnouncement === 'function') clearAnnouncement();
     };
+    clear.isCurrent = () => notificationGeneration === generation && clearAnnouncement?.isCurrent?.() !== false;
     clear.update = text => {
       if (notificationGeneration === generation) dom.message.textContent = text;
       clearAnnouncement?.update?.(text);
@@ -1285,27 +1288,32 @@ export function createSettingsController({
     return clearOperationNotification;
   }
 
+  function notifyMutationOutcome(message, kind) {
+    const detail = state.awaitingReloadMutation && recoveryFeedback?.message;
+    const clear = notifyOperation(detail ? `${message} ${detail}` : message, kind);
+    // The combined announcement replaces the read error's notification generation.
+    if (state.awaitingReloadMutation) recoveryFeedback = { ...recoveryFeedback, clear };
+    return clear;
+  }
+
   function notifyFooterOutcome(message, kind) {
-    if (state.awaitingReloadMutation && recoveryFeedback?.message) {
-      // The combined announcement replaces the read error's notification generation.
-      recoveryFeedback.clear = notifyOperation(`${message} ${recoveryFeedback.message}`, kind);
-    } else {
-      notifyOperation(message, kind);
-    }
+    const clear = notifyMutationOutcome(message, kind);
     if (state.visible && !root.classList.contains('bounded')) {
       dom.message.scrollIntoView?.({ block: 'center', inline: 'nearest' });
     }
-    return clearOperationNotification;
+    return clear;
   }
 
   const cleanConflictMessage = 'These settings changed elsewhere. Reload current settings before making changes.';
 
   function reportConflict(action) {
-    state.conflict = true;
-    const message = isDirty()
+    const retained = isDirty();
+    const message = retained
       ? `These settings changed elsewhere. Your edits are retained. Copy any edits you need to keep, then discard changes and reload before ${action}.`
       : cleanConflictMessage;
-    recoveryFeedback = { ...recoveryFeedback, action: 'conflict', clear: notifyFooterOutcome(message, 'error') };
+    // A diagnostic can report its read failure in a separate live region.
+    // The original conflict still owns its own header and status generation.
+    state.conflict = { retained, clear: notifyFooterOutcome(message, 'error') };
   }
 
   function restoreSettingsActionFocus(hadFocus, target = dom.refresh) {
@@ -1372,18 +1380,20 @@ export function createSettingsController({
     const dirty = isDirty();
     const settingsDirty = hasSettingsDraft();
     const readFailure = recoveryFeedback?.message;
-    if (!dirty && recoveryFeedback?.action === 'conflict') {
-      recoveryFeedback.clear.update(cleanConflictMessage);
+    if (!dirty && state.conflict?.retained) {
+      state.conflict.retained = false;
+      state.conflict.clear.update(cleanConflictMessage);
     }
+    const conflicted = Boolean(state.conflict);
     const catalogUnavailable = state.data !== null && isSystem() && !state.organizationsReady && !state.loading;
     const discarding = state.loading === 'discard';
-    const needsAttention = dirty || discarding || state.conflict || state.awaitingReload || state.outcomeUncertain ||
+    const needsAttention = dirty || discarding || conflicted || state.awaitingReload || state.outcomeUncertain ||
       state.saving || catalogUnavailable || Boolean(readFailure);
     dom.saveBar.classList.toggle('attention', needsAttention);
     dom.saveBar.hidden = !needsAttention;
-    dom.save.disabled = !settingsDirty || state.conflict || state.awaitingReload || state.saving ||
+    dom.save.disabled = !settingsDirty || conflicted || state.awaitingReload || state.saving ||
       (isSystem() && (state.loading || !state.organizationsReady));
-    const brandingLocked = state.conflict || state.awaitingReload || Boolean(state.pendingMutation);
+    const brandingLocked = conflicted || state.awaitingReload || Boolean(state.pendingMutation);
     const logoReset = state.scalarIntents.has(LOGO_RESET_KEY);
     dom.saveLogo.disabled = brandingLocked || logoReset;
     dom.clearLogo.disabled = brandingLocked || !isSystem() && (logoReset || !hasSavedLibraryLogo());
@@ -1392,14 +1402,14 @@ export function createSettingsController({
     if (state.loading) dom.discard.setAttribute('aria-disabled', 'true');
     else dom.discard.removeAttribute('aria-disabled');
     dom.saveTitle.textContent = state.outcomeUncertain ? 'Outcome uncertain; reload needed'
-      : state.conflict ? dirty ? 'Conflict; edits retained' : 'Conflict; reload needed'
+      : conflicted ? dirty ? 'Conflict; edits retained' : 'Conflict; reload needed'
       : state.awaitingReload ? 'Saved; reload needed'
       : state.saving ? 'Saving settings…' : dirty ? 'Unsaved changes' : catalogUnavailable ? 'Reload needed' : 'No unsaved changes';
     const canDiscard = dirty && !state.loading && !state.pendingMutation && !state.awaitingReload;
     const canRetryDiscard = recoveryFeedback?.action === 'discard' && canDiscard;
     const guidance = state.outcomeUncertain
       ? 'The request may have committed. Reload current settings before retrying.'
-      : state.conflict
+      : conflicted
       ? canDiscard ? 'Copy any edits you need to keep, then discard changes and reload current settings before saving again.'
         : 'Reload current settings before saving again.'
       : state.awaitingReload
@@ -2663,7 +2673,7 @@ export function createSettingsController({
         // The retained draft can still use its catalog and version, but reentry needs current Settings.
         state.settingsRefreshRequired = true;
         const clear = report('Settings edits changed during reload. Current values were not applied.', 'warning');
-        recoveryFeedback = { ...recoveryFeedback, clear };
+        if (clear) recoveryFeedback = { ...recoveryFeedback, clear };
         return false;
       }
       clearRecoveryFeedback();
@@ -2675,7 +2685,6 @@ export function createSettingsController({
       if (!staffReview) {
         state.awaitingReload = false; state.awaitingReloadMutation = null; state.outcomeUncertain = false; state.unconfirmedMutation = null;
       }
-      state.conflict = false;
       const sameScope = String(state.data?.orgId) === context.scope && String(data.orgId) === context.scope;
       const resolveRow = sameScope ? domainEditors.captureSavedRowFocus() : null;
       populate(data, { preservePatronCodeFocus: sameScope, preserveCommonAuthorsFocus: sameScope && !resolveRow });
@@ -2702,7 +2711,7 @@ export function createSettingsController({
       } else if (state.activePanel === 'staff') void loadStaffAccess({ silent: true });
       if (!loadState.isCurrent() || !isSettingsContextCurrent(context) || !state.visible) return false;
       accepted = true;
-      if (options.discard) report('Settings changes discarded.', 'success');
+      if (options.discard && clearLoading?.isCurrent?.() !== false) report('Settings changes discarded.', 'success');
       return true;
     } catch (error) {
       if (loadState.isCurrent() && isSettingsContextCurrent(context) && state.visible) {
@@ -2711,7 +2720,7 @@ export function createSettingsController({
           const detail = error.message || 'Settings could not be loaded.';
           const clear = report(state.outcomeUncertain
             ? 'Settings change outcome is still uncertain. Current values could not be reloaded; try again before editing.'
-            : detail, 'error');
+            : detail, 'error') ?? recoveryFeedback?.clear;
           if (String(state.data?.orgId) === context.scope &&
               (options.discard || recoveryFeedback?.message || state.conflict || state.awaitingReload || isSystem() || isDirty())) {
             recoveryFeedback = { action: state.loading, message: detail, clear };
@@ -3470,13 +3479,13 @@ export function createSettingsController({
       dom.brandingStatus.textContent = refreshed
         ? clear ? 'Image cleared; effective logo refreshed.' : 'Logo saved; effective logo refreshed.'
         : 'Image change saved, but effective branding could not be refreshed. Reload before editing.';
-      notify(dom.brandingStatus.textContent, refreshed ? 'success' : 'error');
+      notifyMutationOutcome(dom.brandingStatus.textContent, refreshed ? 'success' : 'error');
     } catch (error) {
       recordFailure(mutation, error, 'Settings change outcome is uncertain. Reload current values before retrying.');
       if (!isSettingsOperationCurrent(mutation)) return;
       if (committed) {
         dom.brandingStatus.textContent = 'Image change saved, but effective branding could not be refreshed. Reload before editing.';
-        notify(dom.brandingStatus.textContent, 'error');
+        notifyMutationOutcome(dom.brandingStatus.textContent, 'error');
         return;
       }
       if (isUnconfirmedMutationFailure(error, mutation)) {
@@ -3619,7 +3628,7 @@ export function createSettingsController({
         ? { ...row, isActive: active, version: response.data.version } : row);
       renderOrganizations();
       const refreshed = await load({ silent: true, owner: mutation });
-      if (isSettingsOperationCurrent(mutation)) notify(refreshed
+      if (isSettingsOperationCurrent(mutation)) notifyMutationOutcome(refreshed
         ? committedMessage
         : `${committedMessage} Current values could not be refreshed.`,
       refreshed ? 'success' : 'error');
@@ -3694,7 +3703,6 @@ export function createSettingsController({
         acceptOrganizationCatalog(organizations);
         state.staffUsers = []; state.staffAccessLoaded = false; state.lastStaffCleanup = null;
         populateScopeOptions();
-        state.conflict = false;
         populate(data, { preserveCommonAuthorsFocus: sameScope });
         state.settingsRefreshRequired = false;
         renderStaffUsers(); dom.form.hidden = false; syncMutationLock(); dom.refresh.disabled = false;
@@ -3792,7 +3800,7 @@ export function createSettingsController({
     if (replaced) {
       cancelSettingsOperations();
       pendingCommonAuthorsFocus = false;
-      state.pendingMutation = null; state.saving = false; state.conflict = false; state.outcomeUncertain = false; state.awaitingReload = false; state.awaitingReloadMutation = null; state.unconfirmedMutation = null;
+      state.pendingMutation = null; state.saving = false; state.outcomeUncertain = false; state.awaitingReload = false; state.awaitingReloadMutation = null; state.unconfirmedMutation = null;
       syncMutationLock(); dom.form.removeAttribute('aria-busy');
       releaseLogoDraft();
       state.data = null;

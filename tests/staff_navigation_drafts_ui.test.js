@@ -445,6 +445,80 @@ for (const scope of ['system', '2']) {
   }
 }
 
+test('Settings reentry treats the numeric System link as the same scope across category history', () =>
+  fixture('?stage=settings&settingsScope=1#settings-patron', async ui => {
+    assert.equal(ui.get('#settings-view').hidden, false);
+    assert.equal(ui.get('#settings-scope').value, 'system');
+    ui.edit('#patron-login-note', 'Keep this draft');
+    ui.get('#settings-nav-workflow').click();
+    await ui.back();
+    assert.equal(ui.get('#settings-patron').hidden, false);
+    await ui.forward();
+    assert.equal(ui.get('#settings-workflow').hidden, false);
+    assert.equal(ui.get('#patron-login-note').value, 'Keep this draft');
+    assert.equal(ui.confirms.length, 0);
+    assert.equal(ui.calls.filter(call => call.url.includes('/settings?')).length, 1);
+  }));
+
+for (const result of ['interrupted', 'failed']) {
+  test(`Settings reentry after a conflict when the diagnostic preload is ${result}`, () =>
+    fixture('?stage=settings&settingsScope=system#settings-patron', async ui => {
+      const read = Promise.withResolvers();
+      ui.setApi(({ pathname, init }) => {
+        if (!pathname.endsWith('/settings')) return;
+        return init.method === 'POST' ? response(409, { code: 'stale_version' }) : read.promise;
+      });
+      const header = ui.get('#settings-message');
+      ui.allowDiscard();
+      ui.edit('#patron-login-note', 'My edit');
+      ui.get('#settings-save').click();
+      await until(() => /edits are retained/.test(header.textContent), 'Conflict');
+      ui.get('#settings-nav-polaris').click();
+      ui.get('#btn-test-polaris').click();
+      await until(() => ui.get('#settings-refresh').disabled, 'Diagnostic reads saved Settings first');
+      if (result === 'interrupted') ui.edit('#patron-login-note', 'Newer edit');
+      read.resolve(result === 'failed' ? response(503, { message: 'Read unavailable' })
+        : response(200, settingsSnapshot('system')));
+      await until(() => /could not start/.test(ui.get('#polaris-test-result').textContent), 'Diagnostic stopped');
+      assert.match(header.textContent, /edits are retained/);
+      ui.edit('#patron-login-note', 'Saved login note');
+      assert.doesNotMatch(header.textContent + ui.get('#app-status').textContent, /retained/);
+      assert.match(ui.get('#settings-save-title').textContent, /Conflict/);
+      ui.setApi(null);
+      ui.get('[data-view="queue"]').click();
+      await until(() => !ui.get('#queue-view').hidden, 'Departure after reversion');
+      ui.get('[data-view="settings"]').click();
+      await until(() => !ui.get('#settings-view').hidden, 'Authoritative return');
+      assertSettingsRecoveryRetired(ui);
+      assert.equal(ui.calls.filter(postedCommand).length, 1, 'Only the conflicted Save was submitted');
+    }));
+}
+
+test('Settings reentry recovery preserves a newer failed scope announcement when Discard succeeds', () =>
+  fixture('?stage=settings&settingsScope=system#settings-patron', async ui => {
+    const read = Promise.withResolvers();
+    const error = 'Library B unavailable';
+    ui.setApi(({ pathname, parsed }) => {
+      if (!pathname.endsWith('/settings')) return;
+      return parsed.searchParams.get('orgId') === '3' ? response(503, { message: error }) : read.promise;
+    });
+    ui.allowDiscard();
+    ui.edit('#patron-login-note', 'My edit');
+    ui.get('#settings-discard').click();
+    await until(() => ui.get('#settings-refresh').disabled, 'Discard pending');
+    ui.edit('#patron-login-note', 'Saved login note');
+    const scope = ui.get('#settings-scope');
+    scope.value = '3';
+    scope.dispatchEvent(new ui.dom.window.Event('change'));
+    await until(() => ui.get('#app-status').textContent === error, 'Scope failure announced');
+    assert.equal(ui.get('#settings-save-detail').textContent, 'Discarding settings changes...');
+    read.resolve(response(200, { ...settingsSnapshot('system'), version: 'current' }));
+    await until(() => ui.get('.settings-save-bar').hidden, 'Discard settled');
+    assert.equal(ui.get('#settings-version').value, 'current');
+    assert.equal(ui.get('#settings-message').textContent, error);
+    assert.equal(ui.get('#app-status').textContent, error);
+  }));
+
 test('Settings reentry rejects invalid snapshots and ignores a late failure after switching views', () =>
   fixture('?stage=settings&settingsScope=2#settings-patron', async ui => {
     const results = [settingsSnapshot('3'), { ...settingsSnapshot('2'), version: ' ' }];
@@ -1301,21 +1375,35 @@ test('Settings lifecycle retires inline template validation when Reset consumes 
     assert.equal(subject.getAttribute('aria-describedby'), help);
   }));
 
-for (const operation of ['save', 'reset']) {
+for (const operation of ['save', 'reset', 'logo', 'participation']) {
+  const scope = ['save', 'reset'].includes(operation) ? '2' : 'system';
   test('Settings lifecycle retires the entire failed ' + operation + ' refresh on same-scope return', () =>
-    fixture('?stage=settings&settingsScope=2#settings-patron', async ui => {
-      const error = 'Current library values unavailable.';
+    fixture(`?stage=settings&settingsScope=${scope}#settings-patron`, async ui => {
+      const error = 'Current values unavailable.';
       const status = () => ['#settings-message', '#app-status'].map(selector => ui.get(selector).textContent);
       ui.setApi(({ pathname, init }) => {
+        if (pathname.endsWith('/settings/logo')) {
+          return response(200, { code: 'branding_saved', data: { organizationId: 1, hasLogo: false, version: 'committed' } });
+        }
+        if (pathname.endsWith('/organizations/2/deactivate')) {
+          ui.setOrganizations([systemOrganization, libraryOrganization(2, 'Library A', false), libraryOrganization(3, 'Library B')]);
+          return response(200, { code: 'deactivated', data: { organizationId: 2, revokedPatronSessions: 0, version: 'org-2-v2' } });
+        }
         if (!pathname.endsWith('/settings') && !pathname.endsWith('/settings/reset')) return;
         return init.method === 'POST'
           ? response(200, { code: operation === 'save' ? 'saved' : 'reset', data: { orgId: '2', version: 'committed' } })
           : response(503, { message: error });
       });
       ui.allowDiscard();
-      if (operation === 'save') ui.edit('#patron-login-note', 'Commit this edit');
-      else ui.get('#settings-reset-trigger').click();
-      ui.get('#settings-' + operation).click();
+      if (operation === 'logo') ui.get('#clear-branding-logo').click();
+      else if (operation === 'participation') {
+        ui.get('#settings-nav-polaris').click();
+        participationSwitch(ui, 2).click();
+      } else {
+        if (operation === 'save') ui.edit('#patron-login-note', 'Commit this edit');
+        else ui.get('#settings-reset-trigger').click();
+        ui.get('#settings-' + operation).click();
+      }
       await until(() => status().every(message => message.includes('could not be refreshed') && message.includes(error)),
         'Both announcements include the committed operation and the read failure');
       assert.ok(ui.get('#settings-save-detail').textContent.includes(error));
@@ -1323,8 +1411,9 @@ for (const operation of ['save', 'reset']) {
       await until(() => !ui.get('#queue-view').hidden, 'Queue accepted');
       ui.setApi(null);
       ui.get('[data-view="settings"]').click();
-      await until(() => !ui.get('#settings-view').hidden && !ui.get('#settings-form').inert, 'Same library recovered');
-      assert.equal(ui.params().get('settingsScope'), '2');
+      await until(() => !ui.get('#settings-view').hidden && !ui.get('#settings-form').inert, 'Same scope recovered');
+      assert.equal(ui.params().get('settingsScope'), scope);
+      assert.equal(ui.calls.filter(postedCommand).length, 1);
       assert.equal(ui.get('.settings-save-bar').hidden, true);
       assert.equal(ui.get('#settings-save-detail').textContent, '');
       assert.deepEqual(status(), ['', '']);
