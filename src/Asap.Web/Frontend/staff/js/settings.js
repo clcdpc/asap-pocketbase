@@ -939,7 +939,8 @@ export function createSettingsController({
       return;
     }
     if (state.awaitingReload || state.outcomeUncertain) {
-      reportDraftRecovery('Refresh settings to reconcile the previous change before reviewing drafts or retrying.');
+      notifyReview('Refresh settings to reconcile the previous change before reviewing drafts or retrying.', 'warning');
+      dom.refresh.focus();
       return;
     }
     if (state.pendingMutation || state.loading || dom.form.hidden || dom.form.inert) {
@@ -1036,7 +1037,25 @@ export function createSettingsController({
   function markUnconfirmedMutation(message, report = notify) {
     state.outcomeUncertain = true;
     state.awaitingReload = true;
-    report(message, 'error');
+    notifyReview(message, 'error', report);
+  }
+
+  function notifyReview(message, kind, report = notify) {
+    const review = state.unconfirmedMutation || state.awaitingReloadMutation;
+    const clear = report(message, kind);
+    if (review && typeof clear === 'function') review.clearNotice = clear;
+    return clear;
+  }
+
+  function retireMutationReview() {
+    const review = state.unconfirmedMutation || state.awaitingReloadMutation;
+    review?.clearNotice?.();
+    review?.clearDeparture?.();
+    review?.clearStaffStatus?.();
+    state.unconfirmedMutation = null;
+    state.outcomeUncertain = false;
+    state.awaitingReloadMutation = null;
+    state.awaitingReload = false;
   }
 
   function syncMutationLock() {
@@ -1045,6 +1064,9 @@ export function createSettingsController({
 
   function holdSettingsMutation(operation) {
     cancelPolarisTest();
+    // A completed scope read can still be waiting for navigation consent.
+    scopePreparation = null;
+    reads.begin('administration-scope').abort();
     reads.begin('administration-settings').abort();
     reads.begin('administration-staff-access').abort();
     reads.begin('administration-patron-codes').abort();
@@ -1081,6 +1103,7 @@ export function createSettingsController({
     clearScopeReadError = null;
     clearRecoveryFeedback();
     if (!sameScope) {
+      retireMutationReview();
       clearOperationNotification?.();
       clearOperationNotification = null;
     }
@@ -1226,17 +1249,19 @@ export function createSettingsController({
       (method !== 'DELETE' || user.active === false) && (method !== 'POST' || user.active === true);
   }
 
-  function setStaffStatus(message, kind = '') {
+  function setStaffStatus(message, kind = '', review = null) {
     if (!dom.staffStatus) return;
     const generation = ++staffStatusGeneration;
     dom.staffStatus.textContent = message || '';
     dom.staffStatus.className = `settings-result${kind ? ` ${kind}` : ''}`;
-    return () => {
+    const clear = () => {
       if (staffStatusGeneration === generation) {
         dom.staffStatus.textContent = '';
         dom.staffStatus.className = 'settings-result';
       }
     };
+    if (review) review.clearStaffStatus = clear;
+    return clear;
   }
 
   function retireStaffEmailValidation(control) {
@@ -2691,9 +2716,7 @@ export function createSettingsController({
       const wasHidden = dom.form.hidden;
       const review = state.unconfirmedMutation || state.awaitingReloadMutation;
       const staffReview = review?.slot === 'administration-staff-mutation';
-      if (!staffReview) {
-        state.awaitingReload = false; state.awaitingReloadMutation = null; state.outcomeUncertain = false; state.unconfirmedMutation = null;
-      }
+      if (!staffReview) retireMutationReview();
       const sameScope = String(state.data?.orgId) === context.scope && String(data.orgId) === context.scope;
       const resolveRow = sameScope ? domainEditors.captureSavedRowFocus() : null;
       populate(data, { preservePatronCodeFocus: sameScope, preserveCommonAuthorsFocus: sameScope && !resolveRow });
@@ -2712,9 +2735,11 @@ export function createSettingsController({
         const reviewed = await loadStaffAccess({ silent: true, discard: true, owner: options.owner });
         if (!loadState.isCurrent() || !isSettingsContextCurrent(context)) return false;
         if (!reviewed) {
-          report(state.outcomeUncertain
-            ? 'The staff change is still uncertain. Reload the roster to review saved staff access before retrying.'
-            : 'The staff change committed. Reload the roster to review saved staff access before editing again.', 'warning');
+          if (state.awaitingReload && clearLoading?.isCurrent?.() !== false) {
+            notifyReview(state.outcomeUncertain
+              ? 'The staff change is still uncertain. Reload the roster to review saved staff access before retrying.'
+              : 'The staff change committed. Reload the roster to review saved staff access before editing again.', 'warning', report);
+          }
           return false;
         }
       } else if (state.activePanel === 'staff') void loadStaffAccess({ silent: true });
@@ -2727,9 +2752,9 @@ export function createSettingsController({
         state.organizationsReady = false;
         if (!isAbortError(error) && error.status !== 401) {
           const detail = error.message || 'Settings could not be loaded.';
-          const clear = report(state.outcomeUncertain
-            ? 'Settings change outcome is still uncertain. Current values could not be reloaded; try again before editing.'
-            : detail, 'error') ?? recoveryFeedback?.clear;
+          const clear = (state.outcomeUncertain
+            ? notifyReview('Settings change outcome is still uncertain. Current values could not be reloaded; try again before editing.', 'error', report)
+            : report(detail, 'error')) ?? recoveryFeedback?.clear;
           if (String(state.data?.orgId) === context.scope &&
               (options.discard || recoveryFeedback?.message || state.conflict || state.awaitingReload || isSystem() || isDirty())) {
             recoveryFeedback = { action: state.loading, message: detail, clear };
@@ -2779,37 +2804,41 @@ export function createSettingsController({
     if (hasStaffDraft() && !options.discard && !options.preserve) return false;
     const snapshot = snapshotDrafts();
     const loadState = beginSettingsOperation('administration-staff-access');
+    const review = state.unconfirmedMutation || state.awaitingReloadMutation;
+    const staffReview = review?.slot === 'administration-staff-mutation' ? review : null;
     const clearLoading = !options.silent ? setStaffStatus(`Loading staff access for ${scopedStaffLabel()}...`) : null;
     if (dom.staffRefresh) dom.staffRefresh.disabled = true;
     try {
-      const review = state.unconfirmedMutation || state.awaitingReloadMutation;
-      if (review?.slot === 'administration-staff-mutation' && String(review.staffId) === String(loadState.context.owner.id)) {
+      if (staffReview && String(staffReview.staffId) === String(loadState.context.owner.id)) {
         if (!await refreshCurrentStaff(loadState.context.owner) || !isSettingsOperationCurrent(loadState)) return false;
       }
       const usersResponse = await authorizedJson(staffUsersUrl(), { signal: loadState.signal });
       if (!isSettingsOperationCurrent(loadState)) return false;
       if (snapshot !== snapshotDrafts()) {
-        setStaffStatus('Edits changed during roster reload. Save or discard the edits before reloading again.', 'warning');
+        setStaffStatus('Edits changed during roster reload. Save or discard the edits before reloading again.', 'warning', staffReview);
         return false;
       }
       const users = usersResponse?.data ?? usersResponse ?? {};
+      if (staffReview && (!Array.isArray(users.users) ||
+          users.users.some(user => !isCanonicalPositiveInt64Id(user?.id) || !isNonemptyString(user.version)))) {
+        setStaffStatus('The staff roster is incomplete. Reload before editing again.', 'error', staffReview);
+        return false;
+      }
       state.staffUsers = Array.isArray(users.users) ? users.users : [];
       state.staffCanAssignSuperAdmin = Boolean(users.canAssignSuperAdmin);
       state.staffAccessLoaded = true;
-      if (review?.slot === 'administration-staff-mutation') {
-        state.unconfirmedMutation = null; state.outcomeUncertain = false; state.awaitingReload = false; state.awaitingReloadMutation = null;
-      }
+      if (staffReview) retireMutationReview();
       syncMutationLock();
       if (options.discard) resetStaffCreateDraft();
       renderStaffUsers({ discard: options.discard === true });
       returningStaffEditors.clear();
       updateDirtyState();
       onRefreshed(loadState.context.owner, { kind: 'staff', scope: loadState.context.scope,
-        changed: review?.slot === 'administration-staff-mutation', confirmed: review?.outcome === 'committed' });
+        changed: Boolean(staffReview), confirmed: staffReview?.outcome === 'committed' });
       return true;
     } catch (error) {
       if (isSettingsOperationCurrent(loadState) && !isAbortError(error) && error.status !== 401) {
-        setStaffStatus(error.message || 'Staff access could not be loaded.', 'error');
+        setStaffStatus(error.message || 'Staff access could not be loaded.', 'error', staffReview);
       }
       return false;
     } finally {
@@ -2861,14 +2890,14 @@ export function createSettingsController({
       const refreshed = await loadStaffAccess({ silent: true, owner: mutation, preserve: true });
       if (isSettingsOperationCurrent(mutation)) setStaffStatus(refreshed
         ? committedMessage : `${committedMessage} Staff access could not be refreshed.`,
-      refreshed ? 'success' : 'error');
+      refreshed ? 'success' : 'error', refreshed ? null : mutation);
       return isSettingsOperationCurrent(mutation) ? response : null;
     } catch (error) {
       const failureMessage = staffMutationFailure(error, options.method);
       recordFailure(mutation, error, failureMessage);
       if (!isSettingsOperationCurrent(mutation)) return null;
       if (mutation.outcome === 'committed') {
-        setStaffStatus(`${successMessage} Current staff session and roster could not be refreshed. Reload before editing again.`, 'error');
+        setStaffStatus(`${successMessage} Current staff session and roster could not be refreshed. Reload before editing again.`, 'error', mutation);
         return null;
       }
       if (error.status === 409) {
@@ -2876,7 +2905,7 @@ export function createSettingsController({
         if (!isSettingsOperationCurrent(mutation)) return null;
         setStaffStatus(failureMessage, 'error');
       } else if (error.status !== 401 && !isAbortError(error)) {
-        setStaffStatus(failureMessage, 'error');
+        setStaffStatus(failureMessage, 'error', state.unconfirmedMutation);
       }
       return null;
     } finally {
@@ -3673,7 +3702,7 @@ export function createSettingsController({
     }
     if (state.outcomeUncertain) {
       dom.scope.value = state.scope;
-      notify('Reload current settings to verify the uncertain change before switching scope.', 'warning');
+      notifyReview('Reload current settings to verify the uncertain change before switching scope.', 'warning');
       return;
     }
     dom.scope.value = state.scope;
@@ -3710,7 +3739,7 @@ export function createSettingsController({
         const staffReview = sameScope && state.awaitingReloadMutation?.slot === 'administration-staff-mutation';
         cancelSettingsOperations({ sameScope }); releaseLogoDraft();
         state.scope = scope;
-        if (!staffReview) { state.awaitingReload = false; state.awaitingReloadMutation = null; }
+        if (sameScope && !staffReview) retireMutationReview();
         acceptOrganizationCatalog(organizations);
         state.staffUsers = []; state.staffAccessLoaded = false; state.lastStaffCleanup = null;
         populateScopeOptions();
@@ -3811,7 +3840,7 @@ export function createSettingsController({
     if (replaced) {
       cancelSettingsOperations();
       pendingCommonAuthorsFocus = false;
-      state.pendingMutation = null; state.saving = false; state.outcomeUncertain = false; state.awaitingReload = false; state.awaitingReloadMutation = null; state.unconfirmedMutation = null;
+      state.pendingMutation = null; state.saving = false;
       syncMutationLock(); dom.form.removeAttribute('aria-busy');
       releaseLogoDraft();
       state.data = null;
@@ -4201,6 +4230,10 @@ export function createSettingsController({
     isDirty,
     hasPendingMutation: () => Boolean(state.pendingMutation),
     hasUnconfirmedOutcome: () => state.outcomeUncertain,
+    reportBlocked(message) {
+      const clear = announce(message, 'warning');
+      if (state.unconfirmedMutation && typeof clear === 'function') state.unconfirmedMutation.clearDeparture = clear;
+    },
     inspectDeparture() {
       const recoveryBlocked = !disposed && !emailTest.retainForDeparture();
       return { owner: drafts, dirty: isDirty(),

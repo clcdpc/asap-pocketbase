@@ -280,6 +280,274 @@ async function fixture(route, journey, options = {}) {
 
 const cases = [];
 const test = (name, body) => cases.push({ name, body });
+function selectSettingsScope(ui, value) {
+  const scope = ui.get('#settings-scope');
+  scope.value = value;
+  scope.dispatchEvent(new ui.dom.window.Event('change', { bubbles: true }));
+}
+
+for (const result of ['success', 'failed refresh', 'uncertain', 'rejected', 'pending']) {
+  test('Settings ownership rejects an earlier library preparation after System Save: ' + result, () =>
+    fixture('?stage=settings&settingsScope=system#settings-patron', async ui => {
+      const old = Promise.withResolvers(), save = Promise.withResolvers();
+      const reads = [], writes = [];
+      const form = ui.get('#settings-form'), header = ui.get('#settings-message');
+      let signal, fail = result === 'failed refresh';
+      ui.setApi(({ pathname, parsed, init }) => {
+        if (!pathname.endsWith('/settings')) return;
+        if (init.method === 'POST') {
+          const body = JSON.parse(init.body);
+          writes.push([body.orgId, body.version]);
+          return writes.length === 1 ? save.promise : response(409, { code: 'stale_version' });
+        }
+        const scope = parsed.searchParams.get('orgId');
+        reads.push(scope);
+        if (reads.length === 1) { signal = init.signal; return old.promise; }
+        if (fail) return response(503, { message: 'Refresh unavailable' });
+        const data = settingsSnapshot(scope);
+        data.version = scope + '-current';
+        data.ui_text.loginNote = data.stored.configuredSystem.patron.loginNote = 'New note';
+        return response(200, data);
+      });
+      selectSettingsScope(ui, '2');
+      await until(() => signal, 'Library preparation started');
+      ui.setOrganizations([systemOrganization, libraryOrganization(2, 'Current A'), libraryOrganization(3, 'Library B')]);
+      ui.edit('#patron-login-note', 'New note');
+      ui.get('#settings-save').click();
+      await until(() => writes.length === 1, 'System Save owns the form');
+      const release = async () => {
+        const feedback = [header.textContent, ui.get('#app-status').textContent];
+        old.resolve(result === 'rejected' ? response(503, { message: 'Obsolete failure' }) : response(200, settingsSnapshot('2')));
+        await settle();
+        assert.deepEqual([header.textContent, ui.get('#app-status').textContent], feedback);
+        assert.equal(ui.get('#settings-scope').value, 'system');
+        assert.equal(ui.params().get('settingsScope'), 'system');
+        assert.equal(ui.get('#patron-login-note').value, 'New note');
+        assert.equal(signal.aborted, true);
+      };
+      if (result === 'pending') {
+        await release();
+        assert.equal(form.inert, true);
+        assert.equal(form.getAttribute('aria-busy'), 'true');
+      }
+      const rejected = result === 'rejected', uncertain = result === 'uncertain';
+      save.resolve(uncertain || rejected ? response(uncertain ? 503 : 400, { message: 'Save failed' })
+        : response(200, { code: 'saved', data: { orgId: 'system', version: 'ack' } }));
+      await until(() => !form.hasAttribute('aria-busy'), 'Save settled');
+      if (result !== 'pending') await release();
+      assert.deepEqual(writes, [['system', 'settings-v1']]);
+      assert.deepEqual(reads, rejected || uncertain ? ['2'] : ['2', 'system']);
+      assert.equal(form.inert, fail || uncertain);
+      if (rejected) {
+        assert.equal(ui.get('#settings-save').disabled, false);
+        assert.equal(ui.get('#settings-version').value, 'settings-v1');
+        return;
+      }
+      if (fail || uncertain) {
+        assert.match(header.textContent, fail ? /Refresh unavailable/ : /uncertain/);
+        assert.equal(ui.get('#settings-version').value, 'settings-v1');
+        fail = false;
+        ui.allowDiscard();
+        ui.get('#settings-refresh').click();
+        await until(() => !form.inert, 'Explicit authoritative recovery');
+      }
+      assert.equal(ui.get('#settings-version').value, 'system-current');
+      assert.match(ui.get('#settings-scope option[value="2"]').textContent, /Current A/);
+      selectSettingsScope(ui, '2');
+      await until(() => ui.get('#settings-version').value === '2-current', 'Fresh library snapshot');
+      assert.equal(ui.get('#patron-login-note').value, 'New note');
+      ui.edit('#patron-login-note', 'Library draft');
+      ui.get('#settings-save').click();
+      await until(() => /edits are retained/.test(header.textContent), 'Subsequent genuine conflict');
+      assert.deepEqual(writes, [['system', 'settings-v1'], ['2', '2-current']]);
+      assert.deepEqual(reads, result === 'failed refresh' ? ['2', 'system', 'system', '2'] : ['2', 'system', '2']);
+    }));
+}
+
+for (const action of ['reset', 'logo', 'sync', 'participation', 'blocked sync']) {
+  const source = action === 'reset' ? '2' : 'system';
+  test('Settings ownership during scope preparation and ' + action, () =>
+    fixture('?stage=settings&settingsScope=' + source + '#settings-polaris', async ui => {
+      const pending = Promise.withResolvers();
+      let signal;
+      ui.setApi(({ pathname, init }) => {
+        if (pathname.endsWith('/settings')) { signal = init.signal; return pending.promise; }
+        if (init.method === 'POST') return response(400, { message: 'Rejected change' });
+      });
+      ui.allowDiscard();
+      selectSettingsScope(ui, '3');
+      await until(() => signal, 'Scope preparation started');
+      if (action === 'reset') {
+        ui.get('#settings-reset-trigger').click();
+        ui.get('#settings-reset').click();
+      } else if (action === 'logo') ui.get('#clear-branding-logo').click();
+      else if (action === 'participation') participationSwitch(ui, 2).click();
+      else {
+        if (action === 'blocked sync') ui.edit('#patron-login-note', 'Competing edit');
+        ui.get('#btn-sync-organizations').click();
+      }
+      const blocked = action === 'blocked sync';
+      if (!blocked) await until(() => ui.calls.some(postedCommand) && !ui.get('#settings-form').inert, 'Rejected mutation');
+      else assert.match(ui.get('#settings-message').textContent, /draft|unsaved/i);
+      pending.resolve(response(200, settingsSnapshot('3')));
+      await settle();
+      assert.equal(ui.calls.filter(postedCommand).length, blocked ? 0 : 1);
+      assert.equal(ui.get('#settings-scope').value, blocked ? '3' : source);
+      assert.equal(signal.aborted, !blocked);
+    }));
+}
+
+test('Settings ownership rechecks a completed history target before committing renewed consent', () =>
+  fixture('?stage=settings&settingsScope=system#settings-patron', async ui => {
+    const pending = Promise.withResolvers();
+    let started = false;
+    ui.setApi(({ pathname, init }) => {
+      if (!pathname.endsWith('/settings')) return;
+      if (init.method === 'POST') return response(400, { message: 'Rejected change' });
+      started = true;
+      return pending.promise;
+    });
+    require('./helpers/confirmation.cjs').answerConfirmations(window, () => null);
+    window.history.pushState({}, '', '?stage=settings&settingsScope=2');
+    window.dispatchEvent(new window.PopStateEvent('popstate'));
+    await until(() => started, 'Preparing history target');
+    ui.edit('#patron-login-note', 'Keep draft');
+    pending.resolve(response(200, settingsSnapshot('2')));
+    await until(() => ui.get('#confirmation-dialog')?.open, 'Prepared target awaiting renewed consent');
+    ui.get('#settings-save').click();
+    await until(() => /Rejected change/.test(ui.get('#settings-message').textContent), 'Save rejected with draft unchanged');
+    ui.get('#confirmation-dialog .form-actions button:last-child').click();
+    await settle();
+    assert.equal(ui.params().get('settingsScope'), 'system');
+    assert.equal(ui.get('#settings-scope').value, 'system');
+    assert.equal(ui.get('#patron-login-note').value, 'Keep draft');
+    assert.equal(ui.calls.filter(postedCommand).length, 1);
+  }));
+
+
+for (const recovery of ['direct', 'retry', 'blocked navigation', 'blocked scope', 'superseded']) {
+  test('Settings ownership retires staff uncertainty with competing edits: ' + recovery, () =>
+    fixture('?stage=settings&settingsScope=system', async ui => {
+      const users = ['30', '31'].map(id => ({ id, role: 'staff', organizationId: 2, active: true,
+        userPrincipalName: id + '@example.org', displayName: 'Name ' + id, version: 'v1' }));
+      const pending = [], obsolete = Promise.withResolvers();
+      let scopeSignal, writes = 0, rosterReads = 0;
+      ui.setApi(({ pathname, init }) => {
+        if (pathname.endsWith('/settings') && !scopeSignal) { scopeSignal = init.signal; return obsolete.promise; }
+        if (pathname.endsWith('/users/30') && init.method === 'PUT') {
+          writes++;
+          return response(503, { message: 'Response lost' });
+        }
+        if (pathname.endsWith('/users')) {
+          if (++rosterReads === 1) return response(200, { users });
+          return new Promise(resolve => pending.push(resolve));
+        }
+      });
+      const row = id => '[data-staff-id="' + id + '"]';
+      const name = id => row(id) + ' input[type="text"]';
+      const form = ui.get('#settings-form'), header = ui.get('#settings-message');
+      const status = ui.get('#app-status'), roster = ui.get('#staff-access-status');
+      const reload = ui.get('#settings-refresh');
+      ui.get('#settings-nav-staff').click();
+      await until(() => ui.get(row('31')), 'Two accounts');
+      selectSettingsScope(ui, '2');
+      await until(() => scopeSignal, 'Preparing another roster scope');
+      for (const { id } of users) {
+        ui.get(row(id) + ' .settings-staff-summary').click();
+        ui.edit(name(id), 'Draft ' + id);
+      }
+      const button = [...ui.get(row('30')).querySelectorAll('button')].find(item => item.textContent === 'Save changes');
+      button.click();
+      await until(() => /uncertain.*503/.test(header.textContent), 'Uncertain staff Save');
+      assert.equal(status.textContent, header.textContent);
+      assert.equal(roster.textContent, header.textContent);
+      assert.equal(form.inert, true);
+      if (recovery === 'blocked navigation') {
+        ui.get('[data-view="queue"]').click();
+        await until(() => /uncertain change/.test(status.textContent), 'Departure blocked');
+      }
+      if (recovery === 'blocked scope') {
+        selectSettingsScope(ui, '3');
+        assert.match(header.textContent, /uncertain change/);
+      }
+      reload.click();
+      await until(() => pending.length === 1, 'Roster pending');
+      const retry = recovery === 'retry', superseded = recovery === 'superseded';
+      if (retry) {
+        pending[0](response(503, { message: 'Roster unavailable' }));
+        await until(() => /Roster unavailable/.test(roster.textContent), 'Roster failed');
+      }
+      if (retry || superseded) {
+        reload.click();
+        await until(() => pending.length === 2, 'Replacement pending');
+      }
+      assert.match(header.textContent, /uncertain/);
+      assert.equal(form.inert, true);
+      pending.at(-1)(response(200, { users }));
+      await until(() => !form.inert, 'Authoritative roster accepted');
+      if (superseded) pending[0](response(503, { message: 'Stale roster failure' }));
+      obsolete.resolve(response(200, settingsSnapshot('2')));
+      await settle();
+      assert.equal(header.textContent, '');
+      assert.equal(header.className, 'settings-message');
+      assert.equal(status.textContent, '');
+      assert.equal(roster.textContent, '');
+      assert.equal(scopeSignal.aborted, true);
+      assert.equal(ui.get('#settings-scope').value, 'system');
+      assert.equal(button.disabled, false);
+      for (const { id } of users) assert.equal(ui.get(name(id)).value, 'Draft ' + id);
+      assert.equal(ui.calls.filter(call => call.url.includes('/settings?')).length, 2);
+      assert.equal(rosterReads, retry || superseded ? 3 : 2);
+      assert.equal(writes, 1);
+      assert.equal(ui.confirms.length, 0);
+    }));
+}
+
+
+for (const failure of ['settings', 'missing roster', 'missing row version']) {
+  test('Settings ownership requires authoritative staff recovery after ' + failure, () =>
+    fixture('?stage=settings&settingsScope=system', async ui => {
+      const users = [{ id: '30', displayName: 'Name', userPrincipalName: 'staff@example.org', role: 'staff',
+        organizationId: 2, active: true, version: 'v1' }];
+      let reads = 0;
+      ui.setApi(({ pathname, init }) => {
+        if (pathname.endsWith('/settings')) return response(503, { message: 'Configuration unavailable' });
+        if (pathname.endsWith('/users/30') && init.method === 'PUT') return response(503, {});
+        if (pathname.endsWith('/users')) {
+          if (++reads === 2 && failure === 'missing roster') return response(200, {});
+          if (reads === 2 && failure === 'missing row version') return response(200, { users: [{ ...users[0], version: '' }] });
+          return response(200, { users });
+        }
+      });
+      const form = ui.get('#settings-form'), header = ui.get('#settings-message');
+      ui.get('#settings-nav-staff').click();
+      await until(() => ui.get('.settings-staff-row'), 'Initial roster');
+      ui.get('.settings-staff-summary').click();
+      ui.edit('.settings-staff-row input[type="text"]', 'Submitted name');
+      [...ui.get('.settings-staff-row').querySelectorAll('button')].find(item => item.textContent === 'Save changes').click();
+      await until(() => /uncertain/.test(header.textContent), 'Unknown outcome');
+      ui.allowDiscard();
+      const retry = ui.get('#staff-refresh');
+      if (failure === 'settings') {
+        ui.get('#settings-refresh').click();
+        await until(() => /Configuration unavailable/.test(ui.get('#settings-save-detail').textContent), 'Settings failed');
+      } else {
+        retry.click();
+        await until(() => reads === 2 && !retry.disabled, 'Incomplete roster');
+        assert.match(ui.get('#staff-access-status').textContent, /incomplete.*Reload/);
+      }
+      assert.equal(form.inert, true);
+      assert.equal(ui.get('.settings-staff-row input[type="text"]').value, 'Submitted name');
+      retry.click();
+      await until(() => !form.inert, 'Roster accepted');
+      assert.doesNotMatch(header.textContent + ui.get('#app-status').textContent, /uncertain/);
+      assert.equal(ui.get('#staff-access-status').textContent, '');
+      assert.equal(ui.get('.settings-staff-row input[type="text"]').value, 'Name');
+      assert.equal(ui.calls.filter(call => call.init.method === 'PUT').length, 1);
+      if (failure === 'settings') assert.match(ui.get('#settings-save-detail').textContent, /Configuration unavailable/);
+    }));
+}
+
 function assertSettingsRecoveryRetired(ui) {
   assert.equal(ui.get('.settings-save-bar').hidden, true);
   assert.equal(ui.get('#settings-save-detail').textContent, '');

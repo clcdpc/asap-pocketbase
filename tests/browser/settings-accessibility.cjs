@@ -2536,6 +2536,120 @@ async function verifySettingsReentry(page, prove, scan) {
   assert.equal(writes.length, 1);
 }
 
+async function verifyScopeDuringSave(page, scan, failRefresh) {
+  const old = Promise.withResolvers();
+  const writes = [], reads = [];
+  const pattern = /\/api\/asap\/staff\/settings\?orgId=/;
+  await page.route(pattern, async route => {
+    const request = route.request();
+    const scope = new URL(request.url()).searchParams.get('orgId');
+    reads.push(scope);
+    const snapshot = settingsData(scope);
+    if (reads.length === 2) {
+      await old.promise;
+    } else if (writes.length) {
+      if (failRefresh && reads.length === 3) return route.fulfill({ status: 503, json: { message: 'Refresh unavailable' } });
+      snapshot.version = scope + '-current';
+      snapshot.stored.configuredSystem.patron.loginNote = 'Saved System note';
+    }
+    return route.fulfill({ json: snapshot });
+  });
+  const endpoint = 'https://asap.test/api/asap/staff/settings';
+  await page.route(endpoint, route => {
+    const { orgId, version } = route.request().postDataJSON();
+    writes.push([orgId, version]);
+    return route.fulfill(orgId === 'system' ? { json: { code: 'saved', data: { orgId, version: 'ack' } } }
+      : { status: 409, json: { code: 'stale_version' } });
+  });
+  const note = page.locator('#patron-login-note'), save = page.locator('#settings-save');
+  const message = page.locator('#settings-message'), scope = page.locator('#settings-scope');
+  await page.goto('about:blank');
+  await page.goto('https://asap.test/staff/?stage=settings&settingsScope=system#settings-patron', { waitUntil: 'networkidle' });
+  try {
+    const [request] = await Promise.all([page.waitForRequest(/settings\?orgId=2$/), scope.selectOption('2')]);
+    await note.fill('Saved System note');
+    await save.press('Enter');
+    await message.filter({ hasText: failRefresh ? 'Refresh unavailable' : 'Settings saved.' }).waitFor();
+    await page.locator('#settings-form:not([aria-busy])').waitFor();
+    old.resolve();
+    const response = await request.response();
+    if (response) await response.finished();
+    await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
+    assert.equal(await note.inputValue(), 'Saved System note');
+    assert.equal(await scope.inputValue(), 'system');
+    assert.equal(await page.locator('#settings-form').evaluate(form => form.inert), failRefresh);
+    if (failRefresh) {
+      assert.match(await message.textContent(), /Refresh unavailable/);
+      await scan('obsolete-library-after-refresh-failure');
+      await page.locator('#settings-refresh').press('Enter');
+      await page.locator('#settings-form:not([inert])').waitFor();
+    }
+    assert.equal(await page.locator('#settings-version').inputValue(), 'system-current');
+    await scope.selectOption('2');
+    await page.waitForFunction(() => document.querySelector('#settings-version').value === '2-current');
+    assert.equal(await note.inputValue(), 'Saved System note');
+    await note.fill('Library draft');
+    await save.press('Enter');
+    await message.filter({ hasText: 'Your edits are retained' }).waitFor();
+    assert.deepEqual(writes, [['system', 'settings-v1'], ['2', '2-current']]);
+    assert.deepEqual(reads, failRefresh ? ['system', '2', 'system', 'system', '2'] : ['system', '2', 'system', '2']);
+  } finally {
+    old.resolve();
+    await page.unroute(pattern);
+    await page.unroute(endpoint);
+  }
+}
+
+async function verifyStaffRecovery(page, scan) {
+  const users = ['30', '31'].map(id => ({ id, role: 'staff', organizationId: 2, active: true,
+    userPrincipalName: id + '@example.org', displayName: 'Account ' + id, version: 'v1' }));
+  let reads = 0, writes = 0;
+  await page.route('https://asap.test/api/asap/staff/users', route => {
+    reads++;
+    return route.fulfill({ json: { users } });
+  });
+  await page.route('https://asap.test/api/asap/staff/users/30', route => {
+    assert.equal(route.request().method(), 'PUT');
+    writes++;
+    return route.fulfill({ status: 503, json: { message: 'Response lost' } });
+  });
+  await page.goto('https://asap.test/staff/?stage=settings&settingsScope=system#settings-staff', { waitUntil: 'networkidle' });
+  const name = id => page.getByLabel('Display name for Account ' + id, { exact: true });
+  for (const { id } of users) {
+    await page.locator('[data-staff-id="' + id + '"] .settings-staff-summary').click();
+    await name(id).fill('Draft ' + id);
+  }
+  const header = page.locator('#settings-message'), status = page.locator('#app-status');
+  const queue = page.locator('[data-view="queue"]');
+  const checkResolved = async () => {
+    assert.equal(await header.textContent(), '');
+    assert.doesNotMatch(await status.textContent(), /uncertain/i);
+    assert.equal(await page.locator('#staff-access-status').textContent(), '');
+  };
+  await page.locator('[data-staff-id="30"]').getByRole('button', { name: 'Save changes' }).click();
+  await header.filter({ hasText: 'uncertain' }).waitFor();
+  assert.match(await status.textContent(), /uncertain.*503/);
+  await page.locator('#settings-form[inert]').waitFor();
+  await page.locator('#settings-refresh').press('Enter');
+  await page.locator('#settings-form:not([inert])').waitFor();
+  assert.equal(reads, 2);
+  for (const { id } of users) assert.equal(await name(id).inputValue(), 'Draft ' + id);
+  await checkResolved();
+  await name('31').fill('Still editing');
+  await scan('recovered-staff-with-competing-draft');
+  await decideConfirmation(page, () => queue.click(), dialog => dialog.dismiss());
+  assert.equal(await name('31').inputValue(), 'Still editing');
+  await decideConfirmation(page, () => queue.click(), dialog => dialog.accept());
+  await page.locator('#queue-view').waitFor();
+  await page.locator('#settings-view-tab').press('Enter');
+  await name('31').waitFor();
+  assert.equal(await name('31').inputValue(), 'Account 31');
+  await checkResolved();
+  assert.equal(writes, 1);
+  assert.equal(reads, 3);
+}
+
+
 async function runSourceComponents(artifacts) {
   await fs.mkdir(artifacts, { recursive: true });
   const axe = await fs.readFile(require.resolve('axe-core/axe.min.js'), 'utf8');
@@ -3619,7 +3733,12 @@ async function runSourceComponents(artifacts) {
         await verifyPatronClipboard(page, prove, callback => { beforeLibraryRead = callback; });
         receipt.clipboardOwnership = true;
       }
-      if (configuration.name === 'desktop') await verifySettingsReentry(page, prove, scan);
+      if (configuration.name === 'desktop') {
+        await verifySettingsReentry(page, prove, scan);
+        await verifyScopeDuringSave(page, scan, false);
+        await verifyScopeDuringSave(page, scan, true);
+        await verifyStaffRecovery(page, scan);
+      }
       assert.deepEqual(errors, []); assert.deepEqual(external, []); states.push(receipt);
       await fs.writeFile(path.join(artifacts, `${configuration.name}.json`), JSON.stringify(receipt, null, 2));
     } catch (error) {

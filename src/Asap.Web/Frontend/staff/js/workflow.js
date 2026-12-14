@@ -69,7 +69,8 @@ export function createWorkflowApp() {
       { key: 'analytics', inspectDeparture: analytics.inspectDeparture },
       { key: 'bulk', inspectDeparture: bulk.inspectDeparture, discardDeparture: () => bulk.close({ navigation: true }) },
       { key: 'profile', inspectDeparture: profile.inspectDeparture, discardDeparture: () => { if (profile.isDirty()) profile.discardDraft(); } },
-      { key: 'settings', inspectDeparture: settings.inspectDeparture, discardDeparture: () => { if (settings.isDirty()) settings.discardDraft(); } },
+      { key: 'settings', inspectDeparture: settings.inspectDeparture, reportBlocked: settings.reportBlocked,
+        discardDeparture: () => { if (settings.isDirty()) settings.discardDraft(); } },
       { key: 'request', inspectDeparture: titleDetail.inspectDeparture },
       { key: 'copy', inspectDeparture: copyDetail.inspectDeparture },
       { key: 'suggestion', inspectDeparture: suggestion.inspectDeparture, reportBlocked: suggestion.reportBlocked }

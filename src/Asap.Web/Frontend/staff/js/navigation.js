@@ -320,7 +320,8 @@ export function createNavigationController({ router, sessionIdentity, detailHost
       // or commands must obtain fresh permission before any source is discarded.
       const ready = (detail || await reviewCachedQueue(target.name, target, departure)) && await departure.revalidate();
       if (!load.isCurrent() || !sessionIdentity.isCurrent(owner)) return false;
-      if (!ready || (queue && !queue.isCurrent()) || (detail && !detail.isCurrent()) || !departure.commit()) { router.reject(); return false; }
+      if (!ready || (target.replacement && !target.replacement.isCurrent()) ||
+          (queue && !queue.isCurrent()) || (detail && !detail.isCurrent()) || !departure.commit()) { router.reject(); return false; }
       closeTransient();
       const ticket = invalidate();
       if (target.replacement) target.replacement.accept();

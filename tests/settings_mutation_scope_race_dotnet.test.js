@@ -197,6 +197,8 @@ async function flush() {
       await flush();
       assert.strictEqual(scope.value, '2');
 
+      const prepared = await controller.prepareScope('3');
+      assert.equal(prepared.isCurrent(), true);
       const libraryTwoDraft = document.getElementById('patron-login-note');
       libraryTwoDraft.value = 'Draft for library two';
       libraryTwoDraft.dispatchEvent(new dom.window.Event('input', { bubbles: true }));
@@ -207,6 +209,7 @@ async function flush() {
       document.getElementById('settings-form').dispatchEvent(new dom.window.Event('submit', { bubbles: true, cancelable: true }));
       await saveFinished;
       assert.strictEqual(saveRequestCount, 1);
+      assert.equal(prepared.isCurrent(), false, 'admission retires even a completed scope read');
       assert.strictEqual(signalOldSettingsGet.aborted, true);
       releaseOldSettingsGet();
       await obsoleteLoad;

@@ -522,9 +522,13 @@ async function setupController(settingsModule, frontendRoot, staff, fetchHandler
     await waitFor(() => requests.filter(url => url.includes('/settings?')).length > priorSettingsReads);
     await flush(); await flush();
     assert.equal(controller.hasUnconfirmedOutcome(), true, 'main settings read cannot verify an uncertain staff command when roster review fails');
+    assert.match(document.getElementById('settings-message').textContent, /staff change is still uncertain/);
+    assert.equal(document.getElementById('settings-form').inert, true);
     failRoster = false;
     document.getElementById('staff-refresh').click();
     await waitFor(() => !controller.hasUnconfirmedOutcome());
+    assert.equal(document.getElementById('settings-message').textContent, '', 'a roster retry retires the replacement warning');
+    assert.equal(document.getElementById('staff-access-status').textContent, '');
 
     dom.window.close();
 
@@ -706,6 +710,7 @@ async function setupController(settingsModule, frontendRoot, staff, fetchHandler
       document.getElementById('staff-refresh').click();
       await waitFor(() => !mounted.controller.hasUnconfirmedOutcome());
       assert.equal(name.value, 'Zoe Zulu', 'explicit authoritative review resolves the uncertain draft');
+      assert.equal(document.getElementById('settings-message').textContent, '', 'review retires the reconciliation prompt');
       rejection = null; edit(name, 'Retired row draft');
       disclosure.click();
       button(other, 'Deactivate').click(); await flush();
@@ -1141,6 +1146,74 @@ async function setupController(settingsModule, frontendRoot, staff, fetchHandler
       assertUnaccepted();
       receipt.controller.dispose(); receipt.dom.window.close();
     }
+
+    for (const newer of ['header', 'announcement', 'validation', 'replacement actor']) {
+      const actor = { ...superStaff, authenticationEmail: 'staff1@example.org' };
+      const users = [staffUser(1, { role: 'super_admin', organizationId: 1 }), staffUser(2)];
+      let verified = false, sessions = 0, reads = 0, writes = 0, announcement = '', generation = 0;
+      const announce = message => {
+        announcement = message;
+        const current = ++generation;
+        return () => { if (generation === current) announcement = ''; };
+      };
+      const review = await setupController(settingsModule, frontendRoot, actor, async (url, options) => {
+        if (url.endsWith('/session')) return response(200, { authenticated: true, antiforgeryToken: 'test-token' });
+        if (url.endsWith('/settings?orgId=3')) return response(503, { message: otherScopeError });
+        if (url.includes('/settings?')) return response(200, settingsData());
+        if (url.endsWith('/organizations')) return response(200, { data: [
+          { id: 1, name: 'System', organizationCodeId: 1, parentOrganizationId: null, isActive: true, version: 'o1' },
+          ...[2, 3].map(id => ({ id, name: 'Library ' + id, organizationCodeId: 2, parentOrganizationId: 1, isActive: true, version: 'v1' }))
+        ] });
+        if (url.includes('/patron-codes?')) return response(200, { data: [] });
+        if (url.endsWith('/users')) { reads++; return response(200, { users }); }
+        if (url.endsWith('/users/1') && options.method === 'PUT') { writes++; return response(503, {}); }
+        throw new Error('Unexpected request ' + url);
+      }, { announce, refreshCurrentStaff: async () => { sessions++; return verified; } });
+      review.controller.activatePanel('staff');
+      const get = id => document.getElementById(id);
+      await waitFor(() => reads === 1 && !get('staff-refresh').disabled);
+      const self = openRow(document.querySelector('[data-staff-id="1"]'));
+      const other = openRow(document.querySelector('[data-staff-id="2"]'));
+      const save = row => [...row.querySelectorAll('button')].find(button => button.textContent === 'Save changes').click();
+      edit(self.querySelector('input[type="text"]'), 'My name');
+      edit(other.querySelector('input[type="email"]'), '');
+      save(self);
+      await waitFor(() => review.controller.hasUnconfirmedOutcome() && !review.controller.hasPendingMutation());
+      get('settings-refresh').click();
+      await waitFor(() => sessions === 1 && !get('staff-refresh').disabled);
+      assert.equal(reads, 1, 'a failed current-staff verification cannot accept a roster');
+      assert.equal(get('settings-form').inert, true);
+      assert.match(announcement, /uncertain/);
+      if (newer === 'replacement actor') {
+        review.controller.setStaff({ ...actor, id: '9' });
+        assert.equal(get('settings-message').textContent, '');
+        assert.equal(announcement, '');
+        assert.equal(get('staff-access-status').textContent, '');
+      } else {
+        if (newer === 'header') assert.equal(await review.controller.prepareScope('3'), null);
+        if (newer === 'announcement') announce('Independent announcement');
+        verified = true;
+        get('settings-refresh').click();
+        if (newer === 'validation') {
+          // Validation for the preserved sibling has its own status generation.
+          const validate = [...other.querySelectorAll('button')].find(button => button.textContent === 'Save changes');
+          validate.dispatchEvent(new window.Event('click', { bubbles: true }));
+          assert.equal(get('staff-access-status').textContent, 'Email address is required.');
+        }
+        await waitFor(() => !review.controller.hasUnconfirmedOutcome());
+        assert.equal(get('settings-form').inert, false);
+        assert.equal(get('settings-message').textContent, newer === 'header' ? otherScopeError : '');
+        assert.equal(announcement, newer === 'announcement' ? 'Independent announcement' : newer === 'header' ? otherScopeError : '');
+        assert.equal(other.querySelector('input[type="email"]').value, '');
+        assert.equal(get('staff-access-status').textContent, newer === 'validation' ? 'Email address is required.' : '');
+        assert.equal(sessions, 2);
+        assert.equal(reads, 2);
+      }
+      assert.equal(writes, 1);
+      review.controller.dispose();
+      review.dom.window.close();
+    }
+
 
     for (const retired of ['owner', 'preserved']) {
       for (const newer of [false, true]) {
