@@ -44,7 +44,7 @@ function settingsData(organizationId, version, prefix) {
     branding: { hasLogo: false, altText: null }
   };
   return {
-    orgId: String(organizationId),
+    orgId: organizationId === 1 ? 'system' : String(organizationId),
     version,
     organization: { id: organizationId, name: prefix + ' Library', abbreviation: prefix, active: true, version },
     stored: {
@@ -306,8 +306,7 @@ async function flush() {
           const organizationId = decodeURIComponent(requestUrl.split('orgId=')[1]);
           const data = settingsData(organizationId === 'system' ? 1 : 2,
             `${organizationId}-version`, organizationId === 'system' ? 'System' : 'Two');
-          if (organizationId === 'system') data.orgId = 'system';
-          else if (mutation === 'clear') {
+          if (organizationId !== 'system' && mutation === 'clear') {
             data.stored.libraryOverride.branding.hasLogo = true;
             data.effective.hasLogo = true;
           }

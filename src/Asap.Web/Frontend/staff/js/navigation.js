@@ -226,7 +226,7 @@ export function createNavigationController({ router, sessionIdentity, detailHost
   }
 
   async function enterSettings(previous, departure) {
-    const target = await views.settings.prepare(views.settings.currentScope());
+    const target = await views.settings.prepare(views.settings.currentScope(), departure.isCurrent);
     if (!target?.isCurrent() || !await departure.revalidate() || !target.isCurrent() || !departure.commit()) return false;
     closeTransient(); invalidate(); target.accept(); activate('settings');
     if (previous !== 'settings') writeStage('settings');
@@ -246,7 +246,7 @@ export function createNavigationController({ router, sessionIdentity, detailHost
     return true;
   }
 
-  async function validate(route, signal, owner) {
+  async function validate(route, signal, owner, departure) {
     let stage = route.stage;
     let warning = '';
     let organizations = null;
@@ -265,7 +265,7 @@ export function createNavigationController({ router, sessionIdentity, detailHost
         if (context.activeView === 'settings' && scope === views.settings.currentScope()) {
           return { name: 'settings', settingsScope: scope, panel: route.panel || undefined, warning };
         }
-        const replacement = await views.settings.prepare(scope);
+        const replacement = await views.settings.prepare(scope, departure.isCurrent);
         return replacement ? { name: 'settings', settingsScope: scope, panel: route.panel || undefined, replacement, warning } : null;
       }
     }
@@ -300,7 +300,7 @@ export function createNavigationController({ router, sessionIdentity, detailHost
     if (!load.isCurrent() || !sessionIdentity.isCurrent(owner)) return false;
     if (!departure) { router.reject(); return false; }
     try {
-      const target = await validate(requested, load.signal, owner);
+      const target = await validate(requested, load.signal, owner, departure);
       if (!load.isCurrent() || !sessionIdentity.isCurrent(owner)) return false;
       if (!target) { router.reject(); return false; }
       if (target.replacement && !target.replacement.isCurrent()) { router.reject(); return false; }

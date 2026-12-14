@@ -2439,6 +2439,103 @@ async function verifyPatronClipboard(page, prove, beforeLibraryRead) {
   await assertRetiredCopy('disposing Settings', () => page.evaluate(() => window.accessibilitySettings.dispose()));
 }
 
+async function verifySettingsReentry(page, prove, scan) {
+  // Mount the shipped shell for real navigation, consent and live-region ownership.
+  const { titleQueuePage } = require('../helpers/staff-controller.cjs');
+  const staff = { id: '20', role: 'super_admin', organizationId: 1, displayName: 'Fixture Staff', version: 'actor-v1' };
+  const reads = [], writes = [];
+  const library = settingsData('2');
+  let failure, pending;
+  await page.route('https://asap.test/staff/?*', route => route.fulfill({ path: path.join(frontend, 'staff/index.html') }));
+  await page.route('https://asap.test/api/asap/staff/**', async route => {
+    const request = route.request(), url = new URL(request.url());
+    const scope = url.searchParams.get('orgId');
+    switch (url.pathname.split('/').at(-1)) {
+      case 'session': return route.fulfill({ json: { authenticated: true, accessAllowed: true, staff, antiforgeryToken: 'fixture-token' } });
+      case 'email-readiness': return route.fulfill({ json: {} });
+      case 'counts': return route.fulfill({ json: { scope: 'all', openCount: 0, closedCount: 0 } });
+      case 'queue': return route.fulfill({ json: titleQueuePage(request.postDataJSON(), { items: [], organizations: [organizations[1]] }) });
+      case 'settings':
+        if (request.method() !== 'GET') {
+          writes.push(request.postDataJSON());
+          return route.fulfill({ status: 409, json: { code: 'stale_version' } });
+        }
+        reads.push(scope);
+        if (failure) return route.fulfill({ status: 503, json: { message: failure } });
+        if (pending) await pending.promise;
+        return route.fulfill({ json: scope === '2' ? library : settingsData(scope) });
+      default: return route.fallback();
+    }
+  });
+  await page.goto('https://asap.test/staff/?stage=settings&settingsScope=2#settings-patron', { waitUntil: 'networkidle' });
+  const note = page.locator('#patron-login-note'), save = page.locator('#settings-save');
+  const message = page.locator('#settings-message'), detail = page.locator('#settings-save-detail');
+  const queue = page.locator('[data-view="queue"]'), reload = page.locator('#settings-refresh');
+  const enter = async () => {
+    await page.locator('#settings-view-tab').press('Enter');
+    await note.waitFor();
+    assert.equal(await message.textContent(), '');
+    assert.equal(await detail.textContent(), '');
+    assert.equal(await page.locator('#app-status').textContent(), '');
+    await assertHiddenSettingsFooter(page);
+  };
+  await note.waitFor();
+  await queue.click();
+  await page.locator('#queue-view').waitFor();
+  library.version = 'external';
+  library.stored.libraryOverride.patron = { loginNote: 'Saved elsewhere' };
+  await enter();
+  assert.equal(await note.inputValue(), 'Saved elsewhere');
+  await note.fill('Conflicting edit');
+  await save.press('Enter');
+  await message.filter({ hasText: 'Your edits are retained' }).waitFor();
+  assert.deepEqual(writes.map(body => [body.orgId, body.version]), [['2', 'external']]);
+  await decideConfirmation(page, () => queue.click(), dialog => dialog.dismiss());
+  assert.equal(await note.inputValue(), 'Conflicting edit');
+  assert.equal(await save.isDisabled(), true);
+  await scan('conflict-canceled-departure');
+  await decideConfirmation(page, () => queue.click(), dialog => dialog.accept());
+  await page.locator('#queue-view').waitFor();
+  assert.doesNotMatch(await message.textContent(), /retained/);
+  await enter();
+  assert.equal(await note.inputValue(), 'Saved elsewhere');
+  failure = 'Reload unavailable';
+  await reload.press('Enter');
+  await message.filter({ hasText: failure }).waitFor();
+  await prove(reload);
+  await queue.click();
+  await page.locator('#queue-view').waitFor();
+  failure = null;
+  await enter();
+  await scan('recovered-library');
+
+  await page.locator('#settings-scope').selectOption('system');
+  await page.locator('#settings-save-scope').filter({ hasText: 'System level' }).waitFor({ state: 'attached' });
+  assert.equal(await note.inputValue(), '');
+  await note.fill('Revert this edit');
+  pending = Promise.withResolvers();
+  try {
+    await decideConfirmation(page, () => page.locator('#settings-discard').press('Enter'), dialog => dialog.accept());
+    await detail.filter({ hasText: 'Discarding settings changes...' }).waitFor();
+    assert.equal(await page.locator('#settings-discard').isDisabled(), true);
+    await note.click();
+    await note.press('ControlOrMeta+a');
+    await note.press('Backspace');
+    assert.equal(await page.locator('#settings-discard').isHidden(), true);
+    assert.equal(await save.isDisabled(), true);
+    assert.equal(await reload.isDisabled(), true);
+    assert.equal(await detail.textContent(), 'Discarding settings changes...');
+    await prove(note);
+    await scan('pending-discard-reverted');
+  } finally { pending.resolve(); }
+  await page.locator('#settings-refresh:not(:disabled)').waitFor();
+  await prove(note);
+  await assertHiddenSettingsFooter(page);
+  assert.equal(await message.textContent(), 'Settings changes discarded.');
+  assert.deepEqual(reads, ['2', '2', '2', '2', '2', 'system', 'system']);
+  assert.equal(writes.length, 1);
+}
+
 async function runSourceComponents(artifacts) {
   await fs.mkdir(artifacts, { recursive: true });
   const axe = await fs.readFile(require.resolve('axe-core/axe.min.js'), 'utf8');
@@ -2467,7 +2564,7 @@ async function runSourceComponents(artifacts) {
     try {
       await context.route('**/*', async route => {
         const url = new URL(route.request().url());
-        if (url.origin !== 'http://asap.test') { external.push(url.href); return route.abort(); }
+        if (!['http://asap.test', 'https://asap.test'].includes(url.origin)) { external.push(url.href); return route.abort(); }
         if (url.pathname === '/api/asap/staff/session') return route.fulfill({ json: { authenticated: true, antiforgeryToken: 'fixture-token' } });
         if (url.pathname === '/api/asap/staff/settings') {
           if (route.request().method() !== 'GET') {
@@ -3522,6 +3619,7 @@ async function runSourceComponents(artifacts) {
         await verifyPatronClipboard(page, prove, callback => { beforeLibraryRead = callback; });
         receipt.clipboardOwnership = true;
       }
+      if (configuration.name === 'desktop') await verifySettingsReentry(page, prove, scan);
       assert.deepEqual(errors, []); assert.deepEqual(external, []); states.push(receipt);
       await fs.writeFile(path.join(artifacts, `${configuration.name}.json`), JSON.stringify(receipt, null, 2));
     } catch (error) {

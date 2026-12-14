@@ -1286,7 +1286,7 @@ export function createSettingsController({
   }
 
   function notifyFooterOutcome(message, kind) {
-    if (state.awaitingReloadMutation && recoveryFeedback) {
+    if (state.awaitingReloadMutation && recoveryFeedback?.message) {
       // The combined announcement replaces the read error's notification generation.
       recoveryFeedback.clear = notifyOperation(`${message} ${recoveryFeedback.message}`, kind);
     } else {
@@ -1295,6 +1295,17 @@ export function createSettingsController({
     if (state.visible && !root.classList.contains('bounded')) {
       dom.message.scrollIntoView?.({ block: 'center', inline: 'nearest' });
     }
+    return clearOperationNotification;
+  }
+
+  const cleanConflictMessage = 'These settings changed elsewhere. Reload current settings before making changes.';
+
+  function reportConflict(action) {
+    state.conflict = true;
+    const message = isDirty()
+      ? `These settings changed elsewhere. Your edits are retained. Copy any edits you need to keep, then discard changes and reload before ${action}.`
+      : cleanConflictMessage;
+    recoveryFeedback = { ...recoveryFeedback, action: 'conflict', clear: notifyFooterOutcome(message, 'error') };
   }
 
   function restoreSettingsActionFocus(hadFocus, target = dom.refresh) {
@@ -1360,10 +1371,14 @@ export function createSettingsController({
     }
     const dirty = isDirty();
     const settingsDirty = hasSettingsDraft();
+    const readFailure = recoveryFeedback?.message;
+    if (!dirty && recoveryFeedback?.action === 'conflict') {
+      recoveryFeedback.clear.update(cleanConflictMessage);
+    }
     const catalogUnavailable = state.data !== null && isSystem() && !state.organizationsReady && !state.loading;
     const discarding = state.loading === 'discard';
     const needsAttention = dirty || discarding || state.conflict || state.awaitingReload || state.outcomeUncertain ||
-      state.saving || catalogUnavailable || Boolean(recoveryFeedback);
+      state.saving || catalogUnavailable || Boolean(readFailure);
     dom.saveBar.classList.toggle('attention', needsAttention);
     dom.saveBar.hidden = !needsAttention;
     dom.save.disabled = !settingsDirty || state.conflict || state.awaitingReload || state.saving ||
@@ -1373,8 +1388,11 @@ export function createSettingsController({
     dom.saveLogo.disabled = brandingLocked || logoReset;
     dom.clearLogo.disabled = brandingLocked || !isSystem() && (logoReset || !hasSavedLibraryLogo());
     dom.discard.hidden = !dirty;
+    // Keep keyboard focus on Discard while its response is pending.
+    if (state.loading) dom.discard.setAttribute('aria-disabled', 'true');
+    else dom.discard.removeAttribute('aria-disabled');
     dom.saveTitle.textContent = state.outcomeUncertain ? 'Outcome uncertain; reload needed'
-      : state.conflict ? 'Conflict; edits retained'
+      : state.conflict ? dirty ? 'Conflict; edits retained' : 'Conflict; reload needed'
       : state.awaitingReload ? 'Saved; reload needed'
       : state.saving ? 'Saving settings…' : dirty ? 'Unsaved changes' : catalogUnavailable ? 'Reload needed' : 'No unsaved changes';
     const canDiscard = dirty && !state.loading && !state.pendingMutation && !state.awaitingReload;
@@ -1389,9 +1407,9 @@ export function createSettingsController({
       : catalogUnavailable && !canRetryDiscard
       ? 'The organization list is unavailable or incomplete. Reload settings before saving.'
       : canRetryDiscard ? 'Try Discard changes again.'
-      : recoveryFeedback ? 'Try Reload again.' : '';
+      : readFailure ? 'Try Reload again.' : '';
     const detail = state.loading && guidance ? loadingMessage()
-      : [recoveryFeedback?.message, guidance, discarding && loadingMessage(), settingsValidationNotice?.message].filter(Boolean).join(' ');
+      : [readFailure, guidance, discarding && loadingMessage(), settingsValidationNotice?.message].filter(Boolean).join(' ');
     dom.saveDetail.textContent = detail || (dirty && !settingsDirty ? 'Save changes in each staff editor, or cancel the edits.' : '');
     dom.resetTrigger.hidden = isSystem() || !state.data;
     dom.reset.disabled = !canResetAll();
@@ -2579,6 +2597,9 @@ export function createSettingsController({
     const settings = settingsResponse?.data && settingsResponse.version === undefined
       ? settingsResponse.data
       : settingsResponse;
+    if (String(settings?.orgId) !== scope || !isNonemptyString(settings?.version)) {
+      throw new Error('The settings scope or version is invalid. Reload settings to try again.');
+    }
     const patronCodeChoices = patronCodesResponse?.data ?? patronCodesResponse;
     const toms = tomResponse?.data ?? tomResponse;
     return { organizationsResponse, data: {
@@ -2619,14 +2640,12 @@ export function createSettingsController({
     const report = options.report || notify;
     reads.begin('administration-patron-codes').abort();
     const context = captureSettingsContext();
-    const retryingRecovery = Boolean(recoveryFeedback);
     state.loading = options.discard ? 'discard' : 'reload';
     emailTest.invalidate();
     placeholders.clear(); patronPlaceholders.clear(); suggestionLimitPlaceholders.refresh();
     const snapshot = snapshotDrafts();
     const logoFile = dom.logo.files?.[0];
     const loadState = reads.begin('administration-settings');
-    clearRecoveryFeedback();
     updateDirtyState();
     dom.refresh.disabled = true;
     const clearLoading = !options.silent ? report(loadingMessage()) : null;
@@ -2638,12 +2657,16 @@ export function createSettingsController({
       if (!loadState.isCurrent() || !isSettingsContextCurrent(context) || !state.visible ||
           state.pendingMutation && state.pendingMutation !== options.owner) return false;
       const organizations = validateOrganizationCatalog(organizationsResponse, context.scope, data, state.staff?.role === 'super_admin');
-      if (dom.logo.files?.[0] !== logoFile || snapshot !== snapshotDrafts()) {
+      // A full reversion leaves no draft to overwrite. A replacement file can
+      // have exactly the same name and control value as the authorized file.
+      if (dom.logo.files?.[0] !== logoFile || (snapshot !== snapshotDrafts() && isDirty())) {
         // The retained draft can still use its catalog and version, but reentry needs current Settings.
         state.settingsRefreshRequired = true;
-        report('Settings edits changed during reload. Save or discard the edits before reloading again.', 'warning');
+        const clear = report('Settings edits changed during reload. Current values were not applied.', 'warning');
+        recoveryFeedback = { ...recoveryFeedback, clear };
         return false;
       }
+      clearRecoveryFeedback();
       acceptOrganizationCatalog(organizations);
       populateScopeOptions();
       const wasHidden = dom.form.hidden;
@@ -2690,8 +2713,11 @@ export function createSettingsController({
             ? 'Settings change outcome is still uncertain. Current values could not be reloaded; try again before editing.'
             : detail, 'error');
           if (String(state.data?.orgId) === context.scope &&
-              (options.discard || retryingRecovery || state.conflict || state.awaitingReload || isSystem() || isDirty())) {
+              (options.discard || recoveryFeedback?.message || state.conflict || state.awaitingReload || isSystem() || isDirty())) {
             recoveryFeedback = { action: state.loading, message: detail, clear };
+          } else {
+            // A clean library Reload reports in the header without a save footer.
+            recoveryFeedback = { clear };
           }
         }
       }
@@ -3270,7 +3296,6 @@ export function createSettingsController({
       committed = true;
       recordCommitted(mutation, committedMessage(), mutation.context.scope);
       if (!isSettingsOperationCurrent(mutation)) return;
-      state.data.version = response?.data?.version || state.data.version;
       if (payload.polaris?.apiKey) {
         document.getElementById('polaris-api-key-status').textContent =
           'API key replacement saved. Reload settings to refresh the credential status.';
@@ -3329,14 +3354,13 @@ export function createSettingsController({
       let message = error.message || 'The settings could not be saved.';
       if (error.status === 409) {
         if (error.response?.code === 'stale_version') {
-          state.conflict = true;
-          message = 'These settings changed elsewhere. Your edits are retained. Copy any edits you need to keep, then discard changes and reload before saving again.';
+          reportConflict('saving again');
+          return;
         } else if (error.response?.code === 'template_referenced') {
           message = 'This rejection template is used by auto-rejection. Your edits are retained. Review the workflow setting before deleting it.';
         }
       }
-      if (state.conflict) notifyFooterOutcome(message, 'error');
-      else reportDraftError(message);
+      reportDraftError(message);
     } finally {
       if (isSettingsContextCurrent(mutation.context)) state.saving = false;
       finishSettingsMutation(mutation);
@@ -3367,7 +3391,6 @@ export function createSettingsController({
       committed = true;
       recordCommitted(mutation, 'Inherited overrides reset.', mutation.context.scope);
       if (!isSettingsOperationCurrent(mutation)) return;
-      state.data.version = response?.data?.version || state.data.version;
       state.awaitingReload = true;
       notifyOperation('Inherited overrides reset. Refreshing current values...', 'success');
       const refreshed = await load({ silent: true, owner: mutation, report: notifyOperation });
@@ -3383,8 +3406,7 @@ export function createSettingsController({
       }
       if (mutation.outcome === 'uncertain' || error.status === 401) return;
       if (error.status === 409) {
-        state.conflict = true;
-        notifyFooterOutcome('These settings changed elsewhere. Your edits are retained. Copy any edits you need to keep, then discard changes and reload before resetting.', 'error');
+        reportConflict('resetting');
       } else {
         notifyFooterOutcome(error.message || 'The inherited overrides could not be reset.', 'error');
       }
@@ -3436,7 +3458,6 @@ export function createSettingsController({
       committed = true;
       recordCommitted(mutation, clear ? 'Logo cleared.' : 'Logo saved.', mutation.context.scope);
       if (!isSettingsOperationCurrent(mutation)) return;
-      state.data.version = response?.data?.version || state.data.version;
       state.awaitingReload = true;
       releaseLogoDraft();
       dom.logo.value = '';
@@ -3464,7 +3485,9 @@ export function createSettingsController({
         return;
       }
       if (error.status === 409 && error.response?.code === 'stale_version') {
-        state.conflict = true;
+        dom.brandingStatus.textContent = error.message || 'Logo could not be saved.';
+        reportConflict('saving again');
+        return;
       }
       if (error.status !== 401 && !isAbortError(error)) {
         dom.brandingStatus.textContent = `${error.message || 'Logo could not be saved.'} The image preview is still unsaved.`;
@@ -3640,7 +3663,7 @@ export function createSettingsController({
     dom.scope.value = state.scope;
     const departure = await prepareDeparture();
     if (!departure) return false;
-    const target = await prepareScope(next);
+    const target = await prepareScope(next, departure.isCurrent);
     if (!target?.isCurrent() || !await departure.revalidate() || !target.isCurrent() || !departure.commit()) return false;
     target.accept();
     const panel = reveal?.(false) ? state.activePanel : undefined;
@@ -3651,12 +3674,12 @@ export function createSettingsController({
 
   // Loading another scope must leave the current form, logo and roster owned
   // until Navigation commits consent for the still-current source drafts.
-  async function prepareScope(scope) {
+  async function prepareScope(scope, navigationCurrent = () => true) {
     if (disposed || !state.staff || state.staff.role === 'staff') return null;
     closeWorkflowPickers();
     const operation = beginSettingsOperation('administration-scope');
     const current = () => !operation.signal.aborted && isSettingsContextCurrent(operation.context) &&
-      scopePreparation === operation;
+      scopePreparation === operation && navigationCurrent();
     scopePreparation = operation;
     try {
       const { data, organizationsResponse } = await fetchSettingsData(scope, operation.signal);
@@ -4006,6 +4029,7 @@ export function createSettingsController({
       await load({ restoreReloadFocus: refreshHadFocus, report: notifyOperation });
     });
     listen(dom.discard, 'click', async () => {
+      if (state.loading) return;
       if (state.pendingMutation) {
         notifyOperation('Wait for the settings change to finish before discarding changes.', 'warning');
         return;
@@ -4091,15 +4115,16 @@ export function createSettingsController({
 
   async function activate(panel = state.activePanel) {
     if (disposed || !state.staff || state.staff.role === 'staff') return;
-    if (!state.visible) dom.scroller.scrollTop = 0;
+    const entering = !state.visible;
+    if (entering) dom.scroller.scrollTop = 0;
     state.visible = true;
     activatePanel(panel);
     populateScopeOptions();
     const staffReview = state.awaitingReloadMutation || state.unconfirmedMutation;
     if (staffReview?.slot === 'administration-staff-mutation' && state.data && String(state.data.orgId) === String(state.scope)) {
       await loadStaffAccess(staffReview.preserves?.length > 0 ? { preserve: true } : { discard: true });
-    } else if (state.awaitingReload || !state.data || String(state.data.orgId) !== String(state.scope) ||
-        !state.loading && !isDirty() && !isReady()) await load();
+    } else if (!state.loading && (!state.data || String(state.data.orgId) !== String(state.scope) ||
+        entering && !isDirty() && !isReady())) await load();
     else configureScopedFields();
   }
 
@@ -4110,6 +4135,8 @@ export function createSettingsController({
     closeResetActions();
     closeResetChooser();
     state.visible = false;
+    // The catalog may remain usable, but each new visit needs its own snapshot.
+    state.settingsRefreshRequired = true;
     clearGlobalNotification?.();
     clearSettingsValidation();
     emailTest.invalidate();

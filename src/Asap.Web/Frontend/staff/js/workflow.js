@@ -99,7 +99,7 @@ export function createWorkflowApp() {
         closeOverlay: () => detailHost.isOpen() ? detailHost.requestClose() : suggestion.isOpen() ? suggestion.close() : null
       },
       settings: { activate: options => { void settings.activate(options.panel); }, deactivate: () => settings.suspend(),
-        prepare: scope => settings.prepareScope(scope),
+        prepare: (scope, isCurrent) => settings.prepareScope(scope, isCurrent),
         isReady: () => settings.isReady(),
         currentScope: () => settings.currentScope(), currentPanel: () => settings.currentPanel() },
       operations: { activate: () => operations.activate(router.requested().stage === 'operations' ? router.requested().operations : undefined), deactivate: () => operations.deactivate(),

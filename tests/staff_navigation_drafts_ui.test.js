@@ -280,6 +280,99 @@ async function fixture(route, journey, options = {}) {
 
 const cases = [];
 const test = (name, body) => cases.push({ name, body });
+function assertSettingsRecoveryRetired(ui) {
+  assert.equal(ui.get('.settings-save-bar').hidden, true);
+  assert.equal(ui.get('#settings-save-detail').textContent, '');
+  assert.equal(ui.get('#settings-message').textContent, '');
+  assert.equal(ui.get('#settings-message').className, 'settings-message');
+  assert.equal(ui.get('#app-status').textContent, '');
+}
+
+for (const scope of ['system', '2']) {
+  test(`Settings reentry reads one snapshot per visit and still rejects a subsequent conflict in ${scope}`, () =>
+    fixture(`?stage=settings&settingsScope=${scope}#settings-patron`, async ui => {
+      const reads = [], saves = [];
+      const latest = settingsSnapshot(scope);
+      ui.setApi(({ pathname, parsed, init }) => {
+        if (!pathname.endsWith('/settings')) return;
+        if (init.method === 'POST') {
+          const payload = JSON.parse(init.body);
+          saves.push([payload.orgId, payload.version]);
+          return response(409, { code: 'stale_version' });
+        }
+        reads.push(parsed.searchParams.get('orgId'));
+        return response(200, latest);
+      });
+      const note = ui.get('#patron-login-note');
+      const version = ui.get('#settings-version');
+      ui.get('[data-view="queue"]').click();
+      await until(() => !ui.get('#queue-view').hidden, 'Clean departure');
+      latest.version = 'edited-elsewhere';
+      latest.stored.configuredSystem.patron.loginNote = latest.ui_text.loginNote = 'External edit';
+      ui.get('[data-view="settings"]').click();
+      await until(() => !ui.get('#settings-view').hidden, 'Ordinary return');
+      assert.equal(note.value, 'External edit');
+      assert.equal(version.value, latest.version);
+      ui.get('#settings-nav-workflow').click();
+      await ui.back();
+      assert.equal(ui.get('#settings-patron').hidden, false);
+      await ui.forward();
+      assert.equal(ui.get('#settings-workflow').hidden, false);
+      ui.get('#settings-nav-patron').click();
+      assert.deepEqual(reads, [scope]);
+      ui.edit('#patron-login-note', 'My edit');
+      latest.version = 'changed-again';
+      ui.get('#settings-save').click();
+      await until(() => ui.get('#settings-save-title').textContent === 'Conflict; edits retained', 'Legitimate conflict');
+      assert.deepEqual(saves, [[scope, 'edited-elsewhere']]);
+      ui.get('[data-view="queue"]').click();
+      await settle();
+      assert.equal(note.value, 'My edit');
+      assert.equal(version.value, 'edited-elsewhere');
+      assert.match(ui.get('#settings-message').textContent, /edits are retained/);
+      ui.allowDiscard();
+      ui.get('[data-view="queue"]').click();
+      await until(() => !ui.get('#queue-view').hidden, 'Confirmed departure');
+      assert.equal(note.value, 'External edit');
+      await ui.back();
+      assert.equal(version.value, 'changed-again');
+      assertSettingsRecoveryRetired(ui);
+      await ui.forward();
+      latest.version = 'another-visit';
+      ui.get('[data-view="settings"]').click();
+      await until(() => !ui.get('#settings-view').hidden, 'Repeated return');
+      assert.equal(version.value, 'another-visit');
+      assert.deepEqual(reads, [scope, scope, scope]);
+      assert.equal(saves.length, 1);
+    }));
+
+  test(`Settings reentry retires a failed clean Reload only on acceptance in ${scope}`, () =>
+    fixture(`?stage=settings&settingsScope=${scope}#settings-patron`, async ui => {
+      const error = 'Reload unavailable';
+      const pending = [];
+      ui.setApi(({ pathname }) => {
+        if (pathname.endsWith('/settings')) return new Promise(resolve => pending.push(resolve));
+      });
+      const header = ui.get('#settings-message');
+      ui.get('#settings-refresh').click();
+      await until(() => pending.length === 1, 'Clean Reload');
+      pending[0](response(503, { message: error }));
+      await until(() => header.textContent === error, 'Failed Reload announced');
+      ui.get('[data-view="queue"]').click();
+      await until(() => !ui.get('#queue-view').hidden, 'Left Settings');
+      ui.get('[data-view="settings"]').click();
+      await until(() => pending.length === 2, 'Replacement pending');
+      assert.equal(header.textContent, error);
+      pending[1](response(200, { ...settingsSnapshot(scope), version: 'current' }));
+      await until(() => !ui.get('#settings-view').hidden, 'Replacement accepted');
+      assert.equal(ui.get('#settings-version').value, 'current');
+      assertSettingsRecoveryRetired(ui);
+      ui.edit('#patron-login-note', 'New draft');
+      assert.equal(ui.get('#settings-save-detail').textContent, '');
+      assert.equal(ui.calls.filter(postedCommand).length, 0);
+    }));
+}
+
 async function interruptSettingsRead(ui, scope, action) {
   const pending = Promise.withResolvers();
   const latest = settingsSnapshot(scope);
@@ -330,6 +423,7 @@ for (const scope of ['system', '2']) {
         await settle();
         assert.equal(ui.get('#settings-view').hidden, false);
         assert.equal(ui.get('#patron-login-note').value, 'Edited during the read');
+        assert.match(ui.get('#settings-message').textContent, /edits changed during reload/);
         assert.equal(ui.get('#settings-save').disabled, false);
         assert.equal(reads, 0);
         ui.allowDiscard();
@@ -341,6 +435,7 @@ for (const scope of ['system', '2']) {
         assert.equal(reads, 1, 'reentry reads current Settings once');
         assert.equal(ui.get('#settings-version').value, 'settings-v2');
         assert.equal(ui.get('#patron-login-note').value, 'Saved by a second admin');
+        assertSettingsRecoveryRetired(ui);
         ui.edit('#patron-login-note', 'A new edit');
         ui.get('#settings-save').click();
         await until(() => versions.length && !ui.get('#settings-form').inert, 'Next Save settled');
@@ -348,6 +443,126 @@ for (const scope of ['system', '2']) {
         assert.equal(ui.get('#settings-version').value, 'settings-v3');
       }));
   }
+}
+
+test('Settings reentry rejects invalid snapshots and ignores a late failure after switching views', () =>
+  fixture('?stage=settings&settingsScope=2#settings-patron', async ui => {
+    const results = [settingsSnapshot('3'), { ...settingsSnapshot('2'), version: ' ' }];
+    const late = Promise.withResolvers();
+    let reads = 0;
+    ui.setApi(({ pathname }) => {
+      if (!pathname.endsWith('/settings')) return;
+      reads++;
+      if (reads === 1) return response(503, { message: 'Reload unavailable' });
+      if (reads === 2) return late.promise;
+      if (results.length) return response(200, results.shift());
+      return response(200, { ...settingsSnapshot('2'), version: 'accepted' });
+    });
+    const settings = ui.get('[data-view="settings"]');
+    const status = ui.get('#app-status');
+    ui.get('#settings-refresh').click();
+    await until(() => status.textContent === 'Reload unavailable', 'Clean Reload failed');
+    ui.get('[data-view="queue"]').click();
+    await until(() => !ui.get('#queue-view').hidden, 'Left Settings');
+    settings.click();
+    await until(() => reads === 2, 'Return pending');
+    ui.get('[data-view="profile"]').click();
+    await until(() => !ui.get('#profile-view').hidden, 'Different view accepted');
+    late.resolve(response(503, { message: 'Obsolete failure' }));
+    await settle();
+    assert.doesNotMatch(status.textContent, /Obsolete failure/);
+    for (const count of [3, 4]) {
+      settings.click();
+      await until(() => reads === count && /scope or version/.test(status.textContent), 'Invalid read rejected');
+      assert.equal(ui.get('#profile-view').hidden, false);
+      assert.equal(ui.get('#settings-scope').value, '2');
+      assert.equal(ui.get('#settings-version').value, 'settings-v1');
+    }
+    settings.click();
+    await until(() => !ui.get('#settings-view').hidden, 'Retry succeeds');
+    assert.equal(ui.get('#settings-version').value, 'accepted');
+    assertSettingsRecoveryRetired(ui);
+    assert.equal(reads, 5);
+    assert.equal(ui.calls.filter(postedCommand).length, 0);
+  }));
+
+test('Settings reentry after a discarded conflict never describes discarded edits as retained', () =>
+  fixture('?stage=settings&settingsScope=2#settings-patron', async ui => {
+    let fail = true;
+    ui.setApi(({ pathname, init }) => {
+      if (!pathname.endsWith('/settings')) return;
+      if (init.method === 'POST') return response(409, { code: 'stale_version' });
+      if (fail) return response(503, { message: 'Library unavailable' });
+      return response(200, { ...settingsSnapshot('2'), version: 'recovered' });
+    });
+    ui.edit('#patron-login-note', 'Discard this conflict');
+    ui.get('#settings-save').click();
+    const title = ui.get('#settings-save-title');
+    const header = ui.get('#settings-message');
+    await until(() => title.textContent === 'Conflict; edits retained', 'Conflict');
+    ui.allowDiscard();
+    ui.get('[data-view="queue"]').click();
+    await until(() => !ui.get('#queue-view').hidden, 'Discarded');
+    assert.equal(ui.get('#patron-login-note').value, 'Saved login note');
+    assert.doesNotMatch(title.textContent + header.textContent, /retained|copy any edits/i);
+    ui.get('[data-view="settings"]').click();
+    await until(() => header.textContent === 'Library unavailable', 'Failed return');
+    assert.match(title.textContent, /Conflict/);
+    assert.doesNotMatch(title.textContent, /retained/);
+    assert.equal(ui.get('#settings-save').disabled, true);
+    fail = false;
+    ui.get('[data-view="settings"]').click();
+    await until(() => !ui.get('#settings-view').hidden, 'Retry accepted');
+    assertSettingsRecoveryRetired(ui);
+    assert.equal(ui.calls.filter(postedCommand).length, 1);
+  }));
+
+for (const outcome of ['success', 'failure', 'new edit']) {
+  test(`Settings reentry guidance follows the draft during pending Discard and after ${outcome}`, () =>
+    fixture('?stage=settings&settingsScope=system#settings-patron', async ui => {
+      const read = Promise.withResolvers();
+      ui.setApi(({ pathname }) => pathname.endsWith('/settings') ? read.promise : undefined);
+      const detail = ui.get('#settings-save-detail');
+      const header = ui.get('#settings-message');
+      const reload = ui.get('#settings-refresh');
+      const discard = ui.get('#settings-discard');
+      ui.allowDiscard();
+      ui.edit('#patron-login-note', 'First edit');
+      ui.edit('#branding-alt', 'Second edit');
+      discard.click();
+      await until(() => reload.disabled, 'Discard pending');
+      ui.edit('#branding-alt', 'System alt');
+      assert.equal(discard.hidden, false);
+      assert.equal(discard.getAttribute('aria-disabled'), 'true');
+      discard.click();
+      assert.equal(ui.confirms.length, 1, 'Pending Discard cannot start another confirmation');
+      assert.equal(detail.textContent, 'Discarding settings changes...');
+      ui.edit('#patron-login-note', 'Saved login note');
+      assert.equal(discard.hidden, true);
+      assert.equal(ui.get('#settings-save').disabled, true);
+      assert.equal(reload.disabled, true);
+      assert.equal(detail.textContent, 'Discarding settings changes...');
+      if (outcome === 'new edit') ui.edit('#patron-login-note', 'Keep this edit');
+      read.resolve(outcome === 'failure' ? response(503, { message: 'Read unavailable' })
+        : response(200, { ...settingsSnapshot('system'), version: 'current' }));
+      await until(() => !reload.disabled, 'Discard settled');
+      assert.equal(discard.hasAttribute('aria-disabled'), false);
+      if (outcome === 'new edit') {
+        assert.equal(ui.get('#patron-login-note').value, 'Keep this edit');
+        assert.equal(ui.get('#settings-version').value, 'settings-v1');
+        assert.equal(ui.get('#settings-save').disabled, false);
+        assert.match(header.textContent, /edits changed during reload/);
+      } else {
+        assert.doesNotMatch(header.textContent + detail.textContent, /save or discard|try discard/i);
+        if (outcome === 'failure') {
+          assert.match(detail.textContent, /Read unavailable.*Reload/);
+        } else {
+          assert.equal(ui.get('#settings-version').value, 'current');
+          assert.equal(ui.get('.settings-save-bar').hidden, true);
+        }
+      }
+      assert.equal(ui.calls.filter(postedCommand).length, 0);
+    }));
 }
 
 test('Settings reentry still needs a read after a superseded request and a failed replacement', () =>
@@ -376,10 +591,11 @@ test('Settings reentry still needs a read after a superseded request and a faile
     pending[2].resolve(response(200, latest));
     await until(() => !ui.get('#settings-view').hidden, 'Retry accepted');
     assert.equal(ui.get('#settings-version').value, 'settings-v2');
+    assertSettingsRecoveryRetired(ui);
   }));
 
 for (const replacement of ['explicit Reload', 'a different library']) {
-  test(`Settings reentry reuses current values after accepting ${replacement}`, () =>
+  test(`Settings reentry after accepting ${replacement} reads once for the new visit`, () =>
     fixture('?stage=settings&settingsScope=2#settings-patron', async ui => {
       const latest = await interruptSettingsRead(ui, '2', 'discard');
       const reload = replacement === 'explicit Reload';
@@ -397,12 +613,13 @@ for (const replacement of ['explicit Reload', 'a different library']) {
       }
       const version = reload ? 'settings-v2' : 'library-b';
       await until(() => ui.get('#settings-version').value === version, 'Replacement accepted');
+      assert.equal(reads, 1, 'accepting the current snapshot needs no duplicate read');
       ui.get('[data-view="queue"]').click();
       await until(() => !ui.get('#queue-view').hidden, 'Clean departure accepted');
       ui.get('[data-view="settings"]').click();
       await until(() => !ui.get('#settings-view').hidden, 'Settings reentered');
       assert.equal(ui.get('#settings-version').value, version);
-      assert.equal(reads, 1, 'accepted Settings satisfy the outstanding refresh');
+      assert.equal(reads, 2, 'a new visit requires its own authoritative read');
     }));
 }
 
