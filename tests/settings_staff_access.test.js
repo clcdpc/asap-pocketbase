@@ -1142,6 +1142,9 @@ async function setupController(settingsModule, frontendRoot, staff, fetchHandler
       assert.equal(rosterReads, 1, `${label}: malformed evidence does not authorize a success follow-up GET`);
       assertUnaccepted();
       await receipt.controller.activate('staff');
+      assert.equal(rosterReads, 1, `${label}: selecting Staff Access again cannot start recovery`);
+      document.getElementById('settings-refresh').click();
+      await waitFor(() => failedReviews > 0 && !document.getElementById('settings-refresh').disabled);
       assert.ok(failedReviews > 0, `${label}: exercise a real failed authoritative review after the malformed receipt`);
       assertUnaccepted();
       receipt.controller.dispose(); receipt.dom.window.close();

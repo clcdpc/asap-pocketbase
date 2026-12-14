@@ -1088,6 +1088,8 @@ export function createSettingsController({
 
   function finishSettingsMutation(operation) {
     if (state.pendingMutation !== operation) return;
+    operation.clearWait?.();
+    operation.clearDeparture?.();
     state.pendingMutation = null;
     if (!isSettingsContextCurrent(operation.context)) return;
     syncMutationLock();
@@ -1098,12 +1100,17 @@ export function createSettingsController({
     suggestionLimitPlaceholders.refresh();
   }
 
-  function cancelSettingsOperations({ sameScope = false } = {}) {
+  function cancelSettingsOperations(nextScope) {
+    const sameScope = nextScope === state.scope;
     clearScopeReadError?.();
     clearScopeReadError = null;
     clearRecoveryFeedback();
-    if (!sameScope) {
+    // Staff accounts are global. A scope snapshot cannot verify a committed
+    // staff change, even when the new roster uses a different library filter.
+    if (!nextScope || state.awaitingReloadMutation?.slot !== 'administration-staff-mutation') {
       retireMutationReview();
+    }
+    if (!sameScope) {
       clearOperationNotification?.();
       clearOperationNotification = null;
     }
@@ -2533,7 +2540,7 @@ export function createSettingsController({
       : `${entry.label}: the reset is already pending. Save settings to apply it.`);
   }
 
-  function populate(data, { preservePatronCodeFocus = false, preserveCommonAuthorsFocus = false } = {}) {
+  function populate(data, { preservePatronCodeFocus = false, preserveCommonAuthorsFocus = false, preserveStaffDrafts = false } = {}) {
     pendingInheritanceNotice?.(); pendingInheritanceNotice = null;
     clearSettingsValidation();
     const codeSummary = dom.patronCodeConfiguration.querySelector('summary');
@@ -2605,8 +2612,11 @@ export function createSettingsController({
     updateScopeOptionLabels();
     renderBrandingPreview();
     renderOrganizations();
-    resetStaffCreateDraft();
-    renderStaffUsers({ discard: true });
+    // Only the verified roster may consume a staff draft during recovery.
+    if (!preserveStaffDrafts) {
+      resetStaffCreateDraft();
+      renderStaffUsers({ discard: true });
+    }
     dom.scope.value = state.scope;
     state.baselineSnapshot = snapshotForm(dom.form);
     renderTimeoutEmail(document.getElementById('outstanding-timeout-enabled').checked,
@@ -2719,7 +2729,8 @@ export function createSettingsController({
       if (!staffReview) retireMutationReview();
       const sameScope = String(state.data?.orgId) === context.scope && String(data.orgId) === context.scope;
       const resolveRow = sameScope ? domainEditors.captureSavedRowFocus() : null;
-      populate(data, { preservePatronCodeFocus: sameScope, preserveCommonAuthorsFocus: sameScope && !resolveRow });
+      populate(data, { preservePatronCodeFocus: sameScope, preserveCommonAuthorsFocus: sameScope && !resolveRow,
+        preserveStaffDrafts: staffReview });
       state.settingsRefreshRequired = false;
       resolveSavedRowFocus = resolveRow;
       onRefreshed(context.owner, { kind: 'settings', scope: context.scope,
@@ -2833,7 +2844,7 @@ export function createSettingsController({
       renderStaffUsers({ discard: options.discard === true });
       returningStaffEditors.clear();
       updateDirtyState();
-      onRefreshed(loadState.context.owner, { kind: 'staff', scope: loadState.context.scope,
+      onRefreshed(loadState.context.owner, { kind: 'staff', scope: staffReview?.context.scope ?? loadState.context.scope,
         changed: Boolean(staffReview), confirmed: staffReview?.outcome === 'committed' });
       return true;
     } catch (error) {
@@ -3697,7 +3708,7 @@ export function createSettingsController({
     if (next === state.scope) return;
     if (state.pendingMutation) {
       dom.scope.value = state.scope;
-      notify('Wait for the settings change to finish before switching scope.', 'warning');
+      state.pendingMutation.clearWait = notifyOperation('Wait for the settings change to finish before switching scope.', 'warning');
       return;
     }
     if (state.outcomeUncertain) {
@@ -3736,10 +3747,8 @@ export function createSettingsController({
         // A System version cannot vouch for every library's overrides.
         const unchangedLibrary = sameScope && !isSystem() && state.data?.version === data.version &&
           state.organizationsReady && !state.conflict && !state.awaitingReload;
-        const staffReview = sameScope && state.awaitingReloadMutation?.slot === 'administration-staff-mutation';
-        cancelSettingsOperations({ sameScope }); releaseLogoDraft();
+        cancelSettingsOperations(scope); releaseLogoDraft();
         state.scope = scope;
-        if (sameScope && !staffReview) retireMutationReview();
         acceptOrganizationCatalog(organizations);
         state.staffUsers = []; state.staffAccessLoaded = false; state.lastStaffCleanup = null;
         populateScopeOptions();
@@ -3793,7 +3802,7 @@ export function createSettingsController({
     if (name === 'workflow') suggestionLimitPlaceholders.refresh();
     const panel = dom.panels.find(item => item.dataset.settingsPanelContent === name);
     panel?.focus({ preventScroll: true });
-    if (name === 'staff') void loadStaffAccess();
+    if (name === 'staff' && !state.awaitingReload) void loadStaffAccess();
     emailTest.sync();
     if (updateUrl) onPanelChange?.(name);
     return true;
@@ -4064,7 +4073,7 @@ export function createSettingsController({
     }
     listen(dom.refresh, 'click', async () => {
       if (state.pendingMutation) {
-        notifyOperation('Wait for the settings change to finish before reloading.', 'warning');
+        state.pendingMutation.clearWait = notifyOperation('Wait for the settings change to finish before reloading.', 'warning');
         return;
       }
       const review = state.awaitingReloadMutation || state.unconfirmedMutation;
@@ -4079,7 +4088,7 @@ export function createSettingsController({
     listen(dom.discard, 'click', async () => {
       if (state.loading) return;
       if (state.pendingMutation) {
-        notifyOperation('Wait for the settings change to finish before discarding changes.', 'warning');
+        state.pendingMutation.clearWait = notifyOperation('Wait for the settings change to finish before discarding changes.', 'warning');
         return;
       }
       const footerHadFocus = dom.saveBar.contains(document.activeElement);
@@ -4168,9 +4177,9 @@ export function createSettingsController({
     state.visible = true;
     activatePanel(panel);
     populateScopeOptions();
-    const staffReview = state.awaitingReloadMutation || state.unconfirmedMutation;
-    if (staffReview?.slot === 'administration-staff-mutation' && state.data && String(state.data.orgId) === String(state.scope)) {
-      await loadStaffAccess(staffReview.preserves?.length > 0 ? { preserve: true } : { discard: true });
+    if (entering && state.awaitingReloadMutation?.slot === 'administration-staff-mutation' &&
+        state.data && String(state.data.orgId) === String(state.scope)) {
+      await loadStaffAccess({ discard: true });
     } else if (!state.loading && (!state.data || String(state.data.orgId) !== String(state.scope) ||
         entering && !isDirty() && !isReady())) await load();
     else configureScopedFields();
@@ -4231,8 +4240,9 @@ export function createSettingsController({
     hasPendingMutation: () => Boolean(state.pendingMutation),
     hasUnconfirmedOutcome: () => state.outcomeUncertain,
     reportBlocked(message) {
+      const operation = state.pendingMutation || state.unconfirmedMutation;
       const clear = announce(message, 'warning');
-      if (state.unconfirmedMutation && typeof clear === 'function') state.unconfirmedMutation.clearDeparture = clear;
+      if (operation && typeof clear === 'function') operation.clearDeparture = clear;
     },
     inspectDeparture() {
       const recoveryBlocked = !disposed && !emailTest.retainForDeparture();

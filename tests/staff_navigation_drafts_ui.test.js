@@ -397,6 +397,48 @@ for (const action of ['reset', 'logo', 'sync', 'participation', 'blocked sync'])
     }));
 }
 
+for (const mutation of ['sync', 'participation']) {
+  test('Settings ownership restores rejected Back navigation after catalog ' + mutation, () =>
+    fixture('?stage=settings&settingsScope=2#settings-polaris', async ui => {
+      selectSettingsScope(ui, 'system');
+      await until(() => ui.params().get('settingsScope') === 'system', 'System accepted');
+      const accepted = window.location.href, index = window.history.state.asapStaff.index;
+      const old = Promise.withResolvers();
+      let started = false, committed = false;
+      ui.setApi(({ pathname, parsed }) => {
+        if (pathname.endsWith('/settings') && parsed.searchParams.get('orgId') === '2') {
+          started = true;
+          return old.promise;
+        }
+        if (pathname.endsWith('/organizations/sync')) {
+          committed = true;
+          return response(200, { code: 'synced', data: { received: 3, changed: 1 } });
+        }
+        if (pathname.endsWith('/organizations/2/deactivate')) {
+          committed = true;
+          ui.setOrganizations([systemOrganization, libraryOrganization(2, 'Library A', false), libraryOrganization(3, 'Library B')]);
+          return response(200, { code: 'deactivated', data: { organizationId: 2, revokedPatronSessions: 0, version: 'v2' } });
+        }
+      });
+      await ui.back();
+      assert.equal(started, true);
+      ui.allowDiscard();
+      if (mutation === 'sync') ui.get('#btn-sync-organizations').click();
+      else participationSwitch(ui, 2).click();
+      await until(() => committed && !ui.get('#settings-form').inert, 'Catalog refreshed');
+      old.resolve(response(200, settingsSnapshot('2')));
+      await settle();
+      assert.equal(ui.get('#settings-scope').value, 'system');
+      assert.equal(window.location.href, accepted);
+      assert.equal(window.history.state.asapStaff.index, index);
+      assert.equal(ui.calls.filter(postedCommand).length, 1);
+      ui.setApi(null);
+      await ui.back();
+      await until(() => ui.get('#settings-scope').value === '2', 'A new Back remains usable');
+    }));
+}
+
+
 test('Settings ownership rechecks a completed history target before committing renewed consent', () =>
   fixture('?stage=settings&settingsScope=system#settings-patron', async ui => {
     const pending = Promise.withResolvers();
@@ -504,6 +546,136 @@ for (const recovery of ['direct', 'retry', 'blocked navigation', 'blocked scope'
 }
 
 
+test('Settings ownership retires pending Reload, scope and departure guidance after staff Save', () =>
+  fixture('?stage=settings&settingsScope=system', async ui => {
+    let user = { id: '30', displayName: 'Original', userPrincipalName: 'staff@example.org',
+      notificationEmail: 'staff@example.org', role: 'staff', organizationId: 2, active: true, version: 'v1' };
+    const save = Promise.withResolvers();
+    ui.setApi(({ pathname, init }) => {
+      if (pathname.endsWith('/users/30') && init.method === 'PUT') return save.promise;
+      if (pathname.endsWith('/users')) return response(200, { users: [user] });
+    });
+    ui.get('#settings-nav-staff').click();
+    await until(() => ui.get('.settings-staff-row'), 'Initial roster');
+    ui.get('.settings-staff-summary').click();
+    ui.edit('.settings-staff-row input[type="text"]', 'Updated');
+    [...ui.get('.settings-staff-row').querySelectorAll('button')].find(item => item.textContent === 'Save changes').click();
+    await until(() => ui.calls.some(call => call.init.method === 'PUT'), 'Pending staff Save');
+    const header = ui.get('#settings-message'), status = ui.get('#app-status');
+    ui.get('#settings-refresh').click();
+    assert.match(header.textContent, /before reloading/);
+    selectSettingsScope(ui, '2');
+    assert.match(header.textContent, /before switching scope/);
+    ui.get('[data-view="queue"]').click();
+    await until(() => /before navigating away/.test(status.textContent), 'Pending departure');
+    user = { ...user, displayName: 'Updated', version: 'v2' };
+    save.resolve(response(200, { user, cleanup: { rulesDeactivated: 0, openTitleClaimsCleared: 0, openAdditionalCopyClaimsCleared: 0 } }));
+    await until(() => !ui.get('#settings-form').inert, 'Committed and reviewed');
+    assert.match(ui.get('#staff-access-status').textContent, /Staff changes saved/);
+    assert.equal(ui.calls.filter(call => call.init.method === 'PUT').length, 1);
+    assertSettingsRecoveryRetired(ui);
+  }));
+
+
+for (const navigation of ['Settings tab', 'category history']) {
+  test('Settings ownership keeps an uncertain sole staff draft on ' + navigation, () =>
+    fixture('?stage=settings&settingsScope=system#settings-patron', async ui => {
+      const user = { id: '30', displayName: 'Original', userPrincipalName: 'staff@example.org',
+        role: 'staff', organizationId: 2, active: true, version: 'v1' };
+      let reads = 0;
+      ui.setApi(({ pathname, init }) => {
+        if (pathname.endsWith('/users/30') && init.method === 'PUT') return response(503, {});
+        if (pathname.endsWith('/users')) { reads++; return response(200, { users: [user] }); }
+      });
+      ui.get('#settings-nav-staff').click();
+      await until(() => ui.get('.settings-staff-row'), 'Initial account');
+      ui.get('.settings-staff-summary').click();
+      const name = '.settings-staff-row input[type="text"]';
+      ui.edit(name, 'Unconfirmed');
+      [...ui.get('.settings-staff-row').querySelectorAll('button')].find(item => item.textContent === 'Save changes').click();
+      const header = ui.get('#settings-message');
+      await until(() => /uncertain/.test(header.textContent), 'Uncertain staff edit');
+      if (navigation === 'Settings tab') {
+        ui.get('#settings-view-tab').click();
+        await settle();
+      } else {
+        await ui.back();
+        assert.equal(ui.get('#settings-patron').hidden, false);
+        await ui.forward();
+        assert.equal(ui.get('#settings-staff').hidden, false);
+      }
+      assert.equal(ui.get(name).value, 'Unconfirmed');
+      assert.equal(ui.confirms.length, 0);
+      ui.get('#settings-refresh').click();
+      await until(() => ui.confirms.length === 1, 'Canceled explicit recovery');
+      assert.equal(ui.get(name).value, 'Unconfirmed');
+      assert.equal(reads, 1);
+      assert.match(header.textContent, /uncertain/);
+      assert.equal(ui.get('#settings-form').inert, true);
+      ui.allowDiscard();
+      ui.get('#settings-refresh').click();
+      await until(() => !ui.get('#settings-form').inert, 'Authorized recovery');
+      assert.equal(ui.get(name).value, 'Original');
+      assert.equal(reads, 2);
+      assert.equal(ui.calls.filter(call => call.init.method === 'PUT').length, 1);
+      assertSettingsRecoveryRetired(ui);
+    }));
+}
+
+
+for (const destination of ['new scope', 'same-scope return']) {
+  test('Settings ownership requires session and roster review of a committed staff change on ' + destination, () =>
+    fixture('?stage=settings&settingsScope=system', async ui => {
+      let committed = false, available = false, sessions = 0;
+      const reads = [];
+      ui.setApi(({ pathname, parsed, init }) => {
+        if (committed && pathname.endsWith('/session') && ++sessions === 1) return response(503, {});
+        if (pathname.endsWith('/users')) {
+          reads.push(parsed.searchParams.get('orgId'));
+          if (committed && !available) return response(503, { message: 'Roster unavailable' });
+          return response(200, { users: parsed.searchParams.has('orgId') ? [] :
+            [{ ...ui.readStaff(), userPrincipalName: 'admin@example.org', active: true }] });
+        }
+        if (pathname.endsWith('/users/20') && init.method === 'PUT') {
+          committed = true;
+          ui.setStaff({ displayName: 'Updated', version: 'actor-v2', notificationEmail: 'admin@example.org' });
+          return response(200, { user: { ...ui.readStaff(), userPrincipalName: 'admin@example.org', active: true },
+            cleanup: { rulesDeactivated: 0, openTitleClaimsCleared: 0, openAdditionalCopyClaimsCleared: 0 } });
+        }
+      });
+      ui.get('#settings-nav-staff').click();
+      await until(() => ui.get('.settings-staff-row'), 'Current account');
+      ui.get('.settings-staff-summary').click();
+      ui.edit('.settings-staff-row input[type="text"]', 'Updated');
+      [...ui.get('.settings-staff-row').querySelectorAll('button')].find(item => item.textContent === 'Save changes').click();
+      const form = ui.get('#settings-form'), status = ui.get('#staff-access-status');
+      await until(() => /could not be refreshed/.test(status.textContent), 'Committed, session unavailable');
+      assert.equal(form.inert, true);
+      assert.deepEqual(reads, [null]);
+      const library = destination === 'new scope';
+      if (library) selectSettingsScope(ui, '2');
+      else {
+        ui.get('[data-view="queue"]').click();
+        await until(() => !ui.get('#queue-view').hidden, 'Left after confirmed staff commit');
+        ui.get('#settings-view-tab').click();
+      }
+      await until(() => status.textContent === 'Roster unavailable', 'Replacement roster failed');
+      assert.equal(ui.get('#settings-scope').value, library ? '2' : 'system');
+      assert.equal(form.inert, true);
+      assert.equal(ui.get('#settings-save-title').textContent, 'Saved; reload needed');
+      assert.equal(ui.get('#staff-identity').textContent, 'Updated');
+      assert.deepEqual(reads, [null, library ? '2' : null]);
+      available = true;
+      ui.get('#settings-refresh').click();
+      await until(() => !form.inert, 'Current staff and roster verified');
+      assert.equal(status.textContent, '');
+      assert.equal(reads.length, 3);
+      assert.equal(ui.calls.filter(call => call.init.method === 'PUT').length, 1);
+      assertSettingsRecoveryRetired(ui);
+    }, { staff: { authenticationEmail: 'admin@example.org' } }));
+}
+
+
 for (const failure of ['settings', 'missing roster', 'missing row version']) {
   test('Settings ownership requires authoritative staff recovery after ' + failure, () =>
     fixture('?stage=settings&settingsScope=system', async ui => {
@@ -537,6 +709,11 @@ for (const failure of ['settings', 'missing roster', 'missing row version']) {
         assert.match(ui.get('#staff-access-status').textContent, /incomplete.*Reload/);
       }
       assert.equal(form.inert, true);
+      assert.equal(ui.get('.settings-staff-row input[type="text"]').value, 'Submitted name');
+      ui.denyDiscard();
+      ui.get('#settings-refresh').click();
+      await until(() => ui.confirms.length === 2, 'Submitted draft still requires consent');
+      ui.allowDiscard();
       assert.equal(ui.get('.settings-staff-row input[type="text"]').value, 'Submitted name');
       retry.click();
       await until(() => !form.inert, 'Roster accepted');

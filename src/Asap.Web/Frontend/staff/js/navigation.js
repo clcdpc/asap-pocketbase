@@ -115,6 +115,10 @@ export function createNavigationController({ router, sessionIdentity, detailHost
 
   function organizationCatalogChanged(change) {
     if (disposed || !sessionIdentity.actor()) return;
+    // Invalidation cancels the route owner that would normally reject this traversal.
+    if (context.activeView === 'settings' && !router.busy() && router.snapshot()?.href !== window.location.href) {
+      router.reject();
+    }
     invalidate(); catalogStale = true;
     if (sessionIdentity.actor().role === 'super_admin' && change?.active === false && String(change.id) === context.scope) {
       align({ scope: 'all' }); syncQueueRoute();
