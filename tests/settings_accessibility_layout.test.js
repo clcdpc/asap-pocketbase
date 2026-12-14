@@ -48,8 +48,9 @@ const { JSDOM } = require('jsdom');
     const header = document.querySelector('#settings-view .settings-header');
     assert.ok(header && !header.classList.contains('section-heading'));
     assert.deepStrictEqual([...header.querySelectorAll('[id]')].map(element => element.id), [
-      'settings-title', 'settings-scope-field', 'settings-scope', 'settings-refresh', 'settings-message'
-    ], 'the compact header must omit repeated scope text and preserve its controls');
+      'settings-title', 'settings-scope-field', 'settings-scope', 'settings-library-scope', 'settings-refresh',
+      'settings-reset-trigger', 'settings-message'
+    ], 'the compact header contains scope, reload, Reset, and status controls');
     assert.strictEqual(header.querySelector('#settings-context-summary'), null);
     const toolbar = header.querySelector('.settings-toolbar');
     assert.strictEqual(document.getElementById('settings-scope-field').parentElement, toolbar);
@@ -309,10 +310,12 @@ const { JSDOM } = require('jsdom');
       'Timeouts respond to their actual available width at CSS zoom.');
     const scroll = document.querySelector('#settings-scroll');
     assert.equal(scroll.nextElementSibling, document.querySelector('.settings-save-bar'));
+    assert.equal(scroll.nextElementSibling.hidden, true);
     const footerButtons = [...scroll.nextElementSibling.querySelectorAll('button')];
-    assert.deepEqual(footerButtons.map(button => button.id), ['settings-discard', 'settings-reset-trigger', 'settings-save']);
+    assert.deepEqual(footerButtons.map(button => button.id), ['settings-discard', 'settings-save']);
     assert.equal(footerButtons.at(-1).form, document.querySelector('#settings-form'));
-    assert.equal(footerButtons[1].getAttribute('aria-controls'), 'settings-reset-actions');
+    const reset = scroll.querySelector('.settings-toolbar #settings-reset-trigger');
+    assert.equal(reset.getAttribute('aria-controls'), 'settings-reset-actions');
     assert.equal(scroll.nextElementSibling.querySelector('#settings-save-scope').parentElement,
       document.getElementById('settings-save-title').parentElement);
     assert.ok([...document.querySelectorAll('[data-settings-panel-content]')].every(panel => scroll.contains(panel)));

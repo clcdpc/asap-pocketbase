@@ -2926,6 +2926,10 @@ async function main() {
     if (args.mode.startsWith('campaign2')) {
       if (args.mode === 'campaign2-library-admin') {
         assert.equal(await page.locator('#settings-scope-field').isHidden(), true);
+        const libraryScope = page.locator('#settings-library-scope');
+        assert.equal(await libraryScope.isVisible(), true);
+        assert.equal(await libraryScope.innerText(), await page.locator('#settings-save-scope').textContent());
+        assert.equal(await page.locator('.settings-save-bar').isHidden(), true);
         const trigger = page.locator('#settings-reset-trigger');
         await trigger.click();
         await page.locator('#settings-reset-individual').click();
@@ -3550,13 +3554,18 @@ async function main() {
       'An empty replacement set must round-trip as an empty editor.');
     report.libraryEmptyPatronCodeReplacementRoundTrip = true;
 
+    const footer = page.locator('.settings-save-bar');
+    assert.equal(await footer.isHidden(), true);
     await page.locator('#settings-reset-trigger').click();
     await page.locator('#settings-reset-individual').click();
     await page.locator('[data-reset-choice="set:codes"]').click();
     const resetCodeButton = page.locator('#patron-codes-inherit-field .settings-use-system');
     assert.equal(await resetCodeButton.evaluate(button => button === document.activeElement), true,
       'The individual reset chooser reveals the patron-code editor and focuses the reset action.');
+    assert.equal(await footer.isHidden(), true);
     await useSystemValue(page, page.locator('#patron-codes-inherit-field'), true);
+    assert.equal(await footer.isVisible(), true);
+    assert.equal(await page.locator('#settings-save-title').innerText(), 'Unsaved changes');
     const resetLibraryCodesPayload = await saveSettings();
     assert.equal(resetLibraryCodesPayload.workflow.allowedPatronCodeIds, null,
       'Use system must send an explicit reset, not an empty replacement.');

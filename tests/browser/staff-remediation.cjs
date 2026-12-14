@@ -149,8 +149,9 @@ const [baseURL, artifacts, staffId, tenantId, email, library] = process.argv.sli
         });
         assert.equal(colors.roster.trim(), colors.shell.trim(), `${scheme}/${width}: roster inherits the shell surface`);
         assert.equal(colors.rosterInk, colors.shellInk); assert.equal(colors.inputScheme, colors.shellScheme);
+        assert.equal(await page.locator('.settings-save-bar').isHidden(), true);
         await assertStaffAppearance(page, scheme, `roster-${scheme}-${width}`, {
-          surfaces: ['.settings-staff-list', '.settings-staff-editor', '.settings-save-bar'],
+          surfaces: ['.settings-staff-list', '.settings-staff-editor'],
           text: ['.settings-staff-email', '.settings-staff-row .status-badge'], controls: ['.settings-staff-editor input']
         }, report.appearance);
         const display = row.getByRole('textbox', { name: /^Display name/ });
@@ -173,6 +174,7 @@ const [baseURL, artifacts, staffId, tenantId, email, library] = process.argv.sli
     assert.equal((await users()).find(user => user.id === first.id).displayName, null);
     assert.equal(await row.getByRole('textbox', { name: /^Display name/ }).inputValue(), 'Saved fixture');
     assert.equal(await row.locator('.settings-staff-unsaved').isVisible(), true);
+    assert.equal(await page.locator('.settings-save-bar').isVisible(), true);
     await scan('staff-save-rejected-draft');
     await page.unroute(routePath, reject);
     await save(row, first.id, 200); await settled();

@@ -466,6 +466,24 @@ export function createEmailTemplatePlaceholders({ root, panel, listen, captureCo
     return card;
   }
 
+  function clearCardError(card) {
+    const control = card.invalidControl;
+    if (!control) return;
+    if (validationNotice?.control === control) retireValidationNotice();
+    control.removeAttribute('aria-invalid');
+    const help = (control.getAttribute('aria-describedby') || '').split(/\s+/).filter(id => id && id !== card.error.id);
+    if (help.length) control.setAttribute('aria-describedby', help.join(' '));
+    else control.removeAttribute('aria-describedby');
+    card.error.textContent = '';
+    card.invalidControl = null;
+    card.validationContext = null;
+  }
+
+  function clearValidation() {
+    retireValidationNotice();
+    for (const owner of panel.querySelectorAll('.settings-template-card')) clearCardError(cards.get(owner));
+  }
+
   function refreshCards(reset = false) {
     clear();
     if (reset) focusSequence++;
@@ -482,11 +500,8 @@ export function createEmailTemplatePlaceholders({ root, panel, listen, captureCo
       }
       if (reset) {
         setExpanded(card, false);
-        card.error.textContent = '';
-        card.invalidControl = null;
-        card.validationContext = null;
+        clearCardError(card);
         for (const entry of card.entries) entry.scrollBeforeBlur = null;
-        for (const control of owner.querySelectorAll('[aria-invalid]')) control.removeAttribute('aria-invalid');
       }
       refreshCard(card);
     }
@@ -499,8 +514,7 @@ export function createEmailTemplatePlaceholders({ root, panel, listen, captureCo
     onReveal();
     const card = ensureCard(owner);
     setExpanded(card, true);
-    if (validationNotice?.control === card.invalidControl) retireValidationNotice();
-    if (card.invalidControl !== control) card.invalidControl?.removeAttribute('aria-invalid');
+    clearCardError(card);
     card.invalidControl = control;
     card.validationContext = captureContext();
     card.error.textContent = message;
@@ -517,13 +531,7 @@ export function createEmailTemplatePlaceholders({ root, panel, listen, captureCo
     if (!owner) return;
     if (opened) clear();
     const card = ensureCard(owner);
-    if (card.invalidControl === event.target) {
-      if (validationNotice?.control === event.target) retireValidationNotice();
-      event.target.removeAttribute('aria-invalid');
-      card.error.textContent = '';
-      card.invalidControl = null;
-      card.validationContext = null;
-    }
+    if (card.invalidControl === event.target) clearCardError(card);
     refreshCard(card);
     if (event.target.matches('.template-display-name, [data-template-field="subject"]')) refreshNameQualifiers();
     if (!restoringEditorFocus && event.target.matches('input[type="text"]')) {
@@ -574,7 +582,7 @@ export function createEmailTemplatePlaceholders({ root, panel, listen, captureCo
   listen(view, 'resize', clear);
   listen(view, 'blur', clear);
 
-  return { clear, refresh: refreshCards, showError, retireValidationNotice,
+  return { clear, refresh: refreshCards, showError, retireValidationNotice, clearValidation,
     ownValidationNotice(control, message, clearNotice) {
       const card = cards.get(control.closest('fieldset.settings-template, .settings-template-row'));
       if (!card || card.invalidControl !== control || card.error.textContent !== message ||

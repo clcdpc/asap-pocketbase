@@ -649,7 +649,7 @@ function validPositiveIdentity(value) {
 
 export function createSettingsDomainEditors({ root, onChange = () => {}, onRetryCodes = () => {},
   canRemoveTemplate = () => true, onTemplatesRendered = () => {}, onInvalidTemplate = () => {},
-  confirmReset = async () => true }) {
+  confirmReset = async () => true, commonAuthorsFocusTarget }) {
   const events = new window.AbortController();
   let disposed = false;
   function listen(target, name, handler) {
@@ -919,7 +919,8 @@ export function createSettingsDomainEditors({ root, onChange = () => {}, onRetry
         if (!await confirmReset(`${label}: replace the entire library selection with the System selection when you save. Library choices in this group will be removed; historical request selections are preserved.`) ||
             disposed || state.data !== owner || readSnapshot() !== stamp) return;
         groupIntents.set(name, 'reset');
-        renderDomain(name, setValues(name, true));
+        const values = setValues(name, true);
+        renderDomain(name, name === 'creators' ? values.map(value => ({ value })) : values);
         refreshGroupStatus(name);
         onChange({ resetLabel: label });
         focusInheritancePreview(name === 'codes' ? dom.codeSearch : addButtons[name], wrapper.querySelector('.settings-inheritance'));
@@ -1013,13 +1014,54 @@ export function createSettingsDomainEditors({ root, onChange = () => {}, onRetry
 
   function focusSetRow(index, action) {
     const row = dom.creators.querySelectorAll('[data-domain-row]')[index];
-    const target = action ? row?.querySelector(`[data-row-action="${action}"]:not(:disabled)`) : null;
+    const target = action ? row?.querySelector(`[data-row-action="${action}"]`) : null;
     const input = row?.querySelector('input');
-    const focusTarget = target || input || addButtons.creators;
+    const focusTarget = [target, input, addButtons.creators, commonAuthorsFocusTarget?.()].find(availableRowControl);
     focusTarget?.focus();
     if (!row || focusTarget !== input) return;
     row.scrollIntoView?.({ block: 'nearest', inline: 'nearest' });
     input.scrollIntoView?.({ block: 'nearest', inline: 'nearest' });
+  }
+
+  function creatorInputs() {
+    return [...dom.creators.querySelectorAll('input[data-domain-editable]')];
+  }
+
+  function readCreatorRows() {
+    return creatorInputs().map(input => ({ value: clean(input.value), savedValue: input.dataset.savedCreator }));
+  }
+
+  function availableRowControl(control) {
+    return control?.isConnected && !control.matches(':disabled, [readonly]') &&
+      !control.closest('[hidden], [inert]') &&
+      control.checkVisibility?.({ visibilityProperty: true, opacityProperty: true }) !== false;
+  }
+
+  function captureSavedRowFocus() {
+    const focus = document.activeElement;
+    const row = focus?.closest('[data-domain-row]');
+    const container = row?.parentElement;
+    if (!container || (container !== dom.creators && container !== dom.publication)) return null;
+    const controlSelector = '[data-domain-editable], button[data-row-action]';
+    if (!focus.matches(controlSelector)) return null;
+
+    const creator = container === dom.creators;
+    const primary = creator ? 'input[data-domain-editable]' : '[data-publication-field="label"]';
+    const identityOf = creator ? item => item.querySelector(primary)?.dataset.savedCreator : item => item.dataset.optionId;
+    const controlKey = control => control.dataset.rowAction || control.dataset.publicationField || 'creator';
+    const identity = identityOf(row);
+    const savedIdentities = creator ? state.models.creators : state.models.publication.map(option => option.id);
+    // Only a unique identity from the accepted values survives draft edits and reordering.
+    const wasSaved = identity && savedIdentities.filter(value => value === identity).length === 1;
+    const key = controlKey(focus);
+    return () => {
+      if (!wasSaved) return null;
+      const matches = [...container.querySelectorAll('[data-domain-row]')].filter(item => identityOf(item) === identity);
+      if (matches.length !== 1) return null;
+      const [targetRow] = matches;
+      const target = [...targetRow.querySelectorAll(controlSelector)].find(control => controlKey(control) === key);
+      return { row: targetRow, control: [target, targetRow.querySelector(primary)].find(availableRowControl) };
+    };
   }
 
   function updateCodeWarning() {
@@ -1040,10 +1082,11 @@ export function createSettingsDomainEditors({ root, onChange = () => {}, onRetry
       refreshGroupStatus('creators');
       return;
     }
-    for (const [index, value] of values.entries()) {
+    for (const [index, { value, savedValue }] of values.entries()) {
       const input = element('input', {
           type: 'text',
           value,
+          'data-saved-creator': savedValue,
           'data-domain-editable': 'true'
         });
       const row = element('div', {
@@ -1055,7 +1098,7 @@ export function createSettingsDomainEditors({ root, onChange = () => {}, onRetry
           if (type === 'creator' && creatorsOptionsHidden()) return;
           const next = from + offset;
           if (next < 0 || next >= values.length) return;
-          const current = readSetRows(container, type);
+          const current = readCreatorRows();
           markGroup('creators');
           [current[from], current[next]] = [current[next], current[from]];
           renderSetRows(container, current, type);
@@ -1063,12 +1106,12 @@ export function createSettingsDomainEditors({ root, onChange = () => {}, onRetry
           onChange();
         }, from => {
           if (type === 'creator' && creatorsOptionsHidden()) return;
-          const current = readSetRows(container, type);
+          const current = readCreatorRows();
           markGroup('creators');
           current.splice(from, 1);
           renderSetRows(container, current, type);
-          if (type === 'creator') focusSetRow(Math.min(from, current.length - 1));
           onChange();
+          if (type === 'creator') focusSetRow(Math.min(from, current.length - 1));
         })
       ]);
       container.append(row);
@@ -2262,7 +2305,7 @@ export function createSettingsDomainEditors({ root, onChange = () => {}, onRetry
   function readDomain(name) {
     return {
       publication: readPublication,
-      creators: () => readSetRows(dom.creators, 'creator'),
+      creators: readCreatorRows,
       codes: readSelectedCodes,
       providers: readProviders,
       formats: readFormats,
@@ -2383,8 +2426,13 @@ export function createSettingsDomainEditors({ root, onChange = () => {}, onRetry
         requireControls(option, ['input[data-option-field="label"]', 'input[type="checkbox"][data-option-field="enabled"]']);
       }
     }
-    if (readSetRows(dom.creators, 'creator').some(value => !value)) {
-      throw new Error('Remove or complete blank creator rows before saving.');
+    for (const row of dom.creators.querySelectorAll('[data-domain-row]')) {
+      const input = row.querySelector('input[data-domain-editable]');
+      if (!input) throw new Error('The creator editor is incomplete. Reload settings before saving.');
+      if (clean(input.value)) continue;
+      const error = new Error('Remove or complete blank creator rows before saving.');
+      error.validationControl = input;
+      throw error;
     }
     if (readPublication().some(option => !option.id || !option.label)) {
       throw new Error('Publication options require stable IDs and labels. Delete a row to remove it.');
@@ -2472,7 +2520,7 @@ export function createSettingsDomainEditors({ root, onChange = () => {}, onRetry
     id: draftKey('option_', [...state.models.publication, ...values].map(item => item.id)),
     label: 'New option', enabled: true, sortOrder: (values.length + 1) * 10
   }));
-  bindAdd('creators', values => 'New creator');
+  bindAdd('creators', () => ({ value: 'New creator' }));
   listen(dom.codeSearch, 'input', renderCodeOptions);
   listen(dom.codeSearch, 'click', renderCodeOptions);
   listen(dom.codeSearch, 'focus', event => {
@@ -2648,7 +2696,7 @@ export function createSettingsDomainEditors({ root, onChange = () => {}, onRetry
     groupOwned.set('creators', Boolean(libraryCreators?.exists));
     groupOwned.set('codes', Boolean(libraryCodes?.exists));
     renderPublication(publication);
-    renderSetRows(dom.creators, creators, 'creator');
+    renderSetRows(dom.creators, creators.map(value => ({ value, savedValue: value })), 'creator');
     renderCodes(codes);
     renderProviders(providerValues);
     renderFormats(formats);
@@ -2806,6 +2854,7 @@ export function createSettingsDomainEditors({ root, onChange = () => {}, onRetry
 
   return {
     dispose() { if (disposed) return; disposed = true; events.abort(); },
+    captureSavedRowFocus,
     populate,
     collect,
     setBaseline: () => { state.baseline = readSnapshot(); },

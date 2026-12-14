@@ -10,6 +10,14 @@ export function createDraftScope() {
   function changed() { revision += 1; stamp = Symbol('draft revision'); }
   const controlValue = control => JSON.stringify([control.value, control.checked]);
 
+  // Accepted population writes controls without dispatching input or change.
+  function syncControlValues(handle) {
+    const root = drafts.get(handle)?.root;
+    for (const control of root?.querySelectorAll?.('input, select, textarea') || []) {
+      controlValues.set(control, controlValue(control));
+    }
+  }
+
   function prune() {
     for (const [handle, draft] of drafts) {
       if (!draft.root.isConnected) { drafts.delete(handle); changed(); }
@@ -31,12 +39,11 @@ export function createDraftScope() {
         observer.observe(document, { childList: true, subtree: true });
         observers.set(document, observer);
       }
-      for (const control of root.querySelectorAll?.('input, select, textarea') || []) {
-        controlValues.set(control, controlValue(control));
-      }
+      syncControlValues(handle);
       changed();
       return handle;
     },
+    syncControlValues,
     release(handle) { if (drafts.delete(handle)) changed(); },
     owns(handle) {
       const draft = drafts.get(handle);

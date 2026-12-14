@@ -533,6 +533,7 @@ td.gridjs-td, th.gridjs-th { min-width: 0; padding: 11px 12px; overflow-wrap: an
 .settings-toolbar { display: flex; align-items: center; justify-content: flex-end; flex-wrap: wrap; gap: 8px; min-width: 0; }
 .settings-toolbar .compact-field { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; min-width: 0; }
 .settings-toolbar select { width: 220px; max-width: 100%; min-width: 0; }
+#settings-library-scope { min-width: 0; color: var(--muted); overflow-wrap: anywhere; }
 .settings-toolbar .settings-message { flex: 0 1 400px; min-width: 0; max-width: 400px; margin: 0; color: var(--muted); font-size: .86rem; overflow-wrap: anywhere; }
 .settings-toolbar .settings-message:empty { flex: 0 0 0; width: 0; max-width: 0; }
 .settings-message.error { color: var(--danger); font-weight: 700; }
