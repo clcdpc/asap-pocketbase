@@ -4580,11 +4580,12 @@ for (const settingsScope of ['2', 'system', '1']) {
 
 test('staff roster review preserves the cached Title configuration', () =>
   fixture('?stage=settings&settingsScope=2', async ui => {
-    let configurationReads = 0, rosterReads = 0;
+    let configurationReads = 0, rosterReads = 0, updated = false;
     ui.setApi(({ pathname }) => {
+      if (updated && pathname.endsWith('/settings')) return response(200, { ...settingsSnapshot('2'), version: 'externally-updated' });
       if (pathname === '/api/asap/config') {
         configurationReads++;
-        return response(200, { availableFormats: ['book'], formatLabels: { book: 'Cached configuration' } });
+        return response(200, { availableFormats: ['book'], formatLabels: { book: updated ? 'Updated configuration' : 'Cached configuration' } });
       }
       if (pathname.endsWith('/users')) { rosterReads++; return response(200, { data: [] }); }
       if (pathname.endsWith('/audit')) return response(200, { data: [] });
@@ -4599,6 +4600,15 @@ test('staff roster review preserves the cached Title configuration', () =>
     await ui.open();
     assert.equal(configurationReads, 1, 'staff access review does not invalidate public form configuration');
     assert.match(ui.get('[aria-label="Format"]').textContent, /Cached configuration/);
+    await ui.closeDetail();
+    updated = true;
+    ui.get('[data-view="settings"]').click();
+    await until(() => ui.get('#settings-version').value === 'externally-updated', 'New library version accepted');
+    ui.get('[data-view="queue"]').click();
+    await until(() => !ui.get('#queue-view').hidden, 'Queue accepted');
+    await ui.open();
+    assert.equal(configurationReads, 2, 'the changed Settings version invalidates cached Title configuration');
+    assert.match(ui.get('[aria-label="Format"]').textContent, /Updated configuration/);
   }));
 
 for (const commit of ['library save', 'system save', 'library reset']) {

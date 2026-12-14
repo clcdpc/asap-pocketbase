@@ -46,7 +46,7 @@ async function diagnosticFixture(journey) {
 
 (async () => {
   for (const outcome of ['connected', 'unavailable', 'transport']) {
-    await diagnosticFixture(async ({ get, controller, setDiagnostic, receipts, commits, calls, requests }) => {
+    await diagnosticFixture(async ({ get, controller, setDiagnostic, receipts, commits, calls, reads, requests }) => {
       setDiagnostic(async init => {
         assert.equal(init.method, 'POST');
         if (outcome === 'transport') throw new TypeError('Network offline');
@@ -62,10 +62,20 @@ async function diagnosticFixture(journey) {
       assert.equal(controller.inspectDeparture().blocked, false); assert.equal(controller.inspectDeparture().dirty, false);
       assert.equal(get('#settings-save-title').textContent, 'No unsaved changes');
       assert.equal(commits.length, 0); assert.equal(receipts.length, 0);
+      assert.equal(reads(), 1, 'the diagnostic did not trigger a mutation refresh');
+      assert.equal(controller.isReady(), true, 'the diagnostic did not set awaitingReload');
       assert.equal(controller.suspend(), true, 'diagnostic failure does not guard departure');
-      const priorReads = requests.length;
+      const priorRequests = requests.length;
       await controller.activate('polaris');
-      assert.equal(requests.length, priorReads, 'diagnostic did not set awaitingReload');
+      assert.equal(reads(), 2, 'one authoritative Settings read for the new visit');
+      const reentry = requests.slice(priorRequests);
+      assert.ok(reentry.every(request => request.init.method === 'GET'), 'returning only reads current state');
+      assert.deepEqual(reentry.map(request => request.path).filter(path => !path.endsWith('/session')).sort(), [
+        '/api/asap/staff/organizations', '/api/asap/staff/polaris/patron-codes?orgId=system',
+        '/api/asap/staff/polaris/promotion-toms?orgId=system', '/api/asap/staff/settings?orgId=system'
+      ]);
+      assert.equal(controller.isReady(), true);
+      assert.equal(calls(), 1, 'returning does not repeat the diagnostic');
     });
   }
   const malformedAcknowledgements = [

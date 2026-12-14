@@ -3696,6 +3696,10 @@ export function createSettingsController({
       const organizations = validateOrganizationCatalog(organizationsResponse, scope, data, state.staff?.role === 'super_admin');
       return { isCurrent: current, accept() {
         const sameScope = scope === state.scope;
+        // A library version covers its overrides and inherited configuration.
+        // A System version cannot vouch for every library's overrides.
+        const unchangedLibrary = sameScope && !isSystem() && state.data?.version === data.version &&
+          state.organizationsReady && !state.conflict && !state.awaitingReload;
         const staffReview = sameScope && state.awaitingReloadMutation?.slot === 'administration-staff-mutation';
         cancelSettingsOperations({ keepScopeFeedback: sameScope }); releaseLogoDraft();
         state.scope = scope;
@@ -3707,7 +3711,7 @@ export function createSettingsController({
         state.settingsRefreshRequired = false;
         renderStaffUsers(); dom.form.hidden = false; syncMutationLock(); dom.refresh.disabled = false;
         restoreCommonAuthorsFocus();
-        onRefreshed(operation.context.owner, { kind: 'settings', scope });
+        onRefreshed(operation.context.owner, { kind: 'settings', scope, unchangedLibrary });
       } };
     } catch (error) {
       if (current() && !isAbortError(error) && error.status !== 401) {

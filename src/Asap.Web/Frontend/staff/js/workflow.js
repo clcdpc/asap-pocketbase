@@ -230,7 +230,9 @@ export function createWorkflowApp() {
     onUnconfirmed: (message, owner, attempt) => shell.recordReceipt(`${message} Sign in again and check saved values before retrying.`, owner, attempt, { feature: 'settings' }),
     onRefreshed: (owner, review) => {
       shell.settingsRefreshed(owner, review);
-      if (sessionIdentity.isCurrent(owner) && review.kind === 'settings') titleDetail.invalidateConfiguration(review.scope);
+      if (sessionIdentity.isCurrent(owner) && review.kind === 'settings' && !review.unchangedLibrary) {
+        titleDetail.invalidateConfiguration(review.scope);
+      }
       if (sessionIdentity.isCurrent(owner) && review.kind === 'staff' && review.changed) {
         if (!review.confirmed) { refreshTitleProjection(); }
         copyQueue.markStale();
