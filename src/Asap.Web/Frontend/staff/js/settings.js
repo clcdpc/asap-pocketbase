@@ -1262,13 +1262,18 @@ export function createSettingsController({
     dom.message.className = `settings-message${kind ? ` ${kind}` : ''}`;
     const clearAnnouncement = announce(message || '', kind);
     clearGlobalNotification = typeof clearAnnouncement === 'function' ? clearAnnouncement : null;
-    return () => {
+    const clear = () => {
       if (notificationGeneration === generation) {
         dom.message.textContent = '';
         dom.message.className = 'settings-message';
       }
       if (typeof clearAnnouncement === 'function') clearAnnouncement();
     };
+    clear.update = text => {
+      if (notificationGeneration === generation) dom.message.textContent = text;
+      clearAnnouncement?.update?.(text);
+    };
+    return clear;
   }
 
   function notifyOperation(message, kind) {
@@ -1399,9 +1404,7 @@ export function createSettingsController({
     if (commonAuthorsReveal) syncCommonAuthorsOptions();
     drafts.touch(target);
     if (event?.resetLabel) drafts.touch();
-    const notice = settingsValidationNotice;
-    if (notice && (notice.nativeControl ? !isInvalidSetting(notice.nativeControl)
-      : settingsDraftChanged(notice.snapshot, notice.ownership))) clearSettingsValidation();
+    refreshSettingsValidation();
     updateDirtyState();
     if (event?.resetLabel) {
       pendingInheritanceNotice?.();
@@ -3101,7 +3104,21 @@ export function createSettingsController({
     notice?.clear();
   }
 
-  function reportDraftError(message, { inlineControl, nativeControl } = {}) {
+  function refreshSettingsValidation() {
+    const notice = settingsValidationNotice;
+    if (!notice) return;
+    if (!notice.nativeControl) {
+      if (settingsDraftChanged(notice.snapshot, notice.ownership)) clearSettingsValidation();
+      return;
+    }
+    if (!isInvalidSetting(notice.nativeControl)) return clearSettingsValidation();
+    const message = nativeValidationMessage(notice.nativeControl, notice.section);
+    if (message === notice.message) return;
+    notice.message = message;
+    notice.update(message);
+  }
+
+  function reportDraftError(message, { inlineControl, nativeControl, section } = {}) {
     const clear = notifyOperation(message, 'error');
     let correction;
     if (inlineControl) {
@@ -3114,7 +3131,8 @@ export function createSettingsController({
       inlineControl.setAttribute('aria-describedby', [help, correction.id].filter(Boolean).join(' '));
     }
     // Programmatic dependency writes need not emit events or advance the consent revision.
-    const owner = nativeControl ? { nativeControl } : { snapshot: snapshotForm(dom.form), ownership: ownershipSnapshot() };
+    const owner = nativeControl ? { nativeControl, section, update: clear.update }
+      : { snapshot: snapshotForm(dom.form), ownership: ownershipSnapshot() };
     settingsValidationNotice = { message, ...owner, clear() {
       clear();
       if (!correction) return;
@@ -3153,13 +3171,16 @@ export function createSettingsController({
       control.labels?.[0]?.textContent.trim() || 'the highlighted setting';
   }
 
+  function nativeValidationMessage(control, section) {
+    return `Correct ${settingLabel(control)} in ${section}. ${control.validationMessage}`;
+  }
+
   function revealInvalidSetting() {
     const control = [...dom.form.elements].find(isInvalidSetting);
     if (!control) return false;
     const section = revealValidationControl(control);
     if (!section) return true;
-    const label = settingLabel(control);
-    reportDraftError(`Correct ${label} in ${section}. ${control.validationMessage}`, { nativeControl: control });
+    reportDraftError(nativeValidationMessage(control, section), { nativeControl: control, section });
     syncPatronCodeConfiguration();
     focusSettingControl(control);
     control.reportValidity();

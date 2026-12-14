@@ -5,8 +5,10 @@ fixture(async ({ load }) => {
   let editors;
   try {
     const { createSettingsDomainEditors } = await load('settings-domains');
-    const root = document.getElementById('settings-view'); root.hidden = false;
-    document.getElementById('common-authors-options').hidden = false;
+    const root = document.getElementById('settings-view');
+    for (const id of ['workspace', 'settings-view', 'settings-form', 'settings-workflow', 'common-authors-options']) {
+      document.getElementById(id).hidden = false;
+    }
     document.getElementById('common-authors-options').disabled = false;
     const set = values => ({ exists: true, values });
     const absent = { exists: false, values: [] };

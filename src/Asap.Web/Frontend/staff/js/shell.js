@@ -27,7 +27,10 @@ export function createStaffShell({ root, sessionIdentity, getContext, settingsSc
     dom.status.textContent = message || ''; dom.status.className = `status-message${kind ? ` ${kind}` : ''}`;
     // A successful load clears only its own transient message. A newer save,
     // error or another feature's announcement retains presentation ownership.
-    return () => { if (!disposed && sequence === announcementSequence) announce(''); };
+    const current = () => !disposed && sequence === announcementSequence;
+    const clear = () => { if (current()) announce(''); };
+    clear.update = text => { if (current()) dom.status.textContent = text; };
+    return clear;
   }
 
   function storage() { try { return window.sessionStorage; } catch { return null; } }

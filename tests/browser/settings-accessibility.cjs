@@ -2520,12 +2520,30 @@ async function runSourceComponents(artifacts) {
         assert.equal(await page.locator('#settings-message').innerText(), '');
         assert.equal(await page.locator('#settings-save').isDisabled(), true);
 
+        const limit = page.locator('#suggestion-limit');
+        const savedLimit = await limit.inputValue();
+        const detail = page.locator('#settings-save-detail');
+        await limit.fill('0');
+        await page.locator('#settings-save').click();
+        const minimum = await limit.evaluate(input => input.validationMessage);
+        assert.equal(await limit.evaluate(input => input.validity.rangeUnderflow), true);
+        assert.equal(await detail.innerText(), 'Correct Weekly suggestion limit in Workflow. ' + minimum);
+        await limit.fill('1001');
+        const maximum = await limit.evaluate(input => input.validationMessage);
+        assert.equal(await limit.evaluate(input => input.validity.rangeOverflow), true);
+        assert.notEqual(maximum, minimum);
+        assert.equal(await detail.innerText(), 'Correct Weekly suggestion limit in Workflow. ' + maximum);
+        await limit.fill('0');
+        assert.equal(await detail.innerText(), 'Correct Weekly suggestion limit in Workflow. ' + minimum);
+        await limit.fill(savedLimit);
+        assert.equal(await detail.textContent(), '');
+        assert.equal(writes.length, 0);
+
         await page.locator('#add-provider').press('Enter');
         const url = page.locator('#external-search-provider-editor input[type="url"]');
         await url.fill('invalid URL');
         await page.locator('#settings-save').press('Enter');
         await prove(url);
-        const detail = page.locator('#settings-save-detail');
         assert.match(await detail.textContent(), /Correct URL template/);
         await page.locator('#external-search-provider-editor [data-row-action="delete"]').press('Enter');
         await assertHiddenSettingsFooter(page);

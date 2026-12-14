@@ -711,6 +711,85 @@ for (const [operation, focused, accepted] of [
   });
 }
 
+for (const newer of ['none', 'Settings', 'application only']) {
+  test('Settings native validation follows the current message with newer notice: ' + newer, () => {
+    const snapshot = settingsSnapshot('2');
+    snapshot.stored.libraryOverride.patron.loginNote = 'Library note';
+    return fixture('?stage=settings&settingsScope=2#settings-workflow', async ui => {
+      const limit = ui.get('#suggestion-limit');
+      const detail = ui.get('#settings-save-detail');
+      const header = ui.get('#settings-message');
+      const status = ui.get('#app-status');
+      let invalidEvents = 0;
+      limit.addEventListener('invalid', () => invalidEvents++);
+      const editLimit = (value, message) => {
+        // jsdom supplies the same generic message for both range failures.
+        limit.setCustomValidity(message);
+        ui.edit('#suggestion-limit', value);
+      };
+      const minimum = 'Correct Weekly suggestion limit in Workflow. Too low.';
+      const maximum = 'Correct Weekly suggestion limit in Workflow. Too high.';
+      let recovery = '';
+      if (newer === 'Settings') {
+        ui.allowDiscard();
+        ui.edit('#patron-login-note', 'Retained draft');
+        ui.setApi(({ pathname }) => pathname.endsWith('/settings') ? response(503, { message: 'Discard failed.' }) : undefined);
+        ui.get('#settings-discard').click();
+        await until(() => header.textContent === 'Discard failed.' && !ui.get('#settings-refresh').disabled, 'Discard failed');
+        recovery = detail.textContent;
+        assert.match(recovery, /Discard failed\. Try Discard changes again\./);
+      }
+      editLimit('0', 'Too low.');
+      ui.get('#settings-save').click();
+      assert.equal(limit.validity.rangeUnderflow, true);
+      assert.equal(header.textContent, minimum);
+      assert.equal(status.textContent, minimum);
+      assert.equal(invalidEvents, 1);
+      const originalAnnouncement = status.firstChild;
+      ui.edit('#email-from-name', 'Different sender');
+      editLimit('-1', 'Too low.');
+      assert.ok(status.firstChild === originalAnnouncement, 'Unchanged guidance is not announced again.');
+      assert.equal(detail.textContent, [recovery, minimum].filter(Boolean).join(' '));
+
+      if (newer === 'Settings') {
+        ui.get('#save-branding-logo').click();
+        await until(() => header.textContent === 'Choose an image before saving the logo.', 'Logo notice announced');
+        assert.equal(status.textContent, header.textContent);
+      } else if (newer === 'application only') {
+        ui.get('#settings-reset-trigger').click();
+        ui.get('#settings-reset-individual').click();
+        ui.get('[data-reset-choice]').click();
+        assert.match(status.textContent, /^Showing .* in Patron/);
+        assert.equal(header.textContent, minimum);
+      }
+      const announcement = status.textContent;
+      const focus = ui.dom.window.document.activeElement;
+      const workflowHidden = ui.get('#settings-workflow').hidden;
+      const check = expected => {
+        assert.equal(detail.textContent, [recovery, expected].filter(Boolean).join(' '));
+        assert.equal(header.textContent, newer === 'Settings' ? announcement : expected);
+        assert.equal(status.textContent, newer === 'none' ? expected : announcement);
+        assert.ok(ui.dom.window.document.activeElement === focus);
+        assert.equal(ui.get('#settings-workflow').hidden, workflowHidden);
+        assert.equal(invalidEvents, 1, 'Only Save reports native validity.');
+      };
+      editLimit('1001', 'Too high.');
+      assert.equal(limit.validity.rangeOverflow, true);
+      check(maximum);
+      editLimit('0', 'Too low.');
+      check(minimum);
+      if (newer === 'application only') {
+        limit.disabled = true;
+        ui.edit('#email-from-name', 'Next sender');
+      } else {
+        editLimit('10', '');
+      }
+      check('');
+      assert.equal(ui.calls.filter(postedCommand).length, 0);
+    }, { api: ({ pathname }) => pathname.endsWith('/settings') ? response(200, snapshot) : undefined });
+  });
+}
+
 for (const action of ['delete', 'add another']) {
   test('Settings lifecycle retires provider validation on ' + action, () =>
     fixture('?stage=settings&settingsScope=system#settings-workflow', async ui => {
