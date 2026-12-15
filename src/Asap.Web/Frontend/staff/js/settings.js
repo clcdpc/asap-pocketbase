@@ -342,6 +342,7 @@ export function createSettingsController({
     manageParticipation: root.querySelector('#manage-library-participation'),
     organizationCatalog: root.querySelector('#settings-organization-catalog'),
     staffStatus: root.querySelector('#staff-access-status'),
+    rosterStatus: root.querySelector('#settings-roster-status'),
     staffVerification: root.querySelector('#staff-verification-status'),
     staffRefresh: root.querySelector('#staff-refresh'),
     staffShowInactive: root.querySelector('#staff-show-inactive'),
@@ -1114,6 +1115,7 @@ export function createSettingsController({
     const keepStaffReview = nextScope && state.awaitingReloadMutation?.slot === 'administration-staff-mutation';
     if (!keepStaffReview) retireMutationReview();
     // Editor owners are replaced. Only current read evidence survives same-scope reentry.
+    dom.rosterStatus.textContent = '';
     for (const owner of [...staffFeedback.keys(), ...staffValidations.keys()]) {
       if (owner !== 'roster' || !sameScope) retireStaffFeedback(owner);
     }
@@ -1287,8 +1289,11 @@ export function createSettingsController({
   function renderStaffStatus() {
     // A non-atomic status announces the changed child. Do not move existing
     // corrections when another action starts, fails or completes.
+    // Rejections are keyed by the submitted draft or account. A transient
+    // action or roster retry alone should not relabel an unchanged correction.
+    const identifyEditors = staffValidations.size > 1 || [...staffFeedback.keys()].some(owner => typeof owner !== 'string');
     for (const { label, editor } of staffValidations.values()) {
-      const prefix = staffValidations.size > 1 ? editor + ' — ' : '';
+      const prefix = identifyEditors ? editor + ' — ' : '';
       if (label.textContent !== prefix) label.textContent = prefix;
     }
     const kind = staffFeedback.get('action')?.kind ?? staffFeedback.values().next().value?.kind ?? (staffValidations.size ? 'error' : '');
@@ -2819,7 +2824,6 @@ export function createSettingsController({
     const clearLoading = !options.silent ? report(loadingMessage()) : null;
     if (clearLoading) loadState.signal.addEventListener('abort', clearLoading, { once: true });
     let resolveSavedRowFocus = null;
-    let accepted = false;
     try {
       const { data, organizationsResponse } = await fetchSettingsData(context.scope || 'system', loadState.signal);
       if (!loadState.isCurrent() || !isSettingsContextCurrent(context) || !state.visible ||
@@ -2846,7 +2850,8 @@ export function createSettingsController({
       const resolveRow = sameScope ? domainEditors.captureSavedRowFocus() : null;
       // Configuration is not evidence for a staff discard. Keep the mounted
       // editors until the roster read accepts the same snapshot and context.
-      const reloadStaff = sameScope && (state.activePanel === 'staff' || staffEdits.size > 0 || hasStaffDraft());
+      const reloadStaff = sameScope && (state.activePanel === 'staff' || staffEdits.size > 0 ||
+        hasStaffDraft() || staffFeedback.has('roster'));
       populate(data, { preservePatronCodeFocus: sameScope, preserveCommonAuthorsFocus: sameScope && !resolveRow,
         preserveStaffDrafts: staffReview || reloadStaff, validationAtReadStart });
       state.settingsRefreshRequired = false;
@@ -2870,11 +2875,11 @@ export function createSettingsController({
           return false;
         }
       } else if (reloadStaff) {
-        const roster = loadStaffAccess({ silent: true, discard: true, validationAtReadStart });
+        const roster = loadStaffAccess({ silent: true, discard: true, validationAtReadStart,
+          configurationAccepted: !options.silent });
         if (options.discard && !await roster) return false;
       } else if (state.activePanel === 'staff') void loadStaffAccess({ silent: true });
       if (!loadState.isCurrent() || !isSettingsContextCurrent(context) || !state.visible) return false;
-      accepted = true;
       if (options.discard && clearLoading?.isCurrent?.() !== false) {
         if (hasSettingsDraft()) report('Settings reloaded. Newer edits were kept.');
         else report('Settings changes discarded.', 'success');
@@ -2905,7 +2910,7 @@ export function createSettingsController({
       }
       if (loadState.isCurrent() && isSettingsContextCurrent(context)) {
         state.loading = null; dom.refresh.disabled = false; updateDirtyState(); placeholders.refresh(); suggestionLimitPlaceholders.refresh();
-        const discardedFromFooter = options.discard && accepted && dom.saveBar.hidden && options.restoreReloadFocus;
+        const lostDiscardFocus = options.discard && dom.discard.hidden && options.restoreReloadFocus;
         if (state.visible && document.activeElement === document.body) {
           const savedRow = resolveSavedRowFocus?.();
           if (savedRow?.control) {
@@ -2915,10 +2920,10 @@ export function createSettingsController({
             if (toggle) restoreSettingsActionFocus(true, toggle);
           }
           if (document.activeElement === document.body) {
-            restoreSettingsActionFocus(Boolean(resolveSavedRowFocus) || discardedFromFooter ||
+            restoreSettingsActionFocus(Boolean(resolveSavedRowFocus) || lostDiscardFocus ||
               !options.discard && options.restoreReloadFocus);
           }
-        } else if (discardedFromFooter) {
+        } else if (lostDiscardFocus && dom.discard === document.activeElement) {
           restoreSettingsActionFocus(true);
         }
       }
@@ -2956,6 +2961,14 @@ export function createSettingsController({
         setStaffStatus(message, kind);
       } else {
         setStaffStatus(message, kind, 'roster');
+        // Preserve unrelated header announcements. The roster owns this
+        // result even when its panel is hidden or a retry is pending.
+        if (options.configurationAccepted) {
+          const reason = kind === 'warning' ? 'Staff edits changed during reload.' : 'The staff roster could not be refreshed.';
+          const retained = hasStaffDraft() ? ' Staff drafts were kept.' : '';
+          const newer = hasSettingsDraft() ? ' Newer settings edits were kept.' : '';
+          dom.rosterStatus.textContent = `Settings reloaded. ${reason}${retained}${newer} Use Refresh roster in Staff access to retry.`;
+        }
       }
       return false;
     };
@@ -2994,6 +3007,7 @@ export function createSettingsController({
       }
       state.staffCanAssignSuperAdmin = Boolean(users.canAssignSuperAdmin);
       state.staffAccessLoaded = true;
+      dom.rosterStatus.textContent = '';
       retireStaffFeedback('roster', 'discard');
       if (staffReview) retireMutationReview();
       syncMutationLock();
