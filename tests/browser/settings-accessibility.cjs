@@ -2669,6 +2669,95 @@ async function verifyStaffOwnership(page, scan) {
   await scan('staff-create-fresh');
 }
 
+async function verifyStaffCleanupReentry(page, scan) {
+  const endpoint = 'https://asap.test/api/asap/staff/users';
+  const user = { id: '33', role: 'staff', organizationId: 2, active: true, displayName: 'Reassigned',
+    userPrincipalName: 'staff@example.org', notificationEmail: 'staff@example.org', version: 'v1' };
+  const saves = [];
+  let reads = 0;
+  const settings = settingsData('system');
+  settings.stored.systemSettings.enabledLibraryOrgIds = [2, 3];
+  await page.route('https://asap.test/api/asap/staff/settings?*', route => route.fulfill({ json: settings }));
+  await page.route('https://asap.test/api/asap/staff/organizations', route => route.fulfill({
+    json: { data: organizations.map(org => org.id === 3 ? { ...org, isActive: true } : org) }
+  }));
+  await page.route(endpoint, route => {
+    assert.equal(route.request().method(), 'GET');
+    reads++;
+    return route.fulfill({ json: { users: [user] } });
+  });
+  await page.route(endpoint + '/33', route => {
+    assert.equal(route.request().method(), 'PUT');
+    saves.push(route.request().postDataJSON());
+    Object.assign(user, { organizationId: 3, version: 'v2' });
+    return route.fulfill({ json: { user, cleanup: {
+      rulesDeactivated: 2, openTitleClaimsCleared: 3, openAdditionalCopyClaimsCleared: 4
+    } } });
+  });
+  await page.goto('about:blank');
+  await page.goto('https://asap.test/staff/?stage=settings&settingsScope=system#settings-staff', { waitUntil: 'networkidle' });
+  const row = page.locator('[data-staff-id="33"]'), cleanup = row.locator('.settings-cleanup-result');
+  const library = row.getByLabel('Library for Reassigned');
+  await row.locator('.settings-staff-summary').click();
+  await library.selectOption('3');
+  await row.getByRole('button', { name: 'Save changes' }).click();
+  await page.locator('#staff-access-status.success').waitFor();
+  const summary = 'Cleanup: 2 auto-claim rules deactivated; 3 open title claims cleared; 4 open additional-copy claims cleared.';
+  assert.equal(await cleanup.innerText(), summary);
+  assert.ok(await cleanup.isVisible());
+  await page.locator('[data-view="queue"]').click();
+  await page.locator('#queue-view').waitFor();
+  await page.locator('#settings-view-tab').press('Enter');
+  await library.waitFor();
+  assert.equal(await library.inputValue(), '3');
+  assert.equal(reads, 3);
+  assert.deepEqual(saves.map(body => [body.version, body.organizationId]), [['v1', 3]]);
+  assert.equal(await cleanup.innerText(), summary);
+  assert.ok(await cleanup.isVisible());
+  await scan('staff-cleanup-reentry');
+}
+
+async function verifyStaffValidationRecovery(page, scan) {
+  const pending = Promise.withResolvers();
+  let reads = 0, writes = 0;
+  await page.route('https://asap.test/api/asap/staff/users', async route => {
+    if (route.request().method() !== 'GET') writes++;
+    if (++reads === 2) {
+      await pending.promise;
+      return route.fulfill({ status: 503, json: { message: 'Roster unavailable' } });
+    }
+    return route.fulfill({ json: { users: [] } });
+  });
+  await page.goto('about:blank');
+  await page.goto('https://asap.test/staff/?stage=settings&settingsScope=system#settings-staff', { waitUntil: 'networkidle' });
+  const refresh = page.locator('#staff-refresh'), email = page.locator('#staff-add-email');
+  const status = page.locator('#staff-access-status[role="status"][aria-live="polite"]');
+  const required = 'Email address is required.';
+  await page.locator('#staff-add-toggle').click();
+  await Promise.all([page.waitForRequest('**/staff/users'), refresh.click()]);
+  await page.locator('#staff-add-submit').click();
+  assert.equal(await status.innerText(), required);
+  assert.ok(await email.evaluate(input => input === document.activeElement));
+  pending.resolve();
+  await status.filter({ hasText: 'Roster unavailable' }).waitFor();
+  const during = await page.getByText(required, { exact: true }).isVisible();
+  const described = await email.evaluate(input => input.ariaDescribedByElements.map(node => node.textContent));
+  await scan('staff-validation-failed-roster');
+  await refresh.click();
+  await page.locator('#staff-refresh:enabled').waitFor();
+  assert.equal(reads, 3);
+  assert.equal(writes, 0);
+  assert.ok(await email.isVisible());
+  assert.equal(await email.inputValue(), '');
+  assert.deepEqual([during, await status.innerText()], [true, required]);
+  assert.ok(described.includes(required));
+  assert.ok(await page.getByRole('textbox', { name: 'Email address', description: /Email address is required/ }).isVisible());
+  await scan('staff-validation-recovered-roster');
+  await email.fill('corrected@example.org');
+  assert.equal(await status.textContent(), '');
+  assert.equal(await email.getAttribute('aria-describedby'), 'staff-add-email-help');
+}
+
 async function verifyStaffRecovery(page, scan) {
   const users = ['30', '31'].map(id => ({ id, role: 'staff', organizationId: 2, active: true,
     userPrincipalName: id + '@example.org', notificationEmail: null, displayName: 'Account ' + id, version: 'v1' }));
@@ -3808,6 +3897,8 @@ async function runSourceComponents(artifacts) {
         await verifyScopeDuringSave(page, scan, true);
         await verifyStaffRecovery(page, scan);
         await verifyStaffOwnership(page, scan);
+        await verifyStaffCleanupReentry(page, scan);
+        await verifyStaffValidationRecovery(page, scan);
       }
       assert.deepEqual(errors, []); assert.deepEqual(external, []); states.push(receipt);
       await fs.writeFile(path.join(artifacts, `${configuration.name}.json`), JSON.stringify(receipt, null, 2));

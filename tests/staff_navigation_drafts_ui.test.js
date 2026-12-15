@@ -604,6 +604,84 @@ function rosterAccount(version, id = '30') {
     notificationEmail: id + '@example.org', displayName: 'Account ' + id + ' ' + version, version };
 }
 
+for (const change of ['reentry', 'failed reentry', 'version', 'removal', 'scope', 'next save']) {
+  test('Staff Access checkpoint cleanup after ' + change, () =>
+    fixture('?stage=settings&settingsScope=system', async ui => {
+      const account = rosterAccount('v1');
+      let users = [account], fail = false, reads = 0;
+      const saves = [];
+      ui.setApi(({ pathname, init }) => {
+        if (pathname.endsWith('/users')) {
+          reads++;
+          return fail ? response(503, { message: 'Roster unavailable' }) : response(200, { users });
+        }
+        if (!pathname.endsWith('/users/30')) return;
+        const body = JSON.parse(init.body);
+        saves.push(body);
+        users = [{ ...account, organizationId: body.organizationId, version: 'v' + (saves.length + 1) }];
+        return response(200, { user: users[0], cleanup: { rulesDeactivated: saves.length === 1 ? 2 : 5,
+          openTitleClaimsCleared: 3, openAdditionalCopyClaimsCleared: 4 } });
+      });
+      const refresh = ui.get('#staff-refresh'), status = ui.get('#staff-access-status');
+      const cleanup = () => ui.get('[data-staff-id="30"] .settings-cleanup-result');
+      const save = async library => {
+        ui.edit('.settings-staff-row select[aria-label^="Library"]', library);
+        const before = reads;
+        [...ui.get('.settings-staff-row').querySelectorAll('button')].find(item => item.textContent === 'Save changes').click();
+        await until(() => reads > before && /Staff changes saved/.test(status.textContent), 'Reassignment verified');
+      };
+      const reload = async () => {
+        const before = reads;
+        refresh.click();
+        await until(() => reads > before && !refresh.disabled, 'Roster returned');
+      };
+      ui.get('#settings-nav-staff').click();
+      await until(() => cleanup(), 'Initial roster');
+      ui.get('.settings-staff-summary').click();
+      await save('3');
+      const summary = 'Cleanup: 2 auto-claim rules deactivated; 3 open title claims cleared; 4 open additional-copy claims cleared.';
+      assert.equal(cleanup().textContent, summary);
+      assert.equal(cleanup().hidden, false);
+      assert.deepEqual(saves.map(body => [body.version, body.organizationId]), [['v1', 3]]);
+      if (change === 'next save') {
+        await save('2');
+        assert.equal(cleanup().textContent, summary.replace('2 auto', '5 auto'));
+        assert.deepEqual(saves.map(body => body.version), ['v1', 'v2']);
+        return;
+      }
+      if (change === 'scope') {
+        ui.get('#settings-scope').value = '3';
+        ui.get('#settings-scope').dispatchEvent(new ui.dom.window.Event('change', { bubbles: true }));
+        await until(() => reads === 3 && cleanup(), 'Same account in Library 3');
+      } else if (change === 'version' || change === 'removal') {
+        const saved = users;
+        users = change === 'version' ? [{ ...saved[0], version: 'v3' }] : [];
+        await reload();
+        if (change === 'removal') assert.equal(cleanup(), null);
+        else assert.equal(cleanup().hidden, true);
+        users = saved;
+        await reload();
+      } else {
+        ui.get('[data-view="queue"]').click();
+        await until(() => !ui.get('#queue-view').hidden, 'Queue');
+        fail = change === 'failed reentry';
+        ui.get('#settings-view-tab').click();
+        if (fail) {
+          await until(() => status.textContent === 'Roster unavailable', 'Failed reentry');
+          fail = false;
+          await reload();
+        }
+        await until(() => reads >= 3 && cleanup(), 'Account read again');
+        assert.equal(ui.get('.settings-staff-summary').getAttribute('aria-expanded'), 'true');
+        assert.equal(cleanup().textContent, summary);
+      }
+      const retained = change.endsWith('reentry');
+      assert.equal(cleanup().hidden, !retained);
+      assert.equal(cleanup().textContent, retained ? summary : '');
+      assert.equal(saves.length, 1);
+    }));
+}
+
 for (const recovery of ['silent', 'explicit', 'departure', 'validation', 'interrupted', 'interrupted then Cancel', 'late success', 'late failure']) {
   test('Staff Access feedback after failed roster and ' + recovery, () =>
     fixture('?stage=settings&settingsScope=system', async ui => {
@@ -938,6 +1016,62 @@ for (const scope of ['system', '2']) {
     }, { organizations: organizationCatalog([libraryOrganization(2, 'A', false), libraryOrganization(3, 'B')]) }));
 }
 
+for (const result of ['503', 'incomplete', 'interrupted', 'corrected', 'canceled']) {
+  test('Staff Access checkpoint validation during ' + result + ' read', () =>
+    fixture('?stage=settings&settingsScope=system', async ui => {
+      const pending = Promise.withResolvers();
+      let reads = 0;
+      ui.setApi(({ pathname }) => {
+        if (pathname.endsWith('/users')) return ++reads === 2 ? pending.promise : response(200, { users: [rosterAccount('v' + reads)] });
+      });
+      const refresh = ui.get('#staff-refresh'), status = ui.get('#staff-access-status');
+      ui.get('#settings-nav-staff').click();
+      await until(() => ui.get('.settings-staff-row'), 'Ready');
+      ui.get('#staff-add-toggle').click();
+      const email = ui.get('#staff-add-email'), help = email.getAttribute('aria-describedby');
+      const description = () => email.getAttribute('aria-describedby').split(/\s+/).map(id => ui.get('#' + id).textContent).join(' ');
+      refresh.click();
+      await until(() => reads === 2, 'Delayed roster');
+      ui.get('#staff-add-submit').click();
+      assert.equal(document.activeElement, email);
+      assert.equal(status.textContent, 'Email address is required.');
+      if (result === 'corrected') ui.edit('#staff-add-email', 'fixed@example.org');
+      if (result === 'interrupted') {
+        ui.get('.settings-staff-summary').click();
+        ui.edit('.settings-staff-row input[type="text"]', 'Changed');
+      }
+      pending.resolve(result === 'incomplete' ? response(200, { users: [{}] }) : result === 'interrupted'
+        ? response(200, { users: [] }) : response(503, { message: 'Roster unavailable' }));
+      await until(() => !refresh.disabled, 'Read settled');
+      const failure = result === 'incomplete' ? /incomplete/ : result === 'interrupted' ? /not applied/ : /Roster unavailable/;
+      assert.match(status.textContent, failure);
+      if (result !== 'corrected') assert.match(description(), /Email address is required/);
+      if (result === 'interrupted') {
+        assert.equal(ui.get('.settings-staff-row input[type="text"]').value, 'Changed');
+        ui.edit('.settings-staff-row input[type="text"]', 'Account 30 v1');
+      }
+      if (result === 'corrected' || result === 'canceled') {
+        assert.equal(email.value, result === 'corrected' ? 'fixed@example.org' : '');
+        if (result === 'corrected') assert.equal(email.getAttribute('aria-describedby'), help);
+        ui.get('#staff-add-cancel').click();
+        assert.match(status.textContent, failure);
+      }
+      refresh.click();
+      await until(() => reads === 3 && !refresh.disabled, 'Successful retry');
+      assert.doesNotMatch(status.textContent, failure);
+      if (result !== 'corrected' && result !== 'canceled') {
+        assert.equal(ui.get('#staff-add-form').hidden, false);
+        assert.equal(status.textContent, 'Email address is required.');
+        assert.match(description(), /Email address is required/);
+        ui.edit('#staff-add-email', 'fixed@example.org');
+      }
+      assert.equal(email.getAttribute('aria-describedby'), help);
+      assert.equal(status.textContent, '');
+      assert.equal(ui.calls.filter(postedCommand).length, 0);
+      assert.equal(ui.calls.some(call => call.init.method === 'PUT'), false);
+    }));
+}
+
 test('Staff Access review retains applicable validation on an unchanged inactive account', () =>
   fixture('?stage=settings&settingsScope=3', async ui => {
     const inactive = { ...rosterAccount('v1'), active: false, userPrincipalName: null, organizationId: 3 };
@@ -957,6 +1091,16 @@ test('Staff Access review retains applicable validation on an unchanged inactive
     ui.get('.settings-staff-summary').click();
     const email = ui.get('.settings-staff-row input[type="email"]');
     const save = [...ui.get('.settings-staff-row').querySelectorAll('button')].find(item => item.textContent === 'Save changes');
+    refresh.click();
+    await until(() => responses.length === 1, 'Delayed read');
+    save.click();
+    responses.shift()(response(503, { message: 'Roster unavailable' }));
+    await until(() => !refresh.disabled, 'Failed read');
+    assert.match(status.textContent, /Roster unavailable/);
+    assert.ok(email.getAttribute('aria-describedby').split(/\s+/).some(id => ui.get('#' + id).textContent.includes('Email address is required.')));
+    refresh.click();
+    await accept(inactive);
+    assert.equal(status.textContent, 'Email address is required.');
     for (const user of [inactive, { ...inactive, version: 'v2', userPrincipalName: 'current@example.org' }]) {
       refresh.click();
       await until(() => refresh.disabled, 'Refreshing');
