@@ -3756,18 +3756,38 @@ async function runSourceComponents(artifacts) {
       assert.equal(await role.inputValue(), 'admin'); await prove(role);
       await row.getByRole('button', { name: 'Cancel', exact: true }).click();
       const rowCancel = row.getByRole('button', { name: 'Cancel', exact: true });
-      await email.fill(''); await row.getByRole('button', { name: 'Save changes', exact: true }).click();
-      assert.equal(await page.locator('#staff-access-status').textContent(), 'Email address is required.');
+      const interruption = rosterRead ? 'Edits changed during roster reload. The new roster was not applied.' : '';
+      const staffStatus = page.locator('#staff-access-status');
+      const requireEmail = async () => {
+        await email.fill(''); await row.getByRole('button', { name: 'Save changes', exact: true }).click();
+        await prove(email);
+        assert.ok(await row.getByRole('textbox', { name: /Email address/,
+          description: /Used for sign-in and notifications\. Email address is required\./ }).isVisible());
+        assert.match(await staffLiveMessages(page), /Email address is required\./);
+        if (interruption) assert.equal(await staffStatus.innerText(), interruption);
+      };
+      const checkRetired = async () => {
+        assert.deepEqual(await email.evaluate(input => input.ariaDescribedByElements.map(node => node.textContent)),
+          ['Used for sign-in and notifications.']);
+        assert.doesNotMatch(await page.locator('#settings-staff').textContent(), /Email address is required/);
+        assert.equal(await staffStatus.textContent(), interruption);
+      };
+      await requireEmail();
       await rowCancel.click(); await prove(email);
       assert.equal(await email.inputValue(), 'fixture@example.org');
       assert.equal(await page.evaluate(() => window.accessibilitySettings.isDirty()), false);
-      assert.equal(await page.locator('#staff-access-status').textContent(), '', 'Row Cancel retires its owned required notice.');
-      await email.fill(''); await row.getByRole('button', { name: 'Save changes', exact: true }).click();
+      await checkRetired();
+      await requireEmail();
       await page.keyboard.press('Escape'); await prove(row.locator('.settings-staff-summary'));
       assert.equal(await email.inputValue(), '', 'Row Escape retains its draft.');
       assert.equal(await page.evaluate(() => window.accessibilitySettings.isDirty()), true);
-      assert.equal(await page.locator('#staff-access-status').textContent(), '', 'Row Escape retires its owned required notice.');
+      await checkRetired();
       await row.locator('.settings-staff-summary').press('Enter'); await rowCancel.click();
+      if (interruption) {
+        await page.locator('#staff-refresh').click();
+        await page.locator('#staff-refresh:enabled').waitFor();
+        assert.equal(await staffStatus.textContent(), '', 'A successful roster refresh resolves the interruption.');
+      }
       await page.locator('#staff-add-toggle').click(); // Give the edge-click setup page scroll room at desktop height too.
       await email.fill('pointer-draft@example.org');
       await page.evaluate(() => document.getElementById('staff-show-inactive').focus({ preventScroll: true }));

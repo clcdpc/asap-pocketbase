@@ -89,7 +89,8 @@ async function verifyPolarisSettings(page, width, scope, scan, report) {
   await page.route('**/api/asap/staff/settings', saveRoute);
   await page.route('**/api/asap/staff/polaris/test', testRoute);
   await page.route('**/api/asap/staff/organizations/sync', syncRoute);
-  const ready = () => page.waitForFunction(() => !document.getElementById('settings-form').inert &&
+  const ready = () => page.waitForFunction(() => document.getElementById('settings-form').checkVisibility() &&
+    !document.getElementById('settings-form').inert &&
     !document.getElementById('settings-refresh').disabled);
   const reload = async () => { await page.locator('#settings-refresh').click(); await ready(); };
   const save = async () => { await page.locator('#settings-save').click(); await ready(); };
@@ -200,7 +201,10 @@ async function verifyPolarisSettings(page, width, scope, scan, report) {
     await local('#polaris-test-result', 'Testing saved Polaris connection...');
     await page.locator('#profile-button').click(); await page.locator('#profile-view:not([hidden])').waitFor();
     testReply = 'success'; releaseTest();
+    // The hidden form can still be enabled while the return GET is pending.
+    const returnVersion = `polaris-browser-${++version}`;
     await page.locator('[data-view="settings"]').click(); await ready();
+    assert.equal(await page.locator('#settings-version').inputValue(), returnVersion);
     assert.equal(await page.locator('#polaris-test-result').textContent(), '', 'retired diagnostic feedback stays cleared after returning');
     assert.equal(await page.locator('#polaris-action-announcement').textContent(), '');
     report.polarisSettings.push({ width, scope, blankReplacements: true, savedFlags: true,
