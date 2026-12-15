@@ -2257,6 +2257,12 @@ export function createSettingsController({
         else if (showDraftBadge && editor.contains(document.activeElement)) queueStaffReveal(document.activeElement);
       },
       retireFeedback() { retireStaffFeedback(email, role, organization, record.draft); },
+      enterConflict(message) {
+        // A retained conflict requires draft recovery. Editing a field cannot resolve it.
+        retireStaffFeedback(email, role, organization);
+        record.conflict = true;
+        notice.textContent = message;
+      },
       reset({ preserveValidation = false } = {}) {
         if (!preserveValidation) record.retireFeedback();
         else retireStaffFeedback(record.draft);
@@ -2296,8 +2302,7 @@ export function createSettingsController({
             control === validationAtReadStart?.control && control.value !== record.baseline[index]);
           record.reset({ preserveValidation: !discardedField || staffValidation !== validationAtReadStart });
         } else if (record.version !== stringValue(property(next, 'version'))) {
-          record.conflict = true;
-          notice.textContent = 'Saved values changed elsewhere. Your draft is retained. Cancel to load the saved values before editing again.';
+          record.enterConflict('Saved values changed elsewhere. Your draft is retained. Cancel to load the saved values before editing again.');
         }
         cleanup.hidden = state.lastStaffCleanup?.staffId !== id;
         cleanup.textContent = cleanup.hidden ? '' : cleanupSummary(state.lastStaffCleanup.cleanup);
@@ -2305,12 +2310,10 @@ export function createSettingsController({
       },
       unavailable: false,
       markUnavailable() {
-        retireStaffFeedback(email, role, organization);
         cleanup.hidden = true;
         cleanup.textContent = '';
         record.unavailable = true;
-        record.conflict = true;
-        notice.textContent = 'This account is no longer in the current roster. Your draft is retained. Cancel to discard this draft.';
+        record.enterConflict('This account is no longer in the current roster. Your draft is retained. Cancel to discard this draft.');
         record.sync();
       }
     };
