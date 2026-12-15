@@ -604,15 +604,20 @@ function rosterAccount(version, id = '30') {
     notificationEmail: id + '@example.org', displayName: 'Account ' + id + ' ' + version, version };
 }
 
-for (const change of ['reentry', 'failed reentry', 'version', 'removal', 'scope', 'next save']) {
+for (const change of ['reentry', 'failed reentry', 'version', 'removal', 'header version', 'header removal',
+  'superseded receipt', 'scope', 'pending scope', 'next save']) {
   test('Staff Access checkpoint cleanup after ' + change, () =>
     fixture('?stage=settings&settingsScope=system', async ui => {
       const account = rosterAccount('v1');
+      const pending = Promise.withResolvers();
       let users = [account], fail = false, reads = 0;
       const saves = [];
       ui.setApi(({ pathname, init }) => {
         if (pathname.endsWith('/users')) {
           reads++;
+          if (change === 'pending scope' && reads === 2) return response(503, { message: 'Roster unavailable' });
+          if (change === 'pending scope' && reads === 3) return pending.promise;
+          if (change === 'superseded receipt' && reads === 2) return response(200, { users: [{ ...users[0], version: 'v3' }] });
           return fail ? response(503, { message: 'Roster unavailable' }) : response(200, { users });
         }
         if (!pathname.endsWith('/users/30')) return;
@@ -640,6 +645,12 @@ for (const change of ['reentry', 'failed reentry', 'version', 'removal', 'scope'
       ui.get('.settings-staff-summary').click();
       await save('3');
       const summary = 'Cleanup: 2 auto-claim rules deactivated; 3 open title claims cleared; 4 open additional-copy claims cleared.';
+      if (change === 'superseded receipt') {
+        assert.equal(status.textContent, 'Staff changes saved.');
+        assert.equal(cleanup().hidden, true);
+        assert.equal(saves.length, 1);
+        return;
+      }
       assert.equal(cleanup().textContent, summary);
       assert.equal(cleanup().hidden, false);
       assert.deepEqual(saves.map(body => [body.version, body.organizationId]), [['v1', 3]]);
@@ -649,15 +660,31 @@ for (const change of ['reentry', 'failed reentry', 'version', 'removal', 'scope'
         assert.deepEqual(saves.map(body => body.version), ['v1', 'v2']);
         return;
       }
-      if (change === 'scope') {
-        ui.get('#settings-scope').value = '3';
-        ui.get('#settings-scope').dispatchEvent(new ui.dom.window.Event('change', { bubbles: true }));
+      if (change === 'pending scope') {
+        assert.match(status.textContent, /Cleanup: 2.*could not be refreshed/);
+        selectSettingsScope(ui, '2');
+        await until(() => reads === 3, 'Library 2 verification pending');
+        assert.equal(ui.get('#settings-scope').value, '2');
+        assert.equal(ui.get('#settings-form').inert, true);
+        assert.doesNotMatch(status.textContent, /Cleanup|claims cleared/);
+        assert.match(status.textContent, /committed|saved/);
+        pending.resolve(response(200, { users: [] }));
+        await until(() => !ui.get('#settings-form').inert, 'Library 2 verification complete');
+        assert.equal(status.textContent, '');
+        assert.equal(saves.length, 1);
+        return;
+      } else if (change === 'scope') {
+        selectSettingsScope(ui, '3');
         await until(() => reads === 3 && cleanup(), 'Same account in Library 3');
-      } else if (change === 'version' || change === 'removal') {
+      } else if (change.endsWith('version') || change.endsWith('removal')) {
         const saved = users;
-        users = change === 'version' ? [{ ...saved[0], version: 'v3' }] : [];
-        await reload();
-        if (change === 'removal') assert.equal(cleanup(), null);
+        users = change.endsWith('version') ? [{ ...saved[0], version: 'v3' }] : [];
+        if (change.startsWith('header')) {
+          ui.get('#settings-refresh').click();
+          await until(() => reads === 3 && !refresh.disabled, 'Header Reload accepted the roster');
+        } else await reload();
+        assert.doesNotMatch(status.textContent, /Cleanup|claims cleared/);
+        if (change.endsWith('removal')) assert.equal(cleanup(), null);
         else assert.equal(cleanup().hidden, true);
         users = saved;
         await reload();

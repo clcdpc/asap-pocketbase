@@ -1117,6 +1117,11 @@ export function createSettingsController({
       staffFeedback?.clear();
     }
     if (!sameScope) {
+      if (keepStaffReview && staffFeedback && staffFeedback.clear === state.lastStaffCleanup?.clearStatus) {
+        setStaffStatus('The staff change committed. Reload the roster to review saved staff access before editing again.',
+          'warning', state.awaitingReloadMutation);
+      }
+      state.lastStaffCleanup = null;
       clearOperationNotification?.();
       clearOperationNotification = null;
     }
@@ -1137,7 +1142,6 @@ export function createSettingsController({
     contextGeneration += 1; drafts.dispose(); drafts = createDraftScope();
     settingsDraft = registerSettingsDraft();
     // Rebuild editors on reentry. Only an accepted roster can invalidate a same-scope receipt.
-    if (!sameScope) state.lastStaffCleanup = null;
     if (!sameScope || state.staffAccessLoaded) returningStaffEditors.clear();
     if (sameScope) {
       for (const [id, record] of staffRows) {
@@ -2911,6 +2915,7 @@ export function createSettingsController({
       state.staffUsers = users.users;
       const receipt = state.lastStaffCleanup;
       if (receipt && !state.staffUsers.some(user => user.id === receipt.staffId && user.version === receipt.version)) {
+        receipt.clearStatus?.();
         state.lastStaffCleanup = null;
       }
       state.staffCanAssignSuperAdmin = Boolean(users.canAssignSuperAdmin);
@@ -2977,10 +2982,17 @@ export function createSettingsController({
       if (!scope || String(response.user.organizationId) === scope) state.staffUsers.push(response.user);
       renderStaffUsers();
       const refreshed = await loadStaffAccess({ silent: true, owner: mutation, preserve: true });
-      if (isSettingsOperationCurrent(mutation)) setStaffStatus(refreshed
-        ? committedMessage : `${committedMessage} Staff access could not be refreshed.`,
-      refreshed ? 'success' : 'error', refreshed ? null : mutation);
-      return isSettingsOperationCurrent(mutation) ? response : null;
+      if (!isSettingsOperationCurrent(mutation)) return null;
+      const receipt = state.lastStaffCleanup;
+      if (receipt) {
+        receipt.clearStatus = refreshed
+          ? setStaffStatus(committedMessage, 'success')
+          : setStaffStatus(`${committedMessage} Staff access could not be refreshed.`, 'error', mutation);
+      } else {
+        // The follow-up roster already superseded the saved account or version.
+        setStaffStatus(successMessage, 'success');
+      }
+      return response;
     } catch (error) {
       const failureMessage = staffMutationFailure(error, options.method);
       recordFailure(mutation, error, failureMessage);
