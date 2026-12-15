@@ -2220,13 +2220,16 @@ export function createSettingsController({
         else if (showDraftBadge && editor.contains(document.activeElement)) queueStaffReveal(document.activeElement);
       },
       retireFeedback() { retireStaffFeedback(email, role, record.draft); },
-      reset() {
-        record.retireFeedback();
+      reset({ preserveValidation = false } = {}) {
+        if (!preserveValidation) record.retireFeedback();
+        else retireStaffFeedback(record.draft);
         email.value = property(record.user, 'userPrincipalName') || '';
+        if (clean(email.value)) retireStaffFeedback(email);
         displayName.value = property(record.user, 'displayName') || '';
         replaceSelectOptions(role, userRoleChoices(record.user), property(record.user, 'role') || 'staff');
         replaceSelectOptions(organization, organizationChoices(role.value), property(record.user, 'organizationId'));
         organization.disabled = role.value === 'super_admin' || state.staff?.role !== 'super_admin';
+        if (organization.value) retireStaffFeedback(role);
         record.version = stringValue(property(record.user, 'version'));
         record.baseline = controls.map(control => control.value);
         record.conflict = false;
@@ -2250,7 +2253,8 @@ export function createSettingsController({
         for (const [input, label] of [[email, 'Email address'], [displayName, 'Display name'], [role, 'Role'], [organization, 'Library']]) {
           input.setAttribute('aria-label', `${label} for ${staffUserDisplay(next)}`);
         }
-        if (!dirty || discard) record.reset();
+        // An unchanged inactive account can still have a required, empty email.
+        if (!dirty || discard) record.reset({ preserveValidation: !dirty });
         else if (record.version !== stringValue(property(next, 'version'))) {
           record.conflict = true;
           notice.textContent = 'Saved values changed elsewhere. Your draft is retained. Cancel to load the saved values before editing again.';

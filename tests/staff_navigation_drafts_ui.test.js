@@ -932,6 +932,38 @@ for (const scope of ['system', '2']) {
     }, { organizations: organizationCatalog([libraryOrganization(2, 'A', false), libraryOrganization(3, 'B')]) }));
 }
 
+test('Staff Access review retains applicable validation on an unchanged inactive account', () =>
+  fixture('?stage=settings&settingsScope=3', async ui => {
+    const inactive = { ...rosterAccount('v1'), active: false, userPrincipalName: null, organizationId: 3 };
+    const responses = [];
+    ui.setApi(({ pathname }) => {
+      if (pathname.endsWith('/users')) return new Promise(resolve => responses.push(resolve));
+    });
+    const refresh = ui.get('#staff-refresh'), status = ui.get('#staff-access-status');
+    const accept = async user => {
+      await until(() => responses.length === 1, 'Pending roster');
+      responses.shift()(response(200, { users: [user] }));
+      await until(() => !refresh.disabled, 'Accepted roster');
+    };
+    ui.get('#settings-nav-staff').click();
+    await accept(inactive);
+    ui.get('#staff-show-inactive').click();
+    ui.get('.settings-staff-summary').click();
+    const email = ui.get('.settings-staff-row input[type="email"]');
+    const save = [...ui.get('.settings-staff-row').querySelectorAll('button')].find(item => item.textContent === 'Save changes');
+    for (const user of [inactive, { ...inactive, version: 'v2', userPrincipalName: 'current@example.org' }]) {
+      refresh.click();
+      await until(() => refresh.disabled, 'Refreshing');
+      save.click();
+      assert.equal(document.activeElement, email);
+      assert.equal(status.textContent, 'Email address is required.');
+      await accept(user);
+      assert.equal(email.value, user.userPrincipalName || '');
+      assert.equal(status.textContent, user.userPrincipalName ? '' : 'Email address is required.');
+    }
+    assert.equal(ui.calls.some(call => call.init.method === 'PUT'), false);
+  }));
+
 for (const recovery of ['direct', 'retry', 'blocked navigation', 'blocked scope', 'superseded']) {
   test('Settings ownership retires staff uncertainty with competing edits: ' + recovery, () =>
     fixture('?stage=settings&settingsScope=system', async ui => {
