@@ -604,7 +604,7 @@ function rosterAccount(version, id = '30') {
     notificationEmail: id + '@example.org', displayName: 'Account ' + id + ' ' + version, version };
 }
 
-for (const recovery of ['silent', 'explicit', 'departure', 'validation', 'interrupted', 'late success', 'late failure']) {
+for (const recovery of ['silent', 'explicit', 'departure', 'validation', 'interrupted', 'interrupted then Cancel', 'late success', 'late failure']) {
   test('Staff Access feedback after failed roster and ' + recovery, () =>
     fixture('?stage=settings&settingsScope=system', async ui => {
       const pending = [];
@@ -636,7 +636,7 @@ for (const recovery of ['silent', 'explicit', 'departure', 'validation', 'interr
         await until(() => pending.length === 2, 'Explicit retry');
         assert.equal(status.textContent, 'Still unavailable');
       }
-      if (recovery === 'validation' || recovery === 'interrupted') {
+      if (recovery === 'validation' || recovery.startsWith('interrupted')) {
         ui.get('#staff-add-toggle').click();
         if (recovery === 'validation') ui.get('#staff-add-submit').click();
         else {
@@ -645,7 +645,13 @@ for (const recovery of ['silent', 'explicit', 'departure', 'validation', 'interr
           await until(() => /Edits changed/.test(status.textContent), 'Interrupted replacement');
           assert.equal(ui.get('.settings-staff-row'), null);
           assert.equal(ui.get('#staff-add-email').value, 'keep@example.org');
-          ui.allowDiscard();
+          if (recovery === 'interrupted then Cancel') {
+            ui.get('#staff-add-cancel').click();
+            assert.equal(ui.get('.settings-save-bar').hidden, true);
+            assert.equal(refresh.disabled, false);
+            assert.doesNotMatch(status.textContent, /save|discard/i);
+            assert.match(status.textContent, /not applied/);
+          } else ui.allowDiscard();
           ui.get('#settings-refresh').click();
           await until(() => pending.length === 2, 'Retry interrupted load');
         }

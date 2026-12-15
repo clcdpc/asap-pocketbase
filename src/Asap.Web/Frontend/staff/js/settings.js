@@ -2867,7 +2867,7 @@ export function createSettingsController({
       const usersResponse = await authorizedJson(staffUsersUrl(), { signal: loadState.signal });
       if (!isSettingsOperationCurrent(loadState)) return false;
       if (snapshot !== snapshotDrafts()) {
-        setStaffStatus('Edits changed during roster reload. Save or discard the edits before reloading again.', 'warning', readOwner);
+        setStaffStatus('Edits changed during roster reload. The new roster was not applied.', 'warning', readOwner);
         return false;
       }
       const users = usersResponse?.data ?? usersResponse ?? {};
