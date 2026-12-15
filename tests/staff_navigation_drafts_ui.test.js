@@ -835,6 +835,74 @@ for (const action of ['Reload', 'row Cancel']) {
     }));
 }
 
+function staffDescription(control) {
+  return (control.getAttribute('aria-describedby') || '').split(/\s+/).filter(Boolean)
+    .map(id => document.getElementById(id).textContent).join(' ');
+}
+
+test('Staff Access acceptance targets Add email and role without losing roster feedback', () =>
+  fixture('?stage=settings&settingsScope=system', async ui => {
+    ui.setApi(({ pathname }) => pathname.endsWith('/users') ? response(503, { message: 'Roster unavailable' }) : undefined);
+    ui.get('#settings-nav-staff').click();
+    const panel = ui.get('#settings-staff'), submit = ui.get('#staff-add-submit');
+    const email = ui.get('#staff-add-email'), role = ui.get('#staff-add-role'), library = ui.get('#staff-add-organization');
+    await until(() => panel.textContent.includes('Roster unavailable'), 'Roster failed');
+    ui.get('#staff-add-toggle').click();
+    const checkValidation = (control, correction) => {
+      submit.click();
+      assert.equal(document.activeElement, control);
+      assert.match(staffDescription(control), correction);
+      const live = [...document.querySelectorAll('[role="status"], [role="alert"], [aria-live="polite"], [aria-live="assertive"]')]
+        .filter(node => !node.closest('[hidden], [inert], [aria-hidden="true"], [aria-live="off"]'));
+      assert.ok(live.some(node => correction.test(node.textContent)), 'Announce the new correction');
+      assert.match(panel.textContent, /Roster unavailable/);
+    };
+    checkValidation(email, /Email address is required/);
+    assert.match(staffDescription(email), /Used for sign-in and notifications/);
+    ui.edit('#staff-add-email', 'new@example.org');
+    assert.doesNotMatch(staffDescription(email), /required/);
+    assert.doesNotMatch(panel.textContent, /Email address is required/);
+    // Every normal role option has a value. Exercise the no-selection submission boundary.
+    role.selectedIndex = -1;
+    checkValidation(role, /select.*role/i);
+    assert.doesNotMatch(staffDescription(library), /select.*role/i);
+    chooseStaffRole(ui, 'staff');
+    assert.doesNotMatch(staffDescription(role), /select.*role/i);
+    assert.doesNotMatch(panel.textContent, /Select a role/);
+    assert.match(panel.textContent, /Roster unavailable/);
+    assert.equal(ui.calls.filter(postedCommand).length, 0);
+  }));
+
+test('Staff Access acceptance retires Library validation on role correction and catalog replacement', () =>
+  fixture('?stage=settings&settingsScope=system', async ui => {
+    ui.setApi(({ pathname }) => pathname.endsWith('/users') ? response(200, { users: [] }) : undefined);
+    ui.get('#settings-nav-staff').click();
+    await until(() => !ui.get('#staff-refresh').disabled, 'Roster ready');
+    ui.get('#staff-add-toggle').click();
+    ui.edit('#staff-add-email', 'new@example.org');
+    const library = ui.get('#staff-add-organization'), role = ui.get('#staff-add-role');
+    const validate = () => {
+      ui.get('#staff-add-submit').click();
+      assert.equal(document.activeElement, library);
+      assert.match(staffDescription(library), /select.*library/i);
+      assert.doesNotMatch(staffDescription(role), /select.*library/i);
+    };
+    validate();
+    chooseStaffRole(ui, 'super_admin');
+    assert.equal(library.disabled, true);
+    assert.doesNotMatch(staffDescription(library), /select.*library/i);
+    chooseStaffRole(ui, 'staff');
+    validate();
+    ui.setOrganizations(defaultOrganizations);
+    ui.allowDiscard();
+    ui.get('#settings-refresh').click();
+    await until(() => library.value === '2' && !ui.get('#staff-refresh').disabled, 'Eligible library accepted');
+    assert.deepEqual(staffCreation(ui), ['', 'staff', '2']);
+    assert.doesNotMatch(staffDescription(library), /select.*library/i);
+    assert.doesNotMatch(ui.get('#settings-staff').textContent, /Select a role and library/);
+    assert.equal(ui.calls.filter(postedCommand).length, 0);
+  }, { organizations: organizationCatalog([libraryOrganization(2, 'Inactive', false)]) }));
+
 test('Staff Access feedback retires unavailable library validation with Create', () =>
   fixture('?stage=settings&settingsScope=system', async ui => {
     ui.setApi(({ pathname }) => pathname.endsWith('/users') ? response(200, { users: [] }) : undefined);
@@ -1096,6 +1164,109 @@ for (const result of ['503', 'incomplete', 'interrupted', 'corrected', 'canceled
       assert.equal(status.textContent, '');
       assert.equal(ui.calls.filter(postedCommand).length, 0);
       assert.equal(ui.calls.some(call => call.init.method === 'PUT'), false);
+    }));
+}
+
+for (const outcome of ['unchanged', 'corrected', 'removed', 'failed', 'incomplete']) {
+  test('Staff Access acceptance applies newer email validation after authorized refresh: ' + outcome, () =>
+    fixture('?stage=settings&settingsScope=system', async ui => {
+      const inactive = { ...rosterAccount('v1'), active: false, userPrincipalName: null };
+      const pending = Promise.withResolvers();
+      let reads = 0;
+      ui.setApi(({ pathname }) => {
+        if (pathname.endsWith('/users')) return ++reads === 1 ? response(200, { users: [inactive] }) : pending.promise;
+      });
+      ui.get('#settings-nav-staff').click();
+      await until(() => ui.get('.settings-staff-summary'), 'Inactive account loaded');
+      ui.get('#staff-show-inactive').click();
+      ui.get('.settings-staff-summary').click();
+      const email = ui.get('.settings-staff-row input[type="email"]'), help = email.getAttribute('aria-describedby');
+      const name = '.settings-staff-row input[type="text"]', refresh = ui.get('#staff-refresh');
+      const save = [...ui.get('.settings-staff-row').querySelectorAll('button')].find(button => button.textContent === 'Save changes');
+      ui.edit(name, 'Discard only after success');
+      ui.allowDiscard();
+      refresh.click();
+      await until(() => reads === 2, 'Confirmed refresh pending');
+      assert.equal(ui.confirms.length, 1);
+      assert.ok(save.matches(':enabled'));
+      save.click();
+      const required = /Email address is required/;
+      assert.equal(document.activeElement, email);
+      assert.match(staffDescription(email), required);
+      const corrected = { ...inactive, version: 'v2', userPrincipalName: 'corrected@example.org' };
+      const users = outcome === 'removed' ? [] : [outcome === 'corrected' ? corrected :
+        outcome === 'incomplete' ? { ...corrected, version: '' } : inactive];
+      pending.resolve(outcome === 'failed' ? response(503, { message: 'Roster unavailable' }) : response(200, { users }));
+      await until(() => !refresh.disabled, 'Authoritative read settled');
+      const rejected = outcome === 'failed' || outcome === 'incomplete';
+      assert.equal(protectedUnload(ui), rejected);
+      if (outcome === 'removed') {
+        assert.equal(ui.get('[data-staff-id="30"]'), null);
+        assert.equal(email.isConnected, false);
+      } else {
+        assert.equal(ui.get(name).value, rejected ? 'Discard only after success' : inactive.displayName);
+        assert.equal(email.value, outcome === 'corrected' ? corrected.userPrincipalName : '');
+        assert.equal(document.activeElement, email);
+      }
+      const panel = ui.get('#settings-staff');
+      if (outcome === 'removed' || outcome === 'corrected') {
+        assert.equal(email.getAttribute('aria-describedby'), help);
+        assert.doesNotMatch(panel.textContent, required);
+      } else {
+        assert.match(staffDescription(email), /Used for sign-in and notifications/);
+        assert.match(staffDescription(email), required);
+        assert.match(panel.textContent, required);
+        if (rejected) assert.match(panel.textContent, outcome === 'failed' ? /Roster unavailable/ : /incomplete/);
+      }
+      assert.equal(ui.calls.some(call => postedCommand(call) || ['PUT', 'DELETE'].includes(call.init.method)), false);
+    }));
+}
+
+for (const outcome of ['committed', 'uncertain']) {
+  test('Staff Access acceptance protects a competing invalid editor through ' + outcome + ' save recovery', () =>
+    fixture('?stage=settings&settingsScope=system', async ui => {
+      const invalid = { ...rosterAccount('v1'), active: false, userPrincipalName: null };
+      let other = rosterAccount('v1', '31'), reads = 0;
+      const writes = [];
+      ui.setApi(({ pathname, init }) => {
+        if (pathname.endsWith('/users/31')) {
+          writes.push(JSON.parse(init.body));
+          if (outcome === 'uncertain') return response(503, { message: 'Response lost' });
+          other = { ...other, version: 'v2', displayName: 'Intentional edit' };
+          return response(200, { user: other, cleanup: { rulesDeactivated: 0, openTitleClaimsCleared: 0, openAdditionalCopyClaimsCleared: 0 } });
+        }
+        if (!pathname.endsWith('/users')) return;
+        if (++reads === 2) return response(503, { message: 'Roster unavailable' });
+        if (reads === 3) return response(200, { users: [other, { ...invalid, version: '' }] });
+        return response(200, { users: [invalid, other] });
+      });
+      ui.get('#settings-nav-staff').click();
+      await until(() => ui.get('[data-staff-id="31"]'), 'Both accounts ready');
+      ui.get('#staff-show-inactive').click();
+      const row = id => '[data-staff-id="' + id + '"]';
+      const save = id => [...ui.get(row(id)).querySelectorAll('button')].find(button => button.textContent === 'Save changes');
+      for (const id of ['30', '31']) {
+        ui.get(row(id) + ' .settings-staff-summary').click();
+        ui.edit(row(id) + ' input[type="text"]', id === '30' ? 'Keep editing' : 'Intentional edit');
+      }
+      const email = ui.get(row('30') + ' input[type="email"]'), reload = ui.get('#settings-refresh');
+      save('30').click();
+      assert.match(staffDescription(email), /Email address is required/);
+      save('31').click();
+      const form = ui.get('#settings-form');
+      await until(() => writes.length === 1 && !form.hasAttribute('aria-busy') && !reload.disabled && form.inert, 'Recovery required');
+      assert.equal(reads, outcome === 'committed' ? 2 : 1);
+      for (const count of [2, 3, 4]) {
+        if (reads < count) reload.click();
+        await until(() => reads === count && !ui.get('#staff-refresh').disabled && !reload.disabled, 'Roster review ' + count);
+        assert.equal(form.inert, count < 4);
+        assert.equal(save('30').disabled, count < 4);
+        assert.equal(ui.get(row('30') + ' input[type="text"]').value, 'Keep editing');
+        assert.match(staffDescription(email), /Email address is required/);
+        if (count === 3) assert.match(ui.get('#staff-access-status').textContent, /incomplete/);
+      }
+      assert.deepEqual(writes.map(body => [body.displayName, body.version]), [['Intentional edit', 'v1']]);
+      assert.equal(ui.calls.filter(call => call.init.method === 'PUT').length, 1);
     }));
 }
 

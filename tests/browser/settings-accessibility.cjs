@@ -2717,6 +2717,117 @@ async function verifyStaffCleanupReentry(page, scan) {
   await scan('staff-cleanup-reentry');
 }
 
+async function staffLiveMessages(page) {
+  const regions = page.locator(':is([role="status"], [role="alert"], [aria-live="polite"], [aria-live="assertive"]):visible:not([aria-live="off"])');
+  return (await regions.allInnerTexts()).join('\n');
+}
+
+async function verifyStaffLibraryAfterFailure(page, scan) {
+  const settings = settingsData('system');
+  settings.stored.systemSettings.enabledLibraryOrgIds = [];
+  const pending = Promise.withResolvers(), writes = [];
+  await page.route('https://asap.test/api/asap/staff/organizations', route => route.fulfill({
+    json: { data: organizations.map(org => org.id === 2 ? { ...org, isActive: false } : org) }
+  }));
+  await page.route('https://asap.test/api/asap/staff/settings?*', route => route.fulfill({ json: settings }));
+  await page.route('https://asap.test/api/asap/staff/users**', async route => {
+    if (route.request().method() !== 'GET') {
+      writes.push(route.request().postDataJSON());
+      return route.fulfill({ status: 400, json: { message: 'Synthetic rejection' } });
+    }
+    await pending.promise;
+    return route.fulfill({ status: 503, json: { message: 'Roster unavailable' } });
+  });
+  await page.goto('about:blank');
+  const form = page.locator('#staff-add-form'), library = form.getByRole('combobox', { name: 'Library' });
+  const role = form.getByRole('combobox', { name: 'Role' }), submit = page.locator('#staff-add-submit');
+  try {
+    await page.goto('https://asap.test/staff/?stage=settings&settingsScope=system#settings-staff');
+    await page.locator('#staff-add-toggle').click();
+    assert.equal(await library.inputValue(), '');
+    assert.equal(await role.inputValue(), 'staff');
+  } finally { pending.resolve(); }
+  const failure = page.getByText('Roster unavailable', { exact: true });
+  await failure.waitFor();
+  assert.match(await staffLiveMessages(page), /Roster unavailable/);
+  await page.locator('#staff-add-email').fill('new@example.org');
+  await submit.click();
+  const described = name => form.getByRole('combobox', { name, description: /select.*library/i }).isVisible();
+  assert.ok(await library.evaluate(select => select === document.activeElement));
+  assert.deepEqual({
+    library: await described('Library'), role: await described('Role'),
+    announced: /select.*library/i.test(await staffLiveMessages(page)),
+    rosterError: await failure.isVisible(), writes
+  }, { library: true, role: false, announced: true, rosterError: true, writes: [] });
+  await scan('staff-library-validation-after-roster-failure');
+  await role.selectOption('super_admin');
+  assert.equal(await library.isDisabled(), true);
+  assert.equal(await described('Library'), false);
+  assert.doesNotMatch(await page.locator('#settings-staff').innerText(), /select.*library/i);
+  assert.ok(await failure.isVisible());
+  await submit.click();
+  await page.getByText(/Synthetic rejection/).first().waitFor();
+  assert.deepEqual(writes, [{ email: 'new@example.org', role: 'super_admin', organizationId: 1 }]);
+}
+
+async function verifyStaffEmailAfterRefresh(page, scan, source) {
+  const user = { id: '34', role: 'staff', organizationId: 2, active: false, displayName: 'Inactive account',
+    userPrincipalName: null, notificationEmail: 'notify@example.org', version: 'v1' };
+  const endpoint = 'https://asap.test/api/asap/staff/users', settings = 'https://asap.test/api/asap/staff/settings?*';
+  const pending = Promise.withResolvers(), writes = [];
+  let delay = false;
+  await page.route(settings, async route => {
+    if (delay && source === 'settings') await pending.promise;
+    return route.fulfill({ json: settingsData('system') });
+  });
+  await page.route(endpoint + '**', async route => {
+    if (route.request().method() !== 'GET') {
+      writes.push(route.request().method());
+      return route.fulfill({ status: 400, json: {} });
+    }
+    if (delay && source === 'staff') await pending.promise;
+    return route.fulfill({ json: { users: [user] } });
+  });
+  await page.goto('about:blank');
+  await page.goto('https://asap.test/staff/?stage=settings&settingsScope=system#settings-staff', { waitUntil: 'networkidle' });
+  await page.locator('#staff-show-inactive').check();
+  const row = page.locator('[data-staff-id="34"]'), name = row.getByLabel('Display name for Inactive account');
+  const email = row.getByLabel('Email address for Inactive account'), save = row.getByRole('button', { name: 'Save changes' });
+  const checkEmail = async () => {
+    assert.equal(await email.inputValue(), '');
+    assert.ok(await email.evaluate(input => input === document.activeElement));
+    assert.ok(await row.getByRole('textbox', { name: /Email address/, description: /Used for sign-in and notifications/ }).isVisible());
+    assert.ok(await row.getByRole('textbox', { name: /Email address/, description: /Email address is required/ }).isVisible(),
+      source + ' refresh must keep the correction on the focused email');
+    assert.ok(await page.getByText('Email address is required.', { exact: true }).isVisible());
+  };
+  await row.locator('.settings-staff-summary').click();
+  await name.fill('Discard this edit');
+  delay = true;
+  try {
+    await Promise.all([page.waitForRequest(source === 'staff' ? endpoint : settings),
+      decideConfirmation(page, () => page.locator('#' + source + '-refresh').click(), dialog => dialog.accept())]);
+    assert.equal(await name.inputValue(), 'Discard this edit');
+    assert.ok(await save.isEnabled());
+    await save.click();
+    await checkEmail();
+    assert.match(await staffLiveMessages(page), /Email address is required/);
+  } catch (error) {
+    pending.resolve();
+    throw error;
+  }
+  const roster = page.waitForResponse(endpoint);
+  pending.resolve();
+  await roster;
+  await page.locator('#staff-refresh:enabled').waitFor();
+  assert.equal(await name.inputValue(), 'Inactive account');
+  assert.ok(await row.getByRole('button', { name: 'Cancel' }).isDisabled());
+  assert.ok(await save.isEnabled());
+  assert.deepEqual(writes, []);
+  await checkEmail();
+  await scan('staff-email-validation-after-' + source + '-refresh');
+}
+
 async function verifyStaffValidationRecovery(page, scan) {
   const pending = Promise.withResolvers();
   let reads = 0, writes = 0;
@@ -2740,6 +2851,8 @@ async function verifyStaffValidationRecovery(page, scan) {
   assert.ok(await email.evaluate(input => input === document.activeElement));
   pending.resolve();
   await status.filter({ hasText: 'Roster unavailable' }).waitFor();
+  assert.match(await staffLiveMessages(page), /Roster unavailable/);
+  assert.ok(await page.getByRole('textbox', { name: 'Email address', description: /Used for sign-in and notifications/ }).isVisible());
   const during = await page.getByText(required, { exact: true }).isVisible();
   const described = await email.evaluate(input => input.ariaDescribedByElements.map(node => node.textContent));
   await scan('staff-validation-failed-roster');
@@ -3897,6 +4010,9 @@ async function runSourceComponents(artifacts) {
         await verifyScopeDuringSave(page, scan, true);
         await verifyStaffRecovery(page, scan);
         await verifyStaffOwnership(page, scan);
+        await verifyStaffEmailAfterRefresh(page, scan, 'staff');
+        await verifyStaffEmailAfterRefresh(page, scan, 'settings');
+        await verifyStaffLibraryAfterFailure(page, scan);
         await verifyStaffCleanupReentry(page, scan);
         await verifyStaffValidationRecovery(page, scan);
       }
