@@ -1263,6 +1263,7 @@ for (const outcome of ['committed', 'uncertain']) {
         assert.equal(save('30').disabled, count < 4);
         assert.equal(ui.get(row('30') + ' input[type="text"]').value, 'Keep editing');
         assert.match(staffDescription(email), /Email address is required/);
+        assert.doesNotMatch(ui.get(row('30')).textContent, /changed elsewhere|no longer in the current roster/);
         if (count === 3) assert.match(ui.get('#staff-access-status').textContent, /incomplete/);
       }
       assert.deepEqual(writes.map(body => [body.displayName, body.version]), [['Intentional edit', 'v1']]);
@@ -1270,16 +1271,23 @@ for (const outcome of ['committed', 'uncertain']) {
     }));
 }
 
-for (const [outcome, invalidId] of [['successful', '30'], ['uncertain', '30'], ['successful', '32']]) {
-  test('Staff Access acceptance retires only unavailable account 30 validation after ' + outcome + ' Save with invalid account ' + invalidId, () =>
+const retainedStaffCases = [
+  ['unchanged', '30'], ['changed', '30'], ['absent', '30'], ['changed', '32'], ['absent', '32']
+];
+for (const outcome of ['successful', 'uncertain']) for (const [account, invalidId] of retainedStaffCases) {
+  test('Staff Access acceptance after ' + outcome + ' Save with account 30 ' + account + ' and invalid account ' + invalidId, () =>
     fixture('?stage=settings&settingsScope=2', async ui => {
       const users = ['30', '31', '32'].map(id => rosterAccount('v1', id));
       const saved = { ...rosterAccount('v2', '31'), displayName: 'Intentional edit' };
+      const updated = rosterAccount('v2', '30');
+      const roster = [saved, users[2]];
+      if (account !== 'absent') roster.push(account === 'changed' ? updated : users[0]);
       let reads = 0;
       ui.setApi(({ url }) => {
         if (url === '/api/asap/staff/users?orgId=2') {
-          return response(200, { users: ++reads === 1 ? users : [saved, users[2]] });
+          return response(200, { users: ++reads === 1 ? users : roster });
         }
+        if (url === '/api/asap/staff/users/30') return response(400, { code: 'identity_already_exists' });
         if (url === '/api/asap/staff/users/31') {
           if (outcome === 'uncertain') return response(503, { message: 'Response lost' });
           return response(200, { user: saved, cleanup: { rulesDeactivated: 0, openTitleClaimsCleared: 0, openAdditionalCopyClaimsCleared: 0 } });
@@ -1303,6 +1311,8 @@ for (const [outcome, invalidId] of [['successful', '30'], ['uncertain', '30'], [
       assert.equal(writes().length, 0);
       button('31', 'Save changes').click();
       const form = ui.get('#settings-form'), status = ui.get('#staff-access-status'), reload = ui.get('#settings-refresh');
+      assert.ok(form.inert && form.hasAttribute('aria-busy'));
+      assert.equal(staffDescription(email), description);
       if (outcome === 'uncertain') {
         await until(() => form.inert && !form.hasAttribute('aria-busy') && !reload.disabled, 'Awaiting review');
         assert.match(status.textContent, /uncertain.*503/);
@@ -1314,12 +1324,18 @@ for (const [outcome, invalidId] of [['successful', '30'], ['uncertain', '30'], [
       if (outcome === 'successful') assert.match(status.textContent, /Staff changes saved/);
       else assert.doesNotMatch(panel.textContent, /uncertain/i);
       assert.equal(ui.get(row('30') + ' input[type="text"]').value, 'Retained name');
-      assert.match(ui.get(row('30')).textContent, /no longer in the current roster\. Your draft is retained\. Cancel to discard this draft\./);
-      assert.ok(button('30', 'Save changes').matches(':disabled'));
-      const cancel = button('30', 'Cancel');
+      const retained = ui.get(row('30')), save = button('30', 'Save changes'), cancel = button('30', 'Cancel');
+      if (account === 'absent') {
+        assert.match(retained.textContent, /no longer in the current roster\. Your draft is retained\. Cancel to discard this draft\./);
+      } else if (account === 'changed') {
+        assert.match(retained.textContent, /Saved values changed elsewhere\. Your draft is retained\. Cancel to load the saved values/);
+      } else {
+        assert.doesNotMatch(retained.textContent, /changed elsewhere|no longer in the current roster/);
+      }
+      assert.equal(save.matches(':disabled'), account !== 'unchanged');
       assert.ok(cancel.matches(':enabled'));
       assert.equal(ui.get(field).value, '');
-      if (invalidId === '30') {
+      if (invalidId === '30' && account !== 'unchanged') {
         assert.doesNotMatch(panel.textContent, /Email address is required/);
         assert.equal(email.getAttribute('aria-describedby'), help);
         assert.equal(staffDescription(email), 'Used for sign-in and notifications.');
@@ -1328,11 +1344,31 @@ for (const [outcome, invalidId] of [['successful', '30'], ['uncertain', '30'], [
         assert.equal(staffDescription(email), description);
         assert.ok(button(invalidId, 'Save changes').matches(':enabled'));
       }
-      cancel.click();
-      assert.equal(ui.get(row('30')), null);
-      if (invalidId === '32') assert.equal(staffDescription(email), description);
+      if (account !== 'unchanged') {
+        ui.edit(row('30') + ' input[type="email"]', users[0].userPrincipalName);
+        assert.ok(save.matches(':disabled'), 'Correcting Email cannot resolve a roster conflict');
+        ui.edit(row('30') + ' input[type="text"]', users[0].displayName);
+        assert.ok(retained.querySelector('.settings-staff-unsaved').hidden, 'The original baseline still owns the draft');
+        assert.ok(save.matches(':disabled') && cancel.matches(':enabled'));
+        cancel.click();
+        if (account === 'absent') assert.equal(ui.get(row('30')), null);
+        else {
+          assert.equal(ui.get(row('30') + ' input[type="text"]').value, updated.displayName);
+          assert.doesNotMatch(retained.textContent, /changed elsewhere/);
+        }
+        if (invalidId === '32') assert.equal(staffDescription(email), description);
+      }
       assert.deepEqual(writes().map(({ url, init }) => [init.method, url, JSON.parse(init.body).version]),
         [['PUT', '/api/asap/staff/users/31', 'v1']]);
+      if (invalidId === '30' && account !== 'absent') {
+        ui.edit(field, 'fresh@example.org');
+        assert.ok(save.matches(':enabled'));
+        save.click();
+        await until(() => writes().length === 2 && !form.inert, 'Explicit Save of account 30');
+        const { url, init } = writes()[1];
+        assert.deepEqual([init.method, url, JSON.parse(init.body).version],
+          ['PUT', '/api/asap/staff/users/30', account === 'changed' ? 'v2' : 'v1']);
+      }
     }));
 }
 

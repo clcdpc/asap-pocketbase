@@ -2871,18 +2871,20 @@ async function verifyStaffValidationRecovery(page, scan) {
   assert.equal(await email.getAttribute('aria-describedby'), 'staff-add-email-help');
 }
 
-async function verifyUnavailableStaffDraft(page, scan, outcome) {
+async function verifyStaffDraftConflict(page, scan, outcome, account) {
   const endpoint = 'https://asap.test/api/asap/staff/users';
   const users = ['35', '36'].map(id => ({ id, role: 'staff', organizationId: 2, active: true, version: 'v1',
     displayName: 'Account ' + id, userPrincipalName: id + '@example.org', notificationEmail: id + '@example.org' }));
   const saved = { ...users[1], displayName: 'Intentional edit', version: 'v2' };
+  const updated = { ...users[0], displayName: 'Changed elsewhere', version: 'v2' };
+  const roster = account === 'changed' ? [updated, saved] : [saved];
   const writes = [];
   let reads = 0;
   const routeStaff = route => {
     const request = route.request();
     if (request.method() === 'GET') {
       assert.equal(request.url(), endpoint + '?orgId=2');
-      return route.fulfill({ json: { users: ++reads === 1 ? users : [saved] } });
+      return route.fulfill({ json: { users: ++reads === 1 ? users : roster } });
     }
     writes.push([request.method(), request.url(), request.postDataJSON().version]);
     if (outcome === 'uncertain') return route.fulfill({ status: 503, json: { message: 'Response lost' } });
@@ -2915,7 +2917,10 @@ async function verifyUnavailableStaffDraft(page, scan, outcome) {
     await page.locator('#staff-access-status.success').waitFor();
   }
   await page.locator('#settings-form:not([inert])').waitFor();
-  await row.getByText('This account is no longer in the current roster. Your draft is retained. Cancel to discard this draft.', { exact: true }).waitFor();
+  const guidance = account === 'changed'
+    ? 'Saved values changed elsewhere. Your draft is retained. Cancel to load the saved values before editing again.'
+    : 'This account is no longer in the current roster. Your draft is retained. Cancel to discard this draft.';
+  await row.getByText(guidance, { exact: true }).waitFor();
   assert.equal(reads, 2);
   assert.equal(await email.inputValue(), '');
   assert.equal(await name.inputValue(), 'Retained name');
@@ -2923,9 +2928,13 @@ async function verifyUnavailableStaffDraft(page, scan, outcome) {
   assert.ok(await cancel.isEnabled());
   assert.equal(await correction.count(), 0);
   assert.ok(await row.getByRole('textbox', { description: 'Used for sign-in and notifications.', exact: true }).isVisible());
-  await scan('unavailable-staff-draft-' + outcome);
+  await scan(account + '-staff-draft-' + outcome);
   await cancel.click();
-  assert.equal(await row.count(), 0);
+  if (account === 'changed') {
+    assert.equal(await name.inputValue(), updated.displayName);
+    assert.equal(await email.inputValue(), updated.userPrincipalName);
+    assert.equal(await row.getByText(guidance).count(), 0);
+  } else assert.equal(await row.count(), 0);
   assert.deepEqual(writes, [['PUT', endpoint + '/36', 'v1']]);
   await page.unroute(endpoint + '**', routeStaff);
 }
@@ -4087,8 +4096,10 @@ async function runSourceComponents(artifacts) {
         await verifySettingsReentry(page, prove, scan);
         await verifyScopeDuringSave(page, scan, false);
         await verifyScopeDuringSave(page, scan, true);
-        await verifyUnavailableStaffDraft(page, scan, 'successful');
-        await verifyUnavailableStaffDraft(page, scan, 'uncertain');
+        for (const outcome of ['successful', 'uncertain']) {
+          await verifyStaffDraftConflict(page, scan, outcome, 'unavailable');
+          await verifyStaffDraftConflict(page, scan, outcome, 'changed');
+        }
         await verifyStaffRecovery(page, scan);
         await verifyStaffOwnership(page, scan);
         await verifyStaffEmailAfterRefresh(page, scan, 'staff');
