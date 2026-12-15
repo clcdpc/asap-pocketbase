@@ -84,10 +84,10 @@ async function nextRoster(t, result, barrier) {
   await t.page.route(t.origin + users, async route => {
     if (route.request().method() !== 'GET') return route.fallback();
     await barrier;
-    if (result === 'ok') return route.fallback();
     if (result === 'fail') return route.fulfill({ status: 503, json: { message: 'Roster unavailable' } });
     if (result === 'incomplete') return route.fulfill({ json: { users: [{}] } });
     const response = await route.fetch({ maxRedirects: 0 });
+    if (result === 'ok') return route.fulfill({ response });
     const data = await response.json();
     await route.fulfill({ response, json: { ...data, users: result(data.users) } });
   }, { times: 1 });

@@ -101,8 +101,11 @@ async function readOutcome(t, outcome) {
   await page.route(url => url.origin === t.origin && url.pathname === settings, async route => {
     if (!isRead(route.request())) return route.fallback();
     if (outcome === 'failed') return route.fulfill({ status: 503, json: { message: 'Reload unavailable' } });
+    // Hold the real same-origin GET response. Falling back after the barrier
+    // can dispatch an already-handled one-shot route to the context guard.
+    const response = await route.fetch({ maxRedirects: 0 });
     await gate.promise;
-    return route.fallback();
+    return route.fulfill({ response });
   }, { times: 1 });
   if (outcome === 'failed') {
     await reload.press('Enter');
