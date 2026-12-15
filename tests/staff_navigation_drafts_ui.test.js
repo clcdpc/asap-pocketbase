@@ -982,6 +982,20 @@ for (const [index, sequence] of lifecycle.readCases(lifecycleSeed).entries()) {
         assert.deepEqual(staffWrites(ui).map(call => JSON.parse(call.init.body).version), [settled.rowVersion]);
       }
       assert.equal(row, settled.dirty ? edit === 'new' ? 'Newer edit' : draft : settled.account);
+      if (category === 'patron' && scope === 'system' && result === 'fail') {
+        ui.setApi(({ pathname }) => pathname.endsWith('/users') ? response(200, list('v3')) : undefined);
+        available(ui.get('[data-view="queue"]')).click();
+        await until(() => !ui.get('#queue-view').hidden, 'Discard only the retained draft on departure');
+        available(ui.get('#settings-view-tab')).click();
+        await until(() => !ui.get('#settings-view').hidden && !ui.get('#settings-patron').hidden, 'Same-scope reentry');
+        const guidance = visibleStaffNotices(ui, '#settings-view');
+        assert.match(guidance, /staff roster.*refresh roster/i, 'Configuration alone has not recovered the roster');
+        assert.doesNotMatch(guidance, /drafts were kept|edits were retained/i);
+        assert.equal(protectedUnload(ui), false);
+        navigate('staff');
+        await until(() => ui.get(staffName('30'))?.value === 'Account 30 v3', 'Current roster accepted');
+        assert.doesNotMatch(visibleStaffNotices(ui, '#settings-view'), /roster unavailable|staff roster.*refresh roster/i);
+      }
     }));
 }
 
