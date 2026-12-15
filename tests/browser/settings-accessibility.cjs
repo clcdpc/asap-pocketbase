@@ -2600,6 +2600,75 @@ async function verifyScopeDuringSave(page, scan, failRefresh) {
   }
 }
 
+async function verifyStaffOwnership(page, scan) {
+  const endpoint = 'https://asap.test/api/asap/staff/users';
+  const user = { id: '32', role: 'staff', organizationId: 2, active: true,
+    userPrincipalName: 'account@example.org', notificationEmail: 'account@example.org', displayName: 'Original', version: 'v1' };
+  const creates = [], saves = [];
+  let unavailable = true;
+  await page.route(endpoint, route => {
+    if (route.request().method() === 'POST') {
+      creates.push(route.request().postDataJSON());
+      return route.fulfill({ status: 400, json: { message: 'Synthetic rejection' } });
+    }
+    if (unavailable) return route.fulfill({ status: 503, json: { message: 'Roster unavailable' } });
+    return route.fulfill({ json: { users: [user] } });
+  });
+  await page.route(endpoint + '/32', route => {
+    saves.push(route.request().postDataJSON());
+    Object.assign(user, { displayName: 'Updated', version: 'v2' });
+    return route.fulfill({ status: 409, json: { code: 'stale_version' } });
+  });
+  await page.goto('https://asap.test/staff/?stage=settings&settingsScope=system#settings-staff', { waitUntil: 'networkidle' });
+  const status = page.locator('#staff-access-status'), reload = page.locator('#settings-refresh');
+  const row = page.locator('[data-staff-id="32"]'), name = row.locator('input[type="text"]');
+  await status.filter({ hasText: 'Roster unavailable' }).waitFor();
+  unavailable = false;
+  await reload.click();
+  await row.waitFor();
+  assert.equal(await status.textContent(), '');
+  await row.locator('.settings-staff-summary').click();
+  await name.fill('Draft');
+  await row.getByRole('button', { name: 'Save changes' }).click();
+  await status.filter({ hasText: /409.*draft/ }).waitFor();
+  await decideConfirmation(page, () => reload.click(), dialog => dialog.dismiss());
+  assert.equal(await name.inputValue(), 'Draft');
+  assert.match(await status.textContent(), /409.*draft/);
+  Object.assign(user, { displayName: 'Current', version: 'v3' });
+  await decideConfirmation(page, () => reload.click(), dialog => dialog.accept());
+  await page.getByLabel('Display name for Current', { exact: true }).waitFor();
+  assert.equal(await name.inputValue(), 'Current');
+  assert.equal(await status.textContent(), '');
+  assert.deepEqual(saves.map(body => body.version), ['v1']);
+  await scan('staff-conflict-discarded');
+
+  const toggle = page.locator('#staff-add-toggle'), role = page.locator('#staff-add-role');
+  const submit = page.locator('#staff-add-submit'), email = page.locator('#staff-add-email');
+  await toggle.click();
+  await role.selectOption('super_admin');
+  await decideConfirmation(page, () => page.locator('[data-view="queue"]').click(), dialog => dialog.accept());
+  await page.locator('#queue-view').waitFor();
+  await page.locator('#settings-view-tab').press('Enter');
+  await row.waitFor();
+  await toggle.click();
+  await email.fill('fresh@example.org');
+  await submit.click();
+  await status.filter({ hasText: 'Synthetic rejection' }).waitFor();
+  assert.deepEqual(creates, [{ email: 'fresh@example.org', role: 'staff', organizationId: 2 }]);
+  await role.selectOption('super_admin');
+  await email.fill('intentional@example.org');
+  await Promise.all([page.waitForResponse(response => response.url() === endpoint && response.request().method() === 'POST'),
+    submit.click()]);
+  assert.deepEqual(creates.slice(1), [{ email: 'intentional@example.org', role: 'super_admin', organizationId: 1 }]);
+  await page.locator('#settings-form:not([inert])').waitFor();
+  await page.locator('#staff-add-cancel').click();
+  await toggle.click();
+  assert.equal(await role.inputValue(), 'staff');
+  assert.equal(await email.inputValue(), '');
+  assert.equal(await status.textContent(), '');
+  await scan('staff-create-fresh');
+}
+
 async function verifyStaffRecovery(page, scan) {
   const users = ['30', '31'].map(id => ({ id, role: 'staff', organizationId: 2, active: true,
     userPrincipalName: id + '@example.org', displayName: 'Account ' + id, version: 'v1' }));
@@ -3738,6 +3807,7 @@ async function runSourceComponents(artifacts) {
         await verifyScopeDuringSave(page, scan, false);
         await verifyScopeDuringSave(page, scan, true);
         await verifyStaffRecovery(page, scan);
+        await verifyStaffOwnership(page, scan);
       }
       assert.deepEqual(errors, []); assert.deepEqual(external, []); states.push(receipt);
       await fs.writeFile(path.join(artifacts, `${configuration.name}.json`), JSON.stringify(receipt, null, 2));
