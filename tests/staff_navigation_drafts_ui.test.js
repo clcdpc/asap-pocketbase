@@ -662,15 +662,20 @@ for (const change of ['reentry', 'failed reentry', 'version', 'removal', 'header
       }
       if (change === 'pending scope') {
         assert.match(status.textContent, /Cleanup: 2.*could not be refreshed/);
+        assert.match(visibleStaffNotices(ui, '#settings-view'), /Roster unavailable/);
         selectSettingsScope(ui, '2');
         await until(() => reads === 3, 'Library 2 verification pending');
         assert.equal(ui.get('#settings-scope').value, '2');
         assert.equal(ui.get('#settings-form').inert, true);
         assert.doesNotMatch(status.textContent, /Cleanup|claims cleared/);
         assert.match(status.textContent, /committed|saved/);
+        const review = visibleStaffNotices(ui, '#settings-view');
+        assert.match(review, /committed|saved/i);
+        assert.doesNotMatch(review, /Roster unavailable|Cleanup|claims cleared/);
         pending.resolve(response(200, { users: [] }));
         await until(() => !ui.get('#settings-form').inert, 'Library 2 verification complete');
         assert.equal(status.textContent, '');
+        assert.doesNotMatch(visibleStaffNotices(ui, '#settings-view'), /could not be refreshed|reload the roster/i);
         assert.equal(saves.length, 1);
         return;
       } else if (change === 'scope') {
@@ -839,6 +844,218 @@ function staffDescription(control) {
   return (control.getAttribute('aria-describedby') || '').split(/\s+/).filter(Boolean)
     .map(id => document.getElementById(id).textContent).join(' ');
 }
+
+const staffRow = id => '[data-staff-id="' + id + '"]';
+function staffRowButton(id, label) {
+  return [...document.querySelectorAll(staffRow(id) + ' button')].find(button => button.textContent === label);
+}
+const staffWrites = ui => ui.calls.filter(call => postedCommand(call) || ['PUT', 'DELETE'].includes(call.init.method));
+
+function assertEmailCorrections(...emails) {
+  const corrections = new Set();
+  for (const email of emails) {
+    assert.match(staffDescription(email), /Used for sign-in and notifications/);
+    assert.match(staffDescription(email), /Email address is required/);
+    const ids = email.getAttribute('aria-describedby').split(/\s+/);
+    const notices = ids.map(id => document.getElementById(id)).filter(node => /Email address is required/.test(node.textContent));
+    assert.equal(notices.length, 1, 'Each email has one correction');
+    const [notice] = notices;
+    assert.equal(document.querySelectorAll('[id="' + notice.id + '"]').length, 1);
+    assert.ok(notice.closest('[role="status"], [aria-live="polite"]'));
+    assert.equal(notice.closest('[hidden], [inert], [aria-hidden="true"], [aria-live="off"]'), null);
+    corrections.add(notice.id);
+  }
+  assert.equal(corrections.size, emails.length, 'Each editor owns a distinct correction');
+}
+
+for (const [first, second] of [['30', '31'], ['31', '30']]) {
+  test('Staff Access acceptance keeps independent corrections in Add and rows ' + first + ' then ' + second, () =>
+    fixture('?stage=settings&settingsScope=system', async ui => {
+      const users = [rosterAccount('v1'), rosterAccount('v1', '31')];
+      ui.setApi(({ pathname }) => pathname.endsWith('/users') ? response(200, { users }) : undefined);
+      ui.get('#settings-nav-staff').click();
+      await until(() => ui.get(staffRow(second)), 'Both editors available');
+      const field = id => staffRow(id) + ' input[type="email"]';
+      const a = ui.get(field(first)), b = ui.get(field(second)), add = ui.get('#staff-add-email');
+      const help = [a, b, add].map(input => input.getAttribute('aria-describedby'));
+      for (const id of [first, second]) {
+        ui.get(staffRow(id) + ' .settings-staff-summary').click();
+        ui.edit(field(id), '');
+        staffRowButton(id, 'Save changes').click();
+        assert.equal(document.activeElement, ui.get(field(id)));
+      }
+      assertEmailCorrections(a, b);
+      const secondCorrection = b.getAttribute('aria-describedby');
+      ui.get('#staff-add-toggle').click();
+      ui.get('#staff-add-submit').click();
+      assert.equal(document.activeElement, add);
+      assertEmailCorrections(a, b, add);
+      staffRowButton(first, 'Save changes').click();
+      assert.equal(document.activeElement, a);
+      assertEmailCorrections(a, b, add);
+      assert.equal(b.getAttribute('aria-describedby'), secondCorrection);
+      a.dispatchEvent(new window.KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
+      assert.equal(document.activeElement, ui.get(staffRow(first) + ' .settings-staff-summary'));
+      assert.equal(a.getAttribute('aria-describedby'), help[0]);
+      assert.equal(a.value, '');
+      assertEmailCorrections(b, add);
+      ui.get('#staff-add-cancel').click();
+      assert.equal(add.getAttribute('aria-describedby'), help[2]);
+      assertEmailCorrections(b);
+      ui.edit(field(second), 'corrected@example.org');
+      assert.equal(b.getAttribute('aria-describedby'), help[1]);
+      assert.doesNotMatch(ui.get('#settings-staff').textContent, /Email address is required/);
+      assert.equal(staffWrites(ui).length, 0);
+    }));
+}
+
+test('Staff Access acceptance keeps independent corrections on two controls in Add', () =>
+  fixture('?stage=settings&settingsScope=system', async ui => {
+    ui.setApi(({ pathname }) => pathname.endsWith('/users') ? response(200, { users: [] }) : undefined);
+    ui.get('#settings-nav-staff').click();
+    await until(() => !ui.get('#staff-refresh').disabled, 'Roster ready');
+    ui.get('#staff-add-toggle').click();
+    const role = ui.get('#staff-add-role'), email = ui.get('#staff-add-email'), submit = ui.get('#staff-add-submit');
+    ui.edit('#staff-add-email', 'new@example.org');
+    role.selectedIndex = -1;
+    submit.click();
+    assert.equal(document.activeElement, role);
+    assert.match(staffDescription(role), /select.*role/i);
+    ui.edit('#staff-add-email', '');
+    submit.click();
+    assert.equal(document.activeElement, email);
+    assertEmailCorrections(email);
+    assert.match(staffDescription(role), /select.*role/i);
+    chooseStaffRole(ui, 'staff');
+    assert.doesNotMatch(staffDescription(role), /select.*role/i);
+    assertEmailCorrections(email);
+    assert.equal(staffWrites(ui).length, 0);
+  }));
+
+test('Staff Access acceptance keeps independent corrections through a shared roster refresh', () =>
+  fixture('?stage=settings&settingsScope=system', async ui => {
+    const users = ['30', '31', '32'].map(id => ({ ...rosterAccount('v1', id), active: false, userPrincipalName: null }));
+    const pending = Promise.withResolvers();
+    let reads = 0;
+    ui.setApi(({ pathname }) => {
+      if (pathname.endsWith('/users')) return ++reads === 1 ? response(200, { users }) : pending.promise;
+    });
+    ui.get('#settings-nav-staff').click();
+    await until(() => ui.get(staffRow('32')), 'Inactive editors available');
+    ui.get('#staff-show-inactive').click();
+    const emails = users.map(({ id }) => {
+      ui.get(staffRow(id) + ' .settings-staff-summary').click();
+      ui.edit(staffRow(id) + ' input[type="text"]', 'Discard ' + id);
+      return ui.get(staffRow(id) + ' input[type="email"]');
+    });
+    ui.allowDiscard();
+    ui.get('#staff-refresh').click();
+    await until(() => reads === 2, 'Authorized refresh pending');
+    for (const { id } of users) staffRowButton(id, 'Save changes').click();
+    pending.resolve(response(200, { users: [users[0], users[1], { ...users[2], version: 'v2', userPrincipalName: 'fixed@example.org' }] }));
+    await until(() => !ui.get('#staff-refresh').disabled, 'Roster applied');
+    assert.equal(protectedUnload(ui), false);
+    for (const { id, displayName } of users) assert.equal(ui.get(staffRow(id) + ' input[type="text"]').value, displayName);
+    assert.equal(emails[2].value, 'fixed@example.org');
+    assert.doesNotMatch(staffDescription(emails[2]), /required/);
+    assertEmailCorrections(emails[0], emails[1]);
+    assert.equal(staffWrites(ui).length, 0);
+  }));
+
+test('Staff Access acceptance rechecks independent retained drafts when missing accounts return', () =>
+  fixture('?stage=settings&settingsScope=2', async ui => {
+    const users = ['30', '31', '32', '33'].map(id => rosterAccount('v1', id));
+    const changed = rosterAccount('v2', '32');
+    let reads = 0, peer = users[1];
+    ui.setApi(({ pathname, init }) => {
+      if (pathname.endsWith('/users')) {
+        reads++;
+        return response(200, { users: reads === 1 ? users : reads === 2 ? [peer] : [users[0], peer, changed, users[3]] });
+      }
+      if (pathname.endsWith('/users/31')) {
+        peer = { ...peer, displayName: JSON.parse(init.body).displayName, version: 'v' + (reads + 1) };
+        return response(200, { user: peer, cleanup: { rulesDeactivated: 0, openTitleClaimsCleared: 0, openAdditionalCopyClaimsCleared: 0 } });
+      }
+      if (init.method === 'PUT') return response(400, { code: 'identity_already_exists' });
+    });
+    ui.get('#settings-nav-staff').click();
+    await until(() => ui.get(staffRow('33')), 'Library roster loaded');
+    const name = id => staffRow(id) + ' input[type="text"]';
+    const save = id => staffRowButton(id, 'Save changes');
+    const cancel = id => staffRowButton(id, 'Cancel');
+    for (const { id } of users) {
+      ui.get(staffRow(id) + ' .settings-staff-summary').click();
+      ui.edit(name(id), 'Draft ' + id);
+    }
+    const form = ui.get('#settings-form');
+    save('31').click();
+    await until(() => reads === 2 && !form.inert, 'Peer save removes three accounts from the roster');
+    for (const id of ['30', '32', '33']) {
+      assert.match(ui.get(staffRow(id)).textContent, /no longer in the current roster.*Cancel to discard/);
+      assert.equal(ui.get(name(id)).value, 'Draft ' + id);
+      assert.ok(save(id).matches(':disabled') && cancel(id).matches(':enabled'));
+    }
+    cancel('33').click();
+    assert.equal(ui.get(staffRow('33')), null);
+    assert.equal(protectedUnload(ui), true);
+    assert.match(ui.get('#settings-staff').textContent, /Draft discarded/);
+    ui.edit(name('31'), 'Second save');
+    save('31').click();
+    await until(() => reads === 3 && !form.inert, 'Second peer save returns all three accounts');
+    assert.equal(ui.get(name('33')).value, users[3].displayName, 'Discarded drafts never come back');
+    assert.doesNotMatch(ui.get('#settings-staff').textContent, /Draft discarded|no longer in the current roster/);
+    for (const id of ['30', '32']) assert.equal(ui.get(name(id)).value, 'Draft ' + id);
+    assert.ok(save('30').matches(':enabled'), 'An unchanged account can save the original draft');
+    assert.match(ui.get(staffRow('32')).textContent, /changed elsewhere.*Cancel to load/);
+    assert.ok(save('32').matches(':disabled'), 'A changed version requires Cancel before a new Save');
+    cancel('32').click();
+    assert.equal(ui.get(name('32')).value, changed.displayName);
+    assert.equal(ui.get(name('30')).value, 'Draft 30');
+    assert.equal(protectedUnload(ui), true);
+    ui.edit(name('32'), 'New edit');
+    for (const [id, count] of [['30', 3], ['32', 4]]) {
+      assert.ok(save(id).matches(':enabled'));
+      save(id).click();
+      await until(() => staffWrites(ui).length === count && !form.inert, 'Explicit Save of ' + id);
+    }
+    assert.deepEqual(staffWrites(ui).map(({ url, init }) => {
+      const { displayName, version } = JSON.parse(init.body);
+      return [init.method, url, displayName, version];
+    }), [
+      ['PUT', '/api/asap/staff/users/31', 'Draft 31', 'v1'],
+      ['PUT', '/api/asap/staff/users/31', 'Second save', 'v2'],
+      ['PUT', '/api/asap/staff/users/30', 'Draft 30', 'v1'],
+      ['PUT', '/api/asap/staff/users/32', 'New edit', 'v2']
+    ]);
+  }));
+
+test('Staff Access acceptance retires discarded absence guidance on Settings Reload', () =>
+  fixture('?stage=settings&settingsScope=2', async ui => {
+    const missing = rosterAccount('v1'), peer = rosterAccount('v1', '31');
+    let reads = 0;
+    ui.setApi(({ pathname }) => {
+      if (pathname.endsWith('/users/31')) return response(409, { code: 'stale_version' });
+      if (pathname.endsWith('/users')) return response(200, { users: ++reads === 2 ? [peer] : [missing, peer] });
+    });
+    ui.get('#settings-nav-staff').click();
+    await until(() => ui.get(staffRow('31')), 'Both accounts ready');
+    for (const id of ['30', '31']) {
+      ui.get(staffRow(id) + ' .settings-staff-summary').click();
+      ui.edit(staffRow(id) + ' input[type="text"]', 'Draft ' + id);
+    }
+    staffRowButton('31', 'Save changes').click();
+    await until(() => reads === 2 && !ui.get('#settings-form').inert, 'Preserving read accepted');
+    staffRowButton('31', 'Cancel').click();
+    staffRowButton('30', 'Cancel').click();
+    assert.equal(ui.get(staffRow('30')), null);
+    assert.equal(protectedUnload(ui), false);
+    assert.match(visibleStaffNotices(ui), /discarded/i);
+    ui.get('#settings-refresh').click();
+    await until(() => reads === 3 && ui.get(staffRow('30')), 'Reload returns discarded account');
+    assert.equal(ui.get(staffRow('30') + ' input[type="text"]').value, missing.displayName);
+    assert.doesNotMatch(visibleStaffNotices(ui), /no longer in the current roster/);
+    assert.equal(staffWrites(ui).length, 1);
+  }));
 
 test('Staff Access acceptance targets Add email and role without losing roster feedback', () =>
   fixture('?stage=settings&settingsScope=system', async ui => {
@@ -1222,6 +1439,131 @@ for (const outcome of ['unchanged', 'corrected', 'removed', 'failed', 'incomplet
     }));
 }
 
+function visibleStaffNotices(ui, selector = '#settings-staff') {
+  return [...ui.get(selector).querySelectorAll('[role="status"], [aria-live="polite"]')]
+    .filter(node => {
+      if (node.closest('[hidden], [aria-hidden="true"], [aria-live="off"], [inert]')) return false;
+      // JSDOM does not reflect the inert property into an attribute.
+      for (let owner = node; owner; owner = owner.parentElement) {
+        if (owner.inert) return false;
+      }
+      return true;
+    })
+    .map(node => node.textContent).join(' ');
+}
+
+test('Staff Access acceptance keeps a failed roster and a sibling rejection through unavailable Cancel', () =>
+  fixture('?stage=settings&settingsScope=system', async ui => {
+    const first = rosterAccount('v1'), second = rosterAccount('v1', '31');
+    let reads = 0;
+    ui.setApi(({ pathname }) => {
+      if (pathname.endsWith('/users/31')) return response(409, { code: 'identity_already_exists' });
+      if (!pathname.endsWith('/users')) return;
+      if (++reads === 3) return response(503, { message: 'Roster unavailable' });
+      return response(200, { users: reads === 1 ? [first, second] : [second] });
+    });
+    ui.get('#settings-nav-staff').click();
+    await until(() => ui.get(staffRow('31')), 'Both accounts ready');
+    for (const id of ['30', '31']) ui.get(staffRow(id) + ' .settings-staff-summary').click();
+    ui.edit(staffRow('30') + ' input[type="text"]', 'Retained');
+    ui.edit(staffRow('31') + ' input[type="email"]', 'duplicate@example.org');
+    staffRowButton('31', 'Save changes').click();
+    await until(() => reads === 2 && !ui.get('#settings-form').inert, 'Conflict roster accepted');
+    assert.match(ui.get(staffRow('30')).textContent, /no longer in the current roster/);
+    assert.match(visibleStaffNotices(ui), /already exists/);
+    const refresh = ui.get('#staff-refresh');
+    ui.allowDiscard();
+    refresh.click();
+    await until(() => reads === 3 && !refresh.disabled, 'Explicit refresh failed');
+    staffRowButton('30', 'Cancel').click();
+    assert.equal(ui.get(staffRow('30')), null);
+    assert.equal(document.activeElement, refresh);
+    assert.match(visibleStaffNotices(ui), /discarded/i);
+    assert.match(visibleStaffNotices(ui), /Roster unavailable/);
+    assert.match(visibleStaffNotices(ui), /already exists/);
+    staffRowButton('31', 'Cancel').click();
+    assert.doesNotMatch(visibleStaffNotices(ui), /already exists/);
+    assert.match(visibleStaffNotices(ui), /Roster unavailable/);
+    refresh.click();
+    await until(() => reads === 4 && !refresh.disabled, 'Current roster accepted');
+    assert.doesNotMatch(visibleStaffNotices(ui), /Roster unavailable/);
+    assert.deepEqual(staffWrites(ui).map(call => JSON.parse(call.init.body).version), ['v1']);
+  }));
+
+test('Staff Access acceptance keeps a rejected identity through another row Save and Cancel', () =>
+  fixture('?stage=settings&settingsScope=system', async ui => {
+    const users = [rosterAccount('v1'), rosterAccount('v2', '31')];
+    ui.setApi(({ pathname }) => {
+      if (pathname.endsWith('/users')) return response(200, { users });
+      if (pathname.endsWith('/users/30')) return response(409, { code: 'identity_already_exists' });
+      if (pathname.endsWith('/users/31')) return response(400, { message: 'Invalid staff access values' });
+    });
+    ui.get('#settings-nav-staff').click();
+    await until(() => ui.get(staffRow('31')), 'Both accounts ready');
+    for (const { id } of users) {
+      ui.get(staffRow(id) + ' .settings-staff-summary').click();
+      ui.edit(staffRow(id) + ' input[type="email"]', 'changed' + id + '@example.org');
+      staffRowButton(id, 'Save changes').click();
+      await until(() => !ui.get('#settings-form').inert, 'Rejection for account ' + id);
+      assert.match(visibleStaffNotices(ui), /already exists/);
+    }
+    assert.match(visibleStaffNotices(ui), /Invalid staff access values/);
+    ui.get('#staff-add-toggle').click();
+    ui.get('#staff-add-submit').click();
+    assertEmailCorrections(ui.get('#staff-add-email'));
+    assert.match(visibleStaffNotices(ui), /already exists/);
+    assert.match(visibleStaffNotices(ui), /Invalid staff access values/);
+    staffRowButton('31', 'Cancel').click();
+    assertEmailCorrections(ui.get('#staff-add-email'));
+    assert.doesNotMatch(visibleStaffNotices(ui), /Invalid staff access values/);
+    assert.match(visibleStaffNotices(ui), /already exists/);
+    ui.edit(staffRow('30') + ' input[type="text"]', 'Still rejected');
+    assert.match(visibleStaffNotices(ui), /already exists/);
+    ui.edit(staffRow('30') + ' input[type="email"]', 'different@example.org');
+    assert.doesNotMatch(visibleStaffNotices(ui), /already exists/);
+    assert.deepEqual(staffWrites(ui).map(call => JSON.parse(call.init.body).version), ['v1', 'v2']);
+  }));
+
+for (const action of ['change identity', 'retry', 'Cancel']) {
+  test('Staff Access acceptance separates a duplicate Add from a failed conflict read until ' + action, () =>
+    fixture('?stage=settings&settingsScope=system', async ui => {
+      const retry = Promise.withResolvers();
+      let reads = 0, writes = 0;
+      ui.setApi(({ pathname, init }) => {
+        if (!pathname.endsWith('/users')) return;
+        if (init.method === 'POST') return ++writes === 1 ? response(409, { code: 'identity_already_exists' }) : retry.promise;
+        if (++reads === 2) return response(503, { message: 'Conflict check unavailable' });
+        return response(200, { users: [] });
+      });
+      ui.get('#settings-nav-staff').click();
+      await until(() => reads === 1 && !ui.get('#staff-refresh').disabled, 'Add ready');
+      ui.get('#staff-add-toggle').click();
+      ui.edit('#staff-add-email', 'duplicate@example.org');
+      const submit = ui.get('#staff-add-submit'), form = ui.get('#settings-form');
+      submit.click();
+      await until(() => reads === 2 && !form.inert, 'Rejected Add and failed verification');
+      assert.match(visibleStaffNotices(ui), /already exists/);
+      assert.match(visibleStaffNotices(ui), /Conflict check unavailable/);
+      assert.doesNotMatch(visibleStaffNotices(ui), /refreshed roster/);
+      chooseStaffRole(ui, 'admin');
+      assert.match(visibleStaffNotices(ui), /already exists/);
+      if (action === 'change identity') ui.edit('#staff-add-email', 'replacement@example.org');
+      if (action === 'Cancel') ui.get('#staff-add-cancel').click();
+      if (action === 'retry') {
+        submit.click();
+        await until(() => writes === 2, 'Retry pending');
+        assert.doesNotMatch(ui.get('#settings-staff').textContent, /already exists/);
+        retry.resolve(response(400, { message: 'Invalid staff access values' }));
+        await until(() => !form.inert, 'Retry rejected');
+        assert.match(visibleStaffNotices(ui), /Invalid staff access values/);
+      }
+      assert.doesNotMatch(visibleStaffNotices(ui), /already exists/);
+      assert.match(visibleStaffNotices(ui), /Conflict check unavailable/);
+      assert.equal(writes, action === 'retry' ? 2 : 1);
+      assert.equal(reads, 2);
+    }));
+}
+
 for (const outcome of ['committed', 'uncertain']) {
   test('Staff Access acceptance protects a competing invalid editor through ' + outcome + ' save recovery', () =>
     fixture('?stage=settings&settingsScope=system', async ui => {
@@ -1261,6 +1603,14 @@ for (const outcome of ['committed', 'uncertain']) {
         await until(() => reads === count && !ui.get('#staff-refresh').disabled && !reload.disabled, 'Roster review ' + count);
         assert.equal(form.inert, count < 4);
         assert.equal(save('30').disabled, count < 4);
+        const accessible = visibleStaffNotices(ui, '#settings-view');
+        if (count < 4) {
+          assert.match(accessible, outcome === 'committed' ? /saved|committed/i : /uncertain/i);
+          assert.match(accessible, count === 2 ? /Roster unavailable/ : /incomplete/i);
+          assert.match(accessible, /reload|refresh/i);
+        }
+        if (count > 2) assert.doesNotMatch(accessible, /Roster unavailable/);
+        if (count === 4) assert.doesNotMatch(accessible, /incomplete|uncertain/i);
         assert.equal(ui.get(row('30') + ' input[type="text"]').value, 'Keep editing');
         assert.match(staffDescription(email), /Email address is required/);
         assert.doesNotMatch(ui.get(row('30')).textContent, /changed elsewhere|no longer in the current roster/);
@@ -1599,6 +1949,7 @@ for (const destination of ['new scope', 'same-scope return']) {
       await until(() => /could not be refreshed/.test(status.textContent), 'Committed, session unavailable');
       assert.equal(form.inert, true);
       assert.deepEqual(reads, [null]);
+      assert.match(visibleStaffNotices(ui, '#settings-view'), /current staff|session/i);
       const library = destination === 'new scope';
       if (library) selectSettingsScope(ui, '2');
       else {
@@ -1607,6 +1958,7 @@ for (const destination of ['new scope', 'same-scope return']) {
         ui.get('#settings-view-tab').click();
       }
       await until(() => status.textContent === 'Roster unavailable', 'Replacement roster failed');
+      assert.match(visibleStaffNotices(ui, '#settings-view'), /Roster unavailable/);
       assert.equal(ui.get('#settings-scope').value, library ? '2' : 'system');
       assert.equal(form.inert, true);
       assert.equal(ui.get('#settings-save-title').textContent, 'Saved; reload needed');

@@ -2905,6 +2905,26 @@ async function verifyStaffDraftConflict(page, scan, outcome, account) {
   await save.click();
   assert.ok(await correction.isVisible());
   assert.ok(await row.getByRole('textbox', { description: 'Used for sign-in and notifications. Email address is required.', exact: true }).isVisible());
+  if (outcome === 'successful' && account === 'changed') {
+    const peer = other.getByLabel(/^Email address/), add = page.locator('#staff-add-email');
+    await peer.fill('');
+    await other.getByRole('button', { name: 'Save changes' }).click();
+    assert.ok(await peer.evaluate(input => input === document.activeElement));
+    await page.locator('#staff-add-toggle').click();
+    await page.locator('#staff-add-submit').click();
+    assert.ok(await add.evaluate(input => input === document.activeElement));
+    const invalid = page.getByRole('textbox', { name: /^Email address/, description: /Used for sign-in and notifications.*Email address is required/ });
+    assert.equal(await invalid.count(), 3);
+    const ids = await invalid.evaluateAll(inputs => inputs.map(input =>
+      input.ariaDescribedByElements.find(node => node.textContent.includes('Email address is required')).id));
+    assert.equal(new Set(ids).size, 3);
+    await scan('staff-concurrent-email-corrections');
+    await add.press('Escape');
+    assert.equal(await invalid.count(), 2);
+    await peer.fill(users[1].userPrincipalName);
+    assert.equal(await invalid.count(), 1);
+    assert.ok(await row.getByRole('textbox', { description: /Email address is required/ }).isVisible());
+  }
   assert.deepEqual(writes, []);
   await other.getByLabel(/^Display name/).fill('Intentional edit');
   await other.getByRole('button', { name: 'Save changes' }).click();
@@ -2945,6 +2965,7 @@ async function verifyStaffRecovery(page, scan) {
   let reads = 0, writes = 0;
   await page.route('https://asap.test/api/asap/staff/users', route => {
     reads++;
+    if (reads === 2) return route.fulfill({ status: 503, json: { message: 'Roster review unavailable' } });
     return route.fulfill({ json: { users } });
   });
   await page.route('https://asap.test/api/asap/staff/users/30', route => {
@@ -2960,18 +2981,32 @@ async function verifyStaffRecovery(page, scan) {
   }
   const header = page.locator('#settings-message'), status = page.locator('#app-status');
   const queue = page.locator('[data-view="queue"]');
+  const settings = page.locator('#settings-view');
   const checkResolved = async () => {
     assert.equal(await header.textContent(), '');
     assert.doesNotMatch(await status.textContent(), /uncertain/i);
     assert.equal(await page.locator('#staff-access-status').textContent(), '');
+    assert.doesNotMatch(await settings.ariaSnapshot(), /Roster review unavailable/);
   };
   await page.locator('[data-staff-id="30"]').getByRole('button', { name: 'Save changes' }).click();
   await header.filter({ hasText: 'uncertain' }).waitFor();
   assert.match(await status.textContent(), /uncertain.*503/);
   await page.locator('#settings-form[inert]').waitFor();
   await page.locator('#settings-refresh').press('Enter');
+  await settings.getByText(/Roster review unavailable/).first().waitFor();
+  assert.equal(await page.locator('#settings-form').evaluate(form => form.inert), true);
+  // Playwright's DOM snapshot can include inert descendants. Inspect what Chromium exposes.
+  const evidence = await page.context().newCDPSession(page);
+  const { nodes } = await evidence.send('Accessibility.getFullAXTree');
+  await evidence.detach();
+  const locked = nodes.filter(node => !node.ignored && node.role.value === 'StaticText')
+    .map(node => node.name.value).join(' ');
+  assert.match(locked, /uncertain/i);
+  assert.ok(locked.includes('Roster review unavailable'), 'The locked roster failure must reach the accessibility tree');
+  await scan('locked-staff-review-failed');
+  await page.locator('#settings-refresh').press('Enter');
   await page.locator('#settings-form:not([inert])').waitFor();
-  assert.equal(reads, 2);
+  assert.equal(reads, 3);
   for (const { id } of users) assert.equal(await name(id).inputValue(), 'Draft ' + id);
   await checkResolved();
   await name('31').fill('Still editing');
@@ -2985,7 +3020,7 @@ async function verifyStaffRecovery(page, scan) {
   assert.equal(await name('31').inputValue(), 'Account 31');
   await checkResolved();
   assert.equal(writes, 1);
-  assert.equal(reads, 3);
+  assert.equal(reads, 4);
 }
 
 
