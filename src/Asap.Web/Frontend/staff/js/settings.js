@@ -342,6 +342,7 @@ export function createSettingsController({
     manageParticipation: root.querySelector('#manage-library-participation'),
     organizationCatalog: root.querySelector('#settings-organization-catalog'),
     staffStatus: root.querySelector('#staff-access-status'),
+    staffFieldStatus: root.querySelector('#staff-field-status'),
     staffRefresh: root.querySelector('#staff-refresh'),
     staffShowInactive: root.querySelector('#staff-show-inactive'),
     staffCounts: root.querySelector('#staff-roster-counts'),
@@ -1285,9 +1286,9 @@ export function createSettingsController({
   }
 
   function renderStaffStatus() {
-    // Keep the same described notice beside the live region while it reports a roster failure.
+    // Keep the described correction live even when the roster has its own announcement.
     if (staffFeedback) {
-      if (staffValidation) dom.staffStatus.before(staffValidation.notice);
+      if (staffValidation) dom.staffFieldStatus.replaceChildren(staffValidation.notice);
       dom.staffStatus.textContent = staffFeedback.message;
       dom.staffStatus.className = `settings-result${staffFeedback.kind ? ` ${staffFeedback.kind}` : ''}`;
       return;
@@ -1309,7 +1310,9 @@ export function createSettingsController({
       staffValidation = null;
       if (!staffFeedback) renderStaffStatus();
     } };
-    renderStaffStatus();
+    if (staffFeedback) dom.staffFieldStatus.replaceChildren(notice);
+    else renderStaffStatus();
+    control.focus();
   }
 
   function retireStaffFeedback(...owners) {
@@ -1431,7 +1434,7 @@ export function createSettingsController({
     retireStaffFeedback(staffCreateDraft);
     // Retrying a failed read does not discard a clean, still-invalid Add form.
     if (validationAtReadStart === undefined || (validationAtReadStart === staffValidation && staffDrafts.get(staffCreateDraft)?.())) {
-      retireStaffFeedback(dom.staffEmail, dom.staffRole);
+      retireStaffFeedback(dom.staffEmail, dom.staffRole, dom.staffOrganization);
     }
     drafts.release(staffCreateDraft); staffDrafts.delete(staffCreateDraft);
     dom.staffEmail.value = '';
@@ -1439,7 +1442,6 @@ export function createSettingsController({
     dom.staffRole.value = 'staff';
     dom.staffOrganization.value = '';
     populateStaffCreateControls();
-    if (dom.staffOrganization.value) retireStaffFeedback(dom.staffRole);
     staffCreateDraft = registerStaffDraft(dom.staffEmail.closest('fieldset'),
       [dom.staffEmail, dom.staffRole, dom.staffOrganization], 'new staff user', () => [{
         key: 'create', panel: 'staff', label: 'New staff-account draft',
@@ -2152,6 +2154,7 @@ export function createSettingsController({
     replaceSelectOptions(dom.staffOrganization, organizationChoices(dom.staffRole.value, { activeOnly: true }), currentOrganization);
     dom.staffOrganization.disabled = dom.staffRole.value === 'super_admin' ||
       state.staff?.role !== 'super_admin';
+    retireCorrectedStaffSelection(dom.staffRole, dom.staffOrganization);
   }
 
   function staffUserDisplay(user) {
@@ -2193,7 +2196,7 @@ export function createSettingsController({
   }
 
   function setStaffCreateOpen(open, focus = false) {
-    if (!open) retireStaffFeedback(dom.staffEmail, dom.staffRole);
+    if (!open) retireStaffFeedback(dom.staffEmail, dom.staffRole, dom.staffOrganization);
     dom.staffCreateForm.hidden = !open;
     dom.staffCreateForm.disabled = !open || state.activePanel !== 'staff';
     dom.staffCreateToggle.setAttribute('aria-expanded', String(open));
@@ -2243,7 +2246,7 @@ export function createSettingsController({
         const showDraftBadge = dirty && unsaved.hidden;
         const hidden = property(record.user, 'active') === false && !dom.staffShowInactive.checked;
         const returnToFilter = hidden && row.contains(document.activeElement);
-        if (hidden) retireStaffFeedback(email, role);
+        if (hidden) retireStaffFeedback(email, role, organization);
         row.hidden = hidden;
         editor.disabled = editor.hidden || row.hidden || state.activePanel !== 'staff';
         unsaved.hidden = !dirty;
@@ -2253,7 +2256,7 @@ export function createSettingsController({
         if (returnToFilter) dom.staffShowInactive.focus();
         else if (showDraftBadge && editor.contains(document.activeElement)) queueStaffReveal(document.activeElement);
       },
-      retireFeedback() { retireStaffFeedback(email, role, record.draft); },
+      retireFeedback() { retireStaffFeedback(email, role, organization, record.draft); },
       reset({ preserveValidation = false } = {}) {
         if (!preserveValidation) record.retireFeedback();
         else retireStaffFeedback(record.draft);
@@ -2263,14 +2266,14 @@ export function createSettingsController({
         replaceSelectOptions(role, userRoleChoices(record.user), property(record.user, 'role') || 'staff');
         replaceSelectOptions(organization, organizationChoices(role.value), property(record.user, 'organizationId'));
         organization.disabled = role.value === 'super_admin' || state.staff?.role !== 'super_admin';
-        if (organization.value) retireStaffFeedback(role);
+        retireCorrectedStaffSelection(role, organization);
         record.version = stringValue(property(record.user, 'version'));
         record.baseline = controls.map(control => control.value);
         record.conflict = false;
         notice.textContent = '';
         record.sync();
       },
-      accept(next, discard = false) {
+      accept(next, discard = false, validationAtReadStart) {
         const dirty = record.dirty();
         record.unavailable = false;
         record.user = next;
@@ -2287,9 +2290,12 @@ export function createSettingsController({
         for (const [input, label] of [[email, 'Email address'], [displayName, 'Display name'], [role, 'Role'], [organization, 'Library']]) {
           input.setAttribute('aria-label', `${label} for ${staffUserDisplay(next)}`);
         }
-        // An unchanged inactive account can still have a required, empty email.
-        if (!dirty || discard) record.reset({ preserveValidation: !dirty });
-        else if (record.version !== stringValue(property(next, 'version'))) {
+        if (!dirty || discard) {
+          // Consent covers only edits present at read start. Reset rechecks the accepted values.
+          const discardedField = controls.some((control, index) =>
+            control === validationAtReadStart?.control && control.value !== record.baseline[index]);
+          record.reset({ preserveValidation: !discardedField || staffValidation !== validationAtReadStart });
+        } else if (record.version !== stringValue(property(next, 'version'))) {
           record.conflict = true;
           notice.textContent = 'Saved values changed elsewhere. Your draft is retained. Cancel to load the saved values before editing again.';
         }
@@ -2308,7 +2314,7 @@ export function createSettingsController({
       }
     };
     const setOpen = open => {
-      if (!open) retireStaffFeedback(email, role);
+      if (!open) retireStaffFeedback(email, role, organization);
       const returnToSummary = !open && editor.contains(document.activeElement);
       editor.hidden = !open;
       summary.setAttribute('aria-expanded', String(open));
@@ -2323,9 +2329,10 @@ export function createSettingsController({
     listen(role, 'change', () => {
       replaceSelectOptions(organization, organizationChoices(role.value), organization.value);
       organization.disabled = role.value === 'super_admin' || state.staff?.role !== 'super_admin';
-      if (organization.value) retireStaffFeedback(role);
+      retireCorrectedStaffSelection(role, organization);
       record.sync();
     });
+    listen(organization, 'change', () => retireCorrectedStaffSelection(role, organization));
     listen(cancel, 'click', () => {
       if (record.unavailable) {
         record.retireFeedback();
@@ -2380,7 +2387,7 @@ export function createSettingsController({
     return record;
   }
 
-  function renderStaffUsers({ discard = false } = {}) {
+  function renderStaffUsers({ discard = false, validationAtReadStart } = {}) {
     if (!dom.staffUsers) return;
     const focused = dom.staffUsers.contains(document.activeElement) ? document.activeElement : null;
     const ids = new Set(state.staffUsers.map(user => stringValue(property(user, 'id'))));
@@ -2403,7 +2410,7 @@ export function createSettingsController({
       if (staffRows.has(id) && !drafts.owns(staffRows.get(id).draft)) continue;
       const record = staffRows.get(id) || createStaffRow(user);
       staffRows.set(id, record);
-      record.accept(user, discard);
+      record.accept(user, discard, validationAtReadStart);
     }
     const ordered = [...staffRows.values()].sort((first, second) => staffRosterOrder(first.user, second.user));
     ordered.forEach((record, index) => {
@@ -2673,7 +2680,7 @@ export function createSettingsController({
     // Only the verified roster may consume a staff draft during recovery.
     if (!preserveStaffDrafts) {
       resetStaffCreateDraft(validationAtReadStart);
-      renderStaffUsers({ discard: true });
+      renderStaffUsers({ discard: true, validationAtReadStart });
     }
     dom.scope.value = state.scope;
     state.baselineSnapshot = snapshotForm(dom.form);
@@ -2924,7 +2931,7 @@ export function createSettingsController({
       if (staffReview) retireMutationReview();
       syncMutationLock();
       if (options.discard) resetStaffCreateDraft(validationAtReadStart);
-      renderStaffUsers({ discard: options.discard === true });
+      renderStaffUsers({ discard: options.discard === true, validationAtReadStart });
       returningStaffEditors.clear();
       updateDirtyState();
       onRefreshed(loadState.context.owner, { kind: 'staff', scope: staffReview?.context.scope ?? loadState.context.scope,
@@ -3068,14 +3075,27 @@ export function createSettingsController({
     }, 'Staff user saved.', null, staffCreateDraft);
   }
 
+  function invalidStaffSelection(role, organization) {
+    if (!role.value) return role;
+    return role.value !== 'super_admin' && Number(organization.value) <= 1 ? organization : null;
+  }
+
+  function retireCorrectedStaffSelection(role, organization) {
+    const invalid = invalidStaffSelection(role, organization);
+    if (invalid !== role) retireStaffFeedback(role);
+    if (invalid !== organization) retireStaffFeedback(organization);
+  }
+
   function validateStaffValues(email, role, organization) {
     if (!clean(email.value)) {
       showStaffValidation(email, 'Email address is required.');
-      email.focus(); return false;
+      return false;
     }
     if (!email.reportValidity()) return false;
-    if (!role.value || role.value !== 'super_admin' && (!organization.value || Number(organization.value) <= 1)) {
-      showStaffValidation(role, 'Select a role and library.'); (role.value ? organization : role).focus(); return false;
+    const invalid = invalidStaffSelection(role, organization);
+    if (invalid) {
+      showStaffValidation(invalid, 'Select a role and library.');
+      return false;
     }
     return true;
   }
@@ -4217,10 +4237,8 @@ export function createSettingsController({
     });
     listen(dom.testPolaris, 'click', testPolaris);
     listen(dom.syncOrganizations, 'click', syncOrganizations);
-    listen(dom.staffRole, 'change', () => {
-      populateStaffCreateControls();
-      if (dom.staffOrganization.value) retireStaffFeedback(dom.staffRole);
-    });
+    listen(dom.staffRole, 'change', populateStaffCreateControls);
+    listen(dom.staffOrganization, 'change', () => retireCorrectedStaffSelection(dom.staffRole, dom.staffOrganization));
     listen(dom.staffCreate, 'click', createStaffUser);
     listen(dom.staffCreateToggle, 'click', () => setStaffCreateOpen(dom.staffCreateForm.hidden, true));
     listen(dom.staffCreateCancel, 'click', () => {
