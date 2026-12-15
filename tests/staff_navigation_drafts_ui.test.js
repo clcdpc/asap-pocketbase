@@ -467,6 +467,138 @@ test('Settings ownership rechecks a completed history target before committing r
   }));
 
 
+function chooseStaffRole(ui, role) {
+  ui.edit('#staff-add-role', role);
+  ui.get('#staff-add-role').dispatchEvent(new ui.dom.window.Event('change', { bubbles: true }));
+}
+
+function staffCreation(ui) {
+  return ['email', 'role', 'organization'].map(field => ui.get('#staff-add-' + field).value);
+}
+
+for (const change of ['role', 'library', 'all']) {
+  test('Staff Access discards Create on confirmed departure: ' + change, () =>
+    fixture('?stage=settings&settingsScope=system', async ui => {
+      const writes = [];
+      ui.setApi(({ pathname, init }) => {
+        if (!pathname.endsWith('/users')) return;
+        if (init.method !== 'POST') return response(200, { users: [] });
+        writes.push(JSON.parse(init.body));
+        return response(400, { code: 'identity_already_exists' });
+      });
+      ui.get('#settings-nav-staff').click();
+      await until(() => !ui.get('#staff-refresh').disabled, 'Roster ready');
+      ui.get('#staff-add-toggle').click();
+      assert.deepEqual(staffCreation(ui), ['', 'staff', '2']);
+      if (change === 'role') chooseStaffRole(ui, 'super_admin');
+      else ui.edit('#staff-add-organization', '3');
+      if (change === 'all') {
+        ui.edit('#staff-add-email', 'draft@example.org');
+        chooseStaffRole(ui, 'admin');
+        ui.denyDiscard();
+        ui.get('[data-view="queue"]').click();
+        await until(() => ui.confirms.length === 1, 'Canceled departure');
+        assert.deepEqual(staffCreation(ui), ['draft@example.org', 'admin', '3']);
+        assert.equal(ui.get('#staff-add-form').hidden, false);
+        assert.equal(ui.get('.settings-save-bar').hidden, false);
+      }
+      ui.allowDiscard();
+      ui.get('[data-view="queue"]').click();
+      await until(() => !ui.get('#queue-view').hidden, 'Confirmed departure');
+      ui.get('#settings-view-tab').click();
+      await until(() => !ui.get('#settings-view').hidden && !ui.get('#staff-refresh').disabled, 'Staff returned');
+      assert.equal(ui.get('#staff-add-form').hidden, true);
+      assert.equal(ui.get('.settings-save-bar').hidden, true);
+      assert.equal(writes.length, 0);
+      ui.get('#staff-add-toggle').click();
+      assert.equal(ui.get('#staff-add-email').value, '');
+      ui.edit('#staff-add-email', 'fresh@example.org');
+      ui.get('#staff-add-submit').click();
+      await until(() => /already exists/.test(ui.get('#staff-access-status').textContent), 'Definitive rejection');
+      assert.deepEqual(writes, [{ email: 'fresh@example.org', role: 'staff', organizationId: 2 }]);
+      assert.deepEqual(staffCreation(ui), ['fresh@example.org', 'staff', '2']);
+      assert.equal(ui.get('#staff-add-organization').disabled, false);
+    }));
+}
+
+test('Staff Access defaults follow accepted scope, Cancel and authorized reloads', () =>
+  fixture('?stage=settings&settingsScope=system', async ui => {
+    ui.setApi(({ pathname }) => pathname.endsWith('/users') ? response(200, { users: [] }) : undefined);
+    ui.get('#settings-nav-staff').click();
+    await until(() => !ui.get('#staff-refresh').disabled, 'Roster ready');
+    ui.get('#staff-add-toggle').click();
+    ui.edit('#staff-add-email', 'draft@example.org');
+    chooseStaffRole(ui, 'super_admin');
+    ui.denyDiscard();
+    selectSettingsScope(ui, '3');
+    await until(() => ui.confirms.length === 1, 'Canceled scope switch');
+    assert.deepEqual(staffCreation(ui), ['draft@example.org', 'super_admin', '1']);
+    assert.equal(ui.get('#staff-add-organization').disabled, true);
+    ui.allowDiscard();
+    selectSettingsScope(ui, '3');
+    await until(() => ui.params().get('settingsScope') === '3' && !ui.get('#staff-refresh').disabled, 'New scope');
+    assert.equal(ui.get('#staff-add-form').hidden, true);
+    for (const action of ['#staff-add-cancel', '#staff-refresh', '#settings-discard']) {
+      if (ui.get('#staff-add-form').hidden) ui.get('#staff-add-toggle').click();
+      assert.deepEqual(staffCreation(ui), ['', 'staff', '3']);
+      assert.equal(ui.get('#staff-add-organization').disabled, false);
+      chooseStaffRole(ui, 'admin');
+      ui.edit('#staff-add-organization', '2');
+      ui.edit('#staff-add-email', 'draft@example.org');
+      ui.get(action).click();
+      await until(() => ui.get('#staff-add-email').value === '', action);
+      assert.deepEqual(staffCreation(ui), ['', 'staff', '3']);
+      assert.equal(ui.get('.settings-save-bar').hidden, true);
+    }
+    assert.equal(ui.calls.filter(postedCommand).length, 0);
+  }));
+
+for (const outcome of ['committed', 'uncertain', 'rejected']) {
+  test('Staff Access owns intentional Super admin Create through ' + outcome, () =>
+    fixture('?stage=settings&settingsScope=system', async ui => {
+      const writes = [];
+      let available = false;
+      ui.setApi(({ pathname, init }) => {
+        if (!pathname.endsWith('/users')) return;
+        if (init.method !== 'POST') return writes.length && !available && outcome !== 'rejected'
+          ? response(503, { message: 'Roster unavailable' }) : response(200, { users: [] });
+        writes.push(JSON.parse(init.body));
+        if (outcome === 'uncertain') return response(503, {});
+        if (outcome === 'rejected') return response(409, { code: 'identity_already_exists' });
+        return response(200, { user: { id: '31', role: 'super_admin', organizationId: 1, active: true, version: 'v1',
+          userPrincipalName: 'new@example.org', notificationEmail: 'new@example.org', displayName: null },
+          cleanup: { rulesDeactivated: 0, openTitleClaimsCleared: 0, openAdditionalCopyClaimsCleared: 0 } });
+      });
+      ui.get('#settings-nav-staff').click();
+      await until(() => !ui.get('#staff-refresh').disabled, 'Roster ready');
+      ui.get('#staff-add-toggle').click();
+      chooseStaffRole(ui, 'super_admin');
+      ui.edit('#staff-add-email', 'new@example.org');
+      ui.get('#staff-add-submit').click();
+      const form = ui.get('#settings-form'), status = ui.get('#staff-access-status');
+      await until(() => /uncertain|could not be refreshed|already exists/.test(status.textContent), 'Create settled');
+      const owned = ['new@example.org', 'super_admin', '1'];
+      assert.equal(form.inert, outcome !== 'rejected');
+      assert.deepEqual(staffCreation(ui), outcome === 'committed' ? ['', 'staff', '2'] : owned);
+      if (outcome === 'rejected') {
+        ui.get('#staff-add-cancel').click();
+      } else {
+        ui.allowDiscard();
+        ui.get('#settings-refresh').click();
+        await until(() => /Roster unavailable/.test(status.textContent), 'Failed roster verification');
+        assert.equal(form.inert, true);
+        if (outcome === 'uncertain') assert.deepEqual(staffCreation(ui), owned);
+        available = true;
+        ui.get('#settings-refresh').click();
+        await until(() => !form.inert, 'Verified roster');
+      }
+      if (ui.get('#staff-add-form').hidden) ui.get('#staff-add-toggle').click();
+      assert.deepEqual(staffCreation(ui), ['', 'staff', '2']);
+      assert.equal(ui.get('#staff-add-organization').disabled, false);
+      assert.deepEqual(writes, [{ email: 'new@example.org', role: 'super_admin', organizationId: 1 }]);
+    }));
+}
+
 for (const recovery of ['direct', 'retry', 'blocked navigation', 'blocked scope', 'superseded']) {
   test('Settings ownership retires staff uncertainty with competing edits: ' + recovery, () =>
     fixture('?stage=settings&settingsScope=system', async ui => {

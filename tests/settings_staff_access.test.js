@@ -1339,6 +1339,11 @@ async function setupController(settingsModule, frontendRoot, staff, fetchHandler
       document.getElementById('settings-nav-staff').click();
       await waitFor(() => document.querySelector('[data-staff-id="71"]'));
       assert.equal(document.getElementById('staff-add-role').textContent.includes('Super admin'), true);
+      document.getElementById('staff-add-toggle').click();
+      edit(document.getElementById('staff-add-email'), 'prior@example.org');
+      document.getElementById('staff-add-role').value = 'super_admin';
+      document.getElementById('staff-add-role').dispatchEvent(new window.Event('change', { bubbles: true }));
+      assert.equal(document.getElementById('staff-add-organization').value, '1');
       document.getElementById('staff-show-inactive').click();
       currentOwner = adminStaff;
       capability.controller.setStaff(adminStaff);
@@ -1347,6 +1352,8 @@ async function setupController(settingsModule, frontendRoot, staff, fetchHandler
       await waitFor(() => pendingLibraryRosters.length > 0);
       document.getElementById('staff-add-toggle').click();
       assert.equal(document.getElementById('staff-add-form').hidden, false);
+      assert.equal(document.getElementById('staff-add-email').value, '');
+      assert.equal(document.getElementById('staff-add-role').value, 'staff');
       assert.equal(document.getElementById('staff-add-role').textContent.includes('Super admin'), false,
         'the replacement library admin cannot inherit the prior roster capability while its GET is pending');
       assert.equal(document.getElementById('staff-add-organization').value, '2');

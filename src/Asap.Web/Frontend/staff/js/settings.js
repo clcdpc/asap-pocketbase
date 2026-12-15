@@ -1392,6 +1392,9 @@ export function createSettingsController({
     retireStaffEmailValidation(dom.staffEmail);
     drafts.release(staffCreateDraft); staffDrafts.delete(staffCreateDraft);
     dom.staffEmail.value = '';
+    // Ordinary option refresh preserves selections. A new draft starts at the accepted scope.
+    dom.staffRole.value = 'staff';
+    dom.staffOrganization.value = '';
     populateStaffCreateControls();
     staffCreateDraft = registerStaffDraft(dom.staffEmail.closest('fieldset'),
       [dom.staffEmail, dom.staffRole, dom.staffOrganization], 'new staff user', () => [{
@@ -2337,8 +2340,8 @@ export function createSettingsController({
       drafts.release(record.draft); staffDrafts.delete(record.draft); rosterDrafts.delete(record.draft);
       record.row.remove(); staffRows.delete(id);
     }
-    populateStaffCreateControls();
-    if (!staffCreateDraft) resetStaffCreateDraft();
+    if (staffCreateDraft) populateStaffCreateControls();
+    else resetStaffCreateDraft();
     for (const user of [...state.staffUsers].sort(staffRosterOrder)) {
       const id = stringValue(property(user, 'id'));
       // Explicit discard/reload replaces a retired owner above. A preserving
@@ -3859,7 +3862,6 @@ export function createSettingsController({
       state.organizationsReady = false;
       dom.form.hidden = true;
       dom.libraryScope.hidden = dom.resetTrigger.hidden = true;
-      dom.staffRole.value = 'staff'; dom.staffOrganization.value = '';
     }
     state.staff = staff;
     emailTest.sync();
@@ -3874,7 +3876,6 @@ export function createSettingsController({
     state.staffAccessLoaded = false;
     state.lastStaffCleanup = null;
     populateScopeOptions();
-    populateStaffCreateControls();
     renderStaffUsers();
   }
 
