@@ -3021,6 +3021,7 @@ async function verifyStaffRecovery(page, scan) {
     writes++;
     return route.fulfill({ status: 503, json: { message: 'Response lost' } });
   });
+  await page.goto('about:blank');
   await page.goto('https://asap.test/staff/?stage=settings&settingsScope=system#settings-staff', { waitUntil: 'networkidle' });
   const name = id => page.getByLabel('Display name for Account ' + id, { exact: true });
   for (const { id } of users) {
