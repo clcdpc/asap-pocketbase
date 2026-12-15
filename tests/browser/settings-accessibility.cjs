@@ -3037,10 +3037,11 @@ async function verifyStaffRecovery(page, scan) {
     assert.equal(await page.locator('#staff-access-status').textContent(), '');
     assert.doesNotMatch(await settings.ariaSnapshot(), /Roster review unavailable/);
   };
-  await page.locator('[data-staff-id="30"]').getByRole('button', { name: 'Save changes' }).click();
+  await page.locator('[data-staff-id="30"]').getByRole('button', { name: 'Save changes' }).press('Enter');
   await header.filter({ hasText: 'uncertain' }).waitFor();
   assert.match(await status.textContent(), /uncertain.*503/);
-  await page.locator('#settings-form[inert]').waitFor();
+  await page.locator('#settings-form[inert]:not([aria-busy])').waitFor();
+  assert.equal(await page.evaluate(() => document.activeElement.id), 'settings-refresh', 'Uncertain Save leaves keyboard access to recovery');
   await page.locator('#settings-refresh').press('Enter');
   await settings.getByText(/Roster review unavailable/).first().waitFor();
   assert.equal(await page.locator('#settings-form').evaluate(form => form.inert), true);

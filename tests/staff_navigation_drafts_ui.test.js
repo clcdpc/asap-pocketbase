@@ -1024,6 +1024,37 @@ for (const { editor, first, correction, rejection } of lifecycle.feedbackCases()
     }));
 }
 
+for (const action of ['discard', 'refresh']) {
+  test('Settings exploration pending global ' + action + ' survives revisiting Staff Access', () =>
+    fixture('?stage=settings&settingsScope=system', async ui => {
+      const pending = Promise.withResolvers();
+      let reads = 0;
+      ui.setApi(({ pathname }) => {
+        if (!pathname.endsWith('/users')) return;
+        if (++reads === 1) return response(200, { users: [rosterAccount('v1')] });
+        return pending.promise;
+      });
+      const visit = name => available(ui.get('#settings-nav-' + name)).click();
+      visit('staff');
+      await until(() => ui.get(staffRow('30')), 'Account loaded');
+      available(ui.get(staffRow('30') + ' .settings-staff-summary')).click();
+      ui.edit(staffName('30'), 'Revert during roster check');
+      ui.allowDiscard();
+      available(ui.get('#settings-' + action)).click();
+      await until(() => reads === 2, 'Global roster check pending');
+      ui.edit(staffName('30'), 'Account 30 v1');
+      visit('patron');
+      visit('staff');
+      visit('patron');
+      pending.resolve(response(503, { message: 'Roster unavailable' }));
+      await until(() => !ui.get('#staff-refresh').disabled && !ui.get('#settings-refresh').disabled, 'Roster failed');
+      const visible = visibleStaffNotices(ui, '#settings-view');
+      assert.match(visible, /settings reloaded.*staff roster.*refresh roster/i);
+      assert.equal(reads, 2, 'Category activation reuses the current roster check');
+      assert.deepEqual(staffWrites(ui), []);
+    }));
+}
+
 for (const { change, late, scope, version } of lifecycle.contextCases()) {
   test('Settings exploration context ' + change + ' ' + late, () =>
     fixture('?stage=settings&settingsScope=system', async ui => {

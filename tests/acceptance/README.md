@@ -110,12 +110,13 @@ Stalled, missing, incomplete, failed and projected reads are controlled GET
 conditions. Projected values are never submitted as SQL versions. Browser
 snapshots cover Chromium accessibility, while human acceptance stays with #398.
 
-The fast harness runs 52 sequences per seed. It crosses three read actions,
+The fast harness runs 54 sequences per seed. It crosses three read actions,
 three edit states and three outcomes, then checks 13 owner and timing variants,
-four validation/rejection orders, four recovery paths and four supersessions.
+four validation/rejection orders, four recovery paths, two category round
+trips during global reads and four supersessions.
 The seed varies scope, category and focus where the actions are available.
 The fixture controls read completion at request barriers. The failure line is
-a literal name filter. For example, replay the sixth zero-based grid index with
+a literal name filter. For example, replay grid index 6 with
 
 ```powershell
 $env:ASAP_LIFECYCLE_SEED = '588'

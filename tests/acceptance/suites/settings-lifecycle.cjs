@@ -160,7 +160,16 @@ async function partial(t) {
 
 async function focus(t) {
   const { page } = t;
-  await open(t);
+  const [editor] = await open(t);
+  const cancel = editor.row.getByRole('button', { name: 'Cancel', exact: true });
+  await editor.name.fill('Discard this name');
+  await read(t, 'reload', 'ok', () => cancel.focus());
+  assert.ok(await cancel.isDisabled());
+  assert.ok(await focused(editor.row.locator('.settings-staff-summary')), 'Disabled action returns focus to its account');
+  await editor.name.fill('Account about to disappear');
+  await read(t, 'refresh', rows => rows.filter(user => user.id !== editor.user.id), () => editor.name.focus());
+  assert.equal(await editor.row.count(), 0);
+  assert.ok(await focused(page.locator('#staff-refresh')), 'Removed account returns focus to Refresh roster');
   await page.locator('#settings-nav-patron').press('Enter');
   await page.locator('#patron-login-note').fill('Temporary edit');
   // A configuration failure leaves both the draft and the focused action available.
@@ -237,6 +246,7 @@ async function review(t) {
   await nextRoster(t, 'fail');
   const saved = await save(t, editor, editor.user.version);
   const reload = page.locator('#settings-refresh'), verification = page.locator('#staff-verification-status[role="status"]');
+  assert.ok(await focused(reload), 'Keyboard Save returns to Reload when verification locks the editor');
   for (const cause of ['Roster unavailable', 'incomplete']) {
     if (cause === 'incomplete') {
       await nextRoster(t, 'incomplete');
