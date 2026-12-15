@@ -1115,7 +1115,8 @@ export function createSettingsController({
     const keepStaffReview = nextScope && state.awaitingReloadMutation?.slot === 'administration-staff-mutation';
     if (!keepStaffReview) retireMutationReview();
     // Editor owners are replaced. Only current read evidence survives same-scope reentry.
-    dom.rosterStatus.textContent = '';
+    dom.rosterStatus.textContent = sameScope && staffFeedback.has('roster')
+      ? 'The staff roster still needs verification. Use Refresh roster in Staff access to retry.' : '';
     for (const owner of [...staffFeedback.keys(), ...staffValidations.keys()]) {
       if (owner !== 'roster' || !sameScope) retireStaffFeedback(owner);
     }
@@ -2469,8 +2470,12 @@ export function createSettingsController({
       if (dom.staffUsers.children[index] !== record.row) dom.staffUsers.insertBefore(record.row, dom.staffUsers.children[index] || null);
     });
     updateStaffVisibility();
-    if (focused?.isConnected && !focused.closest('[hidden]') && document.activeElement !== focused) focused.focus({ preventScroll: true });
-    else if (focused && !focused.isConnected) dom.staffRefresh.focus({ preventScroll: true });
+    if (focused && (document.activeElement === document.body || document.activeElement === focused)) {
+      const target = !focused.isConnected ? dom.staffRefresh
+        : focused.matches(':disabled') || focused.closest('[hidden]')
+          ? focused.closest('[data-staff-id]')?.querySelector('.settings-staff-summary') : focused;
+      if (target && target !== document.activeElement) target.focus({ preventScroll: true });
+    }
   }
 
   function updateStaffVisibility() {
@@ -2976,6 +2981,7 @@ export function createSettingsController({
       ? setStaffStatus(`Loading staff access for ${scopedStaffLabel()}...`) : null;
     const validationAtReadStart = options.validationAtReadStart ?? new Map(staffValidations);
     // Supersession aborts synchronously. Its late finally no longer owns the button.
+    const refreshHadFocus = document.activeElement === dom.staffRefresh;
     const finishLoading = () => {
       clearLoading?.();
       if (dom.staffRefresh) dom.staffRefresh.disabled = false;
@@ -3012,6 +3018,8 @@ export function createSettingsController({
       if (staffReview) retireMutationReview();
       syncMutationLock();
       if (options.discard) resetStaffCreateDraft(validationAtReadStart);
+      // Removing a focused account needs an enabled roster action immediately.
+      dom.staffRefresh.disabled = false;
       renderStaffUsers({ discard: options.discard === true, validationAtReadStart });
       returningStaffEditors.clear();
       updateDirtyState();
@@ -3028,6 +3036,9 @@ export function createSettingsController({
       loadState.signal.removeEventListener('abort', finishLoading);
       if (isSettingsOperationCurrent(loadState)) {
         finishLoading();
+        if (refreshHadFocus && state.activePanel === 'staff' && document.activeElement === document.body) {
+          dom.staffRefresh.focus({ preventScroll: true });
+        }
         // A late roster notice can wrap above the currently focused editor.
         queueStaffReveal(document.activeElement);
       }
@@ -3114,7 +3125,10 @@ export function createSettingsController({
       finishSettingsMutation(mutation);
       if (isSettingsOperationCurrent(mutation)) {
         updateDirtyState();
-        if ((mutation.outcome === 'committed' || mutation.outcome === 'rejected') && !state.awaitingReload && state.activePanel === 'staff' &&
+        if (state.awaitingReload && state.visible && (document.activeElement === document.body ||
+            (document.activeElement === focused && dom.form.contains(focused)))) {
+          dom.refresh.focus();
+        } else if ((mutation.outcome === 'committed' || mutation.outcome === 'rejected') && !state.awaitingReload && state.activePanel === 'staff' &&
             (document.activeElement === document.body || document.activeElement === focused)) {
           const record = staffRows.get(String(staffId));
           const fallback = staffId === null ? dom.staffCreateToggle
@@ -4005,7 +4019,9 @@ export function createSettingsController({
     if (name === 'workflow') suggestionLimitPlaceholders.refresh();
     const panel = dom.panels.find(item => item.dataset.settingsPanelContent === name);
     panel?.focus({ preventScroll: true });
-    if (name === 'staff' && !state.awaitingReload) void loadStaffAccess();
+    // Revisiting the panel can reuse the current read. Replacing it here
+    // would sever the roster result from a pending global Reload or Discard.
+    if (name === 'staff' && !state.awaitingReload && !dom.staffRefresh.disabled) void loadStaffAccess();
     emailTest.sync();
     if (updateUrl) onPanelChange?.(name);
     return true;
