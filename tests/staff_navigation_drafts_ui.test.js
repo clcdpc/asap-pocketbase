@@ -1270,6 +1270,72 @@ for (const outcome of ['committed', 'uncertain']) {
     }));
 }
 
+for (const [outcome, invalidId] of [['successful', '30'], ['uncertain', '30'], ['successful', '32']]) {
+  test('Staff Access acceptance retires only unavailable account 30 validation after ' + outcome + ' Save with invalid account ' + invalidId, () =>
+    fixture('?stage=settings&settingsScope=2', async ui => {
+      const users = ['30', '31', '32'].map(id => rosterAccount('v1', id));
+      const saved = { ...rosterAccount('v2', '31'), displayName: 'Intentional edit' };
+      let reads = 0;
+      ui.setApi(({ url }) => {
+        if (url === '/api/asap/staff/users?orgId=2') {
+          return response(200, { users: ++reads === 1 ? users : [saved, users[2]] });
+        }
+        if (url === '/api/asap/staff/users/31') {
+          if (outcome === 'uncertain') return response(503, { message: 'Response lost' });
+          return response(200, { user: saved, cleanup: { rulesDeactivated: 0, openTitleClaimsCleared: 0, openAdditionalCopyClaimsCleared: 0 } });
+        }
+      });
+      const row = id => '[data-staff-id="' + id + '"]';
+      const button = (id, label) => [...ui.get(row(id)).querySelectorAll('button')].find(item => item.textContent === label);
+      const writes = () => ui.calls.filter(call => postedCommand(call) || ['PUT', 'DELETE'].includes(call.init.method));
+      ui.get('#settings-nav-staff').click();
+      await until(() => ui.get(row('32')), 'Library 2 roster loaded');
+      for (const { id } of users) ui.get(row(id) + ' .settings-staff-summary').click();
+      ui.edit(row('30') + ' input[type="text"]', 'Retained name');
+      ui.edit(row('31') + ' input[type="text"]', 'Intentional edit');
+      const field = row(invalidId) + ' input[type="email"]', email = ui.get(field);
+      const help = email.getAttribute('aria-describedby'), panel = ui.get('#settings-staff');
+      ui.edit(field, '');
+      button(invalidId, 'Save changes').click();
+      assert.equal(document.activeElement, email);
+      const description = 'Used for sign-in and notifications. Email address is required.';
+      assert.equal(staffDescription(email), description);
+      assert.equal(writes().length, 0);
+      button('31', 'Save changes').click();
+      const form = ui.get('#settings-form'), status = ui.get('#staff-access-status'), reload = ui.get('#settings-refresh');
+      if (outcome === 'uncertain') {
+        await until(() => form.inert && !form.hasAttribute('aria-busy') && !reload.disabled, 'Awaiting review');
+        assert.match(status.textContent, /uncertain.*503/);
+        assert.equal(staffDescription(email), description);
+        assert.equal(reads, 1);
+        reload.click();
+      }
+      await until(() => reads === 2 && !form.inert && !ui.get('#staff-refresh').disabled, 'Roster accepted');
+      if (outcome === 'successful') assert.match(status.textContent, /Staff changes saved/);
+      else assert.doesNotMatch(panel.textContent, /uncertain/i);
+      assert.equal(ui.get(row('30') + ' input[type="text"]').value, 'Retained name');
+      assert.match(ui.get(row('30')).textContent, /no longer in the current roster\. Your draft is retained\. Cancel to discard this draft\./);
+      assert.ok(button('30', 'Save changes').matches(':disabled'));
+      const cancel = button('30', 'Cancel');
+      assert.ok(cancel.matches(':enabled'));
+      assert.equal(ui.get(field).value, '');
+      if (invalidId === '30') {
+        assert.doesNotMatch(panel.textContent, /Email address is required/);
+        assert.equal(email.getAttribute('aria-describedby'), help);
+        assert.equal(staffDescription(email), 'Used for sign-in and notifications.');
+      } else {
+        assert.match(panel.textContent, /Email address is required/);
+        assert.equal(staffDescription(email), description);
+        assert.ok(button(invalidId, 'Save changes').matches(':enabled'));
+      }
+      cancel.click();
+      assert.equal(ui.get(row('30')), null);
+      if (invalidId === '32') assert.equal(staffDescription(email), description);
+      assert.deepEqual(writes().map(({ url, init }) => [init.method, url, JSON.parse(init.body).version]),
+        [['PUT', '/api/asap/staff/users/31', 'v1']]);
+    }));
+}
+
 test('Staff Access review retains applicable validation on an unchanged inactive account', () =>
   fixture('?stage=settings&settingsScope=3', async ui => {
     const inactive = { ...rosterAccount('v1'), active: false, userPrincipalName: null, organizationId: 3 };

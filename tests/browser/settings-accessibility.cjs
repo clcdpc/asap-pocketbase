@@ -2871,6 +2871,65 @@ async function verifyStaffValidationRecovery(page, scan) {
   assert.equal(await email.getAttribute('aria-describedby'), 'staff-add-email-help');
 }
 
+async function verifyUnavailableStaffDraft(page, scan, outcome) {
+  const endpoint = 'https://asap.test/api/asap/staff/users';
+  const users = ['35', '36'].map(id => ({ id, role: 'staff', organizationId: 2, active: true, version: 'v1',
+    displayName: 'Account ' + id, userPrincipalName: id + '@example.org', notificationEmail: id + '@example.org' }));
+  const saved = { ...users[1], displayName: 'Intentional edit', version: 'v2' };
+  const writes = [];
+  let reads = 0;
+  const routeStaff = route => {
+    const request = route.request();
+    if (request.method() === 'GET') {
+      assert.equal(request.url(), endpoint + '?orgId=2');
+      return route.fulfill({ json: { users: ++reads === 1 ? users : [saved] } });
+    }
+    writes.push([request.method(), request.url(), request.postDataJSON().version]);
+    if (outcome === 'uncertain') return route.fulfill({ status: 503, json: { message: 'Response lost' } });
+    return route.fulfill({ json: { user: saved, cleanup: {
+      rulesDeactivated: 0, openTitleClaimsCleared: 0, openAdditionalCopyClaimsCleared: 0
+    } } });
+  };
+  await page.route(endpoint + '**', routeStaff);
+  await page.goto('about:blank');
+  await page.goto('https://asap.test/staff/?stage=settings&settingsScope=2#settings-staff', { waitUntil: 'networkidle' });
+  const row = page.locator('[data-staff-id="35"]'), other = page.locator('[data-staff-id="36"]');
+  for (const account of [row, other]) await account.locator('.settings-staff-summary').click();
+  const email = row.getByLabel(/^Email address/), name = row.getByLabel(/^Display name/);
+  const save = row.getByRole('button', { name: 'Save changes' }), cancel = row.getByRole('button', { name: 'Cancel' });
+  const correction = page.getByText('Email address is required.', { exact: true });
+  await name.fill('Retained name');
+  await email.fill('');
+  await save.click();
+  assert.ok(await correction.isVisible());
+  assert.ok(await row.getByRole('textbox', { description: 'Used for sign-in and notifications. Email address is required.', exact: true }).isVisible());
+  assert.deepEqual(writes, []);
+  await other.getByLabel(/^Display name/).fill('Intentional edit');
+  await other.getByRole('button', { name: 'Save changes' }).click();
+  if (outcome === 'uncertain') {
+    await page.locator('#settings-message').filter({ hasText: /uncertain.*503/ }).waitFor();
+    await page.locator('#settings-form[inert]:not([aria-busy])').waitFor();
+    assert.equal(reads, 1);
+    await page.locator('#settings-refresh').press('Enter');
+  } else {
+    await page.locator('#staff-access-status.success').waitFor();
+  }
+  await page.locator('#settings-form:not([inert])').waitFor();
+  await row.getByText('This account is no longer in the current roster. Your draft is retained. Cancel to discard this draft.', { exact: true }).waitFor();
+  assert.equal(reads, 2);
+  assert.equal(await email.inputValue(), '');
+  assert.equal(await name.inputValue(), 'Retained name');
+  assert.ok(await save.isDisabled());
+  assert.ok(await cancel.isEnabled());
+  assert.equal(await correction.count(), 0);
+  assert.ok(await row.getByRole('textbox', { description: 'Used for sign-in and notifications.', exact: true }).isVisible());
+  await scan('unavailable-staff-draft-' + outcome);
+  await cancel.click();
+  assert.equal(await row.count(), 0);
+  assert.deepEqual(writes, [['PUT', endpoint + '/36', 'v1']]);
+  await page.unroute(endpoint + '**', routeStaff);
+}
+
 async function verifyStaffRecovery(page, scan) {
   const users = ['30', '31'].map(id => ({ id, role: 'staff', organizationId: 2, active: true,
     userPrincipalName: id + '@example.org', notificationEmail: null, displayName: 'Account ' + id, version: 'v1' }));
@@ -4028,6 +4087,8 @@ async function runSourceComponents(artifacts) {
         await verifySettingsReentry(page, prove, scan);
         await verifyScopeDuringSave(page, scan, false);
         await verifyScopeDuringSave(page, scan, true);
+        await verifyUnavailableStaffDraft(page, scan, 'successful');
+        await verifyUnavailableStaffDraft(page, scan, 'uncertain');
         await verifyStaffRecovery(page, scan);
         await verifyStaffOwnership(page, scan);
         await verifyStaffEmailAfterRefresh(page, scan, 'staff');
