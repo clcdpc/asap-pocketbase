@@ -1008,6 +1008,57 @@ for (const { editor, first, correction, rejection } of lifecycle.feedbackCases()
     }));
 }
 
+for (const { change, late, scope, version } of lifecycle.contextCases()) {
+  test('Settings exploration context ' + change + ' ' + late, () =>
+    fixture('?stage=settings&settingsScope=system', async ui => {
+      const old = Promise.withResolvers();
+      let loads = 0, signal;
+      ui.setApi(({ pathname, init }) => {
+        if (pathname.endsWith('/users/30')) return response(400, { message: 'Save attempted' });
+        if (!pathname.endsWith('/users')) return;
+        if (++loads !== 2) return response(200, { users: [rosterAccount('v' + loads)] });
+        signal = init.signal;
+        return old.promise;
+      });
+      ui.get('#settings-nav-staff').click();
+      const field = staffName('30'), summary = staffRow('30') + ' .settings-staff-summary';
+      await until(() => ui.get(field), 'Initial account');
+      available(ui.get(summary)).click();
+      ui.edit(field, 'Original edit');
+      ui.allowDiscard();
+      available(ui.get('#staff-refresh')).click();
+      await until(() => signal, 'Roster held');
+      ui.edit(field, 'Account 30 v1');
+      assert.equal(protectedUnload(ui), false);
+      if (change === 'scope') {
+        selectSettingsScope(ui, '2');
+      } else {
+        available(ui.get('[data-view="queue"]')).click();
+        await until(() => !ui.get('#queue-view').hidden, 'Left Settings');
+        available(ui.get('#settings-view-tab')).click();
+      }
+      await until(() => ui.get(field)?.value === 'Account 30 v3', 'Fresh context');
+      assert.equal(ui.get('#settings-scope').value, scope);
+      assert.ok(signal.aborted);
+      available(ui.get('#staff-add-toggle')).click();
+      available(ui.get('#staff-add-submit')).click();
+      const invalid = ui.get('#staff-add-email');
+      assertEmailCorrections(invalid);
+      old.resolve(late === 'late success' ? response(200, { users: [rosterAccount('v2')] })
+        : response(503, { message: 'Obsolete roster' }));
+      await new Promise(resolve => setImmediate(resolve));
+      assertEmailCorrections(invalid);
+      assert.doesNotMatch(visibleStaffNotices(ui), /Obsolete roster/);
+      assert.equal(ui.get(field).value, 'Account 30 v3');
+      available(ui.get('#staff-add-cancel')).click();
+      if (ui.get(summary).getAttribute('aria-expanded') !== 'true') available(ui.get(summary)).click();
+      ui.edit(field, 'Fresh edit');
+      available(staffRowButton('30', 'Save changes')).click();
+      await until(() => !ui.get('#settings-form').inert, 'Current Save settled');
+      assert.deepEqual(staffWrites(ui).map(call => JSON.parse(call.init.body).version), [version]);
+    }));
+}
+
 for (const { outcome, version, review, conflict } of lifecycle.reviewCases()) {
   test('Settings exploration recovery ' + outcome + ' absent then ' + version, () =>
     fixture('?stage=settings&settingsScope=system', async ui => {

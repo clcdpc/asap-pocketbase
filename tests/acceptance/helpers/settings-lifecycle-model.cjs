@@ -95,4 +95,10 @@ function feedbackCases() {
   })));
 }
 
-module.exports = { browserCases, expectedRead, readCases, readModel, reviewCases, feedbackCases };
+function contextCases() {
+  return ['scope', 'reentry'].flatMap(change => ['late success', 'late failure'].map(late => ({
+    change, late, scope: change === 'scope' ? '2' : 'system', version: 'v3'
+  })));
+}
+
+module.exports = { browserCases, expectedRead, readCases, readModel, reviewCases, feedbackCases, contextCases };
