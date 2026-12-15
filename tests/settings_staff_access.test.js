@@ -296,6 +296,12 @@ async function setupController(settingsModule, frontendRoot, staff, fetchHandler
     assert.strictEqual(document.querySelectorAll('#settings-staff .settings-override-control').length, 0);
 
     const createEmail = document.getElementById('staff-add-email');
+    const staffStatus = document.getElementById('staff-access-status');
+    const checkConcurrentNotices = async () => {
+      await waitFor(() => [...staffStatus.children].some(item => item.textContent === 'Roster unavailable'));
+      assert.deepEqual([...staffStatus.children].map(item => item.textContent).sort(),
+        ['Email address is required.', 'Roster unavailable'], 'Both notices remain until independently resolved.');
+    };
     document.getElementById('staff-add-toggle').click();
     document.getElementById('staff-add-submit').click();
     assert.equal(document.getElementById('staff-access-status').textContent, 'Email address is required.');
@@ -324,7 +330,7 @@ async function setupController(settingsModule, frontendRoot, staff, fetchHandler
     document.getElementById('staff-add-submit').click();
     failRoster = true;
     document.getElementById('staff-refresh').click();
-    await waitFor(() => document.getElementById('staff-access-status').textContent === 'Roster unavailable');
+    await checkConcurrentNotices();
     edit(createEmail, 'corrected@example.org');
     assert.equal(document.getElementById('staff-access-status').textContent, 'Roster unavailable', 'Correcting the email preserves a newer server failure.');
     document.getElementById('staff-add-cancel').click();
@@ -347,7 +353,6 @@ async function setupController(settingsModule, frontendRoot, staff, fetchHandler
     assert.equal(initialEmail.maxLength, 320, 'the unified row email uses the same column bound');
     const originalEmail = initialEmail.value;
     const rowButton = (owner, text) => [...owner.querySelectorAll('button')].find(item => item.textContent === text);
-    const staffStatus = document.getElementById('staff-access-status');
     for (const action of ['Cancel', 'Escape']) {
       edit(initialEmail, ''); rowButton(initialRow, 'Save changes').click();
       assert.equal(staffStatus.textContent, 'Email address is required.');
@@ -382,7 +387,7 @@ async function setupController(settingsModule, frontendRoot, staff, fetchHandler
     inactiveFilter.click(); rowButton(noticeInactive, 'Cancel').click(); inactiveFilter.click();
     edit(initialEmail, ''); rowButton(initialRow, 'Save changes').click();
     failRoster = true; document.getElementById('staff-refresh').click();
-    await waitFor(() => staffStatus.textContent === 'Roster unavailable');
+    await checkConcurrentNotices();
     rowButton(initialRow, 'Cancel').click();
     assert.equal(staffStatus.textContent, 'Roster unavailable', 'Resetting the row preserves newer server feedback.');
     failRoster = false; document.getElementById('staff-refresh').click();

@@ -886,6 +886,13 @@ for (const [first, second] of [['30', '31'], ['31', '30']]) {
       }
       assertEmailCorrections(a, b);
       const secondCorrection = b.getAttribute('aria-describedby');
+      const sibling = document.getElementById(secondCorrection.split(' ').at(-1)).parentElement;
+      const changes = new window.MutationObserver(() => {});
+      changes.observe(sibling, { childList: true, subtree: true, characterData: true });
+      staffRowButton(first, 'Save changes').click();
+      assert.equal(changes.takeRecords().length, 0, 'Repeat Save does not replay a sibling correction');
+      changes.disconnect();
+      assert.equal(document.activeElement, a);
       ui.get('#staff-add-toggle').click();
       ui.get('#staff-add-submit').click();
       assert.equal(document.activeElement, add);

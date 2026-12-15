@@ -342,7 +342,6 @@ export function createSettingsController({
     manageParticipation: root.querySelector('#manage-library-participation'),
     organizationCatalog: root.querySelector('#settings-organization-catalog'),
     staffStatus: root.querySelector('#staff-access-status'),
-    staffFieldStatus: root.querySelector('#staff-field-status'),
     staffVerification: root.querySelector('#staff-verification-status'),
     staffRefresh: root.querySelector('#staff-refresh'),
     staffShowInactive: root.querySelector('#staff-show-inactive'),
@@ -1275,9 +1274,10 @@ export function createSettingsController({
   // The current scope owns one read result. Each submitted draft or account action
   // owns its rejection. Progress and receipts can replace only the transient action.
   function setStaffStatus(message, kind = '', owner = 'action', identity = null) {
-    const notice = node('div', { className: kind, text: message });
+    const notice = node('div', { className: kind ? 'settings-result ' + kind : 'settings-result', text: message });
     staffFeedback.get(owner)?.notice.remove();
     staffFeedback.set(owner, { notice, kind, identity });
+    dom.staffStatus.append(notice);
     renderStaffStatus();
     return () => {
       if (staffFeedback.get(owner)?.notice === notice) retireStaffFeedback(owner);
@@ -1285,30 +1285,33 @@ export function createSettingsController({
   }
 
   function renderStaffStatus() {
-    const status = dom.staffStatus;
-    const fields = staffFeedback.size ? dom.staffFieldStatus : status;
-    for (const { notice } of staffFeedback.values()) {
-      if (notice.parentNode !== status) status.append(notice);
-    }
-    for (const { notice, label, editor } of staffValidations.values()) {
+    // A non-atomic status announces the changed child. Do not move existing
+    // corrections when another action starts, fails or completes.
+    for (const { label, editor } of staffValidations.values()) {
       const prefix = staffValidations.size > 1 ? editor + ' — ' : '';
       if (label.textContent !== prefix) label.textContent = prefix;
-      if (notice.parentNode !== fields) fields.append(notice);
     }
-    const kind = staffFeedback.size ? [...staffFeedback.values()].at(-1).kind : staffValidations.size ? 'error' : '';
-    status.className = kind ? 'settings-result ' + kind : 'settings-result';
+    const kind = staffFeedback.get('action')?.kind ?? staffFeedback.values().next().value?.kind ?? (staffValidations.size ? 'error' : '');
+    dom.staffStatus.className = kind ? 'settings-result ' + kind : 'settings-result';
+  }
+
+  function staffEditorLabel(account) {
+    if (!account) return 'Add staff';
+    return clean(account.user.userPrincipalName) || staffUserDisplay(account.user) + ' (' + account.id + ')';
   }
 
   function showStaffValidation(control, message) {
-    retireStaffFeedback('action', control);
-    const id = control.closest('[data-staff-id]')?.dataset.staffId;
-    const editor = id ? 'Staff account ' + id : 'Add staff';
+    retireStaffFeedback('action');
+    const previous = staffValidations.get(control);
+    previous?.notice.remove();
+    const editor = staffEditorLabel(staffRows.get(control.closest('[data-staff-id]')?.dataset.staffId));
     const label = node('strong');
     const correction = node('span', { id: 'staff-validation-' + ++staffNoticeId, text: message });
-    const notice = node('div', {}, [label, correction]);
-    const help = control.getAttribute('aria-describedby');
+    const notice = node('div', { className: 'settings-result error' }, [label, correction]);
+    const help = previous ? previous.help : control.getAttribute('aria-describedby');
     control.setAttribute('aria-describedby', [help, correction.id].filter(Boolean).join(' '));
-    staffValidations.set(control, { notice, label, editor, help });
+    staffValidations.set(control, { notice, label, editor, help, value: control.value });
+    dom.staffStatus.append(notice);
     renderStaffStatus();
     control.focus();
   }
@@ -1332,6 +1335,13 @@ export function createSettingsController({
       }
     }
     if (changed) renderStaffStatus();
+  }
+
+  function retireReplacedValidation(control, validationAtReadStart) {
+    const validation = staffValidations.get(control);
+    if (validation && validationAtReadStart?.get(control) === validation && control.value !== validation.value) {
+      retireStaffFeedback(control);
+    }
   }
 
   function staffReviewGuidance(review) {
@@ -1452,20 +1462,16 @@ export function createSettingsController({
 
   function resetStaffCreateDraft(validationAtReadStart) {
     retireStaffFeedback(staffCreateDraft);
-    const discard = staffDrafts.get(staffCreateDraft)?.();
-    for (const control of [dom.staffEmail, dom.staffRole, dom.staffOrganization]) {
-      if (!validationAtReadStart || (discard && validationAtReadStart.get(control) === staffValidations.get(control))) {
-        retireStaffFeedback(control);
-      }
-    }
+    const controls = [dom.staffEmail, dom.staffRole, dom.staffOrganization];
+    if (!validationAtReadStart) retireStaffFeedback(...controls);
     drafts.release(staffCreateDraft); staffDrafts.delete(staffCreateDraft);
     dom.staffEmail.value = '';
     // Ordinary option refresh preserves selections. A new draft starts at the accepted scope.
     dom.staffRole.value = 'staff';
     dom.staffOrganization.value = '';
     populateStaffCreateControls();
-    staffCreateDraft = registerStaffDraft(dom.staffEmail.closest('fieldset'),
-      [dom.staffEmail, dom.staffRole, dom.staffOrganization], 'new staff user', () => [{
+    for (const control of controls) retireReplacedValidation(control, validationAtReadStart);
+    staffCreateDraft = registerStaffDraft(dom.staffEmail.closest('fieldset'), controls, 'new staff user', () => [{
         key: 'create', panel: 'staff', label: 'New staff-account draft',
         reveal() { setStaffCreateOpen(true); return dom.staffEmail; }
       }]);
@@ -2321,13 +2327,8 @@ export function createSettingsController({
           if (discard || record.version !== stringValue(property(next, 'version'))) {
             retireStaffFeedback(record.draft, record);
           }
-          // Consent only covers edits and corrections already present at read start.
-          controls.forEach((control, index) => {
-            if (control.value !== record.baseline[index] && validationAtReadStart?.get(control) === staffValidations.get(control)) {
-              retireStaffFeedback(control);
-            }
-          });
           record.reset({ preserveValidation: true });
+          for (const control of controls) retireReplacedValidation(control, validationAtReadStart);
         } else if (record.version !== stringValue(property(next, 'version'))) {
           record.enterConflict('Saved values changed elsewhere. Your draft is retained. Cancel to load the saved values before editing again.');
         } else if (record.conflict) {
@@ -2830,8 +2831,11 @@ export function createSettingsController({
       if (!staffReview) retireMutationReview();
       const sameScope = String(state.data?.orgId) === context.scope && String(data.orgId) === context.scope;
       const resolveRow = sameScope ? domainEditors.captureSavedRowFocus() : null;
+      // Configuration is not evidence for a staff discard. Keep the mounted
+      // editors until the roster read accepts the same snapshot and context.
+      const reloadStaff = sameScope && (state.activePanel === 'staff' || hasStaffDraft());
       populate(data, { preservePatronCodeFocus: sameScope, preserveCommonAuthorsFocus: sameScope && !resolveRow,
-        preserveStaffDrafts: staffReview, validationAtReadStart });
+        preserveStaffDrafts: staffReview || reloadStaff, validationAtReadStart });
       state.settingsRefreshRequired = false;
       resolveSavedRowFocus = resolveRow;
       onRefreshed(context.owner, { kind: 'settings', scope: context.scope,
@@ -2852,6 +2856,9 @@ export function createSettingsController({
           }
           return false;
         }
+      } else if (reloadStaff) {
+        const roster = loadStaffAccess({ silent: true, discard: true, validationAtReadStart });
+        if (options.discard && !await roster) return false;
       } else if (state.activePanel === 'staff') void loadStaffAccess({ silent: true });
       if (!loadState.isCurrent() || !isSettingsContextCurrent(context) || !state.visible) return false;
       accepted = true;
@@ -2938,7 +2945,7 @@ export function createSettingsController({
     };
     const clearLoading = !options.silent && !staffFeedback.has('roster') && !staffValidations.size
       ? setStaffStatus(`Loading staff access for ${scopedStaffLabel()}...`) : null;
-    const validationAtReadStart = new Map(staffValidations);
+    const validationAtReadStart = options.validationAtReadStart ?? new Map(staffValidations);
     // Supersession aborts synchronously. Its late finally no longer owns the button.
     const finishLoading = () => {
       clearLoading?.();
@@ -2946,11 +2953,13 @@ export function createSettingsController({
     };
     loadState.signal.addEventListener('abort', finishLoading, { once: true });
     if (dom.staffRefresh) dom.staffRefresh.disabled = true;
+    let checkingSession = staffReview && String(staffReview.staffId) === String(loadState.context.owner.id);
     try {
-      if (staffReview && String(staffReview.staffId) === String(loadState.context.owner.id)) {
+      if (checkingSession) {
         const verified = await refreshCurrentStaff(loadState.context.owner);
         if (!isSettingsOperationCurrent(loadState)) return false;
         if (!verified) return reportFailure('Current staff session and roster could not be refreshed.');
+        checkingSession = false;
       }
       const usersResponse = await authorizedJson(staffUsersUrl(), { signal: loadState.signal });
       if (!isSettingsOperationCurrent(loadState)) return false;
@@ -2981,6 +2990,7 @@ export function createSettingsController({
       return true;
     } catch (error) {
       if (isSettingsOperationCurrent(loadState) && !isAbortError(error) && error.status !== 401) {
+        if (checkingSession) return reportFailure('Current staff session could not be refreshed. ' + (error.message || ''));
         return reportFailure(error.message || 'Staff access could not be loaded.');
       }
       return false;
@@ -3067,14 +3077,14 @@ export function createSettingsController({
       const guidance = refreshed && error.response?.code === 'stale_version' && staffDrafts.get(consumes)?.()
         ? ' Review the refreshed roster and your draft.' : '';
       const identity = error.response?.code === 'identity_already_exists' ? clean(options.body.email)?.toLowerCase() : null;
-      const editor = account ? staffUserDisplay(account.user) : 'Add staff';
+      const editor = staffEditorLabel(account);
       setStaffStatus(`${editor} — ${failureMessage}${guidance}`, 'error', rejectionOwner, identity);
       return null;
     } finally {
       finishSettingsMutation(mutation);
       if (isSettingsOperationCurrent(mutation)) {
         updateDirtyState();
-        if (mutation.outcome === 'committed' && !state.awaitingReload && state.activePanel === 'staff' &&
+        if ((mutation.outcome === 'committed' || mutation.outcome === 'rejected') && !state.awaitingReload && state.activePanel === 'staff' &&
             (document.activeElement === document.body || document.activeElement === focused)) {
           const record = staffRows.get(String(staffId));
           const fallback = staffId === null ? dom.staffCreateToggle

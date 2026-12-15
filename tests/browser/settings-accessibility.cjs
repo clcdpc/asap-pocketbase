@@ -3915,7 +3915,7 @@ async function runSourceComponents(artifacts) {
         assert.ok(await row.getByRole('textbox', { name: /Email address/,
           description: /Used for sign-in and notifications\. Email address is required\./ }).isVisible());
         assert.match(await staffLiveMessages(page), /Email address is required\./);
-        if (interruption) assert.equal(await staffStatus.innerText(), interruption);
+        if (interruption) assert.ok(await staffStatus.getByText(interruption, { exact: true }).isVisible());
       };
       const checkRetired = async () => {
         assert.deepEqual(await email.evaluate(input => input.ariaDescribedByElements.map(node => node.textContent)),
