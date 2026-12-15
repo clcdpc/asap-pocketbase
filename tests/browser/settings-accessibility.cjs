@@ -2671,7 +2671,7 @@ async function verifyStaffOwnership(page, scan) {
 
 async function verifyStaffRecovery(page, scan) {
   const users = ['30', '31'].map(id => ({ id, role: 'staff', organizationId: 2, active: true,
-    userPrincipalName: id + '@example.org', displayName: 'Account ' + id, version: 'v1' }));
+    userPrincipalName: id + '@example.org', notificationEmail: null, displayName: 'Account ' + id, version: 'v1' }));
   let reads = 0, writes = 0;
   await page.route('https://asap.test/api/asap/staff/users', route => {
     reads++;

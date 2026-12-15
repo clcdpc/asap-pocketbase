@@ -742,7 +742,7 @@ test('Staff Access feedback retires unavailable library validation with Create',
     ui.get('#staff-add-cancel').click();
     assert.equal(ui.get('#staff-access-status').textContent, '');
     assert.equal(ui.calls.filter(postedCommand).length, 0);
-  }, { organizations: [systemOrganization] }));
+  }, { organizations: organizationCatalog([libraryOrganization(2, 'Inactive', false)]) }));
 
 test('Staff Access feedback for an incomplete explicit roster keeps the authorized Create draft', () =>
   fixture('?stage=settings&settingsScope=system', async ui => {
@@ -830,11 +830,113 @@ test('Staff Access feedback releases pending roster controls when a rejected Cre
     assert.equal(status.textContent, '');
   }));
 
+test('Staff Access review keeps uncertain Create locked through incomplete or mismatched rosters', () =>
+  fixture('?stage=settings&settingsScope=3', async ui => {
+    const account = { ...rosterAccount('v3'), organizationId: 3 };
+    let roster = [account], writes = 0, reads = 0;
+    ui.setApi(({ pathname, init }) => {
+      if (!pathname.endsWith('/users')) return;
+      if (init.method === 'POST') {
+        writes++;
+        return response(503, {});
+      }
+      reads++;
+      return response(200, { users: roster });
+    });
+    ui.get('#settings-nav-staff').click();
+    await until(() => ui.get('.settings-staff-row'), 'Accepted roster');
+    ui.get('#staff-add-toggle').click();
+    ui.edit('#staff-add-email', 'held@example.org');
+    chooseStaffRole(ui, 'super_admin');
+    ui.get('#staff-add-submit').click();
+    await until(() => /uncertain/.test(ui.get('#settings-message').textContent), 'Uncertain Create');
+    ui.allowDiscard();
+    const form = ui.get('#settings-form'), refresh = ui.get('#settings-refresh');
+    const reload = async users => {
+      roster = users;
+      const previous = reads;
+      refresh.click();
+      await until(() => reads > previous && !refresh.disabled, 'Explicit review');
+    };
+    for (const invalid of [[{ id: '31', version: 'v3' }], [{ ...account, active: 'false' }],
+      [{ ...account, role: 'super_admin' }], [rosterAccount('v4')], [account, { ...account, version: 'v4' }]]) {
+      await reload(invalid);
+      assert.equal(form.inert, true);
+      assert.deepEqual(staffCreation(ui), ['held@example.org', 'super_admin', '1']);
+      assert.match(ui.get('#staff-access-status').textContent, /incomplete/);
+      assert.match(ui.get('.settings-staff-row').textContent, /Account 30 v3/);
+    }
+    await reload([{ ...account, version: 'v5', displayName: 'Current' }]);
+    assert.equal(form.inert, false);
+    assert.equal(ui.get('#staff-access-status').textContent, '');
+    assert.deepEqual(staffCreation(ui), ['', 'staff', '3']);
+    assert.match(ui.get('.settings-staff-row').textContent, /Current/);
+    assert.equal(writes, 1);
+  }));
+
+for (const source of ['staff', 'settings']) {
+  test('Staff Access review preserves newer Add email validation during ' + source + ' refresh', () =>
+    fixture('?stage=settings&settingsScope=3', async ui => {
+      const pending = Promise.withResolvers();
+      let delayed, reads = 0;
+      ui.setApi(({ pathname }) => {
+        if (pathname.endsWith('/settings') && delayed === 'settings') return pending.promise;
+        if (pathname.endsWith('/users')) {
+          reads++;
+          if (delayed === 'staff') return pending.promise;
+          return response(200, { users: [] });
+        }
+      });
+      ui.get('#settings-nav-staff').click();
+      await until(() => reads === 1 && !ui.get('#staff-refresh').disabled, 'Ready');
+      ui.get('#staff-add-toggle').click();
+      delayed = source;
+      const refresh = ui.get('#' + source + '-refresh');
+      refresh.click();
+      await until(() => refresh.disabled, 'Refresh pending');
+      ui.get('#staff-add-submit').click();
+      const status = ui.get('#staff-access-status');
+      assert.equal(status.textContent, 'Email address is required.');
+      pending.resolve(response(200, source === 'staff' ? { users: [] } : settingsSnapshot('3')));
+      await until(() => reads === 2 && !refresh.disabled && !ui.get('#staff-refresh').disabled, 'Replacement accepted');
+      assert.equal(ui.get('#staff-add-form').hidden, false);
+      assert.equal(status.textContent, 'Email address is required.');
+      ui.edit('#staff-add-email', 'new@example.org');
+      assert.equal(status.textContent, '');
+      assert.equal(ui.calls.filter(postedCommand).length, 0);
+    }));
+}
+
+for (const scope of ['system', '2']) {
+  test('Staff Access review skips inactive Create choices in ' + scope, () =>
+    fixture('?stage=settings&settingsScope=' + scope, async ui => {
+      const writes = [];
+      ui.setApi(({ pathname, init }) => {
+        if (!pathname.endsWith('/users')) return;
+        if (init.method !== 'POST') return response(200, { users: [rosterAccount('v1')] });
+        writes.push(JSON.parse(init.body));
+        return response(400, { code: 'identity_already_exists' });
+      });
+      ui.get('#settings-nav-staff').click();
+      await until(() => ui.get('.settings-staff-row'), 'Existing account in inactive library');
+      assert.equal(ui.get('.settings-staff-row select[aria-label^="Library"]').value, '2');
+      ui.get('#staff-add-toggle').click();
+      chooseStaffRole(ui, 'super_admin');
+      ui.get('#staff-add-cancel').click();
+      ui.get('#staff-add-toggle').click();
+      ui.edit('#staff-add-email', 'fresh@example.org');
+      ui.get('#staff-add-submit').click();
+      await until(() => writes.length === 1, 'Submit after Cancel');
+      assert.deepEqual(writes, [{ email: 'fresh@example.org', role: 'staff', organizationId: 3 }]);
+      assert.deepEqual([...ui.get('#staff-add-organization').options].map(option => option.value), ['3']);
+    }, { organizations: organizationCatalog([libraryOrganization(2, 'A', false), libraryOrganization(3, 'B')]) }));
+}
+
 for (const recovery of ['direct', 'retry', 'blocked navigation', 'blocked scope', 'superseded']) {
   test('Settings ownership retires staff uncertainty with competing edits: ' + recovery, () =>
     fixture('?stage=settings&settingsScope=system', async ui => {
       const users = ['30', '31'].map(id => ({ id, role: 'staff', organizationId: 2, active: true,
-        userPrincipalName: id + '@example.org', displayName: 'Name ' + id, version: 'v1' }));
+        userPrincipalName: id + '@example.org', notificationEmail: null, displayName: 'Name ' + id, version: 'v1' }));
       const pending = [], obsolete = Promise.withResolvers();
       let scopeSignal, writes = 0, rosterReads = 0;
       ui.setApi(({ pathname, init }) => {
@@ -944,7 +1046,7 @@ for (const navigation of ['Settings tab', 'category history']) {
   test('Settings ownership keeps an uncertain sole staff draft on ' + navigation, () =>
     fixture('?stage=settings&settingsScope=system#settings-patron', async ui => {
       const user = { id: '30', displayName: 'Original', userPrincipalName: 'staff@example.org',
-        role: 'staff', organizationId: 2, active: true, version: 'v1' };
+        notificationEmail: null, role: 'staff', organizationId: 2, active: true, version: 'v1' };
       let reads = 0;
       ui.setApi(({ pathname, init }) => {
         if (pathname.endsWith('/users/30') && init.method === 'PUT') return response(503, {});
@@ -997,7 +1099,7 @@ for (const destination of ['new scope', 'same-scope return']) {
           reads.push(parsed.searchParams.get('orgId'));
           if (committed && !available) return response(503, { message: 'Roster unavailable' });
           return response(200, { users: parsed.searchParams.has('orgId') ? [] :
-            [{ ...ui.readStaff(), userPrincipalName: 'admin@example.org', active: true }] });
+            [{ notificationEmail: null, ...ui.readStaff(), userPrincipalName: 'admin@example.org', active: true }] });
         }
         if (pathname.endsWith('/users/20') && init.method === 'PUT') {
           committed = true;
@@ -1043,7 +1145,7 @@ for (const failure of ['settings', 'missing roster', 'missing row version']) {
   test('Settings ownership requires authoritative staff recovery after ' + failure, () =>
     fixture('?stage=settings&settingsScope=system', async ui => {
       const users = [{ id: '30', displayName: 'Name', userPrincipalName: 'staff@example.org', role: 'staff',
-        organizationId: 2, active: true, version: 'v1' }];
+        notificationEmail: null, organizationId: 2, active: true, version: 'v1' }];
       let reads = 0;
       ui.setApi(({ pathname, init }) => {
         if (pathname.endsWith('/settings')) return response(503, { message: 'Configuration unavailable' });
@@ -1260,7 +1362,7 @@ test('Settings reentry restores open staff editors only for refreshed rows in th
       if (!pathname.endsWith('/users') || init.method !== 'GET') return;
       loads++;
       const user = { id: '30', role: 'staff', organizationId: 2, active: true,
-        userPrincipalName: 'staff@example.org', displayName: 'Name ' + loads, version: 'v' + loads };
+        userPrincipalName: 'staff@example.org', notificationEmail: null, displayName: 'Name ' + loads, version: 'v' + loads };
       return response(200, { users: [user] });
     });
     const display = () => ui.get('.settings-staff-row input[aria-label^="Display name"]');
@@ -2712,7 +2814,7 @@ for (const failedDiscard of [false, true]) {
       assert.equal(detail.textContent, '');
     }, { api: ({ pathname, init }) => {
       if (pathname.endsWith('/users')) return response(200, { data: { canAssignSuperAdmin: true, users: [
-        { id: '42', displayName: 'Roster reader', userPrincipalName: 'reader@example.org', role: 'staff', organizationId: 2,
+        { id: '42', displayName: 'Roster reader', userPrincipalName: 'reader@example.org', notificationEmail: null, role: 'staff', organizationId: 2,
           active: true, version: 'roster-v1' }
       ] } });
       if (!pathname.endsWith('/settings')) return;
@@ -5427,7 +5529,7 @@ test('staff roster review preserves the cached Title configuration', () =>
         configurationReads++;
         return response(200, { availableFormats: ['book'], formatLabels: { book: updated ? 'Updated configuration' : 'Cached configuration' } });
       }
-      if (pathname.endsWith('/users')) { rosterReads++; return response(200, { data: [] }); }
+      if (pathname.endsWith('/users')) { rosterReads++; return response(200, { users: [] }); }
       if (pathname.endsWith('/audit')) return response(200, { data: [] });
     });
     ui.get('[data-view="queue"]').click(); await settle(); await ui.open();
@@ -5436,6 +5538,7 @@ test('staff roster review preserves the cached Title configuration', () =>
     ui.get('[data-settings-panel="staff"]').click();
     await until(() => rosterReads === 1 && !ui.get('#staff-refresh').disabled &&
       !ui.get('#settings-form').inert, 'authoritative roster reviewed');
+    assert.equal(ui.get('#staff-access-status').textContent, '');
     ui.get('[data-view="queue"]').click(); await settle();
     await ui.open();
     assert.equal(configurationReads, 1, 'staff access review does not invalidate public form configuration');
@@ -5513,7 +5616,7 @@ for (const kind of ['Title', 'Additional Copy']) {
       let configurationReads = 0, deletes = 0, saved = false;
       ui.setApi(({ pathname, init }) => {
         const current = ui.readStaff();
-        if (pathname.endsWith('/users') && init.method === 'GET') return response(200, { users: [{ ...current, active: true, userPrincipalName: current.authenticationEmail }] });
+        if (pathname.endsWith('/users') && init.method === 'GET') return response(200, { users: [{ notificationEmail: null, ...current, active: true, userPrincipalName: current.authenticationEmail }] });
         if (pathname.endsWith('/audit')) return response(200, { data: [] });
         if (pathname.endsWith('/users/20') && init.method === 'PUT') {
           const body = JSON.parse(init.body);
@@ -5607,7 +5710,7 @@ for (const boundary of ['authenticationEmail', 'role', 'organizationId']) {
     fixture('?stage=settings&settingsScope=system', async ui => {
       ui.setApi(({ pathname, init }) => {
         const current = ui.readStaff();
-        if (pathname.endsWith('/users') && init.method === 'GET') return response(200, { users: [{ ...current, active: true, userPrincipalName: current.authenticationEmail }] });
+        if (pathname.endsWith('/users') && init.method === 'GET') return response(200, { users: [{ notificationEmail: null, ...current, active: true, userPrincipalName: current.authenticationEmail }] });
         if (pathname.endsWith('/audit')) return response(200, { data: [] });
         if (pathname.endsWith('/users/20') && init.method === 'PUT') {
           const body = JSON.parse(init.body);
@@ -6684,7 +6787,7 @@ test('ownership transfer: committed Settings scope refreshes the active Staff ro
     let complete;
     ui.setApi(({ pathname, parsed }) => {
       if (pathname.endsWith('/users')) return response(200, { data: { canAssignSuperAdmin: true, users: [{
-        id: '21', version: 'staff-v1', userPrincipalName: 'staff@example.org', role: 'staff', organizationId: 2, active: true,
+        id: '21', version: 'staff-v1', userPrincipalName: 'staff@example.org', notificationEmail: null, role: 'staff', organizationId: 2, active: true,
         displayName: parsed.searchParams.get('orgId') === '2' ? 'Library staff' : 'System staff' }] } });
       if (pathname.endsWith('/audit')) return response(200, { data: [] });
       if (pathname.endsWith('/settings') && parsed.searchParams.get('orgId') === '2') return new Promise(resolve => { complete = resolve; });

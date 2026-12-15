@@ -1208,14 +1208,13 @@ export function createSettingsController({
     return roles.map(role => ({ value: role, label: roleLabel(role) }));
   }
 
-  function organizationChoices(role = 'staff') {
+  function organizationChoices(role = 'staff', { activeOnly = false } = {}) {
     if (role === 'super_admin') return [{ value: '1', label: 'System level' }];
     const staffScope = state.staff?.role === 'super_admin'
       ? null
       : clean(state.staff?.organizationId);
-    const organizations = staffScope
-      ? state.organizations.filter(item => isLibraryOrganization(item) && String(item.id) === String(staffScope))
-      : state.organizations.filter(isLibraryOrganization);
+    const organizations = state.organizations.filter(item => isLibraryOrganization(item) &&
+      (!activeOnly || item.isActive) && (!staffScope || String(item.id) === String(staffScope)));
     return byDisplayLabel(organizations, item => item.name || `Library ${item.id}`).map(item => ({
       value: String(item.id),
       label: item.name || `Library ${item.id}`
@@ -1243,17 +1242,20 @@ export function createSettingsController({
       `${Number(property(value, 'openAdditionalCopyClaimsCleared') || 0)} open additional-copy claims cleared.`;
   }
 
+  function validStaffAccount(user) {
+    return user !== null && typeof user === 'object' && !Array.isArray(user) &&
+      isCanonicalPositiveInt64Id(user.id) && isNonemptyString(user.version) &&
+      typeof user.active === 'boolean' && ['staff', 'admin', 'super_admin'].includes(user.role) &&
+      Number.isSafeInteger(user.organizationId) && user.organizationId <= 2147483647 &&
+      (user.role === 'super_admin' ? user.organizationId === 1 : user.organizationId > 1) &&
+      ['userPrincipalName', 'displayName', 'notificationEmail'].every(key => user[key] === null || typeof user[key] === 'string');
+  }
+
   function validStaffLifecycleResponse(response, method, expectedStaffId) {
     const user = response?.user;
     const cleanup = response?.cleanup;
     const cleanupCounts = ['rulesDeactivated', 'openTitleClaimsCleared', 'openAdditionalCopyClaimsCleared'];
-    return user !== null && typeof user === 'object' && !Array.isArray(user) &&
-      isCanonicalPositiveInt64Id(user.id) &&
-      typeof user.version === 'string' && user.version.length > 0 &&
-      typeof user.active === 'boolean' && ['staff', 'admin', 'super_admin'].includes(user.role) &&
-      Number.isSafeInteger(user.organizationId) && user.organizationId <= 2147483647 &&
-      (user.role === 'super_admin' ? user.organizationId === 1 : user.organizationId > 1) &&
-      ['userPrincipalName', 'displayName', 'notificationEmail'].every(key => user[key] === null || typeof user[key] === 'string') &&
+    return validStaffAccount(user) &&
       (expectedStaffId === null || user.id === String(expectedStaffId)) &&
       cleanup !== null && typeof cleanup === 'object' && !Array.isArray(cleanup) &&
       cleanupCounts.every(key => Number.isSafeInteger(cleanup[key]) && cleanup[key] >= 0) &&
@@ -1392,14 +1394,18 @@ export function createSettingsController({
     return handle;
   }
 
-  function resetStaffCreateDraft() {
-    retireStaffFeedback(dom.staffEmail, dom.staffRole, staffCreateDraft);
+  function resetStaffCreateDraft(readGeneration = staffStatusGeneration) {
+    retireStaffFeedback(staffCreateDraft);
+    // Validation does not change the value snapshot. A later empty-email submission
+    // still applies while the same Add form stays open through an in-place read.
+    if (readGeneration === staffStatusGeneration) retireStaffFeedback(dom.staffEmail, dom.staffRole);
     drafts.release(staffCreateDraft); staffDrafts.delete(staffCreateDraft);
     dom.staffEmail.value = '';
     // Ordinary option refresh preserves selections. A new draft starts at the accepted scope.
     dom.staffRole.value = 'staff';
     dom.staffOrganization.value = '';
     populateStaffCreateControls();
+    if (dom.staffOrganization.value) retireStaffFeedback(dom.staffRole);
     staffCreateDraft = registerStaffDraft(dom.staffEmail.closest('fieldset'),
       [dom.staffEmail, dom.staffRole, dom.staffOrganization], 'new staff user', () => [{
         key: 'create', panel: 'staff', label: 'New staff-account draft',
@@ -2109,7 +2115,7 @@ export function createSettingsController({
       : 'staff';
     replaceSelectOptions(dom.staffRole, roleChoices(), currentRole);
     const currentOrganization = dom.staffOrganization.value || scopedStaffOrganizationId();
-    replaceSelectOptions(dom.staffOrganization, organizationChoices(dom.staffRole.value), currentOrganization);
+    replaceSelectOptions(dom.staffOrganization, organizationChoices(dom.staffRole.value, { activeOnly: true }), currentOrganization);
     dom.staffOrganization.disabled = dom.staffRole.value === 'super_admin' ||
       state.staff?.role !== 'super_admin';
   }
@@ -2550,7 +2556,8 @@ export function createSettingsController({
       : `${entry.label}: the reset is already pending. Save settings to apply it.`);
   }
 
-  function populate(data, { preservePatronCodeFocus = false, preserveCommonAuthorsFocus = false, preserveStaffDrafts = false } = {}) {
+  function populate(data, { preservePatronCodeFocus = false, preserveCommonAuthorsFocus = false,
+    preserveStaffDrafts = false, staffReadGeneration } = {}) {
     pendingInheritanceNotice?.(); pendingInheritanceNotice = null;
     clearSettingsValidation();
     const codeSummary = dom.patronCodeConfiguration.querySelector('summary');
@@ -2624,7 +2631,7 @@ export function createSettingsController({
     renderOrganizations();
     // Only the verified roster may consume a staff draft during recovery.
     if (!preserveStaffDrafts) {
-      resetStaffCreateDraft();
+      resetStaffCreateDraft(staffReadGeneration);
       renderStaffUsers({ discard: true });
     }
     dom.scope.value = state.scope;
@@ -2708,6 +2715,7 @@ export function createSettingsController({
     emailTest.invalidate();
     placeholders.clear(); patronPlaceholders.clear(); suggestionLimitPlaceholders.refresh();
     const snapshot = snapshotDrafts();
+    const staffReadGeneration = staffStatusGeneration;
     const logoFile = dom.logo.files?.[0];
     const loadState = reads.begin('administration-settings');
     updateDirtyState();
@@ -2740,7 +2748,7 @@ export function createSettingsController({
       const sameScope = String(state.data?.orgId) === context.scope && String(data.orgId) === context.scope;
       const resolveRow = sameScope ? domainEditors.captureSavedRowFocus() : null;
       populate(data, { preservePatronCodeFocus: sameScope, preserveCommonAuthorsFocus: sameScope && !resolveRow,
-        preserveStaffDrafts: staffReview });
+        preserveStaffDrafts: staffReview, staffReadGeneration });
       state.settingsRefreshRequired = false;
       resolveSavedRowFocus = resolveRow;
       onRefreshed(context.owner, { kind: 'settings', scope: context.scope,
@@ -2819,6 +2827,16 @@ export function createSettingsController({
     return scope ? `/api/asap/staff/users?orgId=${encodeURIComponent(scope)}` : '/api/asap/staff/users';
   }
 
+  function validStaffRoster(users) {
+    if (!Array.isArray(users)) return false;
+    const scope = scopedStaffOrganizationId(), ids = new Set();
+    for (const user of users) {
+      if (!validStaffAccount(user) || ids.has(user.id) || scope && String(user.organizationId) !== scope) return false;
+      ids.add(user.id);
+    }
+    return true;
+  }
+
   async function loadStaffAccess(options = {}) {
     if (disposed || !state.staff || state.staff.role === 'staff') return false;
     if (state.pendingMutation && state.pendingMutation !== options.owner) return false;
@@ -2830,6 +2848,7 @@ export function createSettingsController({
     const readOwner = staffReview || 'roster';
     const clearLoading = !options.silent && !staffFeedback?.owner
       ? setStaffStatus(`Loading staff access for ${scopedStaffLabel()}...`) : null;
+    const staffReadGeneration = staffStatusGeneration;
     // Supersession aborts synchronously. Its late finally no longer owns the button.
     const finishLoading = () => {
       clearLoading?.();
@@ -2848,8 +2867,7 @@ export function createSettingsController({
         return false;
       }
       const users = usersResponse?.data ?? usersResponse ?? {};
-      if (!Array.isArray(users.users) ||
-          users.users.some(user => !isCanonicalPositiveInt64Id(user?.id) || !isNonemptyString(user.version))) {
+      if (!validStaffRoster(users.users)) {
         setStaffStatus('The staff roster is incomplete. Reload before editing again.', 'error', readOwner);
         return false;
       }
@@ -2859,7 +2877,7 @@ export function createSettingsController({
       retireStaffFeedback('roster');
       if (staffReview) retireMutationReview();
       syncMutationLock();
-      if (options.discard) resetStaffCreateDraft();
+      if (options.discard) resetStaffCreateDraft(staffReadGeneration);
       renderStaffUsers({ discard: options.discard === true });
       returningStaffEditors.clear();
       updateDirtyState();
