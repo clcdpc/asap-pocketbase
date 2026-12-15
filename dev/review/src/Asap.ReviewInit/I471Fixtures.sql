@@ -1,4 +1,4 @@
--- Only i471, after LocalReviewer. Each write scenario owns a fresh library.
+-- Settings suites only, after LocalReviewer. Each write scenario owns a fresh library.
 SET NOCOUNT ON;
 SET XACT_ABORT ON;
 BEGIN TRANSACTION;

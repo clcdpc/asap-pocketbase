@@ -1,0 +1,333 @@
+'use strict';
+const assert = require('node:assert/strict');
+const fs = require('node:fs/promises');
+const path = require('node:path');
+const { decideConfirmation } = require('../../browser/confirmation.cjs');
+const { checkpoint, visibleEvidence } = require('../helpers/accessibility.cjs');
+const { api } = require('../helpers/settings-api.cjs');
+const { browserCases, expectedRead } = require('../helpers/settings-lifecycle-model.cjs');
+
+const users = '/api/asap/staff/users';
+const claimant = 'q1-claimant@example.org';
+const seed = 588;
+const settled = page => page.waitForFunction(() => !document.querySelector('#settings-form').inert &&
+  !document.querySelector('#staff-refresh').disabled && !document.querySelector('#settings-refresh').disabled);
+const focused = locator => locator.evaluate(control => control === document.activeElement);
+const persisted = async (t, id) => (await api(t, 'GET', users)).users.find(user => user.id === id);
+
+async function accessibleText(page) {
+  const session = await page.context().newCDPSession(page);
+  try {
+    const { nodes } = await session.send('Accessibility.getFullAXTree');
+    return nodes.filter(node => !node.ignored && node.role.value === 'StaticText').map(node => node.name.value).join(' ');
+  } finally {
+    await session.detach();
+  }
+}
+
+async function evidence(t, writes, details = {}) {
+  assert.equal(t.mutations.length, writes, 'Exact guarded writes including fixture setup and rejected requests');
+  await fs.writeFile(path.join(t.directory, t.id + '-state.json'), JSON.stringify({ ...details, mutations: t.mutations }, null, 2));
+  await checkpoint(t.page, t.directory, t.id);
+}
+
+// Each writer creates its own identities. Read-only journeys always use the
+// untouched Q1 account. The runner gives every sequence a fresh browser page.
+async function open(t, count = 0) {
+  const { page, origin } = t;
+  const fixtures = [];
+  if (count) {
+    await page.goto(origin + '/staff/?stage=queue', { waitUntil: 'networkidle' });
+    for (let index = 0; index < count; index++) {
+      const email = t.id + '-' + index + '@example.org';
+      const { user } = await api(t, 'POST', users, { email, organizationId: 2, role: 'staff' }, 201);
+      fixtures.push(await rename(t, user, 'Alex Taylor'));
+    }
+  }
+  await page.goto(origin + '/staff/?stage=settings&settingsScope=system#settings-staff', { waitUntil: 'networkidle' });
+  if (!count) fixtures.push((await api(t, 'GET', users)).users.find(user => user.userPrincipalName === claimant));
+  const editors = [];
+  for (const user of fixtures) {
+    const row = page.locator('[data-staff-id="' + user.id + '"]');
+    await row.locator('.settings-staff-summary').press('Enter');
+    const name = row.getByLabel(/^Display name/);
+    assert.equal(await name.inputValue(), user.displayName);
+    editors.push({ user, name, row, email: row.getByLabel(/^Email address/),
+      save: row.getByRole('button', { name: 'Save changes', exact: true }) });
+  }
+  await settled(page);
+  return editors;
+}
+
+async function rename(t, user, displayName) {
+  return (await api(t, 'PATCH', users + '/' + user.id, { version: user.version, email: user.userPrincipalName,
+    notificationEmail: user.userPrincipalName, displayName })).user;
+}
+
+async function save(t, editor, version, status = 200) {
+  const url = t.origin + users + '/' + editor.user.id;
+  const [response] = await Promise.all([t.page.waitForResponse(url), editor.save.press('Enter')]);
+  assert.equal(response.request().method(), 'PUT');
+  assert.equal(response.request().postDataJSON().version, version, 'Explicit Save sends the accepted staff version');
+  assert.equal(response.status(), status);
+  await t.page.locator('#settings-form:not([aria-busy])').waitFor();
+  return (await response.json()).user;
+}
+
+const confirm = (page, action = 'discard') => decideConfirmation(page,
+  () => page.locator({ discard: '#settings-discard', reload: '#settings-refresh', refresh: '#staff-refresh' }[action]).press('Enter'),
+  () => page.locator('#confirmation-dialog[open] .form-actions button').last().press('Enter'));
+
+// No write is intercepted. The exact same-origin GET alone can be delayed,
+// failed, made incomplete or projected with one synthetic account change.
+async function nextRoster(t, result, barrier) {
+  await t.page.route(t.origin + users, async route => {
+    if (route.request().method() !== 'GET') return route.fallback();
+    await barrier;
+    if (result === 'ok') return route.fallback();
+    if (result === 'fail') return route.fulfill({ status: 503, json: { message: 'Roster unavailable' } });
+    if (result === 'incomplete') return route.fulfill({ json: { users: [{}] } });
+    const response = await route.fetch({ maxRedirects: 0 });
+    const data = await response.json();
+    await route.fulfill({ response, json: { ...data, users: result(data.users) } });
+  }, { times: 1 });
+}
+
+async function read(t, action, result, pending) {
+  const { page } = t;
+  const gate = Promise.withResolvers();
+  await nextRoster(t, result, gate.promise);
+  try {
+    await Promise.all([page.waitForRequest(t.origin + users), confirm(page, action)]);
+    assert.ok(await page.locator('#staff-refresh').isDisabled());
+    await pending();
+  } finally {
+    gate.resolve();
+  }
+  await settled(page);
+}
+
+async function reversion(t) {
+  const [editor] = await open(t, 1);
+  const before = editor.user;
+  await editor.name.fill('Discard this edit');
+  const winner = await rename(t, before, 'Concurrent saved name');
+  assert.notEqual(winner.version, before.version);
+  await read(t, 'discard', 'ok', async () => {
+    await editor.name.fill(before.displayName);
+    assert.ok(await t.page.locator('#settings-discard').isHidden());
+  });
+  const accepted = await editor.name.inputValue();
+  await editor.name.fill('Explicit save');
+  const saved = await save(t, editor, winner.version);
+  assert.equal(accepted, winner.displayName);
+  assert.notEqual(saved.version, winner.version);
+  const current = await persisted(t, before.id);
+  assert.equal(current.displayName, 'Explicit save');
+  assert.equal(current.version, saved.version);
+  await evidence(t, 4, { initial: before.version, submitted: winner.version, persisted: current.version });
+}
+
+async function partial(t) {
+  const { page } = t;
+  const [editor] = await open(t);
+  await editor.name.fill('Protected draft');
+  await page.locator('#settings-nav-patron').press('Enter');
+  const note = page.locator('#patron-login-note'), saved = await note.inputValue();
+  await note.fill('Discard only if accepted');
+  await read(t, 'discard', 'fail', async () => {
+    assert.equal(await note.inputValue(), saved);
+    assert.equal(await editor.name.inputValue(), 'Protected draft');
+  });
+  assert.ok(await page.locator('#settings-staff').isHidden());
+  assert.ok(await page.locator('#settings-discard').isVisible());
+  assert.ok(await page.locator('#settings-save').isDisabled());
+  assert.equal(await editor.name.inputValue(), 'Protected draft');
+  const status = page.locator('#settings-view [role="status"][aria-live="polite"]:visible');
+  const messages = (await status.allInnerTexts()).find(text => /staff|roster/i.test(text));
+  assert.ok(messages, 'Partial discard is announced outside inactive Staff Access');
+  assert.match(messages, /discarded|reloaded|applied/i, 'Configuration acceptance is explicit');
+  assert.match(messages, /kept|retained|preserved|remain|not discarded/i, 'Staff draft retention is explicit');
+  assert.match(messages, /reload|refresh|retry|try again/i, 'Partial discard offers recovery');
+  assert.ok((await accessibleText(page)).includes(messages), 'Partial discard reaches the native Chromium accessibility tree');
+  await checkpoint(page, t.directory, t.id + '-failed');
+  await read(t, 'discard', 'ok', async () => assert.equal(await editor.name.inputValue(), 'Protected draft'));
+  assert.equal(await editor.name.inputValue(), editor.user.displayName);
+  assert.ok(await page.locator('.settings-save-bar').isHidden());
+  assert.ok(await focused(page.locator('#settings-refresh')));
+  await evidence(t, 0, { partialInAccessibilityTree: true, retryFocus: 'settings-refresh' });
+}
+
+async function focus(t) {
+  const { page } = t;
+  await open(t);
+  await page.locator('#settings-nav-patron').press('Enter');
+  await page.locator('#patron-login-note').fill('Temporary edit');
+  // A configuration failure leaves both the draft and the focused action available.
+  const settings = t.origin + '/api/asap/staff/settings?orgId=system';
+  await page.route(settings, route => route.request().method() === 'GET'
+    ? route.fulfill({ status: 503, json: { message: 'Configuration unavailable' } }) : route.fallback(), { times: 1 });
+  await confirm(page);
+  await page.locator('#settings-message').filter({ hasText: 'Configuration unavailable' }).waitFor();
+  assert.equal(await page.locator('#patron-login-note').inputValue(), 'Temporary edit');
+  assert.ok(await focused(page.locator('#settings-discard')));
+  assert.ok(await page.locator('#settings-discard').isEnabled());
+  await Promise.all([page.waitForResponse(t.origin + users), page.locator('#settings-nav-staff').press('Enter')]);
+  await settled(page);
+  await read(t, 'discard', 'fail', async () => assert.ok(await page.locator('#settings-discard').isHidden()));
+  assert.ok(await page.locator('.settings-save-bar').isHidden());
+  const reload = page.locator('#settings-refresh');
+  assert.ok(await focused(reload), 'Failed roster read returns lost footer focus to Reload');
+  assert.ok(await reload.isEnabled());
+  await visibleEvidence(reload);
+  await evidence(t, 0, { focus: 'settings-refresh' });
+}
+
+async function independentFeedback(t, validationFirst) {
+  const { page } = t;
+  const [invalid, rejected] = await open(t, 2);
+  const status = page.locator('#staff-access-status[role="status"][aria-live="polite"]');
+  const correctionId = async control => {
+    const descriptions = await control.evaluate(field => field.ariaDescribedByElements.map(el => ({ id: el.id, text: el.textContent })));
+    assert.match(descriptions[0].text, /Used for sign-in and notifications/);
+    assert.match(descriptions[1].text, /Email address is required/);
+    return descriptions[1].id;
+  };
+  const validate = async () => {
+    await invalid.email.fill('');
+    await invalid.save.press('Enter');
+    assert.ok(await focused(invalid.email));
+    await correctionId(invalid.email);
+  };
+  const reject = async () => {
+    await rejected.email.fill(claimant);
+    await save(t, rejected, rejected.user.version, 409);
+    assert.ok(await focused(rejected.save));
+  };
+  for (const act of validationFirst ? [validate, reject] : [reject, validate]) await act();
+  const correction = status.locator('div').filter({ hasText: /Email address is required/ });
+  const rejection = status.locator('div').filter({ hasText: /already exists/ });
+  assert.ok((await rejection.innerText()).includes(rejected.user.userPrincipalName));
+  assert.ok((await correction.innerText()).includes(invalid.user.userPrincipalName),
+    'Single correction identifies its editor alongside an independent rejection');
+  await page.locator('#staff-add-toggle').press('Enter');
+  await page.locator('#staff-add-submit').press('Enter');
+  assert.equal(await correction.count(), 2);
+  assert.match(await correction.last().innerText(), /Add staff/i);
+  const ids = [await correctionId(invalid.email), await correctionId(page.locator('#staff-add-email'))];
+  assert.equal(new Set(ids).size, 2);
+  await page.locator('#staff-add-email').press('Escape');
+  assert.equal(await correction.count(), 1);
+  await read(t, 'refresh', 'fail', async () => assert.equal(await rejection.count(), 1));
+  await invalid.email.fill(invalid.user.userPrincipalName);
+  assert.equal(await correction.count(), 0);
+  assert.equal(await rejection.count(), 1);
+  assert.match(await status.innerText(), /Roster unavailable/);
+  await rejected.email.fill(rejected.user.userPrincipalName);
+  assert.equal(await rejection.count(), 0);
+  assert.match(await status.innerText(), /Roster unavailable/);
+  assert.equal((await persisted(t, rejected.user.id)).version, rejected.user.version);
+  await evidence(t, 5, { rejectedVersion: rejected.user.version, invalidWrites: 0, distinctDescriptions: ids.length });
+}
+
+async function review(t) {
+  const { page } = t;
+  const [editor] = await open(t, 1);
+  await editor.name.fill('Committed name');
+  await nextRoster(t, 'fail');
+  const saved = await save(t, editor, editor.user.version);
+  const reload = page.locator('#settings-refresh'), verification = page.locator('#staff-verification-status[role="status"]');
+  for (const cause of ['Roster unavailable', 'incomplete']) {
+    if (cause === 'incomplete') {
+      await nextRoster(t, 'incomplete');
+      await Promise.all([page.waitForResponse(t.origin + users), reload.press('Enter')]);
+      await page.locator('#settings-refresh:enabled').waitFor();
+    }
+    assert.ok(await page.locator('#settings-form[inert]').isVisible());
+    assert.match(await verification.innerText(), /committed/i);
+    assert.ok((await verification.innerText()).includes(cause));
+    assert.ok((await accessibleText(page)).includes(cause));
+    assert.equal(t.mutations.length, 3, 'Failed verification cannot replay a committed staff save');
+  }
+  await checkpoint(page, t.directory, t.id + '-locked');
+  await reload.press('Enter');
+  await settled(page);
+  assert.equal(await verification.textContent(), '');
+  assert.equal(await editor.name.inputValue(), 'Committed name');
+  assert.equal((await persisted(t, editor.user.id)).version, saved.version);
+  await evidence(t, 3, { submitted: editor.user.version, persisted: saved.version, incompleteKeptLocked: true });
+}
+
+async function returnedAccount(t) {
+  const [retained, peer] = await open(t, 2);
+  await retained.name.fill('Retained edit');
+  await peer.name.fill('Peer one');
+  // The first GET alone omits the edited owner. A second real roster
+  // establishes return at the original SQL version without a silent rebase.
+  await nextRoster(t, rows => rows.filter(row => row.id !== retained.user.id));
+  const first = await save(t, peer, peer.user.version);
+  assert.equal(await retained.name.inputValue(), 'Retained edit');
+  assert.ok(await retained.save.isDisabled());
+  assert.match(await retained.row.innerText(), /no longer.*roster.*retained/i);
+  await peer.name.fill('Peer two');
+  await save(t, peer, first.version);
+  assert.equal(await retained.name.inputValue(), 'Retained edit');
+  assert.ok(await retained.save.isEnabled());
+  assert.doesNotMatch(await retained.row.innerText(), /no longer.*roster/i);
+  const saved = await save(t, retained, retained.user.version);
+  const current = await persisted(t, retained.user.id);
+  assert.equal(current.displayName, 'Retained edit');
+  assert.equal(current.version, saved.version);
+  await evidence(t, 7, { syntheticAbsence: true, submitted: [peer.user.version, first.version, retained.user.version],
+    persisted: current.version });
+}
+
+async function explore(t, sequence) {
+  const { page } = t;
+  const [editor] = await open(t);
+  const { action, edit, result, category, moveFocus } = sequence;
+  const expected = expectedRead(sequence);
+  const target = page.locator('#settings-nav-' + category);
+  const projected = rows => rows.map(row => row.id === editor.user.id
+    ? { ...row, displayName: 'Projected name', version: 'projected-v2' } : row);
+  await editor.name.fill('Original edit');
+  assert.ok(await page.locator('.settings-save-bar').isVisible());
+  await read(t, action, result === 'ok' ? projected : result, async () => {
+    assert.equal(await editor.name.inputValue(), 'Original edit');
+    if (edit === 'revert') await editor.name.fill(editor.user.displayName);
+    if (edit === 'new') await editor.name.fill('Newer edit');
+    if (moveFocus) await target.focus();
+    assert.equal(t.mutations.length, 0);
+  });
+  assert.equal(await target.getAttribute('aria-selected'), 'true');
+  if (moveFocus) assert.ok(await focused(target), 'User focus survives delayed completion');
+  assert.equal(await editor.name.inputValue(), expected.accepted ? 'Projected name' : edit === 'new' ? 'Newer edit' : 'Original edit');
+  assert.equal(await page.locator('.settings-save-bar').isVisible(), expected.dirty);
+  const status = await page.locator('#staff-access-status').innerText();
+  if (result === 'fail') assert.match(status, /Roster unavailable/);
+  if (result === 'incomplete') assert.match(status, /incomplete/i);
+  if (edit === 'new') assert.match(status, /changed|retained|not applied/i);
+  if (expected.partial) assert.doesNotMatch(await page.locator('#settings-message').innerText(), /^Settings changes discarded\.$/);
+  assert.equal((await persisted(t, editor.user.id)).version, editor.user.version);
+  await evidence(t, 0, { seed, sequence, expected, syntheticRoster: true });
+}
+
+const scenarios = [
+  ...require('../helpers/settings-reentry.cjs'),
+  { id: 'lifecycle-reversion', writes: true, requirements: ['#588: full reversion during Discard accepts the concurrent account version for explicit Save'], run: reversion },
+  { id: 'lifecycle-partial', writes: false, requirements: ['#588: partial Discard, inactive Staff Access, accessible guidance and explicit recovery'], run: partial },
+  { id: 'lifecycle-focus', writes: false, requirements: ['#587/#588: keyboard focus after failed roster verification hides the footer'], run: focus },
+  ...['validation', 'rejection'].map(first => ({ id: 'lifecycle-' + first + '-first', writes: true,
+    requirements: ['#588 B1/B2: distinguish simultaneous owners with identical names, Add, real rejection and failed roster'],
+    run: t => independentFeedback(t, first === 'validation') })),
+  { id: 'lifecycle-review', writes: true, requirements: ['#588 B3: failed and incomplete roster verification stays accessible and locked without replay'], run: review },
+  { id: 'lifecycle-return', writes: true, requirements: ['#588 B4: retained absent account returns at its original version before explicit Save'], run: returnedAccount },
+  ...browserCases(seed).map((sequence, i) => ({ id: 'lifecycle-explore-' + (i + 1), writes: false,
+    requirements: ['#588: delayed roster, independent focus, footer and draft ownership, seed ' + seed + ' ' + JSON.stringify(sequence)],
+    run: t => explore(t, sequence) }))
+];
+module.exports = { id: 'settings-lifecycle', mutations: true, scenarios,
+  requires: ['wslc-review-0.4.0', 'local-authentication', 'sql-server-2022', 'review-library-2', 'deterministic-providers'],
+  human: [['lifecycle-human', '#398: actual screen-reader and visual review']],
+  uncovered: [['lifecycle-context', '#588: actor replacement, uncertain mutation and additional ordering combinations',
+    'Retained deterministic and native browser fixtures cover these outside this single-reviewer suite.']] };

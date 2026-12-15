@@ -1,0 +1,98 @@
+'use strict';
+
+// Consent covers the original edits only. A fully reverted owner needs no
+// protection. A protected newer staff edit interrupts the roster replacement.
+function expectedRead({ action, edit, result }) {
+  const accepted = result === 'ok' && edit !== 'new';
+  return { accepted, partial: action !== 'refresh' && !accepted, dirty: !accepted && edit !== 'revert' };
+}
+
+// One representative per operation plus failed Discard. Keep the browser
+// sample inside the deterministic matrix, using the same case descriptions.
+function browserCases(seed = 588) {
+  const sample = [
+    ['discard', 'revert', 'ok'], ['discard', 'same', 'fail'],
+    ['reload', 'new', 'ok'], ['refresh', 'same', 'incomplete']
+  ].map(([action, edit, result]) => ({ action, edit, result, category: 'staff', moveFocus: true }));
+  const first = seed % sample.length;
+  return [...sample.slice(first), ...sample.slice(0, first)];
+}
+
+function readCases(seed = 588) {
+  // Cross every action, pending edit and response. Vary independent context
+  // with a seed. Use the Staff panel for pending staff edits and roster refresh.
+  let state = seed;
+  const coin = () => (state = (Math.imul(state, 1664525) + 1013904223) >>> 0) < 0x80000000;
+  const sample = browserCases(seed);
+  const cases = [];
+  for (const action of ['discard', 'reload', 'refresh']) {
+    for (const edit of ['same', 'new', 'revert']) {
+      for (const result of ['ok', 'fail', 'incomplete']) {
+        const chosen = sample.find(s => s.action === action && s.edit === edit && s.result === result);
+        const category = edit === 'same' && action !== 'refresh' && coin() ? 'patron' : 'staff';
+        const moveFocus = chosen?.moveFocus ?? coin();
+        const scope = coin() ? '2' : 'system';
+        // Keep the System / Patron failed-read cases below distinct.
+        cases.push({ ...(chosen || { action, edit, result, category, moveFocus }),
+          scope: category === 'patron' && result === 'fail' ? '2' : scope });
+      }
+    }
+  }
+  // Separate owner boundaries and fixed regressions, independent of seed.
+  for (const action of ['discard', 'reload']) {
+    cases.push({ action, edit: 'same', result: 'fail', category: 'patron', scope: 'system' });
+  }
+  for (const owner of ['add', 'peer', 'patron']) {
+    cases.push({ action: 'refresh', edit: 'revert', result: 'ok', category: 'staff', scope: 'system', owner });
+  }
+  for (const result of ['ok', 'fail', 'incomplete']) {
+    cases.push({ action: 'discard', edit: 'same', result, category: 'staff', scope: 'system', owner: 'clean' });
+  }
+  return cases;
+}
+
+function readModel(sequence) {
+  const { action, edit, category, owner, moveFocus } = sequence;
+  const global = action !== 'refresh';
+  const patron = global || owner === 'patron';
+  const { accepted, partial } = expectedRead(sequence);
+  const dirty = !accepted && owner !== 'clean' && (edit !== 'revert' || owner === 'peer');
+  const current = { patron: patron ? 'Patron edit' : 'Saved login note', version: 'settings-v1',
+    account: 'Account 30 v1', rowVersion: 'v1', category };
+  const configuration = global ? { ...current, patron: 'Fresh note', version: 'settings-v2' } : current;
+  const footer = dirty || (!global && patron);
+  return {
+    pending: { ...current, read: global ? 'configuration' : 'roster' },
+    roster: { ...configuration, read: 'roster', footer: action === 'discard' || owner === 'peer' || footer || edit !== 'revert' },
+    settled: {
+      ...configuration, read: null, partial, footer, dirty, accepted,
+      account: accepted ? 'Account 30 v2' : current.account, rowVersion: accepted ? 'v2' : current.rowVersion,
+      focus: moveFocus ? '#settings-nav-' + category : edit !== 'same' ? 'field' :
+        action === 'discard' && !footer ? '#settings-refresh' : null
+    }
+  };
+}
+
+function reviewCases() {
+  // Only a complete, current read can release a mutation obligation.
+  const cases = [];
+  for (const outcome of ['committed', 'uncertain']) {
+    for (const version of ['v1', 'v2']) {
+      cases.push({ outcome, version, conflict: version !== 'v1',
+        review: [
+          { result: 'fail', lock: outcome, feedback: /Roster unavailable/i },
+          { result: 'incomplete', lock: outcome, feedback: /incomplete/i },
+          { result: 'absent', lock: null, feedback: /no longer in the current roster/i }
+        ] });
+    }
+  }
+  return cases;
+}
+
+function feedbackCases() {
+  return ['31', 'Add staff'].flatMap(editor => ['validation', 'rejection'].map(first => ({
+    editor, first, correction: editor === '31' ? '31@example.org' : 'Add staff', rejection: '30@example.org'
+  })));
+}
+
+module.exports = { browserCases, expectedRead, readCases, readModel, reviewCases, feedbackCases };

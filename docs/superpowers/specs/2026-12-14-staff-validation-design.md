@@ -21,6 +21,10 @@ Both Reload and Refresh roster compare submitted corrections per control with th
 
 ## Acceptance
 
+Global Reload and Discard accept configuration and roster independently. Configuration success consumes only authorized Settings edits. A failed, incomplete or interrupted roster leaves staff edits protected and needs visible Settings-level guidance in every category. Distinguish partial completion from a failed configuration read, changed edits and mutation review. A complete current roster can retire its own failure. Neither read can retire a newer operation's result.
+
+A fully reverted editor has no newer draft to protect. Keep unrelated edits and use the accepted version for the next explicit Save. If the focused footer disappears, return focus to Reload unless the user has moved elsewhere. Identify each affected editor when validation and rejection coexist, even with identical names.
+
 Exercise two invalid rows in both orders and Add alongside them. Check help, unique associations, visible guidance, focus, correction, Escape, Cancel, authoritative replacement and multiple retained conflicts. Combine failed reads, duplicate rejection, discard, locked retries and a late completion. Assert actual Save eligibility, writes, versions and receipt retirement in the deterministic fixture and both reported defects in Chromium.
 
 For Add staff, check Email, Role and Library, including a roster failure before and after validation. A successful retry retires the roster error. Invalid submissions never write. Intentional valid creation still works.

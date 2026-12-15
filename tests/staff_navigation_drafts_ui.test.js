@@ -868,6 +868,222 @@ function assertEmailCorrections(...emails) {
   assert.equal(corrections.size, emails.length, 'Each editor owns a distinct correction');
 }
 
+const lifecycle = require('./acceptance/helpers/settings-lifecycle-model.cjs');
+const lifecycleSeed = Number(process.env.ASAP_LIFECYCLE_SEED || 588);
+const staffName = id => staffRow(id) + ' input[type="text"]';
+function available(control) {
+  assert.ok(control && !control.matches(':disabled, [aria-disabled="true"]') && !control.closest('[hidden], [inert]'),
+    'Available control: ' + (control?.id || control?.outerHTML));
+  return control;
+}
+
+for (const [index, sequence] of lifecycle.readCases(lifecycleSeed).entries()) {
+  const { action, edit, result, category, scope, owner, moveFocus } = sequence;
+  const label = [lifecycleSeed, index, action, edit, result, category, scope, owner || 'row', moveFocus ? 'tab' : 'stay'].join(' ');
+  test('Settings exploration ' + label, () =>
+    fixture('?stage=settings&settingsScope=' + scope + '#settings-patron', async ui => {
+      const { pending, roster, settled } = lifecycle.readModel(sequence);
+      const configuration = Promise.withResolvers(), users = Promise.withResolvers();
+      const list = version => ({ users: [rosterAccount(version), rosterAccount('v1', '31')] });
+      let reads = 0, loads = 0;
+      ui.setApi(({ pathname }) => {
+        if (pathname.endsWith('/users')) return ++reads === 1 ? response(200, list('v1')) : users.promise;
+        if (pathname.endsWith('/settings')) { loads++; return configuration.promise; }
+        if (pathname.endsWith('/users/30')) return response(400, { message: 'Save attempted' });
+      });
+      const navigate = name => available(ui.get('#settings-nav-' + name)).click();
+      const check = state => {
+        assert.equal(ui.get('#settings-' + state.category).hidden, false);
+        assert.equal(ui.get('#settings-version').value, state.version);
+        assert.equal(ui.get('#patron-login-note').value, state.patron);
+        assert.equal(staffWrites(ui).length, 0);
+        if (state.read) assert.equal(ui.get(state.read === 'roster' ? '#staff-refresh' : '#settings-refresh').disabled, true);
+      };
+      const note = '#patron-login-note', field = owner === 'add' ? '#staff-add-email' : staffName('30');
+      const original = owner === 'add' ? '' : 'Account 30 v1';
+      const draft = owner === 'add' ? 'add@example.org' : 'Draft';
+      if (action !== 'refresh' || owner === 'patron') ui.edit(note, 'Patron edit');
+      navigate('staff');
+      await until(() => ui.get(staffRow('31')), 'Initial roster');
+      available(ui.get(staffRow('30') + ' .settings-staff-summary')).click();
+      if (owner === 'add') available(ui.get('#staff-add-toggle')).click();
+      if (owner === 'peer') {
+        available(ui.get(staffRow('31') + ' .settings-staff-summary')).click();
+        ui.edit(staffName('31'), 'Authorized peer edit');
+      }
+      if (owner !== 'clean') {
+        available(ui.get(field));
+        ui.edit(field, draft);
+      }
+      if (category === 'patron') navigate('patron');
+      ui.allowDiscard();
+      const trigger = available(ui.get({ discard: '#settings-discard', reload: '#settings-refresh', refresh: '#staff-refresh' }[action]));
+      trigger.focus();
+      trigger.click();
+      if (action !== 'refresh') {
+        await until(() => loads === 1, 'Configuration pending');
+        check(pending);
+        assert.equal(ui.get(field).value, owner === 'clean' ? original : draft);
+        const latest = settingsSnapshot(scope);
+        latest.version = 'settings-v2';
+        (latest.stored.libraryOverride || latest.stored.configuredSystem).patron.loginNote = latest.ui_text.loginNote = 'Fresh note';
+        configuration.resolve(response(200, latest));
+      }
+      await until(() => reads === 2, 'Roster pending');
+      check(roster);
+      assert.equal(ui.get(field).value, owner === 'clean' ? original : draft);
+      if (edit !== 'same') {
+        available(ui.get(field)).focus();
+        ui.edit(field, edit === 'new' ? 'Newer edit' : original);
+      }
+      if (moveFocus) available(ui.get('#settings-nav-' + category)).focus();
+      assert.equal(ui.get('.settings-save-bar').hidden, !roster.footer);
+      users.resolve(result === 'ok' ? response(200, list('v2')) : result === 'fail'
+        ? response(503, { message: 'Roster unavailable' }) : response(200, { users: [{}] }));
+      await until(() => !ui.get('#staff-refresh').disabled && !ui.get('#settings-refresh').disabled, 'Reads settled');
+      check(settled);
+      assert.equal(reads, 2);
+      assert.equal(loads, action === 'refresh' ? 0 : 1);
+      assert.equal(ui.get('.settings-save-bar').hidden, !settled.footer);
+      assert.equal(protectedUnload(ui), settled.footer);
+      if (settled.focus) {
+        const target = settled.focus === 'field' ? field : settled.focus;
+        assert.ok(document.activeElement === available(ui.get(target)), 'Focus on ' + target + ' after ' + result);
+      }
+      const notices = visibleStaffNotices(ui, '#settings-view');
+      if (settled.partial) {
+        assert.match(notices, /staff|roster/i, 'Identify the unsuccessful portion');
+        assert.match(notices, /configuration|settings (?:were |have been )?(?:reloaded|loaded|refreshed)|partial/i, 'Identify the accepted portion');
+        assert.match(notices, /reload|refresh/i);
+        assert.doesNotMatch(notices, /Settings changes discarded\./);
+      }
+      if (owner === 'peer') assert.equal(ui.get(staffName('31')).value, 'Account 31 v1');
+      const row = ui.get(staffName('30')).value;
+      if (settled.accepted && category === 'staff' && owner !== 'patron') {
+        ui.edit(staffName('30'), 'Explicit next save');
+        available(staffRowButton('30', 'Save changes')).click();
+        await until(() => staffWrites(ui).length && !ui.get('#settings-form').inert, 'Explicit Save');
+        assert.deepEqual(staffWrites(ui).map(call => JSON.parse(call.init.body).version), [settled.rowVersion]);
+      }
+      assert.equal(row, settled.dirty ? edit === 'new' ? 'Newer edit' : draft : settled.account);
+    }));
+}
+
+for (const { editor, first, correction, rejection } of lifecycle.feedbackCases()) {
+  test('Settings exploration feedback ' + editor + ' ' + first + ' first', () =>
+    fixture('?stage=settings&settingsScope=system', async ui => {
+      const users = ['30', '31'].map(id => ({ ...rosterAccount('v1', id), displayName: 'Robin' }));
+      ui.setApi(({ pathname }) => {
+        if (pathname.endsWith('/users')) return response(200, { users });
+        if (pathname.endsWith('/users/30')) return response(400, { code: 'identity_already_exists' });
+      });
+      ui.get('#settings-nav-staff').click();
+      await until(() => ui.get(staffRow('31')), 'Two same-name accounts');
+      const add = editor === 'Add staff';
+      const email = id => staffRow(id) + ' input[type="email"]';
+      const invalid = ui.get(add ? '#staff-add-email' : email('31'));
+      const validate = () => {
+        available(ui.get(add ? '#staff-add-toggle' : staffRow('31') + ' .settings-staff-summary')).click();
+        if (!add) ui.edit(email('31'), '');
+        available(add ? ui.get('#staff-add-submit') : staffRowButton('31', 'Save changes')).click();
+        assert.equal(document.activeElement, invalid);
+        assertEmailCorrections(invalid);
+      };
+      if (first === 'validation') validate();
+      assert.equal(staffWrites(ui).length, 0);
+      available(ui.get(staffRow('30') + ' .settings-staff-summary')).click();
+      ui.edit(email('30'), 'duplicate@example.org');
+      available(staffRowButton('30', 'Save changes')).click();
+      await until(() => /already exists/.test(visibleStaffNotices(ui)), 'Duplicate rejected');
+      if (first === 'rejection') validate();
+      assertEmailCorrections(invalid);
+      assert.ok(visibleStaffNotices(ui).includes(rejection));
+      const notice = document.getElementById(invalid.getAttribute('aria-describedby').split(' ').at(-1));
+      assert.ok(notice.parentElement.textContent.includes(correction),
+        'Correction must identify its editor alongside rejection: ' + visibleStaffNotices(ui));
+      ui.edit(email('30'), '30@example.org');
+      assert.doesNotMatch(visibleStaffNotices(ui), /already exists/);
+      assertEmailCorrections(invalid);
+      assert.deepEqual(staffWrites(ui).map(call => JSON.parse(call.init.body).version), ['v1']);
+    }));
+}
+
+for (const { outcome, version, review, conflict } of lifecycle.reviewCases()) {
+  test('Settings exploration recovery ' + outcome + ' absent then ' + version, () =>
+    fixture('?stage=settings&settingsScope=system', async ui => {
+      const old = Promise.withResolvers(), pending = [];
+      let obsolete, loads = 0, saved = rosterAccount('v1', '31');
+      ui.setApi(({ pathname, init }) => {
+        if (pathname.endsWith('/settings') && !obsolete) { obsolete = init.signal; return old.promise; }
+        if (pathname.endsWith('/users')) {
+          if (++loads === 1) return response(200, { users: [rosterAccount('v1'), saved] });
+          return new Promise(resolve => pending.push(resolve));
+        }
+        if (pathname.endsWith('/users/31')) {
+          if (outcome === 'uncertain' && loads === 1) return response(503, { message: 'Response lost' });
+          saved = { ...saved, version: loads === 1 ? 'v2' : 'v3', displayName: JSON.parse(init.body).displayName };
+          return response(200, { user: saved, cleanup: { rulesDeactivated: 0, openTitleClaimsCleared: 0, openAdditionalCopyClaimsCleared: 0 } });
+        }
+        if (pathname.endsWith('/users/30')) return response(400, { message: 'Save attempted' });
+      });
+      const form = ui.get('#settings-form'), reload = ui.get('#settings-refresh');
+      const save = id => staffRowButton(id, 'Save changes');
+      ui.get('#settings-nav-staff').click();
+      await until(() => ui.get(staffRow('31')), 'Accounts available');
+      selectSettingsScope(ui, '2');
+      await until(() => obsolete, 'Another scope preparing');
+      for (const id of ['30', '31']) {
+        available(ui.get(staffRow(id) + ' .settings-staff-summary')).click();
+        ui.edit(staffName(id), 'Draft ' + id);
+      }
+      available(save('31')).click();
+      await until(() => pending.length || (form.inert && !form.hasAttribute('aria-busy')), 'Mutation settled or checking roster');
+      for (const [index, step] of review.entries()) {
+        if (index > 0 || outcome === 'uncertain') available(reload).click();
+        await until(() => pending.length === index + 1, 'Review pending');
+        assert.ok(form.inert);
+        assert.equal(staffWrites(ui).length, 1);
+        pending[index](step.result === 'fail' ? response(503, { message: 'Roster unavailable' })
+          : response(200, { users: step.result === 'incomplete' ? [saved, {}] : [saved] }));
+        await until(() => !form.hasAttribute('aria-busy') && !ui.get('#staff-refresh').disabled, 'Review settled');
+        assert.equal(form.inert, Boolean(step.lock));
+        assert.equal(ui.get(staffName('30')).value, 'Draft 30');
+        assert.equal(save('30').disabled, true);
+        if (step.lock) {
+          const visible = visibleStaffNotices(ui, '#settings-view');
+          assert.match(visible, step.lock === 'committed' ? /saved|committed/i : /uncertain/i);
+          assert.match(visible, step.feedback);
+        } else {
+          assert.match(ui.get(staffRow('30')).textContent, step.feedback);
+        }
+        if (!index) {
+          assert.ok(obsolete.aborted);
+          old.resolve(response(503, { message: 'Obsolete context' }));
+          await new Promise(resolve => setImmediate(resolve));
+          assert.equal(ui.get('#settings-scope').value, 'system');
+          assert.doesNotMatch(visibleStaffNotices(ui, '#settings-view'), /Obsolete context/);
+          assert.match(visibleStaffNotices(ui, '#settings-view'), step.feedback);
+        }
+      }
+      ui.edit(staffName('31'), 'Second explicit save');
+      available(save('31')).click();
+      await until(() => pending.length === 4, 'Checking return');
+      pending[3](response(200, { users: [rosterAccount(version), saved] }));
+      await until(() => !form.inert, 'Account returned');
+      assert.equal(ui.get(staffName('30')).value, 'Draft 30');
+      assert.equal(save('30').disabled, conflict);
+      if (conflict) {
+        available(staffRowButton('30', 'Cancel')).click();
+        assert.equal(ui.get(staffName('30')).value, 'Account 30 v2');
+        ui.edit(staffName('30'), 'Reviewed change');
+      }
+      available(save('30')).click();
+      await until(() => !form.inert, 'Explicit Save after recovery');
+      assert.deepEqual(staffWrites(ui).map(call => JSON.parse(call.init.body).version),
+        ['v1', outcome === 'committed' ? 'v2' : 'v1', version]);
+    }));
+}
+
 for (const [first, second] of [['30', '31'], ['31', '30']]) {
   test('Staff Access acceptance keeps independent corrections in Add and rows ' + first + ' then ' + second, () =>
     fixture('?stage=settings&settingsScope=system', async ui => {

@@ -388,6 +388,17 @@ test('registered suites match discovered modules and retain their mutation bound
   assert.deepEqual(Object.keys(registry), names);
   assert.equal(registry.smoke.id, 'smoke');
   assert.equal(registry.smoke.mutations, true);
+  const lifecycle = registry['settings-lifecycle'];
+  assert.equal(lifecycle?.id, 'settings-lifecycle');
+  assert.deepEqual(lifecycle.scenarios.map(s => [s.id, s.writes]), [
+    ['lifecycle-reentry', true], ['lifecycle-failed-reload', false],
+    ['lifecycle-interruption', false], ['lifecycle-conflict', true], ['lifecycle-revert-settings', false],
+    ['lifecycle-reversion', true], ['lifecycle-partial', false], ['lifecycle-focus', false],
+    ['lifecycle-validation-first', true], ['lifecycle-rejection-first', true],
+    ['lifecycle-review', true], ['lifecycle-return', true],
+    ['lifecycle-explore-1', false], ['lifecycle-explore-2', false],
+    ['lifecycle-explore-3', false], ['lifecycle-explore-4', false]
+  ]);
   assert.equal(registry.s1.mutations, false);
   assert.equal(registry.i467.id, 'i467');
   assert.equal(registry.i467.mutations, false);
@@ -467,15 +478,19 @@ test('D1 registers read-only coverage independently of its explicitly authorized
   ]);
 });
 
-test('i471 read-only selection reports every required write scenario NOT RUN without executing setup', async t => {
-  const root = await temporary(t), directory = path.join(root, 'i471-read-only'); await fs.mkdir(directory);
-  const suite = require('./suites/i471.cjs'), executed = [];
+for (const [name, readOnly] of [
+  ['i471', ['i471-empty-format-prerequisite']],
+  ['settings-lifecycle', ['lifecycle-failed-reload', 'lifecycle-interruption', 'lifecycle-revert-settings',
+    'lifecycle-partial', 'lifecycle-focus', 'lifecycle-explore-1', 'lifecycle-explore-2', 'lifecycle-explore-3', 'lifecycle-explore-4']]
+]) test(name + ' read-only selection reports every required write scenario NOT RUN without executing setup', async t => {
+  const root = await temporary(t), directory = path.join(root, name + '-read-only'); await fs.mkdir(directory);
+  const suite = require('./suites/index.cjs')[name], executed = [];
   const report = { environment: { status: 'PASS' }, authentication: { status: 'PASS' },
     requiredScenarioIds: suite.scenarios.map(row => row.id), scenarios: [] };
   await runScenarios({ suite: { ...suite, scenarios: suite.scenarios.map(row => ({ ...row,
     run: async () => { assert.equal(row.writes, false); executed.push(row.id); } })) }, options: { readOnly: true },
     environment: environment(root), browser: fakeBrowser(), report, directory, verify: async () => environment(root) });
-  assert.deepEqual(executed, ['i471-empty-format-prerequisite']);
+  assert.deepEqual(executed, readOnly);
   assert.deepEqual(report.scenarios.filter(row => row.status === 'NOT RUN').map(row => row.id),
     suite.scenarios.filter(row => row.writes).map(row => row.id));
   assert.equal(exitCode(report), 2);

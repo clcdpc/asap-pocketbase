@@ -94,7 +94,7 @@ internal static class ReviewInitializer
                     using var reviewerReader = new StreamReader(reviewerSource);
                     fixtureCommand.CommandText = await reviewerReader.ReadToEndAsync(fixtureTimeout.Token);
                     await fixtureCommand.ExecuteNonQueryAsync(fixtureTimeout.Token);
-                    if (Environment.GetEnvironmentVariable("REVIEW_SUITE") == "i471")
+                    if (Environment.GetEnvironmentVariable("REVIEW_SUITE") is "i471" or "settings-lifecycle")
                     {
                         using var settingsSource = typeof(ReviewInitializer).Assembly.GetManifestResourceStream("Asap.ReviewInit.I471Fixtures.sql")!;
                         using var settingsReader = new StreamReader(settingsSource);
