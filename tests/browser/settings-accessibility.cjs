@@ -2959,6 +2959,54 @@ async function verifyStaffDraftConflict(page, scan, outcome, account) {
   await page.unroute(endpoint + '**', routeStaff);
 }
 
+async function verifyStaffRejections(page, scan) {
+  const endpoint = 'https://asap.test/api/asap/staff/users';
+  const users = ['37', '38'].map(id => ({ id, role: 'staff', organizationId: 2, active: true, version: 'v1',
+    displayName: 'Pat Smith', userPrincipalName: id + '@example.org', notificationEmail: id + '@example.org' }));
+  const writes = [];
+  const routeStaff = async route => {
+    const request = route.request();
+    if (request.method() === 'GET') return route.fulfill({ json: { users } });
+    const { email, version } = request.postDataJSON();
+    writes.push([request.method(), email, version]);
+    if (email === 'corrected@example.org') {
+      users[1] = { ...users[1], userPrincipalName: email, notificationEmail: email, version: 'v2' };
+      return route.fulfill({ json: { user: users[1], cleanup: {
+        rulesDeactivated: 0, openTitleClaimsCleared: 0, openAdditionalCopyClaimsCleared: 0
+      } } });
+    }
+    return route.fulfill({ status: 409, json: { code: 'identity_already_exists' } });
+  };
+  await page.route(endpoint + '**', routeStaff);
+  await page.goto('about:blank');
+  await page.goto('https://asap.test/staff/?stage=settings&settingsScope=system#settings-staff', { waitUntil: 'networkidle' });
+  const status = page.locator('#staff-access-status');
+  const row = id => page.locator('[data-staff-id="' + id + '"]');
+  const restored = [];
+  for (const { id } of users) {
+    await row(id).locator('.settings-staff-summary').click();
+    await row(id).getByLabel(/^Email address/).fill('duplicate@example.org');
+    const save = row(id).getByRole('button', { name: 'Save changes' });
+    await Promise.all([page.waitForResponse(endpoint + '/' + id), save.press('Enter')]);
+    await page.locator('#settings-form:not([inert])').waitFor();
+    restored.push(await save.evaluate(button => button === document.activeElement));
+  }
+  const duplicate = status.getByText(/already exists/);
+  const messages = await duplicate.allInnerTexts();
+  await row('38').getByLabel(/^Email address/).fill('corrected@example.org');
+  await row('38').getByRole('button', { name: 'Save changes' }).click();
+  await status.filter({ hasText: /Staff changes saved/ }).waitFor();
+  assert.equal(await duplicate.count(), 1);
+  const color = locator => locator.evaluate(element => getComputedStyle(element).color);
+  const distinct = await color(duplicate) !== await color(status.getByText(/Staff changes saved/));
+  assert.deepEqual({ restored, messages: new Set(messages).size, distinct },
+    { restored: [true, true], messages: 2, distinct: true });
+  assert.deepEqual(writes, [['PUT', 'duplicate@example.org', 'v1'], ['PUT', 'duplicate@example.org', 'v1'],
+    ['PUT', 'corrected@example.org', 'v1']]);
+  await scan('staff-same-name-rejection-and-success');
+  await page.unroute(endpoint + '**', routeStaff);
+}
+
 async function verifyStaffRecovery(page, scan) {
   const users = ['30', '31'].map(id => ({ id, role: 'staff', organizationId: 2, active: true,
     userPrincipalName: id + '@example.org', notificationEmail: null, displayName: 'Account ' + id, version: 'v1' }));
@@ -4135,6 +4183,7 @@ async function runSourceComponents(artifacts) {
           await verifyStaffDraftConflict(page, scan, outcome, 'unavailable');
           await verifyStaffDraftConflict(page, scan, outcome, 'changed');
         }
+        await verifyStaffRejections(page, scan);
         await verifyStaffRecovery(page, scan);
         await verifyStaffOwnership(page, scan);
         await verifyStaffEmailAfterRefresh(page, scan, 'staff');
