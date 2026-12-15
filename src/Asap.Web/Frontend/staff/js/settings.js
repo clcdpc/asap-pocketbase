@@ -1450,13 +1450,13 @@ export function createSettingsController({
 
   function isDirty() { return !disposed && drafts.isDirty(); }
 
-  function hasStaffDraft() { return [...staffDrafts.values()].some(isDirty => isDirty()); }
+  function hasStaffDraft() { return [...staffDrafts.values()].some(draft => draft.dirty()); }
 
   function registerStaffDraft(ownerRoot, controls, kind, metadata) {
     const baseline = controls.map(control => control.value);
     const dirty = () => ownerRoot.isConnected && state.staff !== null && !state.awaitingReloadMutation && controls.some((control, index) => control.value !== baseline[index]);
     const handle = drafts.register({ root: ownerRoot, kind, isDirty: dirty, metadata });
-    staffDrafts.set(handle, dirty);
+    staffDrafts.set(handle, { root: ownerRoot, dirty });
     return handle;
   }
 
@@ -1477,10 +1477,21 @@ export function createSettingsController({
       }]);
   }
 
-  function snapshotDrafts() {
-    return ownershipSnapshot() + JSON.stringify([...dom.form.querySelectorAll('input, select, textarea')]
-      .filter(control => !isPickerSearch(control) && control !== dom.staffShowInactive)
-      .map(control => [controlValue(control), control.checked]));
+  function snapshotStaffEdits() {
+    const edits = new Map();
+    for (const [owner, draft] of staffDrafts) {
+      if (draft.dirty()) edits.set(owner, controlSnapshot(draft.root));
+    }
+    return edits;
+  }
+
+  function hasNewStaffEdits(authorized) {
+    // A reverted editor no longer needs protection, even when a different
+    // editor still has exactly the edits covered by the original consent.
+    for (const [owner, values] of snapshotStaffEdits()) {
+      if (authorized.get(owner) !== values) return true;
+    }
+    return false;
   }
 
   function loadingMessage() {
@@ -2415,8 +2426,8 @@ export function createSettingsController({
           return record.unavailable ? cancel : email;
         } }];
     } });
-    staffDrafts.set(record.draft, () => row.isConnected && (!state.awaitingReloadMutation ||
-      state.awaitingReloadMutation.preserves?.includes(record.draft)) && record.dirty());
+    staffDrafts.set(record.draft, { root: row, dirty: () => row.isConnected && (!state.awaitingReloadMutation ||
+      state.awaitingReloadMutation.preserves?.includes(record.draft)) && record.dirty() });
     rosterDrafts.add(record.draft);
     record.accept(user, true);
     if (returningStaffEditors.has(id)) setOpen(true);
@@ -2798,7 +2809,8 @@ export function createSettingsController({
     state.loading = options.discard ? 'discard' : 'reload';
     emailTest.invalidate();
     placeholders.clear(); patronPlaceholders.clear(); suggestionLimitPlaceholders.refresh();
-    const snapshot = snapshotDrafts();
+    const snapshot = snapshotForm(dom.form), ownership = ownershipSnapshot();
+    const staffEdits = snapshotStaffEdits();
     const validationAtReadStart = new Map(staffValidations);
     const logoFile = dom.logo.files?.[0];
     const loadState = reads.begin('administration-settings');
@@ -2815,7 +2827,8 @@ export function createSettingsController({
       const organizations = validateOrganizationCatalog(organizationsResponse, context.scope, data, state.staff?.role === 'super_admin');
       // A full reversion leaves no draft to overwrite. A replacement file can
       // have exactly the same name and control value as the authorized file.
-      if (dom.logo.files?.[0] !== logoFile || (snapshot !== snapshotDrafts() && isDirty())) {
+      if (dom.logo.files?.[0] !== logoFile || hasNewStaffEdits(staffEdits) ||
+          (hasSettingsDraft() && settingsDraftChanged(snapshot, ownership))) {
         // The retained draft can still use its catalog and version, but reentry needs current Settings.
         state.settingsRefreshRequired = true;
         const clear = report('Settings edits changed during reload. Current values were not applied.', 'warning');
@@ -2833,7 +2846,7 @@ export function createSettingsController({
       const resolveRow = sameScope ? domainEditors.captureSavedRowFocus() : null;
       // Configuration is not evidence for a staff discard. Keep the mounted
       // editors until the roster read accepts the same snapshot and context.
-      const reloadStaff = sameScope && (state.activePanel === 'staff' || hasStaffDraft());
+      const reloadStaff = sameScope && (state.activePanel === 'staff' || staffEdits.size > 0 || hasStaffDraft());
       populate(data, { preservePatronCodeFocus: sameScope, preserveCommonAuthorsFocus: sameScope && !resolveRow,
         preserveStaffDrafts: staffReview || reloadStaff, validationAtReadStart });
       state.settingsRefreshRequired = false;
@@ -2862,7 +2875,10 @@ export function createSettingsController({
       } else if (state.activePanel === 'staff') void loadStaffAccess({ silent: true });
       if (!loadState.isCurrent() || !isSettingsContextCurrent(context) || !state.visible) return false;
       accepted = true;
-      if (options.discard && clearLoading?.isCurrent?.() !== false) report('Settings changes discarded.', 'success');
+      if (options.discard && clearLoading?.isCurrent?.() !== false) {
+        if (hasSettingsDraft()) report('Settings reloaded. Newer edits were kept.');
+        else report('Settings changes discarded.', 'success');
+      }
       return true;
     } catch (error) {
       if (loadState.isCurrent() && isSettingsContextCurrent(context) && state.visible) {
@@ -2929,7 +2945,7 @@ export function createSettingsController({
     if (disposed || !state.staff || state.staff.role === 'staff') return false;
     if (state.pendingMutation && state.pendingMutation !== options.owner) return false;
     if (hasStaffDraft() && !options.discard && !options.preserve) return false;
-    const snapshot = snapshotDrafts();
+    const staffEdits = snapshotStaffEdits();
     const loadState = beginSettingsOperation('administration-staff-access');
     const review = state.unconfirmedMutation || state.awaitingReloadMutation;
     const staffReview = review?.slot === 'administration-staff-mutation' ? review : null;
@@ -2963,7 +2979,7 @@ export function createSettingsController({
       }
       const usersResponse = await authorizedJson(staffUsersUrl(), { signal: loadState.signal });
       if (!isSettingsOperationCurrent(loadState)) return false;
-      if (snapshot !== snapshotDrafts()) {
+      if (hasNewStaffEdits(staffEdits)) {
         return reportFailure('Edits changed during roster reload. The new roster was not applied.', 'warning');
       }
       const users = usersResponse?.data ?? usersResponse ?? {};
@@ -3074,7 +3090,7 @@ export function createSettingsController({
       const refreshed = error.status === 409 && await loadStaffAccess({ silent: true, owner: mutation, preserve: true });
       if (!isSettingsOperationCurrent(mutation)) return null;
       if (account && staffRows.get(account.id) !== account) return null;
-      const guidance = refreshed && error.response?.code === 'stale_version' && staffDrafts.get(consumes)?.()
+      const guidance = refreshed && error.response?.code === 'stale_version' && staffDrafts.get(consumes)?.dirty()
         ? ' Review the refreshed roster and your draft.' : '';
       const identity = error.response?.code === 'identity_already_exists' ? clean(options.body.email)?.toLowerCase() : null;
       const editor = staffEditorLabel(account);
