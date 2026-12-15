@@ -2305,6 +2305,7 @@ export function createSettingsController({
       },
       unavailable: false,
       markUnavailable() {
+        retireStaffFeedback(email, role, organization);
         cleanup.hidden = true;
         cleanup.textContent = '';
         record.unavailable = true;
