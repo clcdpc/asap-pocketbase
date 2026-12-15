@@ -924,19 +924,30 @@ for (const [index, sequence] of lifecycle.readCases(lifecycleSeed).entries()) {
         await until(() => loads === 1, 'Configuration pending');
         check(pending);
         assert.equal(ui.get(field).value, owner === 'clean' ? original : draft);
+        if (owner === 'early') {
+          available(ui.get(field)).focus();
+          ui.edit(field, original);
+          assert.equal(protectedUnload(ui), true, 'Patron still has an authorized edit');
+        }
         const latest = settingsSnapshot(scope);
         latest.version = 'settings-v2';
         (latest.stored.libraryOverride || latest.stored.configuredSystem).patron.loginNote = latest.ui_text.loginNote = 'Fresh note';
         configuration.resolve(response(200, latest));
       }
-      await until(() => reads === 2, 'Roster pending');
+      await until(() => reads === 2 || /edits changed/i.test(ui.get('#settings-message').textContent), 'Roster pending');
+      assert.equal(reads, 2, 'Reverted staff edits cannot block configuration acceptance');
       check(roster);
-      assert.equal(ui.get(field).value, owner === 'clean' ? original : draft);
-      if (edit !== 'same') {
+      assert.equal(ui.get(field).value, owner === 'clean' || owner === 'early' ? original : draft);
+      if (edit !== 'same' && owner !== 'early') {
         available(ui.get(field)).focus();
         ui.edit(field, edit === 'new' ? 'Newer edit' : original);
       }
       if (moveFocus) available(ui.get('#settings-nav-' + category)).focus();
+      if (owner === 'later-patron') {
+        navigate('patron');
+        available(ui.get(note)).focus();
+        ui.edit(note, 'Newer Patron edit');
+      }
       assert.equal(ui.get('.settings-save-bar').hidden, !roster.footer);
       users.resolve(result === 'ok' ? response(200, list('v2')) : result === 'fail'
         ? response(503, { message: 'Roster unavailable' }) : response(200, { users: [{}] }));
@@ -951,6 +962,11 @@ for (const [index, sequence] of lifecycle.readCases(lifecycleSeed).entries()) {
         assert.ok(document.activeElement === available(ui.get(target)), 'Focus on ' + target + ' after ' + result);
       }
       const notices = visibleStaffNotices(ui, '#settings-view');
+      if (owner === 'later-patron') {
+        assert.doesNotMatch(notices, /Settings changes discarded\./, 'A newer draft remains');
+        if (action === 'discard') assert.match(notices, /newer|retained|kept|remain/i, 'Explain the newer edit');
+        assert.equal(ui.get('#settings-save').disabled, false);
+      }
       if (settled.partial) {
         assert.match(notices, /staff|roster/i, 'Identify the unsuccessful portion');
         assert.match(notices, /configuration|settings (?:were |have been )?(?:reloaded|loaded|refreshed)|partial/i, 'Identify the accepted portion');
@@ -959,7 +975,7 @@ for (const [index, sequence] of lifecycle.readCases(lifecycleSeed).entries()) {
       }
       if (owner === 'peer') assert.equal(ui.get(staffName('31')).value, 'Account 31 v1');
       const row = ui.get(staffName('30')).value;
-      if (settled.accepted && category === 'staff' && owner !== 'patron') {
+      if (settled.accepted && settled.category === 'staff' && owner !== 'patron') {
         ui.edit(staffName('30'), 'Explicit next save');
         available(staffRowButton('30', 'Save changes')).click();
         await until(() => staffWrites(ui).length && !ui.get('#settings-form').inert, 'Explicit Save');

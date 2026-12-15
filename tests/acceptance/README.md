@@ -83,6 +83,52 @@ in this single-reviewer runner suite, not fabricated execution. Exact LEAP hrefs
 new-tab and safe-rel semantics are verified locally; no external LEAP navigation
 is attempted. Human visual/screen-reader acceptance remains under #398.
 
+## Settings lifecycle
+
+Run the targeted development suite from the tooling checkout. Commit the
+application candidate first. The launcher records its resolved SHA separately
+from the local tooling SHA, dirty flag and digest.
+
+```powershell
+./scripts/review/Invoke-AsapReview.ps1 -Commit HEAD -Suite settings-lifecycle
+node tests/staff_navigation_drafts_ui.test.js "Settings exploration"
+```
+
+The 12 fixed Chromium scenarios cover the five [#588](https://github.com/clcdpc/asap-pocketbase/issues/588)
+journeys, the [Staff Access contract](../../docs/superpowers/specs/2026-12-14-staff-validation-design.md),
+full reversion, partial Discard, native keyboard focus and both feedback orders.
+Four additional scenarios sample the deterministic matrix at seed 588.
+Their IDs, seed and event tuples are in `results.json`. Replay the same application
+SHA and tooling revision with the full suite for fresh SQL state. Compare the
+matching scenario ID and its state or failure trace. Seven scenarios require
+writes. `-ReadOnly` skips them and reports incomplete acceptance.
+
+Settings writers use separate seeded libraries 47102 and 47104 and compare
+requests, authoritative reads and SQL audits. Staff writers create distinct
+synthetic accounts. Read-only roster journeys use the untouched Q1 claimant.
+Stalled, missing, incomplete, failed and projected reads are controlled GET
+conditions. Projected values are never submitted as SQL versions. Browser
+snapshots cover Chromium accessibility, while human acceptance stays with #398.
+
+The fast harness runs 52 sequences per seed. It crosses three read actions,
+three edit states and three outcomes, then checks 13 owner and timing variants,
+four validation/rejection orders, four recovery paths and four supersessions.
+The seed varies scope, category and focus where the actions are available.
+The fixture controls read completion at request barriers. The failure line is
+a literal name filter. For example, replay the sixth zero-based grid index with
+
+```powershell
+$env:ASAP_LIFECYCLE_SEED = '588'
+node tests/staff_navigation_drafts_ui.test.js "Settings exploration 588 6 "
+Remove-Item Env:ASAP_LIFECYCLE_SEED
+```
+
+For a different seed, run the whole fast filter first and copy the new name
+from its output. Feedback, recovery and context cases have stable names
+independent of seed. The focused suite is separate from hosted qualification.
+
+## Settings identities and inheritance
+
 The focused `i471` suite checks Settings identities and history, Add rule,
 inheritance, compact rows, draft blockers and save recovery using disposable SQL.
 Run from this tooling checkout against an immutable application commit:

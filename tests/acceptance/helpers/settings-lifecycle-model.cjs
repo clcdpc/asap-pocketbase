@@ -48,6 +48,14 @@ function readCases(seed = 588) {
   for (const result of ['ok', 'fail', 'incomplete']) {
     cases.push({ action: 'discard', edit: 'same', result, category: 'staff', scope: 'system', owner: 'clean' });
   }
+  // Revert while the first endpoint is still pending, with a second authorized
+  // edit in a different category. Both reads must still take effect.
+  for (const action of ['discard', 'reload']) {
+    cases.push({ action, edit: 'revert', result: 'ok', category: 'staff', scope: 'system', owner: 'early' });
+  }
+  for (const action of ['discard', 'reload', 'refresh']) {
+    cases.push({ action, edit: 'same', result: 'ok', category: 'staff', scope: 'system', owner: 'later-patron' });
+  }
   return cases;
 }
 
@@ -60,14 +68,16 @@ function readModel(sequence) {
   const current = { patron: patron ? 'Patron edit' : 'Saved login note', version: 'settings-v1',
     account: 'Account 30 v1', rowVersion: 'v1', category };
   const configuration = global ? { ...current, patron: 'Fresh note', version: 'settings-v2' } : current;
-  const footer = dirty || (!global && patron);
+  const changedCategory = owner === 'later-patron';
+  const footer = dirty || (!global && patron) || changedCategory;
   return {
     pending: { ...current, read: global ? 'configuration' : 'roster' },
     roster: { ...configuration, read: 'roster', footer: action === 'discard' || owner === 'peer' || footer || edit !== 'revert' },
     settled: {
       ...configuration, read: null, partial, footer, dirty, accepted,
+      ...(changedCategory ? { category: 'patron', patron: 'Newer Patron edit' } : {}),
       account: accepted ? 'Account 30 v2' : current.account, rowVersion: accepted ? 'v2' : current.rowVersion,
-      focus: moveFocus ? '#settings-nav-' + category : edit !== 'same' ? 'field' :
+      focus: changedCategory ? '#patron-login-note' : moveFocus ? '#settings-nav-' + category : edit !== 'same' ? 'field' :
         action === 'discard' && !footer ? '#settings-refresh' : null
     }
   };
