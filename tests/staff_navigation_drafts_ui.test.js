@@ -7298,12 +7298,14 @@ for (const kind of ['Title', 'Additional Copy']) {
 for (const boundary of ['authenticationEmail', 'role', 'organizationId']) {
   test(`own Staff Access ${boundary} change follows the global identity/access boundary`, () =>
     fixture('?stage=settings&settingsScope=system', async ui => {
+      const targets = [];
       ui.setApi(({ pathname, init }) => {
         const current = ui.readStaff();
         if (pathname.endsWith('/users') && init.method === 'GET') return response(200, { users: [{ notificationEmail: null, ...current, active: true, userPrincipalName: current.authenticationEmail }] });
         if (pathname.endsWith('/audit')) return response(200, { data: [] });
         if (pathname.endsWith('/users/20') && init.method === 'PUT') {
           const body = JSON.parse(init.body);
+          targets.push([body.role, body.organizationId]);
           ui.setStaff(boundary === 'authenticationEmail' ? { authenticationEmail: 'changed@example.org', version: 'access-v2' }
             : boundary === 'role' ? { role: 'staff', version: 'access-v2' } : { organizationId: 2, version: 'access-v2' });
           return response(200, { user: { ...ui.readStaff(), active: true, userPrincipalName: body.email, notificationEmail: body.email,
@@ -7313,13 +7315,20 @@ for (const boundary of ['authenticationEmail', 'role', 'organizationId']) {
       });
       ui.get('[data-settings-panel="staff"]').click(); await until(() => ui.get('.settings-staff-row'), 'own roster');
       ui.get('.settings-staff-summary').click();
+      const save = staffRowButton('20', 'Save changes');
       if (boundary === 'authenticationEmail') ui.edit('.settings-staff-row input[aria-label^="Email address"]', 'changed@example.org');
       else {
         const role = ui.get('.settings-staff-row select[aria-label^="Role"]'); role.value = 'staff';
         role.dispatchEvent(new ui.dom.window.Event('change', { bubbles: true }));
+        save.click();
+        const library = '.settings-staff-row select[aria-label^="Library"]';
+        assert.match(staffDescription(ui.get(library)), /Select an active library/);
+        assert.deepEqual(targets, [], 'Leaving System requires an explicit library');
+        ui.edit(library, '2');
       }
-      [...ui.get('.settings-staff-row').querySelectorAll('button')].find(button => button.textContent === 'Save changes').click();
+      save.click();
       await until(() => ui.get('#workspace').hidden, 'identity boundary revokes the workspace');
+      assert.deepEqual(targets, [boundary === 'authenticationEmail' ? ['super_admin', 1] : ['staff', 2]]);
       assert.match(ui.get('#signed-out-message').textContent, /Staff changes saved/, 'confirmed commit receipt survives access loss');
     }, { staff: { tenantId: 'access-boundary', authenticationEmail: 'admin@example.org' } }));
 }
