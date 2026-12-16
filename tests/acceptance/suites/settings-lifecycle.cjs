@@ -84,6 +84,8 @@ async function nextRoster(t, result, barrier) {
   await t.page.route(t.origin + users, async route => {
     if (route.request().method() !== 'GET') return route.fallback();
     await barrier;
+    // Chromium owns the aborted request. Fulfilling it again throws.
+    if (result === 'superseded') return;
     if (result === 'fail') return route.fulfill({ status: 503, json: { message: 'Roster unavailable' } });
     if (result === 'incomplete') return route.fulfill({ json: { users: [{}] } });
     const response = await route.fetch({ maxRedirects: 0 });
@@ -98,9 +100,9 @@ async function read(t, action, result, pending) {
   const gate = Promise.withResolvers();
   await nextRoster(t, result, gate.promise);
   try {
-    await Promise.all([page.waitForRequest(t.origin + users), confirm(page, action)]);
+    const [request] = await Promise.all([page.waitForRequest(t.origin + users), confirm(page, action)]);
     assert.ok(await page.locator('#staff-refresh').isDisabled());
-    await pending();
+    await pending(request);
   } finally {
     gate.resolve();
   }
@@ -284,9 +286,11 @@ async function returnedAccount(t) {
   // peer draft. The next real roster establishes return at the SQL version.
   const version = await t.page.locator('#settings-version').inputValue();
   let first;
-  await read(t, 'discard', 'fail', async () => {
+  await read(t, 'discard', 'superseded', async request => {
     await nextRoster(t, rows => rows.filter(row => row.id !== retained.user.id));
-    first = await save(t, peer, peer.user.version);
+    [first] = await Promise.all([save(t, peer, peer.user.version),
+      t.page.waitForEvent('requestfailed', failed => failed === request)]);
+    assert.equal(request.failure().errorText, 'net::ERR_ABORTED');
   });
   assert.equal(await t.page.locator('#settings-version').inputValue(), version);
   assert.doesNotMatch(await t.page.locator('#settings-save-detail').innerText(), /organization list is unavailable/i);
