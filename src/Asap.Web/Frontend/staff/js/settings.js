@@ -4520,6 +4520,7 @@ export function createSettingsController({
       cancelSettingsLoad(true);
       const clear = notifyOperation('Loading canceled. Current values were kept.');
       if (rosterOnly) staffFeedback.set('cancellation', { clear });
+      else recoveryFeedback = { ...recoveryFeedback, clear };
     });
     const refresh = async (action, opener) => {
       if (state.loading || !state.visible || action !== 'reload' && state.awaitingReload ||

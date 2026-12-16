@@ -3499,6 +3499,43 @@ for (const scope of ['system', '2']) {
   }
 }
 
+test('Settings reentry retires a canceled Discard after fresh departure consent', () =>
+  fixture('?stage=settings&settingsScope=2#settings-patron', async ui => {
+    const pending = Promise.withResolvers();
+    let reads = 0;
+    ui.setApi(({ pathname }) => {
+      if (!pathname.endsWith('/settings')) return;
+      if (++reads === 1) return pending.promise;
+      return response(200, { ...settingsSnapshot('2'), version: 'settings-v2' });
+    });
+    ui.allowDiscard();
+    ui.edit('#patron-login-note', 'First edit');
+    available(ui.get('#settings-discard')).click();
+    await until(() => reads, 'Pending Discard');
+    available(ui.get('#settings-cancel-loading')).click();
+    assert.match(ui.get('#settings-message').textContent, /loading canceled/i);
+    assert.equal(ui.get('#patron-login-note').value, 'First edit');
+    ui.edit('#patron-login-note', 'Protected edit');
+    ui.denyDiscard();
+    ui.get('[data-view="queue"]').click();
+    await settle();
+    assert.equal(ui.get('#patron-login-note').value, 'Protected edit');
+    ui.allowDiscard();
+    ui.get('[data-view="queue"]').click();
+    await until(() => !ui.get('#queue-view').hidden, 'Confirmed departure');
+    ui.get('#settings-view-tab').click();
+    await until(() => ui.get('#settings-version').value === 'settings-v2', 'Accepted fresh version');
+    pending.resolve(response(200, settingsSnapshot('2')));
+    await settle();
+    assert.equal(ui.confirms.length, 3);
+    assert.equal(reads, 2);
+    assert.equal(ui.get('#settings-version').value, 'settings-v2');
+    assert.equal(ui.get('#patron-login-note').value, 'Saved login note');
+    assert.equal(ui.get('#settings-message').textContent, '');
+    assert.equal(ui.get('#app-status').textContent, '');
+    assert.deepEqual(submittedChanges(ui), []);
+  }));
+
 test('Settings reentry restores open staff editors only for refreshed rows in the same scope', () =>
   fixture('?stage=settings&settingsScope=system', async ui => {
     let loads = 0;
