@@ -2556,14 +2556,15 @@ for (const recovery of ['direct', 'retry', 'blocked navigation', 'blocked scope'
       assert.equal(form.inert, true);
       if (recovery === 'blocked navigation') {
         ui.get('[data-view="queue"]').click();
-        await until(() => /uncertain change/.test(status.textContent), 'Departure blocked');
+        await until(() => /uncertain staff change.*before navigating away/.test(status.textContent), 'Departure blocked');
       }
       if (recovery === 'blocked scope') {
         selectSettingsScope(ui, '3');
-        assert.match(header.textContent, /uncertain change/);
+        assert.match(header.textContent, /uncertain staff change.*before switching scope/);
       }
       reload.click();
       await until(() => pending.length === 1, 'Roster pending');
+      assertCheckingStaff(ui);
       const retry = recovery === 'retry', superseded = recovery === 'superseded';
       if (retry) {
         pending[0](response(503, { message: 'Roster unavailable' }));
