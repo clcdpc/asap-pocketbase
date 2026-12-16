@@ -216,7 +216,7 @@ const [baseURL, artifacts, staffId, tenantId, email, library] = process.argv.sli
     await page.route(targetPath, uncertain);
     await decideConfirmation(page, () => target.getByRole('button', { name: 'Deactivate', exact: true }).click(), dialog => dialog.accept());
     await page.locator('#staff-access-status').filter({ hasText: 'HTTP 502' }).waitFor();
-    assert.match(await page.locator('#staff-access-status').textContent(), /Refresh settings/);
+    assert.match(await page.locator('#staff-access-status').textContent(), /Reload settings/);
     assert.match(await page.locator('#staff-access-status').textContent(), /fixture-committed-502/);
     assert.equal((await users()).find(user => user.id === second.id).active, false);
     assert.equal(await page.locator('#settings-form').evaluate(node => node.inert), true, 'Uncertain results prevent blind retries.');

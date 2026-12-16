@@ -871,8 +871,16 @@ function assertEmailCorrections(...emails) {
 const lifecycle = require('./acceptance/helpers/settings-lifecycle-model.cjs');
 const lifecycleSeed = Number(process.env.ASAP_LIFECYCLE_SEED || 588);
 const staffName = id => staffRow(id) + ' input[type="text"]';
+function actionable(control) {
+  if (!control?.isConnected || control.matches(':disabled, [aria-disabled="true"]') || control.closest('[hidden], [inert]')) return false;
+  // JSDOM does not reflect the inert property into an attribute.
+  for (let owner = control; owner; owner = owner.parentElement) {
+    if (owner.inert) return false;
+  }
+  return true;
+}
 function available(control) {
-  assert.ok(control && !control.matches(':disabled, [aria-disabled="true"]') && !control.closest('[hidden], [inert]'),
+  assert.ok(actionable(control),
     'Available control: ' + (control?.id || control?.outerHTML));
   return control;
 }
@@ -996,6 +1004,128 @@ for (const [index, sequence] of lifecycle.readCases(lifecycleSeed).entries()) {
         await until(() => ui.get(staffName('30'))?.value === 'Account 30 v3', 'Current roster accepted');
         assert.doesNotMatch(visibleStaffNotices(ui, '#settings-view'), /roster unavailable|staff roster.*refresh roster/i);
       }
+    }));
+}
+
+for (const { boundary, outcome, partial, retained, recovery, verifiedVersion } of lifecycle.compositionCases()) {
+  test('Settings exploration composition ' + boundary + ' ' + outcome, () =>
+    fixture('?stage=settings&settingsScope=system#settings-patron', async ui => {
+      const write = Promise.withResolvers(), reads = [];
+      const latest = settingsSnapshot('system');
+      latest.version = 'settings-v2';
+      latest.stored.configuredSystem.patron.loginNote = latest.ui_text.loginNote = 'Accepted note';
+      const account = rosterAccount('v1'), saved = { ...account, displayName: 'Draft', version: 'v2' };
+      const list = user => response(200, { users: [user] });
+      let initial = true, loads = 0;
+      ui.setApi(({ pathname, init }) => {
+        if (pathname.endsWith('/settings')) {
+          if (init.method === 'POST') return response(400, { message: 'Settings attempted' });
+          loads++;
+          return response(200, latest);
+        }
+        if (pathname.endsWith('/users/30')) return staffWrites(ui).length === 1 ? write.promise : response(400, {});
+        if (!pathname.endsWith('/users')) return;
+        if (initial) { initial = false; return list(account); }
+        const pending = Promise.withResolvers();
+        reads.push({ ...pending, signal: init.signal });
+        return pending.promise;
+      });
+      const reload = ui.get('#settings-refresh'), refresh = ui.get('#staff-refresh'), form = ui.get('#settings-form');
+      const status = ui.get('#settings-roster-status'), note = '#patron-login-note', name = staffName('30');
+      const click = selector => available(ui.get(selector)).click();
+      const edit = (selector, value) => { available(ui.get(selector)); ui.edit(selector, value); };
+      const check = (dirty, locked, evidence, writes) => {
+        assert.equal(ui.get('#settings-version').value, 'settings-v2');
+        assert.equal(ui.get(note).value, 'Accepted note');
+        assert.doesNotMatch(ui.get('#settings-save-detail').textContent, /organization list is unavailable/i);
+        assert.equal(ui.get(staffRow('30') + ' .settings-staff-unsaved').hidden, !dirty);
+        assert.equal(form.inert, locked);
+        assert.equal(actionable(refresh), !locked && !refresh.disabled);
+        assert.deepEqual(staffWrites(ui).map(call => JSON.parse(call.init.body).version), writes);
+        if (!evidence) return assert.equal(status.textContent, '');
+        assert.match(status.textContent, /roster/i);
+        assert.equal(/staff drafts? (?:were |was |are )?(?:kept|retained)/i.test(status.textContent), dirty, status.textContent);
+        if (locked || refresh.disabled) assert.doesNotMatch(status.textContent, /refresh roster/i);
+        else assert.match(status.textContent, /refresh roster/i);
+      };
+      ui.allowDiscard();
+      edit(note, 'Discard me');
+      click('#settings-nav-staff');
+      await until(() => ui.get(name), 'Initial roster');
+      click(staffRow('30') + ' .settings-staff-summary');
+      edit(name, 'Draft');
+      click('#settings-discard');
+      await until(() => reads.length === 1, 'Configuration accepted before roster');
+      assert.ok(refresh.disabled);
+      check(true, false, false, []);
+      if (partial) {
+        reads[0].resolve(response(503, { message: 'Roster unavailable' }));
+        await until(() => !reload.disabled, 'Partial Discard');
+        check(true, false, true, []);
+        assert.match(ui.get('#staff-access-status').textContent, /Roster unavailable/);
+      }
+      available(staffRowButton('30', 'Save changes')).click();
+      await until(() => staffWrites(ui).length === 1, 'Staff Save admitted');
+      if (!partial) {
+        assert.ok(reads[0].signal.aborted);
+        reads[0].resolve(list(rosterAccount('obsolete')));
+        await new Promise(resolve => setImmediate(resolve));
+      }
+      check(true, true, partial, ['v1']);
+      assert.ok(form.hasAttribute('aria-busy'));
+      assert.equal(ui.get(name).value, 'Draft');
+      write.resolve(outcome === 'committed' ? response(200, { user: saved,
+        cleanup: { rulesDeactivated: 0, openTitleClaimsCleared: 0, openAdditionalCopyClaimsCleared: 0 } })
+        : response(recovery ? 503 : 400, { message: 'Save failed' }));
+      await until(() => reads.length === 2 || !form.hasAttribute('aria-busy'), 'Save outcome');
+      check(retained, recovery, partial, ['v1']);
+      if (recovery) {
+        const retry = () => {
+          const notices = visibleStaffNotices(ui, '#settings-view');
+          assert.match(notices, outcome === 'committed' ? /saved|committed/i : /uncertain/i);
+          assert.doesNotMatch(notices, /refresh roster/i);
+          assert.match(notices, /reload settings/i);
+          assert.equal(actionable(refresh), false);
+          available(reload).click();
+        };
+        if (outcome === 'uncertain') retry();
+        await until(() => reads.length === 2, 'Verification pending');
+        check(retained, true, partial, ['v1']);
+        reads[1].resolve(response(503, { message: 'Verification unavailable' }));
+        await until(() => !form.hasAttribute('aria-busy') && !reload.disabled && !refresh.disabled, 'Verification failed');
+        check(retained, true, partial, ['v1']);
+        assert.match(visibleStaffNotices(ui, '#settings-view'), /Verification unavailable/);
+        retry();
+        await until(() => reads.length === 3, 'Explicit review');
+        reads[2].resolve(list(outcome === 'committed' ? saved : account));
+        await until(() => !form.inert && !reload.disabled, 'Verification accepted');
+        check(false, false, false, ['v1']);
+        assert.doesNotMatch(visibleStaffNotices(ui, '#settings-view'), /unavailable|uncertain|refresh roster/i);
+      } else {
+        assert.match(ui.get('#staff-access-status').textContent, /Save failed/);
+        available(staffRowButton('30', 'Cancel')).click();
+        check(false, false, partial, ['v1']);
+        if (partial) {
+          available(refresh).click();
+          await until(() => reads.length === 2, 'Unlocked roster retry');
+          check(false, false, true, ['v1']);
+          reads[1].resolve(list(account));
+          await until(() => !refresh.disabled, 'Roster accepted');
+        }
+      }
+      assert.equal(loads, 1 + Number(recovery) + Number(outcome === 'uncertain'));
+      assert.equal(ui.get('.settings-save-bar').hidden, true);
+      assert.equal(ui.get(name).value, outcome === 'committed' ? 'Draft' : account.displayName);
+      edit(name, 'Next change');
+      available(staffRowButton('30', 'Save changes')).click();
+      await until(() => staffWrites(ui).length === 2 && !form.inert, 'Next staff version');
+      check(true, false, false, ['v1', verifiedVersion]);
+      available(staffRowButton('30', 'Cancel')).click();
+      click('#settings-nav-patron');
+      edit(note, 'Next settings edit');
+      click('#settings-save');
+      await until(() => staffWrites(ui).length === 3 && !form.inert, 'Accepted catalog permits Save');
+      assert.equal(JSON.parse(staffWrites(ui)[2].init.body).version, 'settings-v2');
     }));
 }
 
@@ -3663,6 +3793,7 @@ test('Settings lifecycle retires Discard progress as soon as a mutation supersed
     write.resolve(response(400, { message: 'Logo change rejected' }));
     await until(() => !ui.get('#settings-form').inert, 'Mutation settled');
     assert.doesNotMatch(detail.textContent, /Discarding/);
+    assert.match(detail.textContent, /organization list is unavailable/i, 'Canceled before the catalog was verified');
   }));
 
 for (const operation of ['system reload', 'save', 'reset']) {

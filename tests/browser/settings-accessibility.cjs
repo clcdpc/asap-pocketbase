@@ -3013,7 +3013,7 @@ async function verifyStaffRecovery(page, scan) {
   let reads = 0, writes = 0;
   await page.route('https://asap.test/api/asap/staff/users', route => {
     reads++;
-    if (reads === 2) return route.fulfill({ status: 503, json: { message: 'Roster review unavailable' } });
+    if (reads === 2 || reads === 3) return route.fulfill({ status: 503, json: { message: 'Roster review unavailable' } });
     return route.fulfill({ json: { users } });
   });
   await page.route('https://asap.test/api/asap/staff/users/30', route => {
@@ -3037,13 +3037,17 @@ async function verifyStaffRecovery(page, scan) {
     assert.equal(await page.locator('#staff-access-status').textContent(), '');
     assert.doesNotMatch(await settings.ariaSnapshot(), /Roster review unavailable/);
   };
+  await decideConfirmation(page, () => page.locator('#settings-discard').press('Enter'), dialog => dialog.accept());
+  const partial = page.locator('#settings-roster-status');
+  await partial.filter({ hasText: /refresh roster/i }).waitFor();
   await page.locator('[data-staff-id="30"]').getByRole('button', { name: 'Save changes' }).press('Enter');
   await header.filter({ hasText: 'uncertain' }).waitFor();
+  assert.match(await partial.innerText(), /staff drafts.*reload settings/i);
   assert.match(await status.textContent(), /uncertain.*503/);
   await page.locator('#settings-form[inert]:not([aria-busy])').waitFor();
   assert.equal(await page.evaluate(() => document.activeElement.id), 'settings-refresh', 'Uncertain Save leaves keyboard access to recovery');
   await page.locator('#settings-refresh').press('Enter');
-  await settings.getByText(/Roster review unavailable/).first().waitFor();
+  await page.locator('#staff-verification-status').filter({ hasText: /Roster review unavailable/ }).waitFor();
   assert.equal(await page.locator('#settings-form').evaluate(form => form.inert), true);
   // Playwright's DOM snapshot can include inert descendants. Inspect what Chromium exposes.
   const evidence = await page.context().newCDPSession(page);
@@ -3052,11 +3056,14 @@ async function verifyStaffRecovery(page, scan) {
   const locked = nodes.filter(node => !node.ignored && node.role.value === 'StaticText')
     .map(node => node.name.value).join(' ');
   assert.match(locked, /uncertain/i);
+  assert.match(locked, /reload settings/i);
+  assert.doesNotMatch(locked, /refresh roster/i);
   assert.ok(locked.includes('Roster review unavailable'), 'The locked roster failure must reach the accessibility tree');
   await scan('locked-staff-review-failed');
   await page.locator('#settings-refresh').press('Enter');
   await page.locator('#settings-form:not([inert])').waitFor();
-  assert.equal(reads, 3);
+  assert.equal(reads, 4);
+  assert.equal(await partial.textContent(), '');
   for (const { id } of users) assert.equal(await name(id).inputValue(), 'Draft ' + id);
   await checkResolved();
   await name('31').fill('Still editing');

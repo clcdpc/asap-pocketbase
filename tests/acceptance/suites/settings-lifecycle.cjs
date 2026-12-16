@@ -243,6 +243,9 @@ async function review(t) {
   const { page } = t;
   const [editor] = await open(t, 1);
   await editor.name.fill('Committed name');
+  await read(t, 'discard', 'fail', async () => assert.ok(await editor.save.isEnabled()));
+  const partial = page.locator('#settings-roster-status');
+  assert.match(await partial.innerText(), /staff drafts.*refresh roster/i);
   await nextRoster(t, 'fail');
   const saved = await save(t, editor, editor.user.version);
   const reload = page.locator('#settings-refresh'), verification = page.locator('#staff-verification-status[role="status"]');
@@ -256,13 +259,18 @@ async function review(t) {
     assert.ok(await page.locator('#settings-form[inert]').isVisible());
     assert.match(await verification.innerText(), /committed/i);
     assert.ok((await verification.innerText()).includes(cause));
-    assert.ok((await accessibleText(page)).includes(cause));
+    const exposed = await accessibleText(page);
+    assert.ok(exposed.includes(cause));
+    assert.match(exposed, /reload settings/i);
+    assert.doesNotMatch(exposed, /refresh roster|staff drafts/i);
+    assert.match(await partial.innerText(), /roster.*reload settings/i);
     assert.equal(t.mutations.length, 3, 'Failed verification cannot replay a committed staff save');
   }
   await checkpoint(page, t.directory, t.id + '-locked');
   await reload.press('Enter');
   await settled(page);
   assert.equal(await verification.textContent(), '');
+  assert.equal(await partial.textContent(), '');
   assert.equal(await editor.name.inputValue(), 'Committed name');
   assert.equal((await persisted(t, editor.user.id)).version, saved.version);
   await evidence(t, 3, { submitted: editor.user.version, persisted: saved.version, incompleteKeptLocked: true });
@@ -274,8 +282,15 @@ async function returnedAccount(t) {
   await peer.name.fill('Peer one');
   // The first GET alone omits the edited owner. A second real roster
   // establishes return at the original SQL version without a silent rebase.
-  await nextRoster(t, rows => rows.filter(row => row.id !== retained.user.id));
-  const first = await save(t, peer, peer.user.version);
+  const version = await t.page.locator('#settings-version').inputValue();
+  let first;
+  await read(t, 'discard', 'fail', async () => {
+    await nextRoster(t, rows => rows.filter(row => row.id !== retained.user.id));
+    first = await save(t, peer, peer.user.version);
+  });
+  assert.equal(await t.page.locator('#settings-version').inputValue(), version);
+  assert.doesNotMatch(await t.page.locator('#settings-save-detail').innerText(), /organization list is unavailable/i);
+  assert.equal(await t.page.locator('#settings-roster-status').textContent(), '');
   assert.equal(await retained.name.inputValue(), 'Retained edit');
   assert.ok(await retained.save.isDisabled());
   assert.match(await retained.row.innerText(), /no longer.*roster.*retained/i);

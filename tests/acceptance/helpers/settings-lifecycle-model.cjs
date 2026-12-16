@@ -83,6 +83,17 @@ function readModel(sequence) {
   };
 }
 
+// Continue the same Discard at both roster boundaries. A rejected Save
+// leaves the edit cancelable. Only a verified Save releases recovery.
+function compositionCases() {
+  return ['pending', 'partial'].flatMap(boundary =>
+    ['rejected', 'committed', 'uncertain'].map(outcome => ({
+      boundary, outcome, partial: boundary === 'partial',
+      retained: outcome !== 'committed', recovery: outcome !== 'rejected',
+      verifiedVersion: outcome === 'committed' ? 'v2' : 'v1'
+    })));
+}
+
 function reviewCases() {
   // Only a complete, current read can release a mutation obligation.
   const cases = [];
@@ -111,4 +122,4 @@ function contextCases() {
   })));
 }
 
-module.exports = { browserCases, expectedRead, readCases, readModel, reviewCases, feedbackCases, contextCases };
+module.exports = { browserCases, expectedRead, readCases, readModel, compositionCases, reviewCases, feedbackCases, contextCases };
