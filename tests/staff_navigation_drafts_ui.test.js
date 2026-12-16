@@ -1197,6 +1197,56 @@ for (const [active, change] of [[true, 'version'], [false, 'version'], [true, 'a
     }));
 }
 
+test('Settings exploration competing Add and existing staff editors require a choice before either can submit', () =>
+  fixture('?stage=settings&settingsScope=system', async ui => {
+    const account = rosterAccount('v1');
+    ui.setApi(({ pathname, init }) => {
+      if (init.method === 'PUT') return response(400, {});
+      if (pathname.endsWith('/users')) return response(200, { users: [account] });
+    });
+    ui.get('#settings-nav-staff').click();
+    await until(() => ui.get(staffRow('30')), 'Initial account');
+    available(ui.get('.settings-staff-summary')).click();
+    ui.edit(staffName('30'), 'Keep this edit');
+    const save = staffRowButton('30', 'Save changes'), detail = ui.get('#settings-save-detail');
+    assert.match(detail.textContent, /save changes/i);
+    available(ui.get('#staff-add-toggle')).click();
+    ui.edit('#staff-add-email', 'new@example.org');
+    const add = ui.get('#staff-add-submit');
+    const assertChoice = control => {
+      assert.match(control.textContent, /cancel/i);
+      assert.doesNotMatch(control.textContent, /\bsave\b|use add staff/i);
+    };
+    assertChoice(detail);
+    for (const action of [add, save]) {
+      available(action).click();
+      await settle();
+      assertChoice(ui.get('#settings-message'));
+      assert.deepEqual(submittedChanges(ui), []);
+    }
+    available(ui.get('#staff-add-cancel')).click();
+    assert.match(detail.textContent, /save changes/i);
+    ui.get('#settings-nav-patron').click();
+    const original = ui.get('#patron-login-note').value;
+    ui.edit('#patron-login-note', 'Competing settings');
+    assertChoice(detail);
+    available(ui.get('#settings-save')).click();
+    await settle();
+    assertChoice(ui.get('#settings-message'));
+    ui.get('#settings-nav-staff').click();
+    available(save).click();
+    await settle();
+    assertChoice(ui.get('#settings-message'));
+    assert.deepEqual(submittedChanges(ui), []);
+    ui.get('#settings-nav-patron').click();
+    ui.edit('#patron-login-note', original);
+    ui.get('#settings-nav-staff').click();
+    assert.match(detail.textContent, /save changes/i);
+    available(save).click();
+    await until(() => staffWrites(ui).length && !ui.get('#settings-form').inert, 'Admitted after Cancel');
+    assert.deepEqual(submittedChanges(ui), [staffPut(account, 'Keep this edit')]);
+  }));
+
 for (const { action, method, suffix, active } of lifecycle.removedCases()) {
   test('Settings exploration ownership removed after rejected ' + action, () =>
     fixture('?stage=settings&settingsScope=system', async ui => {

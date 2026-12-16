@@ -1509,6 +1509,11 @@ export function createSettingsController({
         (focus === document.body || dom.saveBar.contains(focus))) target.focus();
   }
 
+  function restoreRosterFocus(hadFocus) {
+    restoreSettingsActionFocus(hadFocus && document.activeElement === document.body,
+      dom.staffRefresh.disabled ? dom.staffShowInactive : dom.staffRefresh);
+  }
+
   function hasSettingsDraft() {
     return state.data !== null && !state.awaitingReloadMutation &&
       settingsDraftChanged(state.baselineSnapshot, state.baselineOwnership);
@@ -1528,13 +1533,20 @@ export function createSettingsController({
 
   function staffDraftGuidance(handles = staffDrafts.keys()) {
     const instructions = new Set();
+    const competing = 'Copy edits you need to keep, then cancel competing staff edits or revert other Settings changes.';
     let editable = false;
     for (const handle of handles) {
+      if (handle === settingsDraft && hasStaffDraft()) {
+        instructions.add(competing);
+        continue;
+      }
       const draft = staffDrafts.get(handle);
       if (!draft?.dirty()) continue;
       if (state.pendingMutation) return 'Wait for the current change to finish before reviewing staff edits.';
       const recovery = draft.recovery();
       if (recovery) instructions.add(recovery);
+      else if (!drafts.admit({ consumes: handle, preserves: draft.preserves?.() }).allowed) instructions.add(competing);
+      else if (handle === staffCreateDraft) instructions.add('Use Add staff or cancel the new account.');
       else editable = true;
     }
     if (editable) instructions.add(instructions.size
@@ -1553,7 +1565,7 @@ export function createSettingsController({
     const dirty = () => ownerRoot.isConnected && state.staff !== null && !state.awaitingReloadMutation && controls.some((control, index) => control.value !== baseline[index]);
     const handle = drafts.register({ root: ownerRoot, kind, isDirty: dirty, metadata });
     staffDrafts.set(handle, { root: ownerRoot, dirty,
-      recovery: () => staffCorrection(...controls) || 'Use Add staff or cancel the new account.' });
+      recovery: () => staffCorrection(...controls) });
     return handle;
   }
 
@@ -2498,7 +2510,7 @@ export function createSettingsController({
         drafts.release(record.draft); staffDrafts.delete(record.draft); rosterDrafts.delete(record.draft);
         staffRows.delete(id); row.remove();
         drafts.touch(); updateDirtyState();
-        restoreSettingsActionFocus(hadFocus, dom.staffRefresh.disabled ? dom.staffShowInactive : dom.staffRefresh);
+        restoreRosterFocus(hadFocus);
         setStaffStatus('Draft discarded. The account is no longer in the current roster.', '', 'discard');
         return;
       }
@@ -2506,10 +2518,11 @@ export function createSettingsController({
       notice.textContent = 'Unsaved edits discarded.';
       email.focus();
     });
+    const values = () => ({ email: clean(email.value), displayName: clean(displayName.value),
+      role: role.value, organizationId: role.value === 'super_admin' ? 1 : Number(organization.value) });
     listen(save, 'click', () => {
       if (record.conflict || !validateStaffValues(email, role, organization)) return;
-      void updateStaffUser(id, record.version, { email: clean(email.value), displayName: clean(displayName.value),
-        role: role.value, organizationId: role.value === 'super_admin' ? 1 : Number(organization.value) }, record.draft);
+      void updateStaffUser(id, record.version, values(), record.draft);
     });
     listen(lifecycle, 'click', () => changeStaffAccess(record));
     record.reset();
@@ -2536,8 +2549,10 @@ export function createSettingsController({
           return record.unavailable ? cancel : email;
         } }];
     } });
-    staffDrafts.set(record.draft, { root: row, recovery: record.recovery, dirty: () => row.isConnected && (!state.awaitingReloadMutation ||
-      state.awaitingReloadMutation.preserves?.includes(record.draft)) && record.dirty() });
+    staffDrafts.set(record.draft, { root: row, recovery: record.recovery,
+      preserves: () => preservedStaffDrafts(id, values(), record.draft),
+      dirty: () => row.isConnected && (!state.awaitingReloadMutation ||
+        state.awaitingReloadMutation.preserves?.includes(record.draft)) && record.dirty() });
     rosterDrafts.add(record.draft);
     record.accept(user, true);
     if (returningStaffEditors.has(id)) setOpen(true);
@@ -3157,16 +3172,20 @@ export function createSettingsController({
     }
   }
 
-  async function mutateStaffUser(path, options, successMessage, staffId, consumes) {
-    const focused = document.activeElement;
-    const expectedActive = property(staffRows.get(String(staffId))?.user, 'active') !== false;
+  function preservedStaffDrafts(staffId, values, consumes) {
     // Only a mounted roster PUT preserves other mounted roster drafts. A change
     // to the actor's session identity retires those owners, so it must wait.
     const keepsActor = String(staffId) !== String(state.staff?.id) ||
-      (clean(options.body.email)?.toLowerCase() === clean(state.staff?.authenticationEmail)?.toLowerCase() &&
-        options.body.role === state.staff?.role && Number(options.body.organizationId) === Number(state.staff?.organizationId));
-    const preserves = options.method === 'PUT' && rosterDrafts.has(consumes) && keepsActor
+      (clean(values.email)?.toLowerCase() === clean(state.staff?.authenticationEmail)?.toLowerCase() &&
+        values.role === state.staff?.role && Number(values.organizationId) === Number(state.staff?.organizationId));
+    return rosterDrafts.has(consumes) && keepsActor
       ? [...staffRows.values()].filter(record => record.row.isConnected && record.dirty() && record.draft !== consumes).map(record => record.draft) : [];
+  }
+
+  async function mutateStaffUser(path, options, successMessage, staffId, consumes) {
+    const focused = document.activeElement;
+    const expectedActive = property(staffRows.get(String(staffId))?.user, 'active') !== false;
+    const preserves = options.method === 'PUT' ? preservedStaffDrafts(staffId, options.body, consumes) : [];
     const mutation = beginSettingsMutation('administration-staff-mutation', consumes, preserves);
     if (!mutation) return;
     mutation.staffId = staffId;
@@ -3378,6 +3397,8 @@ export function createSettingsController({
       setStaffStatus(staffRows.has(id) && !record.unavailable
         ? 'This account changed. Review its current access before confirming again.'
         : 'This account is no longer in the current roster. Review staff access.', 'warning');
+      // A roster update can remove or hide the opener while the dialog holds focus.
+      restoreRosterFocus(!record.row.isConnected || record.row.hidden);
       return;
     }
     if (!approved) return;
@@ -3927,6 +3948,7 @@ export function createSettingsController({
   async function testPolaris() {
     if (disposed || !state.staff || !state.visible || !root.isConnected || !isSystem() ||
         state.pendingMutation || state.awaitingReload || polarisTest) return;
+    const staffEdits = snapshotStaffEdits();
     if (isDirty() && !await confirmSettings('Test saved Polaris configuration?',
       'Test the saved Polaris configuration and discard current unsaved edits?', 'Discard edits and test', 'danger')) return;
     if (polarisTest) return;
@@ -3935,7 +3957,7 @@ export function createSettingsController({
     dom.testPolaris.disabled = true;
     setPolarisFeedback(dom.polarisResult, 'Testing saved Polaris connection...');
     try {
-      if (isDirty() && !await load({ silent: true, owner: operation,
+      if (isDirty() && !await load({ silent: true, owner: operation, staffEdits,
         report: () => setPolarisFeedback(dom.polarisResult, 'The Polaris connection test could not start because saved settings could not be reloaded.', 'error') })) return;
       if (!isSettingsOperationCurrent(operation)) return;
       setPolarisFeedback(dom.polarisResult, 'Testing saved Polaris connection...');

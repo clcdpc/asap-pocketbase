@@ -3157,6 +3157,25 @@ async function verifyUnavailableCancel(page, prove, scan) {
   }
   await refresh.press('Enter');
   await page.locator('#staff-refresh:enabled').waitFor();
+  // The decision owns focus when its opener disappears during the read.
+  // The roster cannot restore keyboard focus until the modal has retired.
+  await page.locator('.settings-staff-summary').press('Enter');
+  await page.locator('#settings-nav-patron').press('Enter');
+  const pending = Promise.withResolvers();
+  await page.route(endpoint, async route => {
+    await pending.promise;
+    await route.fulfill({ json: { users: [] } });
+  }, { times: 1 });
+  try {
+    await Promise.all([page.waitForRequest(endpoint), page.locator('#settings-nav-staff').press('Enter')]);
+    await page.getByRole('button', { name: 'Deactivate', exact: true }).press('Enter');
+    await page.locator('#confirmation-dialog[open]').waitFor();
+  } finally { pending.resolve(); }
+  await page.locator('#confirmation-dialog').waitFor({ state: 'hidden' });
+  assert.equal(await page.locator('.settings-staff-row').count(), 0);
+  await prove(refresh);
+  await refresh.press('Enter');
+  await page.locator('#staff-refresh:enabled').waitFor();
 }
 
 async function runSourceComponents(artifacts) {

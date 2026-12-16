@@ -114,7 +114,7 @@ Stalled, missing, incomplete, failed and projected reads are controlled GET
 conditions. Projected values are never submitted as SQL versions. Browser
 snapshots cover Chromium accessibility, while human acceptance stays with #398.
 
-The fast harness runs 122 sequences per seed. Fifteen check destinations across
+The fast harness runs 123 sequences per seed. Fifteen check destinations across
 catalog changes, rejections, saved access and role transitions. It crosses three read actions,
 three edit states and three outcomes, then checks 14 owner and timing variants,
 four validation/rejection orders, four recovery paths, two category round
@@ -126,7 +126,8 @@ immediate or retried verification, available controls and both next Save
 versions. Eight Cancel cases distinguish draft lifetimes, seven check rejected
 or conflicted account actions, and five follow a 409 through a replacement roster
 read. Eleven overlapping reads check consent after an accepted reset and
-nine decisions check lifecycle admission against the latest account.
+nine decisions check lifecycle admission against the latest account. One
+journey checks competing Add, existing account and Settings edits.
 The disposable journeys also exercise repeated edits after a roster discard,
 an obsolete confirmation, cross-category conflict instructions in Chromium's
 accessibility tree and explicit Save after recovery.
