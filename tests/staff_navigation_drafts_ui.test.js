@@ -1141,6 +1141,139 @@ test('Settings exploration review incomplete configuration preserves edits', () 
     assert.deepEqual(submittedChanges(ui), []);
   }));
 
+for (const scope of ['system', '2']) {
+  test('Settings exploration closure staged configuration ' + scope, () =>
+    fixture('?stage=settings&settingsScope=' + scope, async ui => {
+      let rosters = 0, reads = 0, corrupt;
+      ui.setApi(({ pathname, init }) => {
+        if (pathname.endsWith('/users')) return response(200, { users: [rosterAccount('v' + ++rosters)] });
+        if (pathname.endsWith('/patron-codes')) return response(503, {});
+        if (pathname.endsWith('/promotion-toms')) return response(200, { data: [null] });
+        if (!pathname.endsWith('/settings')) return;
+        reads++;
+        const next = settingsSnapshot(scope);
+        next.version = 'settings-v2';
+        next.stored.configuredSystem.patron.loginNote = next.ui_text.loginNote = 'Server';
+        if (scope === '2') Object.assign(next.stored.libraryOverride, { patron: null, workflow: null, email: null });
+        corrupt?.(next);
+        return response(200, { code: 'ok', data: next });
+      });
+      ui.get('#settings-nav-staff').click();
+      await until(() => ui.get(staffRow('30')), 'Initial roster');
+      ui.get('.settings-staff-summary').click();
+      ui.edit(staffName('30'), 'Staff draft');
+      ui.get('#settings-nav-patron').click();
+      ui.edit('#patron-login-note', 'Note draft');
+      ui.allowDiscard();
+      const refresh = async selector => {
+        const before = reads;
+        available(ui.get(selector)).click();
+        await until(() => reads > before && !ui.get('#settings-form').inert, 'Configuration result');
+        assert.equal(reads, before + 1);
+      };
+      for (corrupt of [
+        data => { data.customizations = { sectionsByLibrary: { 2: {} } }; },
+        data => { delete data.stored.formatRules; },
+        data => { data.stored.templates = [null]; },
+        data => { data.stored.autoClaimRules = [{}]; },
+        data => { delete data.stored.origins; },
+        data => { data.effective.customFields = [{}]; },
+        data => { data.staffTemplateDefinitions = [{ templateKey: 'staff_new_request', placeholders: [null] }]; },
+        data => { delete data.version; }
+      ]) {
+        await refresh(reads % 2 ? '#settings-refresh' : '#settings-discard');
+        assert.equal(ui.get('#settings-version').value, 'settings-v1');
+        assert.equal(ui.get('#patron-login-note').value, 'Note draft');
+        assert.equal(ui.get(staffName('30')).value, 'Staff draft');
+        assert.equal(rosters, 1);
+        assert.match(ui.get('#settings-message').textContent, /incomplete|malformed|invalid/i);
+        assert.deepEqual(submittedChanges(ui), []);
+      }
+      corrupt = null;
+      await refresh('#settings-discard');
+      assert.equal(rosters, 2);
+      assert.equal(ui.get('#settings-version').value, 'settings-v2');
+      assert.equal(ui.get('#patron-login-note').value, 'Server');
+      assert.equal(ui.get(staffName('30')).value, 'Account 30 v2');
+      assert.deepEqual(submittedChanges(ui), []);
+    }));
+}
+
+test('Settings exploration closure scope preparation validates before departure', () =>
+  fixture('?stage=settings&settingsScope=system#settings-patron', async ui => {
+    ui.edit('#patron-login-note', 'Keep my original edit');
+    ui.allowDiscard();
+    let reads = 0;
+    ui.setApi(({ pathname }) => {
+      if (!pathname.endsWith('/settings')) return;
+      const next = settingsSnapshot('2');
+      next.version = 'settings-v2';
+      if (++reads === 1) delete next.stored.providers;
+      return response(200, next);
+    });
+    selectSettingsScope(ui, '2');
+    await until(() => reads && (ui.get('#settings-scope').value === 'system' || ui.params().get('settingsScope') === '2'), 'Scope result');
+    assert.equal(ui.params().get('settingsScope'), 'system');
+    assert.equal(ui.get('#settings-version').value, 'settings-v1');
+    assert.equal(ui.get('#patron-login-note').value, 'Keep my original edit');
+    selectSettingsScope(ui, '2');
+    await until(() => ui.params().get('settingsScope') === '2', 'Fresh consent and complete scope');
+    assert.equal(ui.get('#settings-version').value, 'settings-v2');
+    assert.equal(ui.confirms.length, 2);
+    assert.deepEqual(submittedChanges(ui), []);
+  }));
+
+for (const outcome of ['committed', 'uncertain', 'staff uncertain']) {
+  test('Settings exploration closure configuration verification ' + outcome, () =>
+    fixture('?stage=settings&settingsScope=2#settings-patron', async ui => {
+      const staff = outcome === 'staff uncertain', committed = outcome === 'committed';
+      const form = ui.get('#settings-form'), account = rosterAccount('v1');
+      let reads = 0, rosters = 0;
+      ui.setApi(({ pathname, init }) => {
+        if (init.method !== 'GET') return committed
+          ? response(200, { code: 'saved', data: { orgId: '2', version: 'settings-v2' } })
+          : response(503, { message: 'Unavailable' });
+        if (pathname.endsWith('/users')) return response(200, { users: [rosterAccount('v' + ++rosters)] });
+        if (!pathname.endsWith('/settings')) return;
+        const next = settingsSnapshot('2');
+        next.version = 'settings-v2';
+        next.stored.libraryOverride.patron.loginNote = 'Server';
+        if (++reads === 1) delete next.stored.formatRules;
+        if (reads === 2) next.stored.templates = [null];
+        return response(200, next);
+      });
+      if (staff) {
+        ui.get('#settings-nav-staff').click();
+        await until(() => ui.get(staffRow('30')), 'Initial roster');
+        ui.get('.settings-staff-summary').click();
+      }
+      const field = staff ? staffName('30') : '#patron-login-note';
+      ui.edit(field, 'My edit');
+      available(staff ? staffRowButton('30', 'Save changes') : ui.get('#settings-save')).click();
+      await until(() => submittedChanges(ui).length && !form.hasAttribute('aria-busy'), 'Mutation settled');
+      const expected = [staff ? staffPut(account, 'My edit') : ['POST', '/api/asap/staff/settings',
+        { orgId: '2', version: 'settings-v1', workflow: {}, patron: { loginNote: 'My edit' }, email: {} }]];
+      assert.equal(reads, committed ? 1 : 0);
+      ui.allowDiscard();
+      for (let attempt = 1; attempt <= 3; attempt++) {
+        if (!committed || attempt !== 1) available(ui.get('#settings-refresh')).click();
+        await until(() => reads === attempt && !ui.get('#settings-refresh').disabled, 'Verification ' + attempt);
+        assert.deepEqual(submittedChanges(ui), expected);
+        if (attempt === 3) break;
+        assert.equal(form.inert, true);
+        assert.equal(ui.get('#settings-version').value, 'settings-v1');
+        assert.equal(ui.get(field).value, 'My edit');
+        assert.equal(ui.get('.settings-save-bar').hidden, false);
+        assert.match(ui.get('#settings-save-title').textContent, committed ? /saved/i : /uncertain/i);
+        assert.match(ui.get('#settings-save-detail').textContent, committed ? /save committed/i : /may have committed/i);
+        assert.match(visibleStaffNotices(ui, '#settings-view'), /incomplete|malformed/i);
+      }
+      assert.equal(form.inert, false);
+      assert.equal(ui.get('#settings-version').value, 'settings-v2');
+      assert.equal(ui.get(field).value, staff ? 'Account 30 v2' : 'Server');
+    }));
+}
+
 for (const cancel of [false, true]) {
   test('Settings exploration review Staff visit during configuration ' + (cancel ? 'cancellation' : 'acceptance'), () =>
     fixture('?stage=settings&settingsScope=system#settings-patron', async ui => {
@@ -1196,32 +1329,63 @@ test('Settings exploration review roster permits local group reset', () =>
     assert.deepEqual(submittedChanges(ui), []);
   }));
 
-test('Settings exploration review roster retry retires cancellation', () =>
-  fixture('?stage=settings&settingsScope=system', async ui => {
-    const gate = Promise.withResolvers();
+for (const [first, retry] of [['staff-refresh', 'staff-refresh'], ['settings-discard', 'staff-refresh'],
+  ['settings-refresh', 'automatic'], ['settings-refresh', 'settings-refresh']]) {
+  test('Settings exploration closure cancellation ' + first + ' then ' + retry, () =>
+  fixture('?stage=settings&settingsScope=' + (retry === 'automatic' ? 'system' : '2'), async ui => {
+    const gate = Promise.withResolvers(), latest = Promise.withResolvers();
+    const draft = first === 'settings-discard';
+    const notices = () => ui.get('#app-status').textContent + visibleStaffNotices(ui, '#settings-view');
     let reads = 0;
     ui.setApi(({ pathname }) => {
       if (!pathname.endsWith('/users')) return;
       if (++reads === 2) return gate.promise;
-      return response(200, { users: [rosterAccount('v' + reads)] });
+      if (reads === 1) return response(200, { users: [rosterAccount('v1')] });
+      if (draft && reads === 3) return response(503, { message: 'Roster unavailable' });
+      if (draft && reads === 4) return response(200, { users: [{}] });
+      return latest.promise;
     });
     ui.get('#settings-nav-staff').click();
     await until(() => ui.get(staffRow('30')), 'Initial roster');
-    available(ui.get('#staff-refresh')).click();
+    if (draft) {
+      available(ui.get('#staff-add-toggle')).click();
+      ui.edit('#staff-add-email', 'one@example.org');
+      ui.allowDiscard();
+    }
+    available(ui.get('#' + first)).click();
     await until(() => reads === 2, 'Explicit refresh');
     available(ui.get('#settings-cancel-loading')).click();
     assert.match(ui.get('#app-status').textContent, /canceled/i);
-    available(ui.get('#staff-refresh')).click();
+    assert.match(ui.get('#settings-message').textContent, /canceled/i);
+    if (draft) {
+      for (const failure of [/Roster unavailable/, /incomplete/]) {
+        available(ui.get('#staff-refresh')).click();
+        await until(() => failure.test(notices()) && !ui.get('#staff-refresh').disabled, 'Retry failed');
+        assert.equal(ui.get('#staff-add-email').value, 'one@example.org');
+      }
+    }
+    if (retry === 'automatic') {
+      ui.get('#settings-nav-patron').click();
+      ui.get('#settings-nav-staff').click();
+    } else available(ui.get('#' + retry)).click();
+    await until(() => reads === (draft ? 5 : 3), 'Fresh roster request');
+    const progress = notices();
+    latest.resolve(response(200, { users: [rosterAccount('v3')] }));
     await until(() => ui.get(staffName('30')).value === 'Account 30 v3', 'Retry accepted');
     gate.resolve(response(200, { users: [rosterAccount('v2')] }));
     await new Promise(resolve => setImmediate(resolve));
     assert.equal(ui.get(staffName('30')).value, 'Account 30 v3');
-    assert.equal(reads, 3);
-    assert.doesNotMatch(visibleStaffNotices(ui, '#settings-view') + ui.get('#app-status').textContent, /canceled/i);
+    assert.equal(ui.get('#staff-add-email').value, '');
+    assert.equal(reads, draft ? 5 : 3);
+    assert.deepEqual(submittedChanges(ui), []);
+    assert.doesNotMatch(notices(), /canceled|values were kept|Roster unavailable|incomplete/i);
+    assert.doesNotMatch(progress, /canceled|values were kept/i);
   }));
+}
 
-for (const action of ['Save changes', 'Add', 'Deactivate', 'Reactivate', 'Settings', 'actor change']) {
-  test('Settings exploration boundary session before ' + action, () =>
+for (const refusal of [null, 401, 403]) for (const action of ['Save changes', 'Add', 'Deactivate', 'Reactivate', 'Settings', 'actor change']) {
+  if (refusal && action === 'actor change') continue;
+  test((refusal ? 'Settings exploration closure write refusal ' + refusal + ' ' : 'Settings exploration boundary session before ') + action, () =>
     fixture('?stage=settings&settingsScope=' + (action === 'Settings' ? '2' : 'system'), async ui => {
       const user = { ...rosterAccount('v1'), active: action !== 'Reactivate' };
       ui.setApi(({ pathname }) => pathname.endsWith('/users') ? response(200, { users: [user] }) : undefined);
@@ -1241,13 +1405,20 @@ for (const action of ['Save changes', 'Add', 'Deactivate', 'Reactivate', 'Settin
       ui.allowDiscard();
       let checks = 0;
       const attempts = [];
+      const expected = settings ? ['POST', '/api/asap/staff/settings', {
+        orgId: '2', version: 'settings-v1', workflow: {}, patron: { loginNote: value }, email: {}
+      }] : add ? ['POST', '/api/asap/staff/users', { email: value, role: 'staff', organizationId: 2 }]
+        : edited ? staffPut(user, value) : [user.active ? 'DELETE' : 'POST',
+          '/api/asap/staff/users/30' + (user.active ? '' : '/reactivate'), { version: 'v1' }];
       ui.setApi(({ pathname, init, staff }) => {
-        if (pathname.endsWith('/session') && ++checks === 1) {
+        if (pathname.endsWith('/session') && ++checks === 1 && !refusal) {
           return retire ? response(200, { authenticated: true, accessAllowed: true, staff: { ...staff, id: '21' } })
             : response(503, { message: 'Session check temporarily unavailable.' });
         }
         if (init.method !== 'GET') {
           attempts.push([init.method, pathname, JSON.parse(init.body)]);
+          if (refusal === 401) return response(401, { code: 'staff_session_invalid' });
+          if (refusal === 403) return response(403, { code: 'staff_scope_forbidden', accessAllowed: false });
           return response(400, { message: 'Deliberate retry' });
         }
       });
@@ -1255,6 +1426,14 @@ for (const action of ['Save changes', 'Add', 'Deactivate', 'Reactivate', 'Settin
       await until(() => ui.get('#workspace').hidden || /uncertain|temporarily unavailable/i.test(
         visibleStaffNotices(ui, '#settings-view') + ui.get('#settings-save-detail').textContent), 'Session result');
       assert.equal(checks, 1);
+      if (refusal) {
+        assert.deepEqual(attempts, [expected]);
+        assert.equal(ui.get('#workspace').hidden, true);
+        const message = ui.get('#signed-out-message').textContent;
+        assert.doesNotMatch(message, /uncertain|may have committed|check saved values/i);
+        assert.match(message, refusal === 401 ? /session ended/i : /access is not currently available/i);
+        return;
+      }
       assert.deepEqual(attempts, []);
       if (retire) {
         assert.equal(ui.get('#workspace').hidden, true);
@@ -1267,14 +1446,37 @@ for (const action of ['Save changes', 'Add', 'Deactivate', 'Reactivate', 'Settin
       available(trigger).click();
       await until(() => attempts.length && !ui.get('#settings-form').inert, 'Deliberate retry');
       assert.equal(checks, 2);
-      if (settings) {
-        assert.deepEqual(attempts, [['POST', '/api/asap/staff/settings', {
-          orgId: '2', version: 'settings-v1', workflow: {}, patron: { loginNote: value }, email: {}
-        }]]);
-      } else assert.deepEqual(attempts, [add ? ['POST', '/api/asap/staff/users', { email: value, role: 'staff', organizationId: 2 }]
-        : edited ? staffPut(user, value) : [user.active ? 'DELETE' : 'POST',
-          '/api/asap/staff/users/30' + (user.active ? '' : '/reactivate'), { version: 'v1' }]]);
+      assert.deepEqual(attempts, [expected]);
     }, { staff: { tenantId: 'preparation', authenticationEmail: 'admin@example.org' } }));
+}
+
+for (const result of ['unrecognized 401', 'rejected', 'committed']) {
+  test('Settings exploration closure access loss after ' + result, () =>
+    fixture('?stage=settings&settingsScope=2', async ui => {
+      const user = rosterAccount('v1');
+      let reads = 0;
+      ui.setApi(({ pathname, init }) => {
+        if (pathname.endsWith('/users')) return ++reads === 1 ? response(200, { users: [user] })
+          : response(401, { code: 'staff_session_invalid' });
+        if (init.method !== 'PUT') return;
+        if (result === 'unrecognized 401') return response(401, {});
+        if (result === 'rejected') return response(409, { code: 'stale_version' });
+        return response(200, { user: { ...user, version: 'v2', displayName: 'My edit' },
+          cleanup: { rulesDeactivated: 2, openTitleClaimsCleared: 3, openAdditionalCopyClaimsCleared: 4 } });
+      });
+      ui.get('#settings-nav-staff').click();
+      await until(() => ui.get(staffRow('30')), 'Initial roster');
+      ui.get('.settings-staff-summary').click();
+      ui.edit(staffName('30'), 'My edit');
+      available(staffRowButton('30', 'Save changes')).click();
+      await until(() => ui.get('#workspace').hidden, 'Access retired');
+      assert.deepEqual(submittedChanges(ui), [staffPut(user, 'My edit')]);
+      assert.equal(reads, result === 'unrecognized 401' ? 1 : 2);
+      const message = ui.get('#signed-out-message').textContent;
+      if (result === 'unrecognized 401') return assert.match(message, /outcome is uncertain/i);
+      assert.doesNotMatch(message, /uncertain|may have committed/i);
+      assert.match(message, result === 'committed' ? /Staff changes saved.*2.*3.*4/ : /session ended/i);
+    }, { staff: { tenantId: 'retirement', authenticationEmail: 'admin@example.org' } }));
 }
 
 for (const [active, change] of [[true, 'version'], [false, 'version'], [true, 'active'], [false, 'active'],
@@ -1283,7 +1485,7 @@ for (const [active, change] of [[true, 'version'], [false, 'version'], [true, 'a
     fixture('?stage=settings&settingsScope=system', async ui => {
       const gate = Promise.withResolvers(), original = { ...rosterAccount('v1'), active };
       const current = { ...original, ...{
-        version: { version: 'v2', notificationEmail: null }, active: { active: !active, version: 'v2' },
+        version: { version: 'v2' }, active: { active: !active, version: 'v2' },
         role: { role: 'admin' }, organization: { organizationId: 3 }
       }[change] };
       let reads = 0;
@@ -3644,7 +3846,9 @@ test('Settings reentry recovery preserves a newer failed scope announcement when
 
 test('Settings reentry rejects invalid snapshots and ignores a late failure after switching views', () =>
   fixture('?stage=settings&settingsScope=2#settings-patron', async ui => {
-    const results = [settingsSnapshot('3'), { ...settingsSnapshot('2'), version: ' ' }];
+    const incomplete = settingsSnapshot('2');
+    delete incomplete.stored.formats;
+    const results = [settingsSnapshot('3'), { ...settingsSnapshot('2'), version: ' ' }, incomplete];
     const late = Promise.withResolvers();
     let reads = 0;
     ui.setApi(({ pathname }) => {
@@ -3668,9 +3872,10 @@ test('Settings reentry rejects invalid snapshots and ignores a late failure afte
     late.resolve(response(503, { message: 'Obsolete failure' }));
     await settle();
     assert.doesNotMatch(status.textContent, /Obsolete failure/);
-    for (const count of [3, 4]) {
+    for (const count of [3, 4, 5]) {
       settings.click();
-      await until(() => reads === count && /scope or version/.test(status.textContent), 'Invalid read rejected');
+      const error = count === 5 ? /incomplete/ : /scope or version/;
+      await until(() => reads === count && error.test(status.textContent), 'Invalid read rejected');
       assert.equal(ui.get('#profile-view').hidden, false);
       assert.equal(ui.get('#settings-scope').value, '2');
       assert.equal(ui.get('#settings-version').value, 'settings-v1');
@@ -3679,7 +3884,7 @@ test('Settings reentry rejects invalid snapshots and ignores a late failure afte
     await until(() => !ui.get('#settings-view').hidden, 'Retry succeeds');
     assert.equal(ui.get('#settings-version').value, 'accepted');
     assertSettingsRecoveryRetired(ui);
-    assert.equal(reads, 5);
+    assert.equal(reads, 6);
     assert.equal(ui.calls.filter(postedCommand).length, 0);
   }));
 

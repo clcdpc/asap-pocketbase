@@ -51,7 +51,7 @@ export async function loadStaffSession(options = {}) {
 }
 
 export async function authorizedJson(path, options = {}) {
-  const { beforeDispatch, ...requestOptions } = options;
+  const { beforeDispatch, onAccessRejected, ...requestOptions } = options;
   const method = String(options.method || 'GET').toUpperCase();
   const headers = { ...(options.headers || {}) };
   let dispatched = false;
@@ -76,6 +76,13 @@ export async function authorizedJson(path, options = {}) {
   } catch (error) {
     if (!dispatched && error instanceof Error) error.beforeDispatch = true;
     options.signal?.throwIfAborted();
+    // The session observers retire the workspace synchronously. Only this
+    // request's explicit refusal can settle its outcome before they run.
+    if (dispatched && error instanceof HttpError && !error.outcomeUnknown &&
+        (error.status === 401 && error.response?.code === 'staff_session_invalid' ||
+         error.status === 403 && error.response?.code === 'staff_scope_forbidden' && error.response.accessAllowed === false)) {
+      onAccessRejected?.();
+    }
     if (error && error.status === 401 && error.response?.code !== 'staff_session_changed' &&
         sessionInvalidHandler) sessionInvalidHandler(error);
     if (error?.status === 403 && error.response?.accessAllowed === false && accessUnavailableHandler) accessUnavailableHandler(error);

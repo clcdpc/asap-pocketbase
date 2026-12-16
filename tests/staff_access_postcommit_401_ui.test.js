@@ -53,13 +53,13 @@ async function until(predicate, message) {
         systemSettings: { enabledLibraryOrgIds: [2], libraryOrgIds: [2] }, polaris: {}, configuredSystem, libraryOverride: null,
         workflow: {}, patron: {}, email: {}, origins: [], publicationOptions: [],
         commonCreators: [], allowedPatronCodeIds: [], providers: [], formats: [],
-        customFields: [], templates: [], autoClaimRules: [], branding: { hasLogo: false, altText: null }
+        customFields: [], formatRules: [], templates: [], autoClaimRules: [], branding: { hasLogo: false, altText: null }
       },
       effective: {
         allowedPatronCodeIds: [], publicationOptions: [], commonCreators: [],
         externalSearchProviders: [], formats: [], customFields: [], email: {}, logoAltText: null
       },
-      workflow: {}, ui_text: {}, emails: { templates: [] }
+      workflow: {}, ui_text: {}, emails: { templates: [] }, autoClaimStaff: []
     };
     const user = (id, name) => ({
       id, userPrincipalName: `${name.toLowerCase()}@example.org`, displayName: name,

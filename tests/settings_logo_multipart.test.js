@@ -58,6 +58,7 @@ function settingsData(organizationId) {
       providers: [],
       formats: [],
       customFields: [],
+      formatRules: [],
       templates: [],
       autoClaimRules: [],
       branding: { hasLogo: false, altText: null }

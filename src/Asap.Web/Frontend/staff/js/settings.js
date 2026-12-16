@@ -1,7 +1,7 @@
 import { authorizedJson, isAbortError } from './http.js';
 import { createLatestLoad } from '../../shared/latest-load.js';
 import { createDraftScope } from './draft-scope.js';
-import { createSettingsDomainEditors, isPickerOptionVisible, positionSettingsPicker, scrollPickerOption } from './settings-domains.js';
+import { createSettingsDomainEditors, isPickerOptionVisible, positionSettingsPicker, scrollPickerOption, validateEditorSnapshot } from './settings-domains.js';
 import { actorKey } from './session-identity.js';
 import { unconfirmedResponseError } from './mutation-outcome.js';
 import { createEmailTemplatePlaceholders, templateLabelSuffixes } from './email-template-placeholders.js';
@@ -1015,6 +1015,8 @@ export function createSettingsController({
           }
           // A later format deletion cannot undo an already confirmed Settings save.
           if (operation.outcome === 'preparing') operation.outcome = 'dispatched';
+        }, onAccessRejected() {
+          if (operation.outcome === 'dispatched') operation.outcome = 'rejected';
         } });
       } };
     holdSettingsMutation(operation);
@@ -1036,7 +1038,7 @@ export function createSettingsController({
   }
 
   function recordFailure(operation, error, message, report = notify) {
-    if (operation.outcome === 'committed') return;
+    if (operation.outcome === 'committed' || operation.outcome === 'rejected') return;
     operation.outcome = isUnconfirmedMutationFailure(error) ? 'uncertain' : 'rejected';
     if (operation.outcome !== 'uncertain') return;
     onUnconfirmed(message, operation.owner, operation);
@@ -2921,17 +2923,28 @@ export function createSettingsController({
     return encodeURIComponent(state.scope || 'system');
   }
 
-  function validSettingsConfiguration({ orgId, stored, effective }) {
+  function validateSettingsConfiguration(data) {
+    const { orgId, stored, customizations, staffTemplateDefinitions } = data;
+    const system = orgId === 'system';
     const record = value => value !== null && typeof value === 'object' && !Array.isArray(value);
     const validScope = (view, library) => record(view) &&
-      ['workflow', 'patron', 'email'].every(key => record(view[key]) || library && view[key] === null) &&
-      ['publicationOptions', 'commonCreators', 'allowedPatronCodeIds'].every(key =>
-        typeof view[key]?.exists === 'boolean' && Array.isArray(view[key].values)) &&
-      [view.providers, view.formats, view.templates].every(Array.isArray);
-    return record(stored?.systemSettings) && record(stored.polaris) && validScope(stored.configuredSystem, false) &&
-      (orgId === 'system' || validScope(stored.libraryOverride, true)) &&
-      [stored.templates, stored.customFields, stored.autoClaimRules,
-        effective?.formats, effective?.externalSearchProviders, effective?.customFields].every(Array.isArray);
+      ['workflow', 'patron', 'email'].every(key => record(view[key]) || library && view[key] === null);
+    if (!record(stored?.systemSettings) || !record(stored.polaris) || !validScope(stored.configuredSystem, false) ||
+        !system && !validScope(stored.libraryOverride, true)) {
+      throw new Error('The settings configuration is incomplete. Reload settings to try again.');
+    }
+    const sections = customizations?.sectionsByLibrary;
+    if (customizations != null && (!record(customizations) ||
+        !Array.isArray(customizations.selectedGroups) || !Array.isArray(customizations.selectedTemplateIds) ||
+        !record(sections) || !Object.values(sections).every(Array.isArray)) ||
+        staffTemplateDefinitions != null && (!Array.isArray(staffTemplateDefinitions) ||
+          !staffTemplateDefinitions.every(item => isNonemptyString(item?.templateKey) &&
+            Array.isArray(item.placeholders) && item.placeholders.every(field => isNonemptyString(field?.key))))) {
+      throw new Error('The settings configuration is malformed. Reload settings to try again.');
+    }
+    // Population is destructive. Apply the editor's collection and version checks
+    // while the snapshot is still staged, before navigation can commit departure.
+    validateEditorSnapshot(data, system);
   }
 
   async function fetchSettingsData(scope, signal) {
@@ -2953,17 +2966,17 @@ export function createSettingsController({
     if (String(settings?.orgId) !== scope || !isNonemptyString(settings?.version)) {
       throw new Error('The settings scope or version is invalid. Reload settings to try again.');
     }
-    if (!validSettingsConfiguration(settings)) {
-      throw new Error('The settings configuration is incomplete. Reload settings to try again.');
-    }
     const patronCodeChoices = patronCodesResponse?.data ?? patronCodesResponse;
     const toms = tomResponse?.data ?? tomResponse;
-    return { organizationsResponse, data: {
+    const data = {
       ...settings,
       patronCodeChoices: Array.isArray(patronCodeChoices) ? patronCodeChoices : [],
       patronCodeChoicesUnavailable: !Array.isArray(patronCodeChoices),
-      promotionToms: Array.isArray(toms) ? toms : null
-    } };
+      promotionToms: Array.isArray(toms) && toms.every(tom => isNonemptyString(tom?.searchCode) &&
+        (tom.description == null || typeof tom.description === 'string')) ? toms : null
+    };
+    validateSettingsConfiguration(data);
+    return { organizationsResponse, data };
   }
 
   async function retryPatronCodes() {
@@ -3006,6 +3019,7 @@ export function createSettingsController({
       placeholders.clear(); patronPlaceholders.clear(); suggestionLimitPlaceholders.clear();
     }
     if (action || needsRoster) reads.begin('administration-staff-access').abort();
+    retireStaffFeedback('cancellation');
     const operation = beginSettingsOperation('administration-settings');
     const { context, signal } = operation;
     state.loading = operation;
@@ -3179,6 +3193,7 @@ export function createSettingsController({
     if (state.pendingMutation && state.pendingMutation !== options.owner) return false;
     if (hasStaffDraft() && !options.discard && !options.preserve) return false;
     const edits = captureEdits(true);
+    retireStaffFeedback('cancellation');
     const operation = beginSettingsOperation('administration-staff-access');
     const review = state.unconfirmedMutation || state.awaitingReloadMutation;
     const staffReview = review?.slot === 'administration-staff-mutation' ? review : null;
@@ -4516,11 +4531,11 @@ export function createSettingsController({
     }
     listen(dom.cancelLoading, 'click', () => {
       if (!state.loading?.action) return;
-      const rosterOnly = state.loading.action === 'roster';
       cancelSettingsLoad(true);
+      // Either kind of refresh supersedes this transient notice. Keep the
+      // configuration failure and mutation review callbacks independent.
       const clear = notifyOperation('Loading canceled. Current values were kept.');
-      if (rosterOnly) staffFeedback.set('cancellation', { clear });
-      else recoveryFeedback = { ...recoveryFeedback, clear };
+      staffFeedback.set('cancellation', { clear });
     });
     const refresh = async (action, opener) => {
       if (state.loading || !state.visible || action !== 'reload' && state.awaitingReload ||

@@ -27,10 +27,10 @@ async function diagnosticFixture(journey) {
           stored: { configuredSystem: { workflow: {}, patron: { loginNote: 'Saved' }, email: {},
               publicationOptions: empty, commonCreators: empty, allowedPatronCodeIds: empty,
               providers: [], formats: [], templates: [] },
-            templates: [], customFields: [], autoClaimRules: [],
+            origins: [], providers: [], formats: [], formatRules: [], templates: [], customFields: [], autoClaimRules: [],
             systemSettings: { enabledLibraryOrgIds: [2], libraryOrgIds: [2] }, polaris: {} },
           effective: { formats: [], externalSearchProviders: [], customFields: [] },
-          ui_text: { loginNote: 'Saved' }, emails: {}, workflow: {} });
+          ui_text: { loginNote: 'Saved' }, emails: {}, workflow: {}, autoClaimStaff: [] });
       }
       if (path.endsWith('/organizations')) return response(200, { code: 'ok', data: [
         { id: 1, name: 'System', abbreviation: null, organizationCodeId: 1, parentOrganizationId: null, isActive: true, version: 'org-1' },

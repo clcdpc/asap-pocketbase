@@ -437,13 +437,14 @@ function validateAutoClaimRules(values, description) {
   }
 }
 
-function validateEditorSnapshot(data, system) {
+export function validateEditorSnapshot(data, system) {
   const stored = property(data, 'stored');
   const effective = property(data, 'effective');
   const configured = property(stored, 'configuredSystem');
   if (!isRecord(stored) || !isRecord(effective) || !isRecord(configured) ||
       !Array.isArray(property(effective, 'formats')) ||
       !Array.isArray(property(stored, 'customFields')) ||
+      !Array.isArray(property(stored, 'autoClaimRules')) ||
       !Array.isArray(property(stored, 'formatRules')) ||
       !Array.isArray(property(configured, 'formats'))) {
     throw new Error('The settings snapshot is incomplete. Reload settings before saving.');
