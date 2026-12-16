@@ -739,6 +739,11 @@ for (const recovery of ['silent', 'explicit', 'departure', 'validation', 'interr
         await until(() => !ui.get('#queue-view').hidden, 'Departed');
         ui.get('#settings-view-tab').click();
       } else if (recovery === 'explicit') refresh.click();
+      else if (recovery === 'validation' || recovery.startsWith('interrupted')) {
+        // An automatic visit keeps the editor available during a replacement read.
+        ui.get('#settings-nav-patron').click();
+        ui.get('#settings-nav-staff').click();
+      }
       else ui.get('#settings-refresh').click();
       await until(() => pending.length === 1, 'Replacement read');
       assert.match(status.textContent, /Roster unavailable/);
@@ -751,8 +756,8 @@ for (const recovery of ['silent', 'explicit', 'departure', 'validation', 'interr
         assert.equal(status.textContent, 'Still unavailable');
       }
       if (recovery === 'validation' || recovery.startsWith('interrupted')) {
-        ui.get('#staff-add-toggle').click();
-        if (recovery === 'validation') ui.get('#staff-add-submit').click();
+        available(ui.get('#staff-add-toggle')).click();
+        if (recovery === 'validation') available(ui.get('#staff-add-submit')).click();
         else {
           ui.edit('#staff-add-email', 'keep@example.org');
           pending[0](success('interrupted'));
@@ -771,8 +776,15 @@ for (const recovery of ['silent', 'explicit', 'departure', 'validation', 'interr
         }
       }
       if (recovery.startsWith('late')) {
-        ui.get('#settings-refresh').click();
-        await until(() => pending.length === 2, 'Superseding read');
+        const reload = ui.get('#settings-refresh');
+        assert.equal(actionable(reload), false);
+        reload.dispatchEvent(new ui.dom.window.MouseEvent('click', { bubbles: true }));
+        await settle();
+        assert.equal(reads, 2);
+        available(ui.get('#settings-cancel-loading')).click();
+        assert.match(status.textContent, /Roster unavailable/);
+        available(reload).click();
+        await until(() => pending.length === 2, 'New read after cancellation');
       }
       pending.at(-1)(success('v3'));
       await until(() => ui.get('[data-staff-id="30"]'), 'Accepted roster');
@@ -3093,15 +3105,26 @@ for (const recovery of ['direct', 'retry', 'blocked navigation', 'blocked scope'
       await until(() => pending.length === 1, 'Roster pending');
       assertCheckingStaff(ui);
       const retry = recovery === 'retry', superseded = recovery === 'superseded';
+      if (superseded) {
+        assert.equal(actionable(reload), false);
+        reload.dispatchEvent(new ui.dom.window.MouseEvent('click', { bubbles: true }));
+        await settle();
+        assert.equal(rosterReads, 2);
+        available(ui.get('#settings-cancel-loading')).click();
+        assert.equal(form.inert, true);
+        assert.match(ui.get('#staff-verification-status').textContent, /uncertain.*reload/i);
+        for (const { id } of users) assert.equal(ui.get(name(id)).value, 'Draft ' + id);
+      }
       if (retry) {
         pending[0](response(503, { message: 'Roster unavailable' }));
         await until(() => /Roster unavailable/.test(roster.textContent), 'Roster failed');
       }
       if (retry || superseded) {
-        reload.click();
+        available(reload).click();
         await until(() => pending.length === 2, 'Replacement pending');
       }
-      assert.match(header.textContent, /uncertain/);
+      assert.match(ui.get('#staff-verification-status').textContent, /uncertain/);
+      assertCheckingStaff(ui);
       assert.equal(form.inert, true);
       pending.at(-1)(response(200, { users }));
       await until(() => !form.inert, 'Authoritative roster accepted');
@@ -3112,6 +3135,7 @@ for (const recovery of ['direct', 'retry', 'blocked navigation', 'blocked scope'
       assert.equal(header.className, 'settings-message');
       assert.equal(status.textContent, '');
       assert.equal(roster.textContent, '');
+      assert.equal(ui.get('#staff-verification-status').textContent, '');
       assert.equal(scopeSignal.aborted, true);
       assert.equal(ui.get('#settings-scope').value, 'system');
       assert.equal(button.disabled, false);
@@ -4644,9 +4668,13 @@ test('Settings feedback ownership keeps a failed library Discard visible after t
     assert.ok(detail.textContent.includes(error));
     assert.match(detail.textContent, /Reload/);
     assert.doesNotMatch(detail.textContent, /Discard/);
-    ui.setApi(null);
+    let rosterReads = 0;
+    ui.setApi(({ pathname }) => {
+      if (pathname.endsWith('/users')) { rosterReads++; return response(200, { users: [] }); }
+    });
     reload.click();
     await until(() => footer.hidden && !reload.disabled, 'The footer is clean after successful recovery');
+    assert.equal(rosterReads, 1);
   }, { api: ({ pathname }) => pathname.endsWith('/users') ? response(200, { data: { users: [] } }) : undefined }));
 
 for (const exit of ['retry', 'scope change']) {
@@ -8148,7 +8176,8 @@ for (const copy of [false, true]) {
           await until(() => committed && !ui.get('#settings-form').hasAttribute('aria-busy') &&
             /deactivated|changes saved|uncertain/.test(ui.get('#staff-access-status').textContent + ui.get('#settings-message').textContent), 'Staff Access committed and review settled');
           if (change === 'unconfirmed cleanup review') {
-            ui.get('#staff-refresh').click();
+            assert.equal(actionable(ui.get('#staff-refresh')), false);
+            available(ui.get('#settings-refresh')).click();
             await until(() => !ui.get('#staff-refresh').disabled && !ui.get('#settings-form').inert &&
               !ui.get('#settings-form').hasAttribute('aria-busy'), 'uncertain mutation authoritatively reviewed');
           }

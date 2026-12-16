@@ -48,9 +48,10 @@ const { JSDOM } = require('jsdom');
     const header = document.querySelector('#settings-view .settings-header');
     assert.ok(header && !header.classList.contains('section-heading'));
     assert.deepStrictEqual([...header.querySelectorAll('[id]')].map(element => element.id), [
-      'settings-title', 'settings-scope-field', 'settings-scope', 'settings-library-scope', 'settings-refresh',
-      'settings-reset-trigger', 'settings-message'
-    ], 'the compact header contains scope, reload, Reset, and status controls');
+      'settings-title', 'settings-scope-field', 'settings-scope', 'settings-library-scope',
+      'settings-cancel-loading', 'settings-refresh', 'settings-reset-trigger', 'settings-message'
+    ], 'the compact header keeps Cancel loading beside Reload and outside the editor lock');
+    assert.strictEqual(header.querySelector('#settings-cancel-loading').hidden, true);
     assert.strictEqual(header.querySelector('#settings-context-summary'), null);
     const toolbar = header.querySelector('.settings-toolbar');
     assert.strictEqual(document.getElementById('settings-scope-field').parentElement, toolbar);
