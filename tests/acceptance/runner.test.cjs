@@ -396,6 +396,7 @@ test('registered suites match discovered modules and retain their mutation bound
     ['lifecycle-reversion', true], ['lifecycle-partial', false], ['lifecycle-focus', false],
     ['lifecycle-validation-first', true], ['lifecycle-rejection-first', true],
     ['lifecycle-review', true], ['lifecycle-return', true],
+    ['lifecycle-kept', false], ['lifecycle-destination', true],
     ['lifecycle-explore-1', false], ['lifecycle-explore-2', false],
     ['lifecycle-explore-3', false], ['lifecycle-explore-4', false]
   ]);
@@ -481,7 +482,7 @@ test('D1 registers read-only coverage independently of its explicitly authorized
 for (const [name, readOnly] of [
   ['i471', ['i471-empty-format-prerequisite']],
   ['settings-lifecycle', ['lifecycle-failed-reload', 'lifecycle-interruption', 'lifecycle-revert-settings',
-    'lifecycle-partial', 'lifecycle-focus', 'lifecycle-explore-1', 'lifecycle-explore-2', 'lifecycle-explore-3', 'lifecycle-explore-4']]
+    'lifecycle-partial', 'lifecycle-focus', 'lifecycle-kept', 'lifecycle-explore-1', 'lifecycle-explore-2', 'lifecycle-explore-3', 'lifecycle-explore-4']]
 ]) test(name + ' read-only selection reports every required write scenario NOT RUN without executing setup', async t => {
   const root = await temporary(t), directory = path.join(root, name + '-read-only'); await fs.mkdir(directory);
   const suite = require('./suites/index.cjs')[name], executed = [];

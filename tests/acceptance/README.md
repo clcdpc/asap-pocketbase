@@ -94,24 +94,28 @@ from the local tooling SHA, dirty flag and digest.
 node tests/staff_navigation_drafts_ui.test.js "Settings exploration"
 ```
 
-The 12 fixed Chromium scenarios cover the five [#588](https://github.com/clcdpc/asap-pocketbase/issues/588)
+The 14 fixed Chromium scenarios cover the five [#588](https://github.com/clcdpc/asap-pocketbase/issues/588)
 journeys, the [Staff Access contract](../../docs/superpowers/specs/2026-12-14-staff-validation-design.md),
-full reversion, partial Discard, native keyboard focus and both feedback orders.
+full reversion, partial Discard, native keyboard focus, both feedback orders,
+retained edit notices on departure and explicit staff access destinations.
 Four additional scenarios sample the deterministic matrix at seed 588.
 Their IDs, seed and event tuples are in `results.json`. Replay the same application
 SHA and tooling revision with the full suite for fresh SQL state. Compare the
-matching scenario ID and its state or failure trace. Seven scenarios require
+matching scenario ID and its state or failure trace. Eight scenarios require
 writes. `-ReadOnly` skips them and reports incomplete acceptance.
 
 Settings writers use separate seeded libraries 47102 and 47104 and compare
 requests, authoritative reads and SQL audits. Staff writers create distinct
-synthetic accounts. Read-only roster journeys use the untouched Q1 claimant.
+synthetic accounts. The destination check disables synthetic libraries 47108
+and 47107, verifies a rejected creation and compares the explicitly reselected
+role and library with the saved account. Read-only roster journeys use the untouched Q1 claimant.
 Stalled, missing, incomplete, failed and projected reads are controlled GET
 conditions. Projected values are never submitted as SQL versions. Browser
 snapshots cover Chromium accessibility, while human acceptance stays with #398.
 
-The fast harness runs 66 sequences per seed. It crosses three read actions,
-three edit states and three outcomes, then checks 13 owner and timing variants,
+The fast harness runs 78 sequences per seed. Eleven check destinations across
+catalog changes, rejections, saved access and role transitions. It crosses three read actions,
+three edit states and three outcomes, then checks 14 owner and timing variants,
 four validation/rejection orders, four recovery paths, two category round
 trips during global reads, four supersessions and both completion orders
 for a roster failure and a failed configuration retry. Ten sequences continue

@@ -269,13 +269,98 @@ async function review(t) {
     assert.equal(t.mutations.length, 3, 'Failed verification cannot replay a committed staff save');
   }
   await checkpoint(page, t.directory, t.id + '-locked');
-  await reload.press('Enter');
+  const retry = Promise.withResolvers();
+  await nextRoster(t, 'ok', retry.promise);
+  try {
+    await Promise.all([page.waitForRequest(t.origin + users), reload.press('Enter')]);
+    assert.ok(await reload.isDisabled());
+    assert.ok(await page.locator('#staff-refresh').isDisabled());
+    assert.match(await verification.innerText(), /checking.*incomplete/i);
+    assert.doesNotMatch(await accessibleText(page), /reload (?:before|settings|current)|refresh roster/i);
+    assert.equal(t.mutations.length, 3);
+  } finally { retry.resolve(); }
   await settled(page);
   assert.equal(await verification.textContent(), '');
   assert.equal(await partial.textContent(), '');
   assert.equal(await editor.name.inputValue(), 'Committed name');
   assert.equal((await persisted(t, editor.user.id)).version, saved.version);
   await evidence(t, 3, { submitted: editor.user.version, persisted: saved.version, incompleteKeptLocked: true });
+}
+
+async function kept(t) {
+  const { page } = t;
+  const [editor] = await open(t);
+  const note = page.locator('#patron-login-note'), saved = await note.inputValue();
+  await editor.name.fill('Discard this name');
+  await read(t, 'discard', 'ok', async () => {
+    await page.locator('#settings-nav-patron').press('Enter');
+    await note.fill('Later edit');
+  });
+  assert.equal(await note.inputValue(), 'Later edit');
+  assert.match(await accessibleText(page), /newer edits.*kept/i);
+  await decideConfirmation(page, () => page.locator('[data-view="queue"]').press('Enter'), dialog => dialog.accept());
+  await page.locator('#queue-view').waitFor();
+  await Promise.all([page.waitForResponse(t.origin + '/api/asap/staff/settings?orgId=system'),
+    page.locator('#settings-view-tab').press('Enter')]);
+  await note.waitFor();
+  await settled(page);
+  assert.equal(await note.inputValue(), saved);
+  assert.doesNotMatch(await accessibleText(page), /newer edits|edits.*retained/i);
+  assert.ok(await page.locator('.settings-save-bar').isHidden());
+  await evidence(t, 0, { consumedOnDeparture: true });
+}
+
+async function destination(t) {
+  const { page } = t;
+  await open(t);
+  const email = 'lifecycle-destination@example.org', targets = [];
+  const organizations = '/api/asap/staff/organizations';
+  const deactivate = async id => {
+    const library = (await api(t, 'GET', organizations)).data.find(row => row.id === id);
+    assert.ok(library.isActive);
+    await api(t, 'POST', organizations + '/' + id + '/deactivate', { version: library.version });
+  };
+  const role = page.locator('#staff-add-role'), library = page.locator('#staff-add-organization');
+  const submit = page.locator('#staff-add-submit');
+  page.on('request', request => {
+    if (request.url() === t.origin + users && request.method() === 'POST') targets.push(request.postDataJSON());
+  });
+  await page.locator('#staff-add-toggle').press('Enter');
+  await page.locator('#staff-add-email').fill(email);
+  await role.selectOption('admin');
+  await library.selectOption('47108');
+  await deactivate(47108);
+  await read(t, 'discard', 'fail', async () => {});
+  const blocked = async count => {
+    assert.equal(await role.inputValue(), 'admin');
+    await submit.press('Enter');
+    assert.ok(await focused(library));
+    assert.ok(await page.getByRole('combobox', { name: 'Library', exact: true, description: /select.*library/i }).isVisible());
+    assert.equal(targets.length, count);
+  };
+  await role.selectOption('staff');
+  await role.selectOption('admin');
+  await blocked(0);
+  await checkpoint(page, t.directory, t.id + '-blocked');
+  await library.selectOption('47107');
+  await deactivate(47107);
+  const create = async status => {
+    const [response] = await Promise.all([page.waitForResponse(r => r.url() === t.origin + users &&
+      r.request().method() === 'POST'), submit.press('Enter')]);
+    assert.equal(response.status(), status);
+    await settled(page);
+    return response.json();
+  };
+  assert.equal((await create(409)).code, 'organization_inactive');
+  await blocked(1);
+  await library.selectOption('2');
+  const { user } = await create(201);
+  assert.deepEqual(targets, [47107, 2].map(organizationId => ({ email, role: 'admin', organizationId })));
+  const matches = (await api(t, 'GET', users)).users.filter(row => row.userPrincipalName === email);
+  assert.deepEqual(matches.map(row => [row.id, row.role, row.organizationId]), [[user.id, 'admin', 2]]);
+  assert.equal(await role.inputValue(), 'staff');
+  assert.equal(await page.locator('#staff-add-email').inputValue(), '');
+  await evidence(t, 4, { targets, persisted: user.id });
 }
 
 async function returnedAccount(t) {
@@ -351,6 +436,8 @@ const scenarios = [
     run: t => independentFeedback(t, first === 'validation') })),
   { id: 'lifecycle-review', writes: true, requirements: ['#588 B3: failed and incomplete roster verification stays accessible and locked without replay'], run: review },
   { id: 'lifecycle-return', writes: true, requirements: ['#588 B4: retained absent account returns at its original version before explicit Save'], run: returnedAccount },
+  { id: 'lifecycle-kept', writes: false, requirements: ['#588: confirmed departure consumes the newer Patron draft and its notice'], run: kept },
+  { id: 'lifecycle-destination', writes: true, requirements: ['#588: inactive and rejected destinations require explicit Library selection before creation'], run: destination },
   ...browserCases(seed).map((sequence, i) => ({ id: 'lifecycle-explore-' + (i + 1), writes: false,
     requirements: ['#588: delayed roster, independent focus, footer and draft ownership, seed ' + seed + ' ' + JSON.stringify(sequence)],
     run: t => explore(t, sequence) }))

@@ -53,8 +53,8 @@ function readCases(seed = 588) {
   for (const action of ['discard', 'reload']) {
     cases.push({ action, edit: 'revert', result: 'ok', category: 'staff', scope: 'system', owner: 'early' });
   }
-  for (const action of ['discard', 'reload', 'refresh']) {
-    cases.push({ action, edit: 'same', result: 'ok', category: 'staff', scope: 'system', owner: 'later-patron' });
+  for (const [action, consume] of [['discard', 'depart'], ['discard', 'revert'], ['reload'], ['refresh']]) {
+    cases.push({ action, edit: 'same', result: 'ok', category: 'staff', scope: 'system', owner: 'later-patron', consume });
   }
   return cases;
 }
@@ -90,7 +90,7 @@ function compositionCases() {
   for (const boundary of ['pending', 'partial']) {
     const start = { boundary, partial: boundary === 'partial' };
     cases.push({ ...start, outcome: 'rejected', retained: true, verification: [], verifiedVersion: 'v1' });
-    for (const verification of [['ok'], ['fail', 'ok']]) {
+    for (const verification of [['ok'], ['fail', 'incomplete', 'ok']]) {
       cases.push({ ...start, outcome: 'committed', retained: false, verification, verifiedVersion: 'v2' });
       cases.push({ ...start, outcome: 'uncertain', retained: true, verification, verifiedVersion: 'v1' });
     }
