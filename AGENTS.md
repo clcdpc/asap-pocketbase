@@ -8,6 +8,15 @@ change that satisfies the current requirement and matches the surrounding
 code. Keep ownership boundaries clear; avoid speculative abstractions,
 compatibility layers, generalized infrastructure, and unrelated cleanup.
 
+Prefer eliminating unnecessary states and conflicting interactions over adding
+special cases to reconcile them. When repeated corrections introduce regressions
+in the same mechanism, reassess its design and consider simpler ownership,
+serialization or removal of unnecessary concurrency. Obtain approval before
+changing established user-visible behavior. Do not preserve complexity merely
+because it already exists. Fix defect families at their common cause; inspect
+shared callers, equivalent paths and passing boundaries. Keep the approved
+scope stable and correct substantive in-scope defects and introduced regressions.
+
 Read the directly relevant current source and contract before editing. Preserve
 existing user changes. Use `rg`/`rg --files` for discovery, `apply_patch` for
 manual edits, and focused tests scaled to the behavioral risk.
@@ -85,6 +94,19 @@ Preserve deterministic fixture inputs, current behavior pins and durable recover
 evidence. Successful hold operations, existing-hold adoption, ambiguous provider
 outcomes, idempotency and duplicate prevention are current safety contracts.
 
+## State and operation ownership
+
+Give authoritative data, drafts, confirmations, operations and recovery
+obligations clear ownership and retirement boundaries. Derive control
+availability and feedback from current state where practical. Validate required
+authoritative evidence before accepting it, consuming drafts or releasing
+recovery protections. Distinguish preparation, actual dispatch, definitive
+rejection, confirmed commitment and genuinely uncertain outcomes. Revalidate
+context, authorization, target and concurrency at execution. Asynchronous
+continuations must not acquire additional consent implicitly. Do not silently
+discard, redirect, rebase or replay user changes. Keep feedback applicable and
+recovery instructions consistent with available actions.
+
 ## Frontend DOM and accessibility
 
 Prefer DOM construction APIs: `document.createElement`, `textContent`, safe
@@ -131,6 +153,16 @@ Keep compact deterministic fixtures and focused current-behavior regression
 checks. A test count must represent current discovered tests; removed files
 must not be counted as coverage.
 
+Establish failing regression evidence for confirmed defects before production
+changes. Cover the affected mechanism, materially equivalent paths and passing
+controls. Use deterministic response barriers for asynchronous behavior and
+assert intermediate states. Check prohibited outcomes directly, including wrong
+targets or versions, unintended writes, unauthorized draft consumption, false
+outcomes and premature recovery release. When approved behavior changes,
+replace obsolete expectations while preserving independent safety properties.
+Never weaken assertions merely to pass. Prefer stronger assertions and meaningful
+transition coverage over larger test counts.
+
 Full CI uses three concurrent standard GitHub-hosted Ubuntu 24.04 jobs after trust/current-head
 preflight: frontend/CI safety/package, non-browser .NET/SQL, and browser/SQL.
 Each independently builds the exact event SHA in Release with pinned configuration;
@@ -161,6 +193,34 @@ Normal frontend qualification additionally runs exactly the portable acceptance
 authentication/runner contracts declared in `tests/frontend-tests.json`, with
 matching discovery, per-file receipts and reuse inputs. Other acceptance tests
 retain their separate launcher/runtime/browser/TLS prerequisites and invocation.
+
+## Independent review and closure
+
+Scale review to behavioral risk. For substantial stateful, asynchronous,
+authorization-sensitive or recovery changes, obtain independent review before
+completion. Inspect affected mechanisms, shared callers, equivalent failures
+and passing boundaries rather than only replaying regression tests. For
+comprehensive closure audits, use distinct source/ownership, adversarial
+workflow, integrity and test-adequacy perspectives. Reconcile discoveries,
+investigate related paths and material coverage gaps, and report one consolidated
+disposition. Review the exact final candidate after the last substantive
+production change. Disclose unavailable independent-review capabilities.
+
+Judge the approved behavioral contract. Distinguish introduced regressions,
+unresolved requirements, substantive in-scope baseline defects, unrelated
+baseline defects and verification limitations. Functional approval needs
+affirmative evidence for material requirements and no confirmed substantive
+blockers, not proof of every conceivable interaction. Keep discovery bounded;
+do not expand the contract merely because another baseline defect is found.
+
+Separate functional approval from final qualification. Unless the task specifies
+otherwise, complete focused functional verification before expensive manual final
+qualification; preserve normal hosted validation and all required gates. Reuse
+valid evidence under repository policy and renew verification where changed
+inputs or assumptions invalidate it. Report exact candidate identities, actual
+results, outstanding requirements and material limitations. For implementation
+tasks requiring publication, verify the remote candidate matches the completed
+work before declaring it ready for review.
 
 ## Deployment boundaries
 
