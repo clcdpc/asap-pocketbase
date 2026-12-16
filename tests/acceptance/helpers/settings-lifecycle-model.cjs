@@ -108,6 +108,23 @@ function replacementCases() {
   ].map(([action, phase, field]) => ({ action, phase, field, replaced: field !== 'cancel only' }));
 }
 
+// The first roster can consume consent while a second configuration read
+// is outstanding. Only a new approval covers a subsequent edit.
+function overlapCases() {
+  return [
+    ['refresh', 'reload', 'same'], ['refresh', 'discard', 'reorder'],
+    ['reload', 'reload', 'role'], ['reload', 'discard', 'different'],
+    ['refresh', 'reload', 'add'], ['refresh', 'discard', 'clean'],
+    ['refresh', 'reload', 'approve'], ['refresh', 'discard', 'decline'],
+    ['reload', 'refresh', 'superseded'], ['refresh', 'reload', 'failed'],
+    ['refresh', 'discard', 'incomplete']
+  ].map(([first, second, edit]) => ({
+    first, second, edit,
+    retained: !['clean', 'approve', 'failed', 'incomplete'].includes(edit),
+    consumed: !['superseded', 'failed', 'incomplete'].includes(edit)
+  }));
+}
+
 function removedCases() {
   return [
     { action: 'Deactivate', method: 'DELETE', suffix: '', active: true },
@@ -163,4 +180,4 @@ function contextCases() {
 }
 
 module.exports = { browserCases, expectedRead, readCases, readModel, compositionCases, replacementCases,
-  removedCases, footerCases, conflictCases, reviewCases, feedbackCases, contextCases };
+  overlapCases, removedCases, footerCases, conflictCases, reviewCases, feedbackCases, contextCases };

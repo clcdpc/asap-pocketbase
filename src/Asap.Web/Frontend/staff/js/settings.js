@@ -833,7 +833,7 @@ export function createSettingsController({
 
   const suggestionLimitPlaceholders = createSuggestionLimitPlaceholderPicker();
 
-  async function confirmSettings(title, message, confirmLabel, tone = 'normal') {
+  async function confirmSettings(title, message, confirmLabel, tone = 'normal', eligible = () => true) {
     const context = captureSettingsContext(), data = state.data, version = state.data?.version;
     const scope = drafts, stamp = drafts.stamp(), panel = state.activePanel;
     const snapshot = controlSnapshot(root, control => !isPickerSearch(control)), ownership = ownershipSnapshot();
@@ -842,7 +842,7 @@ export function createSettingsController({
       !state.pendingMutation && !state.loading && state.activePanel === panel && state.data === data &&
       state.data?.version === version && state.awaitingReload === awaitingReload && drafts === scope &&
       drafts.stamp() === stamp && snapshot === controlSnapshot(root, control => !isPickerSearch(control)) &&
-      ownership === ownershipSnapshot();
+      ownership === ownershipSnapshot() && eligible();
     return await confirmAction({ title, message, confirmLabel, tone, isCurrent }) && isCurrent();
   }
 
@@ -909,10 +909,10 @@ export function createSettingsController({
 
   function renderBlockedDraftNotice(notice, admission) {
     const entries = blockerEntries(admission);
-    const count = admission.blockers.length;
-    if (notice.count !== count) {
-      notice.count = count;
-      dom.message.textContent = blockedDraftMessage(count);
+    const message = blockedDraftMessage(admission.blockers);
+    if (notice.message !== message) {
+      notice.message = message;
+      dom.message.textContent = message;
       if (typeof notice.clearNavigation === 'function') notice.clearNavigation();
       notice.clearNavigation = announce(dom.message.textContent, 'warning');
     }
@@ -931,8 +931,11 @@ export function createSettingsController({
     dom.draftBlockers.hidden = entries.length === 0;
   }
 
-  function blockedDraftMessage(count) {
-    return `${count} unsaved ${count === 1 ? 'draft is' : 'drafts are'} blocking this action. Save or cancel each listed draft, then retry.`;
+  function blockedDraftMessage(blockers) {
+    const count = blockers.length;
+    const guidance = staffDraftGuidance(blockers.map(item => item.handle));
+    return `${count} unsaved ${count === 1 ? 'draft is' : 'drafts are'} blocking this action. ` +
+      (guidance || 'Save or cancel each listed draft, then retry.');
   }
 
   function reportDraftRecovery(message) {
@@ -1001,9 +1004,9 @@ export function createSettingsController({
         notify('This action belongs to an earlier draft. Review current Settings or explicitly refresh before retrying.', 'warning');
         return null;
       }
-      const count = admission.blockers.length;
-      const clear = notify(blockedDraftMessage(count), 'warning');
-      blockedDraftNotice = { declaration, clear, count, context: captureSettingsContext(), scope: drafts };
+      const message = blockedDraftMessage(admission.blockers);
+      const clear = notify(message, 'warning');
+      blockedDraftNotice = { declaration, clear, message, context: captureSettingsContext(), scope: drafts };
       renderBlockedDraftNotice(blockedDraftNotice, admission);
       dom.draftBlockers.querySelector('button')?.focus();
       return null;
@@ -1098,7 +1101,7 @@ export function createSettingsController({
     syncMutationLock();
     dom.resetTrigger.disabled = true;
     dom.form.setAttribute('aria-busy', 'true');
-    if (interrupted) updateDirtyState();
+    if (interrupted || hasStaffDraft()) updateDirtyState();
   }
 
   function finishSettingsMutation(operation) {
@@ -1523,11 +1526,34 @@ export function createSettingsController({
 
   function hasStaffDraft() { return [...staffDrafts.values()].some(draft => draft.dirty()); }
 
+  function staffDraftGuidance(handles = staffDrafts.keys()) {
+    const instructions = new Set();
+    let editable = false;
+    for (const handle of handles) {
+      const draft = staffDrafts.get(handle);
+      if (!draft?.dirty()) continue;
+      if (state.pendingMutation) return 'Wait for the current change to finish before reviewing staff edits.';
+      const recovery = draft.recovery();
+      if (recovery) instructions.add(recovery);
+      else editable = true;
+    }
+    if (editable) instructions.add(instructions.size
+      ? 'In other editable staff accounts, save or cancel changes.'
+      : 'Save changes in each staff editor, or cancel the edits.');
+    return [...instructions].join(' ');
+  }
+
+  function staffCorrection(email, role, organization) {
+    return !clean(email.value) || !email.validity.valid || invalidStaffSelection(role, organization)
+      ? 'Correct invalid staff entries or cancel those edits.' : null;
+  }
+
   function registerStaffDraft(ownerRoot, controls, kind, metadata) {
     const baseline = controls.map(control => control.value);
     const dirty = () => ownerRoot.isConnected && state.staff !== null && !state.awaitingReloadMutation && controls.some((control, index) => control.value !== baseline[index]);
     const handle = drafts.register({ root: ownerRoot, kind, isDirty: dirty, metadata });
-    staffDrafts.set(handle, { root: ownerRoot, dirty });
+    staffDrafts.set(handle, { root: ownerRoot, dirty,
+      recovery: () => staffCorrection(...controls) || 'Use Add staff or cancel the new account.' });
     return handle;
   }
 
@@ -1628,7 +1654,7 @@ export function createSettingsController({
       : readFailure ? 'Try Reload again.' : '';
     const detail = state.loading && guidance ? loadingMessage()
       : [readFailure, guidance, discarding && loadingMessage(), settingsValidationNotice?.message].filter(Boolean).join(' ');
-    dom.saveDetail.textContent = detail || (dirty && !settingsDirty ? 'Save changes in each staff editor, or cancel the edits.' : '');
+    dom.saveDetail.textContent = detail || (dirty ? staffDraftGuidance() : '');
     dom.resetTrigger.hidden = isSystem() || !state.data;
     dom.reset.disabled = !canResetAll();
     dom.resetIndividual.disabled = !canChooseReset();
@@ -2351,6 +2377,11 @@ export function createSettingsController({
     row.append(summary, editor);
     const record = { id, row, summary, user, version: '', baseline: [], conflict: false,
       dirty: () => controls.some((control, index) => control.value !== record.baseline[index]),
+      recovery() {
+        if (record.unavailable) return 'For unavailable staff accounts, use Cancel to remove the retained draft.';
+        if (record.conflict) return 'For staff accounts changed elsewhere, use Cancel to load the saved values.';
+        return staffCorrection(email, role, organization);
+      },
       sync() {
         const dirty = record.dirty();
         const showDraftBadge = dirty && unsaved.hidden;
@@ -2360,7 +2391,7 @@ export function createSettingsController({
         row.hidden = hidden;
         editor.disabled = editor.hidden || row.hidden || state.activePanel !== 'staff';
         unsaved.hidden = !dirty;
-        syncHelp.hidden = clean(property(record.user, 'userPrincipalName')) === clean(property(record.user, 'notificationEmail'));
+        syncHelp.hidden = record.conflict || clean(property(record.user, 'userPrincipalName')) === clean(property(record.user, 'notificationEmail'));
         save.disabled = (!dirty && syncHelp.hidden) || record.conflict || state.awaitingReload || Boolean(state.pendingMutation);
         lifecycle.disabled = record.conflict;
         cancel.disabled = !dirty && !record.conflict;
@@ -2383,6 +2414,9 @@ export function createSettingsController({
         record.conflict = true;
       },
       reset({ preserveValidation = false } = {}) {
+        // Cancel and authoritative replacement both end the previous edit.
+        // Keep the mounted admission handle, but expire its discard consent.
+        if (record.draft) staffDrafts.get(record.draft).lifetime = Symbol();
         if (!preserveValidation) record.retireFeedback();
         email.value = property(record.user, 'userPrincipalName') || '';
         if (clean(email.value)) retireStaffFeedback(email);
@@ -2459,16 +2493,15 @@ export function createSettingsController({
     listen(organization, 'change', () => retireCorrectedStaffSelection(role, organization));
     listen(cancel, 'click', () => {
       if (record.unavailable) {
+        const hadFocus = row.contains(document.activeElement);
         record.retireFeedback();
         drafts.release(record.draft); staffDrafts.delete(record.draft); rosterDrafts.delete(record.draft);
         staffRows.delete(id); row.remove();
-        drafts.touch(); updateDirtyState(); dom.staffRefresh.focus();
+        drafts.touch(); updateDirtyState();
+        restoreSettingsActionFocus(hadFocus, dom.staffRefresh.disabled ? dom.staffShowInactive : dom.staffRefresh);
         setStaffStatus('Draft discarded. The account is no longer in the current roster.', '', 'discard');
         return;
       }
-      // Cancel ends consent for this edit without retiring the mounted row's
-      // admission handle or changing any sibling's authorization.
-      staffDrafts.get(record.draft).lifetime = Symbol();
       record.reset(); drafts.touch(); updateDirtyState();
       notice.textContent = 'Unsaved edits discarded.';
       email.focus();
@@ -2478,11 +2511,7 @@ export function createSettingsController({
       void updateStaffUser(id, record.version, { email: clean(email.value), displayName: clean(displayName.value),
         role: role.value, organizationId: role.value === 'super_admin' ? 1 : Number(organization.value) }, record.draft);
     });
-    listen(lifecycle, 'click', () => {
-      if (record.conflict) return;
-      if (property(record.user, 'active') !== false) void deactivateStaffUser(id, record.version, staffUserDisplay(record.user));
-      else void reactivateStaffUser(record.user, record.version);
-    });
+    listen(lifecycle, 'click', () => changeStaffAccess(record));
     record.reset();
     // The baseline changes only after this account's accepted save/cancel/reload.
     const ownerContext = captureSettingsContext();
@@ -2496,7 +2525,7 @@ export function createSettingsController({
         scope && String(property(record.user, 'organizationId')) !== scope;
       return [{ key: 'editor', panel: 'staff', label: `Staff-account edits (roster row ${position})`,
         unavailable: unavailable ? 'This staff draft is no longer available in the current Settings context. Review current access and explicitly reload Settings before retrying.' : null,
-        recovery: record.unavailable ? 'This account is no longer in the current roster. Cancel discards only this retained staff draft.' : null,
+        recovery: record.recovery(),
         reveal() {
           if (unavailable || !drafts.owns(record.draft)) return null;
           if (property(record.user, 'active') === false) {
@@ -2507,7 +2536,7 @@ export function createSettingsController({
           return record.unavailable ? cancel : email;
         } }];
     } });
-    staffDrafts.set(record.draft, { root: row, dirty: () => row.isConnected && (!state.awaitingReloadMutation ||
+    staffDrafts.set(record.draft, { root: row, recovery: record.recovery, dirty: () => row.isConnected && (!state.awaitingReloadMutation ||
       state.awaitingReloadMutation.preserves?.includes(record.draft)) && record.dirty() });
     rosterDrafts.add(record.draft);
     record.accept(user, true);
@@ -2897,7 +2926,7 @@ export function createSettingsController({
     emailTest.invalidate();
     placeholders.clear(); patronPlaceholders.clear(); suggestionLimitPlaceholders.refresh();
     const snapshot = snapshotForm(dom.form), ownership = ownershipSnapshot();
-    const staffEdits = snapshotStaffEdits();
+    const staffEdits = options.staffEdits ?? snapshotStaffEdits();
     const validationAtReadStart = new Map(staffValidations);
     const logoFile = dom.logo.files?.[0];
     const loadState = reads.begin('administration-settings');
@@ -2954,7 +2983,7 @@ export function createSettingsController({
       patronPlaceholders.refresh();
       if (wasHidden) dom.panels.find(item => item.dataset.settingsPanelContent === state.activePanel)?.focus({ preventScroll: true });
       if (staffReview) {
-        const reviewed = await loadStaffAccess({ silent: true, discard: true, owner: options.owner });
+        const reviewed = await loadStaffAccess({ silent: true, discard: true, staffEdits, owner: options.owner });
         if (!loadState.isCurrent() || !isSettingsContextCurrent(context)) return false;
         if (!reviewed) {
           if (state.awaitingReload && clearLoading?.isCurrent?.() !== false) {
@@ -2965,7 +2994,7 @@ export function createSettingsController({
       } else if (reloadStaff) {
         // The current context still needs a roster if a mutation replaces this GET.
         if (!options.silent) rosterVerification = loadState.token;
-        const roster = loadStaffAccess({ silent: true, discard: true, validationAtReadStart });
+        const roster = loadStaffAccess({ silent: true, discard: true, staffEdits, validationAtReadStart });
         if (options.discard && !await roster) return false;
       } else if (state.activePanel === 'staff') void loadStaffAccess({ silent: true });
       if (!loadState.isCurrent() || !isSettingsContextCurrent(context) || !state.visible) return false;
@@ -3037,7 +3066,7 @@ export function createSettingsController({
     if (disposed || !state.staff || state.staff.role === 'staff') return false;
     if (state.pendingMutation && state.pendingMutation !== options.owner) return false;
     if (hasStaffDraft() && !options.discard && !options.preserve) return false;
-    const staffEdits = snapshotStaffEdits();
+    const staffEdits = options.staffEdits ?? snapshotStaffEdits();
     const loadState = beginSettingsOperation('administration-staff-access');
     const review = state.unconfirmedMutation || state.awaitingReloadMutation;
     const staffReview = review?.slot === 'administration-staff-mutation' ? review : null;
@@ -3328,23 +3357,33 @@ export function createSettingsController({
     }, 'Staff changes saved.', id, draft);
   }
 
-  async function deactivateStaffUser(id, version, displayName) {
-    if (!await confirmSettings(`Deactivate ${displayName}?`,
-      `${displayName} will lose staff access. Existing claim cleanup follows the saved staff-access rules.`, 'Deactivate staff', 'danger')) return;
-    await mutateStaffUser(`/api/asap/staff/users/${encodeURIComponent(id)}`, {
-      method: 'DELETE',
-      body: { version: stringValue(version) }
-    }, 'Staff user deactivated.', id, null);
-  }
-
-  async function reactivateStaffUser(user, version) {
+  async function changeStaffAccess(record) {
+    const { id, user, version } = record;
+    const context = captureSettingsContext();
+    const current = () => isSettingsContextCurrent(context) && state.visible && state.activePanel === 'staff' &&
+      !state.pendingMutation && !state.awaitingReload && !state.loading;
+    const eligible = () => current() && staffRows.get(id) === record && drafts.owns(record.draft) &&
+      dom.staffUsers.contains(record.row) && !record.conflict && !record.unavailable &&
+      record.version === version && ['id', 'version', 'active', 'role', 'organizationId', 'userPrincipalName',
+        'displayName', 'notificationEmail'].every(key => record.user[key] === user[key]);
+    if (!eligible()) return;
     const displayName = staffUserDisplay(user);
-    if (!await confirmSettings(`Reactivate ${displayName}?`,
-      `${displayName} will regain their saved staff access. Save or cancel unsaved edits separately.`, 'Reactivate staff')) return;
-    await mutateStaffUser(`/api/asap/staff/users/${encodeURIComponent(property(user, 'id'))}/reactivate`, {
-      method: 'POST',
-      body: { version: stringValue(version) }
-    }, 'Staff user reactivated.', property(user, 'id'), null);
+    const approved = user.active
+      ? await confirmSettings(`Deactivate ${displayName}?`,
+        `${displayName} will lose staff access. Existing claim cleanup follows the saved staff-access rules.`, 'Deactivate staff', 'danger', eligible)
+      : await confirmSettings(`Reactivate ${displayName}?`,
+        `${displayName} will regain their saved staff access. Resolve unsaved edits separately.`, 'Reactivate staff', 'normal', eligible);
+    if (!current()) return;
+    if (!eligible()) {
+      setStaffStatus(staffRows.has(id) && !record.unavailable
+        ? 'This account changed. Review its current access before confirming again.'
+        : 'This account is no longer in the current roster. Review staff access.', 'warning');
+      return;
+    }
+    if (!approved) return;
+    await mutateStaffUser(`/api/asap/staff/users/${encodeURIComponent(id)}${user.active ? '' : '/reactivate'}`,
+      { method: user.active ? 'DELETE' : 'POST', body: { version } },
+      user.active ? 'Staff user deactivated.' : 'Staff user reactivated.', id, null);
   }
 
   function collectScoped(section, fields) {
@@ -4415,8 +4454,9 @@ export function createSettingsController({
         return;
       }
       const refreshHadFocus = document.activeElement === dom.refresh;
+      const staffEdits = snapshotStaffEdits();
       if (isDirty() && !await confirmSettings('Reload settings?', 'Discard unsaved settings changes and reload?', 'Discard changes and reload', 'danger')) return;
-      await load({ restoreReloadFocus: refreshHadFocus, report: notifyOperation });
+      await load({ staffEdits, restoreReloadFocus: refreshHadFocus, report: notifyOperation });
     });
     listen(dom.discard, 'click', async () => {
       if (state.loading) return;
@@ -4424,8 +4464,9 @@ export function createSettingsController({
         state.pendingMutation.clearWait = notifyOperation('Wait for the settings change to finish before discarding changes.', 'warning');
         return;
       }
+      const staffEdits = snapshotStaffEdits();
       if (!await confirmSettings('Discard settings changes?', 'Discard unsaved settings changes?', 'Discard changes', 'danger')) return;
-      await load({ discard: true, report: notifyOperation });
+      await load({ discard: true, staffEdits, report: notifyOperation });
     });
     listen(dom.resetTrigger, 'click', () => {
       if (state.visible && !dom.resetTrigger.disabled && !dom.resetTrigger.hidden && !dom.form.inert) {
@@ -4475,8 +4516,9 @@ export function createSettingsController({
       if (review?.slot === 'administration-staff-mutation' && review.preserves?.length > 0) {
         return loadStaffAccess({ preserve: true });
       }
-      if (hasStaffDraft() && !await confirmSettings('Refresh staff roster?', 'Discard unsaved staff edits and refresh the roster?', 'Discard edits and refresh', 'danger')) return;
-      return loadStaffAccess({ discard: true });
+      const staffEdits = snapshotStaffEdits();
+      if (staffEdits.size && !await confirmSettings('Refresh staff roster?', 'Discard unsaved staff edits and refresh the roster?', 'Discard edits and refresh', 'danger')) return;
+      return loadStaffAccess({ discard: true, staffEdits });
     };
     listen(dom.staffRefresh, 'click', refreshStaff);
     listen(dom.staffShowInactive, 'change', updateStaffVisibility);

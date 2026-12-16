@@ -159,7 +159,29 @@ async function partial(t) {
   assert.equal(await editor.name.inputValue(), editor.user.displayName);
   assert.ok(await page.locator('.settings-save-bar').isHidden());
   assert.ok(await focused(page.locator('#settings-refresh')));
-  await evidence(t, 0, { partialInAccessibilityTree: true, retryFocus: 'settings-refresh' });
+  // Consume one approval while the other is waiting for configuration.
+  await page.locator('#settings-nav-staff').press('Enter');
+  await settled(page);
+  const settings = t.origin + '/api/asap/staff/settings?orgId=system';
+  const roster = Promise.withResolvers(), configuration = Promise.withResolvers();
+  await nextRoster(t, 'ok', roster.promise);
+  await page.route(settings, async route => { await configuration.promise; await route.fallback(); }, { times: 1 });
+  await editor.name.fill('Repeated edit');
+  try {
+    await Promise.all([page.waitForRequest(t.origin + users), confirm(page, 'refresh')]);
+    await Promise.all([page.waitForRequest(settings), confirm(page, 'reload')]);
+    roster.resolve();
+    await page.locator('#staff-refresh:enabled').waitFor();
+    assert.equal(await editor.name.inputValue(), editor.user.displayName);
+    assert.ok(await editor.save.isDisabled());
+    assert.ok(await page.locator('#settings-discard').isHidden());
+    await editor.name.fill('Repeated edit');
+  } finally { roster.resolve(); configuration.resolve(); }
+  await settled(page);
+  assert.equal(await editor.name.inputValue(), 'Repeated edit');
+  assert.ok(await editor.save.isEnabled());
+  assert.ok(await page.locator('#settings-discard').isVisible());
+  await evidence(t, 0, { partialInAccessibilityTree: true, retryFocus: 'settings-refresh', replacementRetained: true });
 }
 
 async function focus(t) {
@@ -409,6 +431,7 @@ async function returnedAccount(t) {
   assert.equal(await retained.name.inputValue(), 'Retained edit');
   assert.ok(await retained.save.isDisabled());
   assert.match(await retained.row.innerText(), /no longer.*roster.*retained/i);
+  await checkConflictGuidance(t.page, retained, /unavailable|no longer/i);
   await peer.name.fill('Peer two');
   await save(t, peer, first.version, 'Peer two');
   assert.equal(await retained.name.inputValue(), 'Retained edit');
@@ -420,6 +443,18 @@ async function returnedAccount(t) {
   assert.equal(current.version, saved.version);
   await evidence(t, 7, { syntheticAbsence: true, submitted: [peer.user.version, first.version, retained.user.version],
     persisted: current.version });
+}
+
+async function checkConflictGuidance(page, editor, reason) {
+  assert.ok(await editor.save.isDisabled());
+  assert.ok(await editor.row.getByRole('button', { name: 'Cancel', exact: true }).isEnabled());
+  await page.locator('#settings-nav-patron').press('Enter');
+  const detail = await page.locator('#settings-save-detail').innerText();
+  assert.match(detail, reason);
+  assert.match(detail, /cancel/i);
+  assert.doesNotMatch(detail, /\bsave\b/i);
+  assert.ok((await accessibleText(page)).includes(detail));
+  await page.locator('#settings-nav-staff').press('Enter');
 }
 
 async function conflict(t) {
@@ -451,6 +486,7 @@ async function conflict(t) {
   assert.ok(await editor.save.isEnabled());
   await save(t, editor, user.version, 'My draft', 409);
   assert.equal(await page.locator('#settings-roster-status').textContent(), '');
+  await checkConflictGuidance(page, editor, /changed|conflict/i);
   await name.fill(user.displayName);
   const deactivate = row.getByRole('button', { name: 'Deactivate', exact: true });
   assert.ok(await deactivate.isDisabled());
@@ -459,7 +495,10 @@ async function conflict(t) {
   assert.equal(await name.inputValue(), winner.displayName);
   assert.ok(await deactivate.isEnabled());
   assert.equal((await persisted(t, user.id)).version, winner.version);
-  await evidence(t, 5, { submitted: [user.version, user.version], current: winner.version, guidance });
+  await name.fill('Reviewed edit');
+  const saved = await save(t, editor, winner.version, 'Reviewed edit');
+  assert.equal((await persisted(t, user.id)).version, saved.version);
+  await evidence(t, 6, { submitted: [user.version, user.version, winner.version], current: saved.version, guidance });
 }
 
 async function removed(t) {
@@ -491,7 +530,20 @@ async function removed(t) {
   const current = await persisted(t, user.id);
   assert.ok(current.active);
   assert.equal(current.version, winner.version);
-  await evidence(t, 4, { syntheticAbsence: true, submitted: user.version, current: current.version, outcome });
+  await page.locator('#settings-nav-staff').press('Enter');
+  await settled(page);
+  await row.locator('.settings-staff-summary').press('Enter');
+  await page.locator('#settings-nav-patron').press('Enter');
+  const automatic = Promise.withResolvers();
+  await nextRoster(t, rows => rows.map(item => item.id === user.id ? { ...item, version: 'changed' } : item), automatic.promise);
+  try {
+    await Promise.all([page.waitForRequest(t.origin + users), page.locator('#settings-nav-staff').press('Enter')]);
+    await row.getByRole('button', { name: 'Deactivate', exact: true }).press('Enter');
+    await page.locator('#confirmation-dialog[open]').waitFor();
+  } finally { automatic.resolve(); }
+  await page.locator('#confirmation-dialog').waitFor({ state: 'hidden' });
+  assert.match(await page.locator('#staff-access-status').innerText(), /changed/i);
+  await evidence(t, 4, { syntheticAbsence: true, submitted: user.version, current: current.version, outcome, obsoleteDecisionRetired: true });
 }
 
 async function explore(t, sequence) {

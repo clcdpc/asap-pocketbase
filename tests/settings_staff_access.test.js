@@ -911,6 +911,8 @@ async function setupController(settingsModule, frontendRoot, staff, fetchHandler
       await waitFor(() => writes.length === 4 && !filtered.controller.hasPendingMutation());
       assert.equal(document.getElementById('settings-form').inert, true, 'A known commit still requires an authoritative roster review.');
       assert.equal(filtered.controller.isDirty(), true, 'A preserved sibling remains dirty during committed review.');
+      assert.match(document.getElementById('settings-save-detail').textContent, /reload/i);
+      assert.doesNotMatch(document.getElementById('settings-save-detail').textContent, /\bsave changes|\bcancel\b/i);
       assert.equal(filtered.controller.inspectDeparture().dirty, true, 'Departure cannot silently retire the preserved sibling.');
       assert.equal(name.value, 'Recoverable hidden draft'); assert.equal(inactive.hidden, true);
       let reviewConfirmations = 0;
@@ -954,8 +956,15 @@ async function setupController(settingsModule, frontendRoot, staff, fetchHandler
       filtered.controller.setStaff({ ...actor, version: 'preference-revision' });
       assert.equal(filter.checked, true, 'A same-session preference revision preserves the roster display filter.');
 
+      require('./helpers/confirmation.cjs').answerConfirmations(window, () => null);
+      button(other, 'Deactivate').click();
+      await waitFor(() => document.querySelector('#confirmation-dialog[open]'));
+      const oldScopeDecision = document.querySelector('#confirmation-dialog .form-actions button:last-child');
       let prepared = await filtered.controller.prepareScope('2'); prepared.accept(); await filtered.controller.activate('staff');
       await waitFor(() => counts.textContent === '0 active accounts · 1 inactive hidden');
+      oldScopeDecision.click();
+      await flush();
+      assert.equal(writes.length, 9, 'A decision from System cannot follow the actor into another scope.');
       assert.equal(filter.checked, false, 'An accepted scope starts with active accounts only.');
       assert.equal(inactive.isConnected, false, 'The retired scope releases its mounted editor identity.');
       assert.match(document.querySelector('#settings-staff-users-list .settings-empty').textContent, /No active staff accounts for Library Two.*Show inactive accounts/);
@@ -977,6 +986,18 @@ async function setupController(settingsModule, frontendRoot, staff, fetchHandler
       filter.click();
       assert.equal(document.querySelector('#settings-staff-users-list .settings-empty').textContent, 'No staff users found for Empty Library.');
       assert.equal(filtered.controller.isDirty(), false); assert.equal(document.getElementById('settings-save').disabled, true);
+      prepared = await filtered.controller.prepareScope('system'); prepared.accept(); await filtered.controller.activate('staff');
+      await waitFor(() => row('62') && !document.getElementById('staff-refresh').disabled);
+      openRow(row('62'));
+      button(row('62'), 'Deactivate').click();
+      await waitFor(() => document.querySelector('#confirmation-dialog[open]'));
+      const oldActorDecision = document.querySelector('#confirmation-dialog .form-actions button:last-child');
+      filtered.controller.setStaff({ ...actor, id: '64' });
+      await filtered.controller.activate('staff');
+      await waitFor(() => row('62') && !document.getElementById('staff-refresh').disabled);
+      oldActorDecision.click();
+      await flush();
+      assert.equal(writes.length, 10, 'A new actor cannot inherit approval for the same account and version.');
       filtered.controller.signedOut();
       assert.equal(filter.checked, false); assert.equal(counts.textContent, '');
       assert.equal(document.querySelectorAll('.settings-staff-row').length, 0);
@@ -1222,6 +1243,8 @@ async function setupController(settingsModule, frontendRoot, staff, fetchHandler
       assert.equal(reads, 1, 'a failed current-staff verification cannot accept a roster');
       assert.equal(get('settings-form').inert, true);
       assert.match(announcement, /uncertain/);
+      assert.match(get('settings-save-detail').textContent, /reload/i);
+      assert.doesNotMatch(get('settings-save-detail').textContent, /\bsave changes|\bcancel\b/i);
       if (newer === 'replacement actor') {
         review.controller.setStaff({ ...actor, id: '9' });
         assert.equal(get('settings-message').textContent, '');

@@ -4222,7 +4222,7 @@ async function runStaffRoster(browser, args, axeSource, report) {
     assert.equal(await inactiveRow.isHidden(), true);
     assert.equal(await mountedInactive.evaluate(input => input.willValidate), false);
     assert.equal(await page.locator('#settings-save-title').textContent(), 'Unsaved changes');
-    assert.equal(await page.locator('#settings-save-detail').innerText(), 'Save changes in each staff editor, or cancel the edits.');
+    assert.match(await page.locator('#settings-save-detail').innerText(), /correct invalid staff entries or cancel/i);
     await capture('desktop', 'staff-roster-inactive-draft-hidden');
     await page.keyboard.press('Space');
     assert.equal(await mountedInactive.evaluate(input => input === document.querySelector(`[data-staff-id="${input.closest('article').dataset.staffId}"] input[type="email"]`)), true);
