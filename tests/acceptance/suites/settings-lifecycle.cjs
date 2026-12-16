@@ -165,24 +165,28 @@ async function partial(t) {
   const settings = t.origin + '/api/asap/staff/settings?orgId=system';
   const roster = Promise.withResolvers(), configuration = Promise.withResolvers();
   await nextRoster(t, 'ok', roster.promise);
+  // Keep interception registered until this scenario's page closes. With two
+  // one-shot routes, finishing the first can release the other held GET.
   await page.route(settings, async route => {
     if (route.request().method() !== 'GET') return route.fallback();
     const response = await route.fetch({ maxRedirects: 0 });
     await configuration.promise;
     return route.fulfill({ response });
-  }, { times: 1 });
+  });
   await editor.name.fill('Repeated edit');
   try {
     await Promise.all([page.waitForRequest(t.origin + users), confirm(page, 'refresh')]);
     await Promise.all([page.waitForRequest(settings), confirm(page, 'reload')]);
     roster.resolve();
     await page.locator('#staff-refresh:enabled').waitFor();
+    assert.ok(await page.locator('#settings-refresh').isDisabled(), 'Configuration is still pending');
     assert.equal(await editor.name.inputValue(), editor.user.displayName);
     assert.ok(await editor.save.isDisabled());
     assert.ok(await page.locator('#settings-discard').isHidden());
     await editor.name.fill('Repeated edit');
   } finally { roster.resolve(); configuration.resolve(); }
   await settled(page);
+  assert.match(await page.locator('#settings-message').innerText(), /edits changed during reload/i);
   assert.equal(await editor.name.inputValue(), 'Repeated edit');
   assert.ok(await editor.save.isEnabled());
   assert.ok(await page.locator('#settings-discard').isVisible());
