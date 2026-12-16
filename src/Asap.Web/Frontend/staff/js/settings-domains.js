@@ -276,10 +276,13 @@ function isRecord(value) {
   return value !== null && typeof value === 'object' && !Array.isArray(value);
 }
 
+const RULE_MODES = ['required', 'optional', 'hidden'];
+const MESSAGE_BEHAVIORS = ['none', 'message', 'ebookMessage', 'eaudiobookMessage'];
+
 function validateCustomRuleMap(value, description) {
   if (!isRecord(value)) throw new Error(`${description} must be an object.`);
   for (const [key, rule] of Object.entries(value)) {
-    if (!key || !isRecord(rule) || !['required', 'optional', 'hidden'].includes(property(rule, 'mode'))) {
+    if (!key || !isRecord(rule) || !RULE_MODES.includes(property(rule, 'mode'))) {
       throw new Error(`${description} contains an unsupported field rule.`);
     }
     const labelOverride = property(rule, 'labelOverride') ?? property(rule, 'label');
@@ -311,20 +314,21 @@ function validateCreatorSnapshot(values, description) {
   }
 }
 
-function validateProviders(values, description) {
+function validateProviders(values, description, libraryOverride = false) {
   const identities = new Set();
   for (const provider of values) {
     if (!isRecord(provider)) throw new Error(`The ${description} snapshot is malformed. Reload settings before saving.`);
     const id = property(provider, 'id');
-    const key = clean(property(provider, 'key'));
-    if (id !== undefined && id !== null && !validPositiveIdentity(id) ||
-        id === undefined && !key ||
+    // Raw library overrides reference the System provider by ID and inherit its key.
+    const key = provider.key;
+    if (!validPositiveIdentity(id) ||
+        (!libraryOverride || key != null) && (typeof key !== 'string' || !key.trim()) ||
         property(provider, 'label') !== undefined && property(provider, 'label') !== null && typeof property(provider, 'label') !== 'string' ||
         property(provider, 'urlTemplate') !== undefined && property(provider, 'urlTemplate') !== null && typeof property(provider, 'urlTemplate') !== 'string' ||
         property(provider, 'isEnabled') !== undefined && property(provider, 'isEnabled') !== null && typeof property(provider, 'isEnabled') !== 'boolean') {
       throw new Error(`The ${description} snapshot is malformed. Reload settings before saving.`);
     }
-    const identity = id !== undefined && id !== null ? `id:${String(id)}` : `key:${key.toLowerCase()}`;
+    const identity = String(id);
     if (identities.has(identity)) throw new Error(`The ${description} snapshot contains duplicate providers. Reload settings before saving.`);
     identities.add(identity);
   }
@@ -335,10 +339,17 @@ function validateFormats(values, description) {
   for (const format of values) {
     const code = clean(property(format, 'code'));
     const id = property(format, 'id');
-    if (!isRecord(format) || !code || codes.has(code) ||
-        id !== undefined && id !== null && !validPositiveIdentity(id) ||
+    const behavior = property(format, 'messageBehavior');
+    if (!isRecord(format) || !code || codes.has(code) || !validPositiveIdentity(id) ||
+        behavior != null && !MESSAGE_BEHAVIORS.includes(behavior) ||
         property(format, 'isEnabled') !== undefined && typeof property(format, 'isEnabled') !== 'boolean') {
       throw new Error(`The ${description} snapshot is malformed. Reload settings before saving.`);
+    }
+    for (const name of ['title', 'author', 'identifier', 'publication']) {
+      const mode = property(property(format, name), 'mode') ?? property(format, `${name}Mode`);
+      if (mode != null && !RULE_MODES.includes(mode)) {
+        throw new Error(`The ${description} snapshot is malformed. Reload settings before saving.`);
+      }
     }
     codes.add(code);
     if (property(format, 'customFields') !== undefined) {
@@ -413,26 +424,33 @@ function validateCollectionMetadata(stored, configured, libraryOverride, effecti
 function validateTemplates(values, description) {
   const keys = new Set();
   for (const template of values) {
-    const key = clean(property(template, 'templateKey') ?? property(template, 'key'));
-    const id = property(template, 'id');
-    const organizationId = stringId(property(template, 'organizationId'));
-    const identity = `${organizationId}:${key}`;
-    if (!isRecord(template) || !key || keys.has(identity) ||
-        id !== undefined && id !== null && !validPositiveIdentity(id) ||
-        property(template, 'enabled') !== undefined && typeof property(template, 'enabled') !== 'boolean') {
+    const key = property(template, 'templateKey') ?? property(template, 'key');
+    const organizationId = property(template, 'organizationId');
+    const sourceId = property(template, 'sourceTemplateId');
+    const identity = `${organizationId}:${clean(key)}`;
+    const text = [property(template, 'displayName'), property(template, 'subject') ?? property(template, 'subjectTemplate'),
+      property(template, 'body') ?? property(template, 'bodyTemplate')];
+    if (!isRecord(template) || typeof key !== 'string' || !clean(key) || keys.has(identity) ||
+        !validPositiveIdentity(property(template, 'id')) || !validPositiveIdentity(organizationId) ||
+        sourceId != null && !validPositiveIdentity(sourceId) ||
+        text.some(value => value != null && typeof value !== 'string') ||
+        ['enabled', 'isCustom'].some(name => property(template, name) !== undefined && typeof property(template, name) !== 'boolean')) {
       throw new Error(`The ${description} snapshot is malformed. Reload settings before saving.`);
     }
     keys.add(identity);
   }
 }
 
-function validateAutoClaimRules(values, description) {
+function validateAutoClaimRules(values, formats) {
+  const formatIds = new Set(formats.map(format => String(property(format, 'id'))));
   for (const rule of values) {
-    if (!isRecord(rule) || !validPositiveIdentity(property(rule, 'materialFormatId') ?? property(rule, 'formatId')) ||
-        property(rule, 'staffUserId') !== null && property(rule, 'staffUserId') !== undefined &&
-          !validPositiveIdentity(property(rule, 'staffUserId')) ||
-        property(rule, 'active') !== undefined && typeof property(rule, 'active') !== 'boolean') {
-      throw new Error(`The ${description} snapshot is malformed. Reload settings before saving.`);
+    const formatId = property(rule, 'materialFormatId') ?? property(rule, 'formatId');
+    const staffId = property(rule, 'staffUserId');
+    const active = property(rule, 'active');
+    if (!isRecord(rule) || !validPositiveIdentity(formatId) || typeof active !== 'boolean' ||
+        active && !formatIds.has(String(formatId)) ||
+        (active || staffId != null) && !validPositiveIdentity(staffId)) {
+      throw new Error('The auto-claim rule snapshot is malformed. Reload settings before saving.');
     }
   }
 }
@@ -500,7 +518,7 @@ export function validateEditorSnapshot(data, system) {
     [property(stored, 'providers'), 'stored provider'],
     [property(effective, 'externalSearchProviders'), 'effective provider']
   ]) validateProviders(collection, description);
-  validateProviders(property(libraryOverride, 'providers') || [], 'library override provider');
+  validateProviders(property(libraryOverride, 'providers') || [], 'library override provider', true);
   for (const [collection, description] of [
     [property(stored, 'formats'), 'stored format'],
     [property(effective, 'formats'), 'effective format']
@@ -514,7 +532,7 @@ export function validateEditorSnapshot(data, system) {
     [property(stored, 'templates'), 'stored template']
   ]) validateTemplates(collection, description);
   if (!system) validateTemplates(property(libraryOverride, 'templates'), 'library override template');
-  validateAutoClaimRules(property(stored, 'autoClaimRules'), 'auto-claim rule');
+  validateAutoClaimRules(property(stored, 'autoClaimRules'), property(effective, 'formats'));
   const origins = property(stored, 'origins');
   if (!Array.isArray(origins)) throw new Error('The embed-origin snapshot is incomplete. Reload settings before saving.');
   for (const value of origins) {
@@ -2355,8 +2373,6 @@ export function createSettingsDomainEditors({ root, onChange = () => {}, onRetry
   }
 
   function validateRenderedRules(fieldKeys = new Set(readFields().map(item => item.key))) {
-    const modes = ['required', 'optional', 'hidden'];
-    const behaviors = ['none', 'message', 'ebookMessage', 'eaudiobookMessage'];
     const hasControl = (container, selector, tag, values) => {
       const controls = container.querySelectorAll(selector);
       return controls.length === 1 && controls[0].matches(tag) &&
@@ -2367,13 +2383,13 @@ export function createSettingsDomainEditors({ root, onChange = () => {}, onRetry
     for (const row of dom.rules.querySelectorAll('[data-domain-row]')) {
       const code = clean(row.dataset.ruleCode);
       if (!code || renderedCodes.has(code) ||
-          !hasControl(row, '[data-rule-property="messageBehavior"]', 'select', behaviors) ||
+          !hasControl(row, '[data-rule-property="messageBehavior"]', 'select', MESSAGE_BEHAVIORS) ||
           !hasControl(row, '[data-rule-property="message"]', 'textarea')) {
         throw new Error('A format-rule editor is incomplete. Reload settings before saving.');
       }
       renderedCodes.add(code);
       for (const name of ['title', 'author', 'identifier', 'publication']) {
-        if (!hasControl(row, `[data-format-field="${name}"]`, 'select', modes) ||
+        if (!hasControl(row, `[data-format-field="${name}"]`, 'select', RULE_MODES) ||
             !hasControl(row, `[data-format-label="${name}"]`, 'input[type="text"]')) {
           throw new Error('A format-rule editor is missing a required control. Reload settings before saving.');
         }
@@ -2387,7 +2403,7 @@ export function createSettingsDomainEditors({ root, onChange = () => {}, onRetry
       for (const customRow of row.querySelectorAll('[data-custom-rule-key]')) {
         const key = customRow.dataset.customRuleKey;
         if (!key || actualKeys.has(key) ||
-            !hasControl(customRow, '[data-custom-rule-property="mode"]', 'select', modes) ||
+            !hasControl(customRow, '[data-custom-rule-property="mode"]', 'select', RULE_MODES) ||
             !hasControl(customRow, '[data-custom-rule-property="labelOverride"]', 'input[type="text"]')) {
           throw new Error('A custom field rule editor is incomplete. Reload settings before saving.');
         }

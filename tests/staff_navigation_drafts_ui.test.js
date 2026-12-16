@@ -1141,11 +1141,18 @@ test('Settings exploration review incomplete configuration preserves edits', () 
     assert.deepEqual(submittedChanges(ui), []);
   }));
 
+const rejectionTemplate = { id: '888', version: 'v11', organizationId: '1', templateKey: 'rejection:blocked',
+  displayName: 'Blocked', subject: 'Title', body: 'Hello', enabled: true, isCustom: false };
+
 for (const scope of ['system', '2']) {
   test('Settings exploration closure staged configuration ' + scope, () =>
     fixture('?stage=settings&settingsScope=' + scope, async ui => {
       let rosters = 0, reads = 0, corrupt;
-      ui.setApi(({ pathname, init }) => {
+      const provider = { id: '3', version: 'p1', key: 'catalog', label: 'Catalog', isEnabled: true,
+        urlTemplate: 'https://example.org/', overridden: scope === '2' };
+      const format = { id: '7', code: 'book', version: 'f1', ownerOrganizationId: '1', label: 'Book',
+        isEnabled: true, overridden: false, customFields: {} };
+      ui.setApi(({ pathname }) => {
         if (pathname.endsWith('/users')) return response(200, { users: [rosterAccount('v' + ++rosters)] });
         if (pathname.endsWith('/patron-codes')) return response(503, {});
         if (pathname.endsWith('/promotion-toms')) return response(200, { data: [null] });
@@ -1154,7 +1161,19 @@ for (const scope of ['system', '2']) {
         const next = settingsSnapshot(scope);
         next.version = 'settings-v2';
         next.stored.configuredSystem.patron.loginNote = next.ui_text.loginNote = 'Server';
-        if (scope === '2') Object.assign(next.stored.libraryOverride, { patron: null, workflow: null, email: null });
+        next.stored.templates = next.stored.configuredSystem.templates = [{ ...rejectionTemplate }];
+        next.stored.configuredSystem.providers = [{ ...provider, overridden: false }];
+        next.stored.providers = [{ ...provider }];
+        next.effective.externalSearchProviders = [{ ...provider }];
+        next.stored.configuredSystem.formats = [{ ...format }];
+        next.stored.formats = [{ ...format }];
+        next.effective.formats = [{ ...format }];
+        if (scope === '2') {
+          Object.assign(next.stored.libraryOverride, { patron: null, workflow: null, email: null,
+            providers: [{ kind: 'libraryOverride', id: '3', key: null, label: null, version: 'p2' }] });
+          next.autoClaimStaff = [{ id: '30', label: 'Account 30' }];
+          next.stored.autoClaimRules = [{ id: '1', materialFormatId: '7', active: false, staffUserId: null, version: 'r1' }];
+        }
         corrupt?.(next);
         return response(200, { code: 'ok', data: next });
       });
@@ -1172,7 +1191,20 @@ for (const scope of ['system', '2']) {
         assert.equal(reads, before + 1);
       };
       for (corrupt of [
-        data => { data.customizations = { sectionsByLibrary: { 2: {} } }; },
+        data => { data.effective.formats[0].author = { mode: 'malformed', label: 'Author' }; },
+        data => { data.effective.formats[0].messageBehavior = 'malformed'; },
+        ...(scope === '2' ? [
+          data => { data.stored.autoClaimRules[0].active = true; },
+          data => { Object.assign(data.stored.autoClaimRules[0], { active: true, materialFormatId: '8', staffUserId: '30' }); }
+        ] : []),
+        data => {
+          const providers = scope === 'system' ? data.stored.configuredSystem.providers : data.effective.externalSearchProviders;
+          delete providers[0].key;
+        },
+        data => { delete data.effective.formats[0].version; },
+        data => { data.stored.templates[0].subject = 123; },
+        data => { data.stored.templates[0].sourceTemplateId = 'invalid'; },
+        data => { data.customizations = { sectionsByLibrary: { 2: {} }, selectedGroups: [], selectedTemplateIds: [] }; },
         data => { delete data.stored.formatRules; },
         data => { data.stored.templates = [null]; },
         data => { data.stored.autoClaimRules = [{}]; },
@@ -1239,7 +1271,7 @@ for (const outcome of ['committed', 'uncertain', 'staff uncertain']) {
         next.version = 'settings-v2';
         next.stored.libraryOverride.patron.loginNote = 'Server';
         if (++reads === 1) delete next.stored.formatRules;
-        if (reads === 2) next.stored.templates = [null];
+        if (reads === 2) next.stored.templates = [{ ...rejectionTemplate, subject: 123 }];
         return response(200, next);
       });
       if (staff) {
