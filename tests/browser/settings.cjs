@@ -214,19 +214,24 @@ async function runSystemFormatRuleEditor(page, report, waitForSettingsReady) {
   report.systemFormatRuleRoundTrip = true;
 }
 
-async function runLibraryRuleCompletenessEditor(page, axeSource, args, report) {
+async function assertRejectedSettingsLoad(page, expectedError) {
+  // A rejected initial scope never opens Settings. The shell owns the visible error.
+  const message = page.locator('#app-status');
+  await message.filter({ hasText: expectedError }).waitFor();
+  assert.equal(await page.locator('#settings-message.error').textContent(), await message.innerText());
+  assert.equal(await page.locator('#settings-form').isHidden(), true);
+  assert.equal(await page.locator('#settings-version').inputValue(), '');
+  assert.equal(await page.locator('#settings-save').isHidden(), true);
+}
+
+async function exerciseMissingLibraryRule(page, args, report) {
   await page.locator('#settings-nav-patron').click();
   const targetRule = page.locator(`#format-rules-editor [data-rule-code="${args.formatCode}"]`);
-  if (args.mode === 'library-rule-missing-row') {
-    assert.equal(await targetRule.count(), 1,
-      'The full library snapshot must initially render the format row backed by the saved custom rule.');
-    report.libraryFormatRuleWitness.targetRowInitiallyPresent = true;
-    await targetRule.evaluate(element => element.remove());
-    report.libraryFormatRuleWitness.targetRowRemoved = true;
-  } else {
-    assert.equal(await targetRule.count(), 0,
-      'The endpoint-shaped partial effective snapshot must omit the saved format row.');
-  }
+  assert.equal(await targetRule.count(), 1,
+    'The full library snapshot must initially render the format row backed by the saved custom rule.');
+  report.libraryFormatRuleWitness.targetRowInitiallyPresent = true;
+  await targetRule.evaluate(element => element.remove());
+  report.libraryFormatRuleWitness.targetRowRemoved = true;
 
   const bookRule = page.locator('#format-rules-editor [data-rule-code="book"]');
   await bookRule.locator('[data-rule-toggle]').click();
@@ -249,12 +254,6 @@ async function runLibraryRuleCompletenessEditor(page, axeSource, args, report) {
     report.libraryFormatRuleWitness.responseStatus = response.status;
     report.libraryFormatRuleWitness.responseBody = response.body;
   }
-  report.libraryFormatRuleWitness.blocked = await page.locator('#settings-message')
-    .evaluate(element => element.classList.contains('error'));
-  report.libraryFormatRuleWitness.blockedMessage = await page.locator('#settings-message').textContent();
-  await scan(page, axeSource, args.artifactRoot, report, 'desktop');
-  await page.setViewportSize({ width: 390, height: 844 });
-  await scan(page, axeSource, args.artifactRoot, report, 'mobile');
 }
 
 async function verifyTemplateResetOnlyDrafts(page, args, report, saveSettings, ready) {
@@ -726,19 +725,17 @@ async function runLibraryOverrideMetadataEditor(page, args, report, saveSettings
       await route.fulfill({ status: response.status(), contentType: 'application/json', body: JSON.stringify(data) });
     });
     await page.reload({ waitUntil: 'networkidle' });
-    await waitForSettingsReady(args.scopeId);
-    await page.locator('#settings-nav-patron').click();
-    await page.locator('#patron-login-note').fill(`Blocked ${corruption}`);
-    await page.locator('#settings-save').click();
-    await page.locator('#settings-message.error').waitFor();
-    assert.match(await page.locator('#settings-message').textContent(), /metadata snapshot is malformed/);
-    assert.equal(posts, 0, 'Malformed metadata must block the shipped editor before a destructive POST.');
+    await assertRejectedSettingsLoad(page, corruption === 'provider-override'
+      ? /effective provider override metadata snapshot is malformed/
+      : /effective format owner, version, or override metadata snapshot is malformed/);
     await page.unroute('**/api/asap/staff/settings?*');
+    await page.reload({ waitUntil: 'networkidle' });
+    await waitForSettingsReady(args.scopeId);
+    assert.equal(await page.locator('#settings-version').inputValue(), before.version);
+    assert.equal(posts, 0, 'Neither rejected metadata nor a complete retry may submit a settings POST.');
     page.off('request', listener);
     assert.deepEqual(await read(), before, 'Blocked metadata must leave authoritative SQL/audit/version unchanged.');
   }
-  await page.reload({ waitUntil: 'networkidle' });
-  await waitForSettingsReady(args.scopeId);
   report.libraryOverrideMetadataRoundTrip = true;
 }
 
@@ -2922,7 +2919,7 @@ async function main() {
 
     const initialScope = args.mode.startsWith('library-') || args.mode === 'campaign2-library-admin' ? args.scopeId : 'system';
     await page.goto(`${args.baseOrigin}/staff/?stage=settings&settingsScope=${encodeURIComponent(initialScope)}#settings-start`, { waitUntil: 'networkidle' });
-    await waitForSettingsReady(initialScope);
+    if (args.mode !== 'library-rule-partial-snapshot') await waitForSettingsReady(initialScope);
     if (args.mode.startsWith('campaign2')) {
       if (args.mode === 'campaign2-library-admin') {
         assert.equal(await page.locator('#settings-scope-field').isHidden(), true);
@@ -3006,7 +3003,26 @@ async function main() {
       return;
     }
     if (args.mode.startsWith('library-rule-')) {
-      await runLibraryRuleCompletenessEditor(page, axeSource, args, report);
+      const partial = args.mode === 'library-rule-partial-snapshot';
+      const target = page.locator(`#format-rules-editor [data-rule-code="${args.formatCode}"]`);
+      if (partial) {
+        await assertRejectedSettingsLoad(page, /effective format metadata snapshot is incomplete/);
+        assert.equal(await target.count(), 0);
+      } else {
+        await exerciseMissingLibraryRule(page, args, report);
+      }
+      report.libraryFormatRuleWitness.blocked = await page.locator('#settings-message')
+        .evaluate(element => element.classList.contains('error'));
+      report.libraryFormatRuleWitness.blockedMessage = await page.locator('#settings-message').textContent();
+      await scan(page, axeSource, args.artifactRoot, report, 'desktop');
+      await page.setViewportSize({ width: 390, height: 844 });
+      await scan(page, axeSource, args.artifactRoot, report, 'mobile');
+      if (partial) {
+        await page.unroute('**/api/asap/staff/settings*');
+        await page.reload({ waitUntil: 'networkidle' });
+        await waitForSettingsReady(initialScope);
+        assert.equal(await target.count(), 1, 'A complete retry restores the saved format row.');
+      }
       await page.close();
       await context.close();
       assert.deepEqual(pageErrors, [], 'The library rule-completeness journey raised browser errors.');
@@ -3015,7 +3031,7 @@ async function main() {
         `An incomplete rule projection must block the save before HTTP. Body: ${report.libraryFormatRuleWitness.responseBody || ''}`);
       assert.equal(report.libraryFormatRuleWitness.blocked, true,
         'The editor must explain that an incomplete rule projection cannot be saved.');
-      if (args.mode === 'library-rule-partial-snapshot') {
+      if (partial) {
         assert.equal(report.libraryFormatRuleWitness.partialSnapshotProjectionApplied, true);
         assert.equal(report.libraryFormatRuleWitness.storedTargetRulePresent, true);
       } else {
