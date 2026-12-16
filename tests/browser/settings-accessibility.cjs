@@ -3104,7 +3104,7 @@ async function runSourceComponents(artifacts) {
     let tomChoicesAvailable = true, shortFooterFixtures = false;
     let patronCodeLookupAvailable = true;
     let savedPatronOverrides, savedCommonCreators, libraryVersion = 'settings-v1', systemSaveFixture;
-    let rosterRead, releaseRosterRead, beforeLibraryRead;
+    let configurationRead, rosterRead, releaseRosterRead, beforeLibraryRead;
     let organizationCatalog = organizations;
     try {
       await context.route('**/*', async route => {
@@ -3132,6 +3132,7 @@ async function runSourceComponents(artifacts) {
             }
             return route.fulfill({ json: { code: 'saved', data: { orgId: body.orgId, version: 'settings-v2' } } });
           }
+          if (configurationRead) await configurationRead;
           const scope = url.searchParams.get('orgId');
           const data = scope === 'system' && systemSaveFixture || settingsData(scope);
           if (shortFooterFixtures) {
@@ -3294,6 +3295,35 @@ async function runSourceComponents(artifacts) {
           await footer.waitFor({ state: 'hidden' });
           await prove(reload);
           await scan('footer-focus-after-' + await action.getAttribute('id'));
+        }
+        // Both reads can defer focus while Reload is disabled. A later blur
+        // belongs to the user even when the read also removes the footer.
+        for (const action of [reload, discard]) {
+          const gate = Promise.withResolvers();
+          const endpoint = action === reload ? '**/api/asap/staff/settings?orgId=system' : '**/api/asap/staff/users';
+          if (action === reload) await name.fill('Discard on reload');
+          else {
+            await page.locator('#settings-nav-patron').press('Enter');
+            await page.locator('#patron-login-note').fill('Only a configuration edit');
+            await Promise.all([page.waitForResponse(endpoint), page.locator('#settings-nav-staff').press('Enter')]);
+            await page.locator('#staff-refresh:enabled').waitFor();
+          }
+          if (action === reload) configurationRead = gate.promise;
+          else rosterRead = gate.promise;
+          try {
+            await Promise.all([page.waitForRequest(endpoint),
+              decideConfirmation(page, () => action.press('Enter'), dialog => dialog.accept())]);
+            assert.equal(await discard.isHidden(), action === discard);
+            await name.press('End');
+            await page.locator('#settings-save-title').click();
+            assert.equal(await page.evaluate(() => document.activeElement.tagName), 'BODY');
+          } finally {
+            gate.resolve();
+            configurationRead = rosterRead = null;
+          }
+          await footer.waitFor({ state: 'hidden' });
+          await page.locator('#staff-refresh:enabled').waitFor();
+          assert.equal(await page.evaluate(() => document.activeElement.tagName), 'BODY', 'Leave deliberate focus departure alone');
         }
         await page.locator('#settings-nav-start').press('Enter');
         organizationCatalog = organizations.slice(0, 1);

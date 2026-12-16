@@ -462,6 +462,7 @@ export function createSettingsController({
   let recoveryFeedback = null;
   const rosterUnverified = 'The staff roster still needs verification.';
   let latestSettingsRead = null;
+  let readFocusOwner = null;
   let rosterVerification = null;
   let rosterIssue = '';
   let blockedDraftNotice = null;
@@ -1602,7 +1603,7 @@ export function createSettingsController({
     dom.discard.hidden = !dirty;
     if (hidingFocusedDiscard) {
       // A global read may still have Reload disabled when its footer disappears.
-      if (state.loading) state.loading.restoreDiscardFocus = true;
+      if (state.loading) readFocusOwner = latestSettingsRead;
       else restoreSettingsActionFocus(true);
     }
     // Keep keyboard focus on Discard while its response is pending.
@@ -2903,6 +2904,7 @@ export function createSettingsController({
     // A Reload can finish before its roster. Only the latest attempt can
     // describe a partial success, even if its predecessor's roster fails late.
     latestSettingsRead = loadState.token;
+    if (options.restoreReloadFocus) readFocusOwner = loadState.token;
     if (rosterIssue) rosterIssue = rosterUnverified;
     updateDirtyState();
     dom.refresh.disabled = true;
@@ -2996,7 +2998,6 @@ export function createSettingsController({
         clearLoading();
       }
       if (loadState.isCurrent() && isSettingsContextCurrent(context)) {
-        const lostDiscardFocus = state.loading?.restoreDiscardFocus && dom.discard.hidden;
         state.loading = null; dom.refresh.disabled = false; updateDirtyState(); placeholders.refresh(); suggestionLimitPlaceholders.refresh();
         if (state.visible && document.activeElement === document.body) {
           const savedRow = resolveSavedRowFocus?.();
@@ -3007,9 +3008,9 @@ export function createSettingsController({
             if (toggle) restoreSettingsActionFocus(true, toggle);
           }
           if (document.activeElement === document.body) {
-            restoreSettingsActionFocus(Boolean(resolveSavedRowFocus) || lostDiscardFocus || options.restoreReloadFocus);
+            restoreSettingsActionFocus(Boolean(resolveSavedRowFocus) || readFocusOwner === loadState.token);
           }
-        } else if (lostDiscardFocus && dom.discard === document.activeElement) {
+        } else if (readFocusOwner === loadState.token && dom.discard.hidden && dom.discard === document.activeElement) {
           restoreSettingsActionFocus(true);
         }
       }
@@ -3060,17 +3061,8 @@ export function createSettingsController({
       ? setStaffStatus(`Loading staff access for ${scopedStaffLabel()}...`) : null;
     const validationAtReadStart = options.validationAtReadStart ?? new Map(staffValidations);
     // Supersession aborts synchronously. Its late finally no longer owns the button.
-    let refreshHadFocus = document.activeElement === dom.staffRefresh;
-    // Disabling Refresh can leave focus on BODY. Once the user moves on,
-    // a later blur no longer belongs to that button.
-    const releaseFocus = () => { refreshHadFocus = false; };
-    if (refreshHadFocus) {
-      document.addEventListener('focusin', releaseFocus, { once: true });
-      document.addEventListener('pointerdown', releaseFocus, { once: true });
-    }
+    if (document.activeElement === dom.staffRefresh) readFocusOwner = loadState.token;
     const finishLoading = () => {
-      document.removeEventListener('focusin', releaseFocus);
-      document.removeEventListener('pointerdown', releaseFocus);
       clearLoading?.();
       if (dom.staffRefresh) dom.staffRefresh.disabled = false;
       renderRosterIssue();
@@ -3126,7 +3118,7 @@ export function createSettingsController({
       loadState.signal.removeEventListener('abort', finishLoading);
       if (isSettingsOperationCurrent(loadState)) {
         finishLoading();
-        if (refreshHadFocus && state.activePanel === 'staff' && document.activeElement === document.body) {
+        if (readFocusOwner === loadState.token && state.activePanel === 'staff' && document.activeElement === document.body) {
           dom.staffRefresh.focus({ preventScroll: true });
         }
         // A late roster notice can wrap above the currently focused editor.
@@ -4239,6 +4231,11 @@ export function createSettingsController({
   function bind() {
     if (disposed || state.bound) return;
     state.bound = true;
+    // Hiding or disabling a read action can leave focus on BODY. Once the
+    // user moves on, a later blur no longer belongs to that read.
+    const releaseReadFocus = () => { readFocusOwner = null; };
+    listen(document, 'focusin', releaseReadFocus, true);
+    listen(document, 'pointerdown', releaseReadFocus, true);
     listen(dom.form, 'submit', saveSettings);
     syncSettingsScrolling = bindSettingsScrolling(root, events.signal);
     const trackInheritanceEdit = event => {
