@@ -216,12 +216,16 @@ const [baseURL, artifacts, staffId, tenantId, email, library] = process.argv.sli
     await page.route(targetPath, uncertain);
     await decideConfirmation(page, () => target.getByRole('button', { name: 'Deactivate', exact: true }).click(), dialog => dialog.accept());
     await page.locator('#staff-access-status').filter({ hasText: 'HTTP 502' }).waitFor();
-    assert.match(await page.locator('#staff-access-status').textContent(), /Reload settings/);
+    const verification = page.locator('#staff-verification-status[role="status"]');
+    assert.match(await verification.innerText(), /uncertain.*Reload settings/i);
+    assert.ok(await verification.evaluate(node => !node.closest('[hidden], [inert]')));
+    assert.ok(await page.getByRole('button', { name: 'Reload settings', exact: true }).isEnabled());
     assert.match(await page.locator('#staff-access-status').textContent(), /fixture-committed-502/);
     assert.equal((await users()).find(user => user.id === second.id).active, false);
     assert.equal(await page.locator('#settings-form').evaluate(node => node.inert), true, 'Uncertain results prevent blind retries.');
     await page.unroute(targetPath, uncertain);
     await page.locator('#settings-refresh').click(); await settled();
+    assert.equal(await verification.textContent(), '');
     assert.equal(await target.isVisible(), false);
     await page.getByRole('checkbox', { name: 'Show inactive accounts', exact: true }).check();
     assert.match(await target.locator('.status-badge').textContent(), /Inactive/);
