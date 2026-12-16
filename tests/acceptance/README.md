@@ -113,7 +113,7 @@ Stalled, missing, incomplete, failed and projected reads are controlled GET
 conditions. Projected values are never submitted as SQL versions. Browser
 snapshots cover Chromium accessibility, while human acceptance stays with #398.
 
-The fast harness runs 78 sequences per seed. Eleven check destinations across
+The fast harness runs 82 sequences per seed. Fifteen check destinations across
 catalog changes, rejections, saved access and role transitions. It crosses three read actions,
 three edit states and three outcomes, then checks 14 owner and timing variants,
 four validation/rejection orders, four recovery paths, two category round

@@ -446,7 +446,7 @@ export function createSettingsController({
   let staffCreateDraft = null;
   let polarisTest = null;
   const staffDrafts = new Map(), rosterDrafts = new Set(), staffRows = new Map();
-  const previousLibraries = new WeakMap(), rejectedLibraries = new Set();
+  const previousLibraries = new WeakMap(), rejectedLibraries = new Map();
   const returningStaffEditors = new Set();
   function listen(target, name, handler, capture = false) {
     target?.addEventListener(name, event => { if (!disposed && target.isConnected !== false) return handler(event); }, { signal: events.signal, capture });
@@ -1130,8 +1130,7 @@ export function createSettingsController({
     if (!sameScope) {
       if (keepStaffReview) {
         state.awaitingReloadMutation.verificationFailure = '';
-        const guidance = staffReviewGuidance(state.awaitingReloadMutation);
-        setStaffStatus(guidance, 'warning');
+        setStaffStatus(staffReviewOutcome(state.awaitingReloadMutation), 'warning');
       }
       state.lastStaffCleanup = null;
       clearOperationNotification?.();
@@ -1228,16 +1227,19 @@ export function createSettingsController({
     return roles.map(role => ({ value: role, label: roleLabel(role) }));
   }
 
+  function eligibleStaffLibrary(item, role, user) {
+    if (!isLibraryOrganization(item)) return false;
+    if (state.staff?.role !== 'super_admin' && item.id !== Number(state.staff?.organizationId)) return false;
+    const rejection = rejectedLibraries.get(item.id);
+    if (rejection && rejection !== 'organization_inactive') return false;
+    // Metadata on unchanged access and edits to inactive accounts do not grant access.
+    return item.isActive && !rejection || user?.active === false ||
+      user?.role === role && user.organizationId === item.id;
+  }
+
   function organizationChoices(role, user) {
     if (role === 'super_admin') return [{ value: '1', label: 'System level' }];
-    const staffScope = state.staff?.role === 'super_admin'
-      ? null
-      : clean(state.staff?.organizationId);
-    // Metadata on unchanged access and edits to inactive accounts do not grant access.
-    const organizations = state.organizations.filter(item => isLibraryOrganization(item) &&
-      (!staffScope || String(item.id) === staffScope) &&
-      (item.isActive && !rejectedLibraries.has(item.id) || user?.active === false ||
-        user?.role === role && user.organizationId === item.id));
+    const organizations = state.organizations.filter(item => eligibleStaffLibrary(item, role, user));
     return byDisplayLabel(organizations, item => item.name || `Library ${item.id}`).map(item => ({
       value: String(item.id),
       label: item.name || `Library ${item.id}`
@@ -1259,12 +1261,17 @@ export function createSettingsController({
     const system = role.value === 'super_admin';
     if (selected !== '1') previousLibraries.set(organization, selected);
     const library = system ? '1' : previousLibraries.get(organization) || '';
-    replaceSelectOptions(organization, organizationChoices(role.value, user), library,
-      library ? `Library ${library} (unavailable)` : 'Select a library');
+    const choices = organizationChoices(role.value, user);
+    replaceSelectOptions(organization, choices, library, library ? `Library ${library} (unavailable)`
+      : choices.length ? 'Select a library' : 'No available libraries');
     organization.disabled = system || state.staff?.role !== 'super_admin';
     retireCorrectedStaffSelection(role, organization);
-    if (library && organization.selectedOptions[0]?.disabled && !organization.closest('[hidden]') &&
-        !staffValidations.has(organization) && !staffRows.get(user?.id)?.conflict) {
+    const validation = staffValidations.get(organization);
+    if (validation) {
+      const correction = libraryCorrection(organization);
+      if (validation.correction.textContent !== correction) validation.correction.textContent = correction;
+    } else if (library && organization.selectedOptions[0]?.disabled && !organization.closest('[hidden]') &&
+        !staffRows.get(user?.id)?.conflict) {
       showStaffValidation(organization, libraryCorrection(organization), false);
     }
   }
@@ -1343,7 +1350,7 @@ export function createSettingsController({
     const notice = node('div', { className: 'settings-result error' }, [label, correction]);
     const help = previous ? previous.help : control.getAttribute('aria-describedby');
     control.setAttribute('aria-describedby', [help, correction.id].filter(Boolean).join(' '));
-    staffValidations.set(control, { notice, label, editor, help, value: control.value });
+    staffValidations.set(control, { notice, label, editor, help, correction, value: control.value });
     dom.staffStatus.append(notice);
     renderStaffStatus();
     if (focus) control.focus();
@@ -1377,9 +1384,14 @@ export function createSettingsController({
     }
   }
 
-  function staffReviewGuidance(review, checking = false) {
-    const outcome = review.outcome === 'uncertain' ? 'The staff change is still uncertain.' : 'The staff change committed.';
-    return outcome + (checking ? ' Checking staff access.' : ' Use Reload settings to review saved staff access.');
+  function staffReviewOutcome(review) {
+    return review.outcome === 'uncertain' ? 'The staff change is still uncertain.' : 'The staff change committed.';
+  }
+
+  function uncertainDeparture(action) {
+    return state.unconfirmedMutation?.slot === 'administration-staff-mutation'
+      ? `The uncertain staff change must be verified before ${action}.`
+      : `Reload current settings to verify the uncertain change before ${action}.`;
   }
 
   function renderRosterIssue() {
@@ -1388,7 +1400,8 @@ export function createSettingsController({
     const checking = dom.staffRefresh.disabled || state.loading;
     const review = state.unconfirmedMutation || state.awaitingReloadMutation;
     if (review?.slot === 'administration-staff-mutation') {
-      const detail = [staffReviewGuidance(review, checking), review.verificationFailure].filter(Boolean).join(' ');
+      const guidance = checking ? 'Checking staff access.' : 'Use Reload settings to review saved staff access.';
+      const detail = [staffReviewOutcome(review), guidance, review.verificationFailure].filter(Boolean).join(' ');
       if (dom.staffVerification.textContent !== detail) dom.staffVerification.textContent = detail;
     }
     let message = rosterIssue;
@@ -2930,7 +2943,7 @@ export function createSettingsController({
         if (!loadState.isCurrent() || !isSettingsContextCurrent(context)) return false;
         if (!reviewed) {
           if (state.awaitingReload && clearLoading?.isCurrent?.() !== false) {
-            notifyReview(staffReviewGuidance(review), 'warning', report);
+            notifyReview(staffReviewOutcome(review), 'warning', report);
           }
           return false;
         }
@@ -3165,8 +3178,10 @@ export function createSettingsController({
       }
       retireStaffFeedback('action');
       if (error.status === 401 || isAbortError(error)) return null;
-      if (error.response?.code === 'organization_inactive' && options.body.organizationId > 1) {
-        rejectedLibraries.add(options.body.organizationId);
+      const rejectedLibrary = options.body.organizationId > 1 &&
+        ['organization_inactive', 'organization_not_found', 'organization_not_library'].includes(error.response?.code);
+      if (rejectedLibrary) {
+        rejectedLibraries.set(options.body.organizationId, error.response.code);
         refreshStaffLibraries();
       }
       const refreshed = error.status === 409 && await loadStaffAccess({ silent: true, owner: mutation, preserve: true });
@@ -3177,9 +3192,7 @@ export function createSettingsController({
       const identity = error.response?.code === 'identity_already_exists' ? clean(options.body.email)?.toLowerCase() : null;
       const editor = staffEditorLabel(account);
       setStaffStatus(`${editor} — ${failureMessage}${guidance}`, 'error', rejectionOwner, identity);
-      if (consumes && error.response?.code === 'organization_inactive') {
-        staffFeedback.get(consumes).inactiveLibrary = true;
-      }
+      if (rejectedLibrary) staffFeedback.get(rejectionOwner).rejectedLibrary = true;
       return null;
     } finally {
       finishSettingsMutation(mutation);
@@ -3211,6 +3224,8 @@ export function createSettingsController({
       identity_already_exists: 'This staff identity already exists or is already active.',
       staff_invariant_busy: 'Another staff access change is in progress.',
       organization_inactive: 'The selected library was inactive.',
+      organization_not_found: 'The organization could not be found.',
+      organization_not_library: 'The selected organization is not a library.',
       invalid_version: 'Refresh roster to obtain the current staff version.'
     };
     const detail = details[error.response?.code] || error.response?.message ||
@@ -3237,8 +3252,10 @@ export function createSettingsController({
 
   function invalidStaffSelection(role, organization) {
     if (!roleChoices().some(choice => choice.value === role.value)) return role;
+    if (role.value === 'super_admin') return organization.value === '1' ? null : organization;
     const user = staffRows.get(role.closest('[data-staff-id]')?.dataset.staffId)?.user;
-    return organizationChoices(role.value, user).some(choice => choice.value === organization.value) ? null : organization;
+    const library = state.organizations.find(item => String(item.id) === organization.value);
+    return eligibleStaffLibrary(library, role.value, user) ? null : organization;
   }
 
   function retireCorrectedStaffSelection(role, organization) {
@@ -3247,13 +3264,14 @@ export function createSettingsController({
     if (invalid !== organization) retireStaffFeedback(organization);
     if (!invalid) {
       const owner = role === dom.staffRole ? staffCreateDraft : staffRows.get(role.closest('[data-staff-id]')?.dataset.staffId)?.draft;
-      if (staffFeedback.get(owner)?.inactiveLibrary) retireStaffFeedback(owner);
+      if (staffFeedback.get(owner)?.rejectedLibrary) retireStaffFeedback(owner);
     }
   }
 
   function libraryCorrection(organization) {
-    return organization.disabled ? 'This library is unavailable. Contact a super administrator.'
-      : 'Select an active library.';
+    if (organization.disabled) return 'No active library is available for this account. Contact a super administrator.';
+    return [...organization.options].some(option => !option.disabled)
+      ? 'Select an active library.' : 'No active library is available for this role.';
   }
 
   function validateStaffValues(email, role, organization) {
@@ -3264,8 +3282,7 @@ export function createSettingsController({
     if (!email.reportValidity()) return false;
     const invalid = invalidStaffSelection(role, organization);
     if (invalid) {
-      showStaffValidation(invalid, invalid === organization && organization.value
-        ? libraryCorrection(organization) : 'Select a role and library.');
+      showStaffValidation(invalid, invalid === organization ? libraryCorrection(organization) : 'Select a role.');
       return false;
     }
     return true;
@@ -4001,7 +4018,7 @@ export function createSettingsController({
     }
     if (state.outcomeUncertain) {
       dom.scope.value = state.scope;
-      notifyReview('Reload current settings to verify the uncertain change before switching scope.', 'warning');
+      notifyReview(uncertainDeparture('switching scope'), 'warning');
       return;
     }
     dom.scope.value = state.scope;
@@ -4536,7 +4553,7 @@ export function createSettingsController({
         blocked: disposed || Boolean(state.pendingMutation || state.outcomeUncertain) || recoveryBlocked,
         stamp: JSON.stringify([drafts.revision(), controlSnapshot(root, control => !isPickerSearch(control))]),
         message: recoveryBlocked ? 'Restore session storage before leaving the unresolved test email.' : state.outcomeUncertain
-          ? 'Reload current settings to verify the uncertain change before navigating away.'
+          ? uncertainDeparture('navigating away')
           : 'Wait for the settings change to finish before navigating away.',
         confirmMessage: 'Discard unsaved settings changes and navigate away?' };
     },

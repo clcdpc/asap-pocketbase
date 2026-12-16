@@ -2752,18 +2752,18 @@ async function verifyStaffLibraryAfterFailure(page, scan) {
   assert.match(await staffLiveMessages(page), /Roster unavailable/);
   await page.locator('#staff-add-email').fill('new@example.org');
   await submit.click();
-  const described = name => form.getByRole('combobox', { name, description: /select.*library/i }).isVisible();
+  const described = name => form.getByRole('combobox', { name, description: /no active library/i }).isVisible();
   assert.ok(await library.evaluate(select => select === document.activeElement));
   assert.deepEqual({
     library: await described('Library'), role: await described('Role'),
-    announced: /select.*library/i.test(await staffLiveMessages(page)),
+    announced: /no active library/i.test(await staffLiveMessages(page)),
     rosterError: await failure.isVisible(), writes
   }, { library: true, role: false, announced: true, rosterError: true, writes: [] });
   await scan('staff-library-validation-after-roster-failure');
   await role.selectOption('super_admin');
   assert.equal(await library.isDisabled(), true);
   assert.equal(await described('Library'), false);
-  assert.doesNotMatch(await page.locator('#settings-staff').innerText(), /select.*library/i);
+  assert.doesNotMatch(await page.locator('#settings-staff').innerText(), /no active library/i);
   assert.ok(await failure.isVisible());
   await submit.click();
   await page.getByText(/Synthetic rejection/).first().waitFor();
