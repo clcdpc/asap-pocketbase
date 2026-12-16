@@ -66,8 +66,8 @@ async function concurrentEdit(t, scope, conflict) {
   const saved = page.waitForResponse(response => response.url() === t.origin + settings && response.request().method() === 'POST');
   await page.locator('#settings-save').press('Enter');
   const response = await saved, submitted = response.request().postDataJSON();
-  assert.equal(submitted.orgId, scope);
-  assert.equal(submitted.version, conflict ? initial : winner);
+  assert.deepEqual(submitted, { orgId: scope, version: conflict ? initial : winner,
+    workflow: {}, patron: { loginNote: conflict ? 'Losing edit' : 'Explicit edit' }, email: {} });
   assert.equal(response.status(), conflict ? 409 : 200);
   if (conflict) {
     await message.filter({ hasText: /retained/i }).waitFor();
@@ -97,12 +97,18 @@ async function readOutcome(t, outcome) {
   const { note, message, version, queue, reenter } = await open(t, outcome === 'revert' ? 'system' : '47103');
   const baseline = await note.inputValue(), initial = await version();
   const reload = page.locator('#settings-refresh'), discard = page.locator('#settings-discard');
+  const reads = [];
+  const observe = request => {
+    const { pathname } = new URL(request.url());
+    if (request.method() === 'GET' && [settings, '/api/asap/staff/users'].includes(pathname)) reads.push(pathname);
+  };
+  page.on('request', observe);
   const gate = Promise.withResolvers();
   await page.route(url => url.origin === t.origin && url.pathname === settings, async route => {
     if (!isRead(route.request())) return route.fallback();
     if (outcome === 'failed') return route.fulfill({ status: 503, json: { message: 'Reload unavailable' } });
-    // Hold the real same-origin GET response. Falling back after the barrier
-    // can dispatch an already-handled one-shot route to the context guard.
+    // The browser aborts the held GET when Cancel loading is activated.
+    if (outcome === 'cancel') return gate.promise;
     const response = await route.fetch({ maxRedirects: 0 });
     await gate.promise;
     return route.fulfill({ response });
@@ -113,25 +119,45 @@ async function readOutcome(t, outcome) {
     await queue();
   } else {
     await note.fill('Discard this note');
+    const cancel = page.locator('#settings-cancel-loading');
     try {
-      await Promise.all([page.waitForRequest(isRead), decideConfirmation(page, () => discard.press('Enter'), accept)]);
-      await note.fill(outcome === 'revert' ? baseline : 'Protected edit');
-      assert.match(await page.locator('#settings-save-detail').textContent(), /discarding/i);
-      assert.equal(await reload.isDisabled(), true);
-      if (outcome === 'revert') assert.equal(await page.locator('#settings-save').isDisabled(), true);
-      assert.equal(await discard.isHidden(), outcome === 'revert');
+      const [request] = await Promise.all([page.waitForRequest(isRead), decideConfirmation(page, () => discard.press('Enter'), accept)]);
+      assert.ok(await page.locator('#settings-form[inert]').isVisible());
+      assert.ok(await cancel.evaluate(node => node === document.activeElement));
+      assert.match(await message.innerText(), /discarding/i);
+      assert.ok(await reload.isDisabled());
+      assert.ok(await discard.isVisible());
+      assert.equal(await note.inputValue(), 'Discard this note');
+      assert.equal(await version(), initial);
+      if (outcome === 'cancel') {
+        await Promise.all([page.waitForEvent('requestfailed', r => r === request), cancel.press('Enter')]);
+        assert.equal(request.failure().errorText, 'net::ERR_ABORTED');
+      }
     } finally { gate.resolve(); }
     await page.locator('#settings-refresh:enabled').waitFor();
+    assert.ok(await cancel.isHidden());
     if (outcome === 'revert') {
       assert.equal(await page.locator('.settings-save-bar').isHidden(), true);
       assert.match(await message.textContent(), /changes discarded/i);
-      assert.equal(await note.evaluate(node => node === document.activeElement), true);
+      assert.ok(await reload.evaluate(node => node === document.activeElement));
+      await note.fill('A new edit');
+      await note.fill(baseline);
+      assert.ok(await page.locator('.settings-save-bar').isHidden());
+      assert.ok(await note.evaluate(node => node === document.activeElement));
     } else {
-      assert.match(await message.textContent(), /edits changed/i);
+      assert.match(await message.innerText(), /loading cancel/i);
+      assert.ok(await discard.evaluate(node => node === document.activeElement));
+      assert.ok(await discard.isEnabled());
+      assert.equal(await note.inputValue(), 'Discard this note');
+      assert.equal(await version(), initial);
+      await note.fill('Protected edit');
+      await decideConfirmation(page, queue, dialog => dialog.dismiss());
       assert.equal(await note.inputValue(), 'Protected edit');
       await decideConfirmation(page, queue, accept);
     }
   }
+  page.off('request', observe);
+  assert.deepEqual(reads, [settings], 'Patron-only reads do not fetch the staff roster');
   if (outcome !== 'revert') await reenter();
   assert.equal(await note.inputValue(), baseline);
   assert.equal(await version(), initial);
@@ -144,10 +170,10 @@ module.exports = [
     run: t => concurrentEdit(t, '47102', false) },
   { id: 'lifecycle-failed-reload', writes: false, requirements: ['#588 Retire failed clean Reload on successful library return'],
     run: t => readOutcome(t, 'failed') },
-  { id: 'lifecycle-interruption', writes: false, requirements: ['#588 Protect intervening edits and retire the warning on fresh return'],
-    run: t => readOutcome(t, 'changed') },
+  { id: 'lifecycle-interruption', writes: false, requirements: ['#588 Cancel configuration loading, preserve edits and request fresh departure consent'],
+    run: t => readOutcome(t, 'cancel') },
   { id: 'lifecycle-conflict', writes: true, requirements: ['#588 Confirmed departure retires retained-edit claims after SQL conflict'],
     run: t => concurrentEdit(t, '47104', true) },
-  { id: 'lifecycle-revert-settings', writes: false, requirements: ['#588 Full reversion during Discard offers only available actions'],
+  { id: 'lifecycle-revert-settings', writes: false, requirements: ['#588 Discard locks editing until success and a new edit can still be reverted'],
     run: t => readOutcome(t, 'revert') }
 ];

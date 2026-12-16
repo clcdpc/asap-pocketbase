@@ -96,42 +96,39 @@ node tests/staff_navigation_drafts_ui.test.js "Settings exploration"
 
 The 16 fixed Chromium scenarios cover the five [#588](https://github.com/clcdpc/asap-pocketbase/issues/588)
 journeys, the [Staff Access contract](../../docs/superpowers/specs/2026-12-14-staff-validation-design.md),
-full reversion, partial Discard, native keyboard focus, both feedback orders,
-retained edit notices on departure, explicit staff access destinations, a rejected
-deactivation with an absent account and replacement verification after a conflict.
-Four additional scenarios sample the deterministic matrix at seed 588.
-Their IDs, seed and event tuples are in `results.json`. Replay the same application
-SHA and tooling revision with the full suite for fresh SQL state. Compare the
-matching scenario ID and its state or failure trace. Ten scenarios require
-writes. `-ReadOnly` skips them and reports incomplete acceptance.
+keyboard focus, competing feedback, mutation recovery, account return and
+staff access destinations. Four additional scenarios sample the deterministic
+matrix at seed 588. Their IDs, seed and event tuples are in `results.json`.
+Replay the same application SHA and tooling revision with the full suite for
+fresh SQL state. Compare the matching scenario ID and its state or failure
+trace. Ten scenarios require writes. `-ReadOnly` skips them and reports
+incomplete acceptance.
+
+The [Settings operation plan](../../docs/superpowers/plans/2026-12-16-settings-operations.md)
+supersedes the earlier partial Discard and overlapping read expectations.
+Reload and Discard keep drafts and accepted versions until configuration,
+organizations and any required roster have all succeeded. The historical
+`lifecycle-partial` scenario now checks that a failed roster leaves both
+sets of edits intact. The other journeys check blocked conflicting actions,
+Cancel loading, renewed consent and deliberate retries. Refresh roster
+still permits unrelated Patron edits. Automatic roster reads allow editing
+and preserve valid decisions through unchanged data.
 
 Settings writers use separate seeded libraries 47102 and 47104 and compare
-requests, authoritative reads and SQL audits. Staff writers create distinct
-synthetic accounts. The destination check disables synthetic libraries 47108
-and 47107, verifies a rejected creation and compares the explicitly reselected
-role and library with the saved account. Read-only roster journeys use the untouched Q1 claimant.
-Stalled, missing, incomplete, failed and projected reads are controlled GET
-conditions. Projected values are never submitted as SQL versions. Browser
-snapshots cover Chromium accessibility, while human acceptance stays with #398.
+complete requests, authoritative reads and SQL audits. Staff writers create
+distinct synthetic accounts. The destination check disables synthetic
+libraries 47108 and 47107, checks that a failed Discard preserves the accepted
+catalog and verifies the server rejects both inactive targets before the
+reviewer selects library 2. Read-only roster journeys use the untouched Q1
+claimant. Stalled, missing, incomplete, failed and projected reads are
+controlled GET conditions. Projected versions are never submitted to SQL.
+Chromium snapshots cover the accessibility tree. Human acceptance stays
+with #398.
 
-The fast harness runs 123 sequences per seed. Fifteen check destinations across
-catalog changes, rejections, saved access and role transitions. It crosses three read actions,
-three edit states and three outcomes, then checks 14 owner and timing variants,
-four validation/rejection orders, four recovery paths, two category round
-trips during global reads, four supersessions and both completion orders
-for a roster failure and a failed configuration retry. Ten sequences continue
-Discard with a staff Save while the roster is pending or after a partial
-failure. They check rejection and Cancel, committed and uncertain writes,
-immediate or retried verification, available controls and both next Save
-versions. Eight Cancel cases distinguish draft lifetimes, seven check rejected
-or conflicted account actions, and five follow a 409 through a replacement roster
-read. Eleven overlapping reads check consent after an accepted reset and
-nine decisions check lifecycle admission against the latest account. One
-journey checks competing Add, existing account and Settings edits.
-The disposable journeys also exercise repeated edits after a roster discard,
-an obsolete confirmation, cross-category conflict instructions in Chromium's
-accessibility tree and explicit Save after recovery.
-The seed varies scope, category and focus where the actions are available.
+The fast harness checks each explicit read and its failure and cancellation
+boundaries, draft lifetimes, confirmation validity, retained corrections,
+pre-dispatch session failures, rejected writes and committed or uncertain
+mutation verification. It also exercises scope changes and reentry.
 The fixture controls read completion at request barriers. The failure line is
 a literal name filter. For example, replay grid index 6 with
 
