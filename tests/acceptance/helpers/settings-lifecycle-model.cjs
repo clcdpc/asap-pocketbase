@@ -83,15 +83,19 @@ function readModel(sequence) {
   };
 }
 
-// Continue the same Discard at both roster boundaries. A rejected Save
-// leaves the edit cancelable. Only a verified Save releases recovery.
+// Continue Discard at both roster boundaries. Rejection leaves Cancel
+// available. Recovery can finish immediately or require another read.
 function compositionCases() {
-  return ['pending', 'partial'].flatMap(boundary =>
-    ['rejected', 'committed', 'uncertain'].map(outcome => ({
-      boundary, outcome, partial: boundary === 'partial',
-      retained: outcome !== 'committed', recovery: outcome !== 'rejected',
-      verifiedVersion: outcome === 'committed' ? 'v2' : 'v1'
-    })));
+  const cases = [];
+  for (const boundary of ['pending', 'partial']) {
+    const start = { boundary, partial: boundary === 'partial' };
+    cases.push({ ...start, outcome: 'rejected', retained: true, verification: [], verifiedVersion: 'v1' });
+    for (const verification of [['ok'], ['fail', 'ok']]) {
+      cases.push({ ...start, outcome: 'committed', retained: false, verification, verifiedVersion: 'v2' });
+      cases.push({ ...start, outcome: 'uncertain', retained: true, verification, verifiedVersion: 'v1' });
+    }
+  }
+  return cases;
 }
 
 function reviewCases() {

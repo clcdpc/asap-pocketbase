@@ -1007,8 +1007,8 @@ for (const [index, sequence] of lifecycle.readCases(lifecycleSeed).entries()) {
     }));
 }
 
-for (const { boundary, outcome, partial, retained, recovery, verifiedVersion } of lifecycle.compositionCases()) {
-  test('Settings exploration composition ' + boundary + ' ' + outcome, () =>
+for (const { boundary, outcome, partial, retained, verification, verifiedVersion } of lifecycle.compositionCases()) {
+  test(['Settings exploration composition', boundary, outcome, ...verification].join(' '), () =>
     fixture('?stage=settings&settingsScope=system#settings-patron', async ui => {
       const write = Promise.withResolvers(), reads = [];
       const latest = settingsSnapshot('system');
@@ -1040,13 +1040,25 @@ for (const { boundary, outcome, partial, retained, recovery, verifiedVersion } o
         assert.doesNotMatch(ui.get('#settings-save-detail').textContent, /organization list is unavailable/i);
         assert.equal(ui.get(staffRow('30') + ' .settings-staff-unsaved').hidden, !dirty);
         assert.equal(form.inert, locked);
-        assert.equal(actionable(refresh), !locked && !refresh.disabled);
+        assert.equal(actionable(staffRowButton('30', 'Save changes')), dirty && !locked);
+        assert.equal(actionable(staffRowButton('30', 'Cancel')), dirty && !locked);
         assert.deepEqual(staffWrites(ui).map(call => JSON.parse(call.init.body).version), writes);
         if (!evidence) return assert.equal(status.textContent, '');
         assert.match(status.textContent, /roster/i);
         assert.equal(/staff drafts? (?:were |was |are )?(?:kept|retained)/i.test(status.textContent), dirty, status.textContent);
-        if (locked || refresh.disabled) assert.doesNotMatch(status.textContent, /refresh roster/i);
+        if (!actionable(refresh)) assert.doesNotMatch(status.textContent, /refresh roster/i);
         else assert.match(status.textContent, /refresh roster/i);
+      };
+      const retry = () => {
+        const notices = visibleStaffNotices(ui, '#settings-view');
+        const control = [refresh, reload].find(actionable);
+        assert.ok(control === (form.inert ? reload : refresh), 'Retry must be reachable outside the lock');
+        if (control === reload) {
+          assert.match(notices, outcome === 'committed' ? /saved|committed/i : /uncertain/i);
+          assert.doesNotMatch(notices, /refresh roster/i);
+          assert.match(notices, /reload settings/i);
+        } else assert.match(notices, /refresh roster/i);
+        control.click();
       };
       ui.allowDiscard();
       edit(note, 'Discard me');
@@ -1074,46 +1086,40 @@ for (const { boundary, outcome, partial, retained, recovery, verifiedVersion } o
       check(true, true, partial, ['v1']);
       assert.ok(form.hasAttribute('aria-busy'));
       assert.equal(ui.get(name).value, 'Draft');
+      available(reload).click();
+      assert.match(ui.get('#settings-message').textContent, /wait/i);
+      assert.equal(loads, 1, 'Reload waits for the pending write');
       write.resolve(outcome === 'committed' ? response(200, { user: saved,
         cleanup: { rulesDeactivated: 0, openTitleClaimsCleared: 0, openAdditionalCopyClaimsCleared: 0 } })
-        : response(recovery ? 503 : 400, { message: 'Save failed' }));
+        : response(outcome === 'uncertain' ? 503 : 400, { message: 'Save failed' }));
       await until(() => reads.length === 2 || !form.hasAttribute('aria-busy'), 'Save outcome');
-      check(retained, recovery, partial, ['v1']);
-      if (recovery) {
-        const retry = () => {
-          const notices = visibleStaffNotices(ui, '#settings-view');
-          assert.match(notices, outcome === 'committed' ? /saved|committed/i : /uncertain/i);
-          assert.doesNotMatch(notices, /refresh roster/i);
-          assert.match(notices, /reload settings/i);
-          assert.equal(actionable(refresh), false);
-          available(reload).click();
-        };
-        if (outcome === 'uncertain') retry();
-        await until(() => reads.length === 2, 'Verification pending');
+      check(retained, verification.length > 0, partial, ['v1']);
+      for (const [index, result] of verification.entries()) {
+        if (!refresh.disabled) retry();
+        await until(() => reads.length === index + 2, 'Verification pending');
         check(retained, true, partial, ['v1']);
-        reads[1].resolve(response(503, { message: 'Verification unavailable' }));
-        await until(() => !form.hasAttribute('aria-busy') && !reload.disabled && !refresh.disabled, 'Verification failed');
-        check(retained, true, partial, ['v1']);
-        assert.match(visibleStaffNotices(ui, '#settings-view'), /Verification unavailable/);
-        retry();
-        await until(() => reads.length === 3, 'Explicit review');
-        reads[2].resolve(list(outcome === 'committed' ? saved : account));
-        await until(() => !form.inert && !reload.disabled, 'Verification accepted');
-        check(false, false, false, ['v1']);
-        assert.doesNotMatch(visibleStaffNotices(ui, '#settings-view'), /unavailable|uncertain|refresh roster/i);
-      } else {
+        const failed = result === 'fail';
+        reads[index + 1].resolve(failed ? response(503, { message: 'Verification unavailable' })
+          : list(outcome === 'committed' ? saved : account));
+        await until(() => !form.hasAttribute('aria-busy') && !reload.disabled && !refresh.disabled, 'Verification settled');
+        check(failed && retained, failed, failed && partial, ['v1']);
+        const notices = visibleStaffNotices(ui, '#settings-view');
+        if (failed) assert.match(notices, /Verification unavailable/);
+        else assert.doesNotMatch(notices, /unavailable|uncertain|refresh roster/i);
+      }
+      if (actionable(staffRowButton('30', 'Cancel'))) {
         assert.match(ui.get('#staff-access-status').textContent, /Save failed/);
         available(staffRowButton('30', 'Cancel')).click();
         check(false, false, partial, ['v1']);
         if (partial) {
-          available(refresh).click();
+          retry();
           await until(() => reads.length === 2, 'Unlocked roster retry');
           check(false, false, true, ['v1']);
           reads[1].resolve(list(account));
           await until(() => !refresh.disabled, 'Roster accepted');
         }
       }
-      assert.equal(loads, 1 + Number(recovery) + Number(outcome === 'uncertain'));
+      assert.equal(loads, 1 + verification.length - Number(outcome === 'committed'));
       assert.equal(ui.get('.settings-save-bar').hidden, true);
       assert.equal(ui.get(name).value, outcome === 'committed' ? 'Draft' : account.displayName);
       edit(name, 'Next change');
@@ -1190,10 +1196,19 @@ for (const action of ['discard', 'refresh']) {
       visit('patron');
       visit('staff');
       visit('patron');
+      const note = available(ui.get('#patron-login-note'));
+      const original = note.value;
+      ui.edit('#patron-login-note', 'Newer edit');
       pending.resolve(response(503, { message: 'Roster unavailable' }));
       await until(() => !ui.get('#staff-refresh').disabled && !ui.get('#settings-refresh').disabled, 'Roster failed');
       const visible = visibleStaffNotices(ui, '#settings-view');
       assert.match(visible, /settings reloaded.*staff roster.*refresh roster/i);
+      const notice = ui.get('#settings-roster-status');
+      assert.match(notice.textContent, /settings edits/i);
+      assert.doesNotMatch(notice.textContent, /staff drafts/i);
+      ui.edit('#patron-login-note', original);
+      assert.doesNotMatch(notice.textContent, /settings edits|staff drafts/i);
+      assert.match(notice.textContent, /staff roster.*refresh roster/i);
       assert.equal(reads, 2, 'Category activation reuses the current roster check');
       assert.deepEqual(staffWrites(ui), []);
     }));

@@ -459,6 +459,7 @@ export function createSettingsController({
   let clearOperationNotification = null;
   let clearScopeReadError = null;
   let recoveryFeedback = null;
+  let rosterIssue = '';
   let blockedDraftNotice = null;
   let pendingInheritanceNotice = null;
   let settingsValidationNotice = null;
@@ -1065,6 +1066,15 @@ export function createSettingsController({
 
   function syncMutationLock() {
     dom.saveActions.inert = dom.form.inert = Boolean(state.pendingMutation || state.awaitingReload);
+    renderRosterIssue();
+  }
+
+  function cancelSettingsLoad() {
+    reads.begin('administration-settings').abort();
+    // Discard can still own progress while only the roster is outstanding.
+    if (state.loading && !state.loading.configurationAccepted) state.organizationsReady = false;
+    state.loading = null;
+    dom.refresh.disabled = false;
   }
 
   function holdSettingsMutation(operation) {
@@ -1072,7 +1082,8 @@ export function createSettingsController({
     // A completed scope read can still be waiting for navigation consent.
     scopePreparation = null;
     reads.begin('administration-scope').abort();
-    reads.begin('administration-settings').abort();
+    const interrupted = state.loading;
+    cancelSettingsLoad();
     reads.begin('administration-staff-access').abort();
     reads.begin('administration-patron-codes').abort();
     placeholders.clear();
@@ -1082,13 +1093,7 @@ export function createSettingsController({
     syncMutationLock();
     dom.resetTrigger.disabled = true;
     dom.form.setAttribute('aria-busy', 'true');
-    dom.refresh.disabled = false;
-    // The superseded read's finally block can no longer retire its progress.
-    if (state.loading) {
-      state.organizationsReady = false;
-      state.loading = null;
-      updateDirtyState();
-    }
+    if (interrupted) updateDirtyState();
   }
 
   function finishSettingsMutation(operation) {
@@ -1115,8 +1120,7 @@ export function createSettingsController({
     const keepStaffReview = nextScope && state.awaitingReloadMutation?.slot === 'administration-staff-mutation';
     if (!keepStaffReview) retireMutationReview();
     // Editor owners are replaced. Only current read evidence survives same-scope reentry.
-    dom.rosterStatus.textContent = sameScope && staffFeedback.has('roster')
-      ? 'The staff roster still needs verification. Use Refresh roster in Staff access to retry.' : '';
+    rosterIssue = sameScope && staffFeedback.has('roster') ? 'The staff roster still needs verification.' : '';
     for (const owner of [...staffFeedback.keys(), ...staffValidations.keys()]) {
       if (owner !== 'roster' || !sameScope) retireStaffFeedback(owner);
     }
@@ -1352,8 +1356,23 @@ export function createSettingsController({
 
   function staffReviewGuidance(review) {
     return review.outcome === 'uncertain'
-      ? 'The staff change is still uncertain. Reload the roster to review saved staff access before retrying.'
-      : 'The staff change committed. Reload the roster to review saved staff access before editing again.';
+      ? 'The staff change is still uncertain. Use Reload settings to review saved staff access before retrying.'
+      : 'The staff change committed. Use Reload settings to review saved staff access before editing again.';
+  }
+
+  function renderRosterIssue() {
+    // Keep the read evidence until a current roster succeeds. Drafts and
+    // available actions can change independently while that evidence applies.
+    let message = rosterIssue;
+    if (message) {
+      if (hasStaffDraft()) message += ' Staff drafts are retained.';
+      if (hasSettingsDraft()) message += ' Newer settings edits are retained.';
+      if (dom.staffRefresh.disabled || state.loading) message += ' Reload in progress.';
+      else if (state.pendingMutation) message += ' Wait for the current change to finish.';
+      else if (state.awaitingReload) message += ' Use Reload settings to retry.';
+      else message += ' Use Refresh roster in Staff access to retry.';
+    }
+    if (dom.rosterStatus.textContent !== message) dom.rosterStatus.textContent = message;
   }
 
   function queueStaffReveal(control) {
@@ -1501,10 +1520,11 @@ export function createSettingsController({
   }
 
   function loadingMessage() {
-    return state.loading === 'discard' ? 'Discarding settings changes...' : 'Loading settings...';
+    return state.loading?.action === 'discard' ? 'Discarding settings changes...' : 'Loading settings...';
   }
 
   function updateDirtyState(keepPatronCodeOpen = false) {
+    renderRosterIssue();
     syncPatronCodeConfiguration(keepPatronCodeOpen);
     if (blockedDraftNotice) {
       const admission = drafts.admit(blockedDraftNotice.declaration);
@@ -1520,7 +1540,7 @@ export function createSettingsController({
     }
     const conflicted = Boolean(state.conflict);
     const catalogUnavailable = state.data !== null && isSystem() && !state.organizationsReady && !state.loading;
-    const discarding = state.loading === 'discard';
+    const discarding = state.loading?.action === 'discard';
     const needsAttention = dirty || discarding || conflicted || state.awaitingReload || state.outcomeUncertain ||
       state.saving || catalogUnavailable || Boolean(readFailure);
     dom.saveBar.classList.toggle('attention', needsAttention);
@@ -2816,7 +2836,7 @@ export function createSettingsController({
     const report = options.report || notify;
     reads.begin('administration-patron-codes').abort();
     const context = captureSettingsContext();
-    state.loading = options.discard ? 'discard' : 'reload';
+    state.loading = { action: options.discard ? 'discard' : 'reload', configurationAccepted: false };
     emailTest.invalidate();
     placeholders.clear(); patronPlaceholders.clear(); suggestionLimitPlaceholders.refresh();
     const snapshot = snapshotForm(dom.form), ownership = ownershipSnapshot();
@@ -2860,6 +2880,7 @@ export function createSettingsController({
       populate(data, { preservePatronCodeFocus: sameScope, preserveCommonAuthorsFocus: sameScope && !resolveRow,
         preserveStaffDrafts: staffReview || reloadStaff, validationAtReadStart });
       state.settingsRefreshRequired = false;
+      state.loading.configurationAccepted = true;
       resolveSavedRowFocus = resolveRow;
       onRefreshed(context.owner, { kind: 'settings', scope: context.scope,
         changed: !staffReview && review?.outcome === 'uncertain',
@@ -2892,7 +2913,7 @@ export function createSettingsController({
       return true;
     } catch (error) {
       if (loadState.isCurrent() && isSettingsContextCurrent(context) && state.visible) {
-        state.organizationsReady = false;
+        if (!state.loading.configurationAccepted) state.organizationsReady = false;
         if (!isAbortError(error) && error.status !== 401) {
           const detail = error.message || 'Settings could not be loaded.';
           const clear = (state.outcomeUncertain
@@ -2900,7 +2921,7 @@ export function createSettingsController({
             : report(detail, 'error')) ?? recoveryFeedback?.clear;
           if (String(state.data?.orgId) === context.scope &&
               (options.discard || recoveryFeedback?.message || state.conflict || state.awaitingReload || isSystem() || isDirty())) {
-            recoveryFeedback = { action: state.loading, message: detail, clear };
+            recoveryFeedback = { action: state.loading.action, message: detail, clear };
           } else {
             // A clean library Reload reports in the header without a save footer.
             recoveryFeedback = { clear };
@@ -2970,9 +2991,7 @@ export function createSettingsController({
         // result even when its panel is hidden or a retry is pending.
         if (options.configurationAccepted) {
           const reason = kind === 'warning' ? 'Staff edits changed during reload.' : 'The staff roster could not be refreshed.';
-          const retained = hasStaffDraft() ? ' Staff drafts were kept.' : '';
-          const newer = hasSettingsDraft() ? ' Newer settings edits were kept.' : '';
-          dom.rosterStatus.textContent = `Settings reloaded. ${reason}${retained}${newer} Use Refresh roster in Staff access to retry.`;
+          rosterIssue = `Settings reloaded. ${reason}`;
         }
       }
       return false;
@@ -2985,9 +3004,11 @@ export function createSettingsController({
     const finishLoading = () => {
       clearLoading?.();
       if (dom.staffRefresh) dom.staffRefresh.disabled = false;
+      renderRosterIssue();
     };
     loadState.signal.addEventListener('abort', finishLoading, { once: true });
     if (dom.staffRefresh) dom.staffRefresh.disabled = true;
+    renderRosterIssue();
     let checkingSession = staffReview && String(staffReview.staffId) === String(loadState.context.owner.id);
     try {
       if (checkingSession) {
@@ -3013,7 +3034,7 @@ export function createSettingsController({
       }
       state.staffCanAssignSuperAdmin = Boolean(users.canAssignSuperAdmin);
       state.staffAccessLoaded = true;
-      dom.rosterStatus.textContent = '';
+      rosterIssue = '';
       retireStaffFeedback('roster', 'discard');
       if (staffReview) retireMutationReview();
       syncMutationLock();
@@ -3157,7 +3178,7 @@ export function createSettingsController({
       (error.status === 405 ? 'The server or hosting layer rejected this request method.' : 'The server did not confirm this staff change.');
     const reference = error.correlationId ? ` Reference: ${error.correlationId}.` : '';
     return isUnconfirmedMutationFailure(error)
-      ? `${action} outcome is uncertain${status}. ${detail} Use Refresh settings above to reconcile current values before retrying.${reference}`
+      ? `${action} outcome is uncertain${status}. ${detail} Use Reload settings above to reconcile current values before retrying.${reference}`
       : `${action} failed${status}. ${detail}${reference}`;
   }
 
@@ -4425,12 +4446,7 @@ export function createSettingsController({
     dom.logo.value = '';
     dom.discardLogoDraft.hidden = true;
     renderBrandingPreview();
-    reads.begin('administration-settings').abort();
-    // Retire the read's loading ownership here; its late finally is no longer
-    // current. An interrupted read cannot confirm the catalog.
-    if (state.loading) state.organizationsReady = false;
-    state.loading = null;
-    dom.refresh.disabled = false;
+    cancelSettingsLoad();
     reads.begin('administration-staff-access').abort();
     reads.begin('administration-patron-codes').abort();
     updateDirtyState();

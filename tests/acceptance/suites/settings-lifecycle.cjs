@@ -280,8 +280,8 @@ async function returnedAccount(t) {
   const [retained, peer] = await open(t, 2);
   await retained.name.fill('Retained edit');
   await peer.name.fill('Peer one');
-  // The first GET alone omits the edited owner. A second real roster
-  // establishes return at the original SQL version without a silent rebase.
+  // Save supersedes the Discard GET. Only the Save verification omits the
+  // peer draft. The next real roster establishes return at the SQL version.
   const version = await t.page.locator('#settings-version').inputValue();
   let first;
   await read(t, 'discard', 'fail', async () => {
