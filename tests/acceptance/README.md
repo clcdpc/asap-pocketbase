@@ -94,14 +94,15 @@ from the local tooling SHA, dirty flag and digest.
 node tests/staff_navigation_drafts_ui.test.js "Settings exploration"
 ```
 
-The 14 fixed Chromium scenarios cover the five [#588](https://github.com/clcdpc/asap-pocketbase/issues/588)
+The 16 fixed Chromium scenarios cover the five [#588](https://github.com/clcdpc/asap-pocketbase/issues/588)
 journeys, the [Staff Access contract](../../docs/superpowers/specs/2026-12-14-staff-validation-design.md),
 full reversion, partial Discard, native keyboard focus, both feedback orders,
-retained edit notices on departure and explicit staff access destinations.
+retained edit notices on departure, explicit staff access destinations, a rejected
+deactivation with an absent account and replacement verification after a conflict.
 Four additional scenarios sample the deterministic matrix at seed 588.
 Their IDs, seed and event tuples are in `results.json`. Replay the same application
 SHA and tooling revision with the full suite for fresh SQL state. Compare the
-matching scenario ID and its state or failure trace. Eight scenarios require
+matching scenario ID and its state or failure trace. Ten scenarios require
 writes. `-ReadOnly` skips them and reports incomplete acceptance.
 
 Settings writers use separate seeded libraries 47102 and 47104 and compare
@@ -113,7 +114,7 @@ Stalled, missing, incomplete, failed and projected reads are controlled GET
 conditions. Projected values are never submitted as SQL versions. Browser
 snapshots cover Chromium accessibility, while human acceptance stays with #398.
 
-The fast harness runs 82 sequences per seed. Fifteen check destinations across
+The fast harness runs 102 sequences per seed. Fifteen check destinations across
 catalog changes, rejections, saved access and role transitions. It crosses three read actions,
 three edit states and three outcomes, then checks 14 owner and timing variants,
 four validation/rejection orders, four recovery paths, two category round
@@ -122,7 +123,9 @@ for a roster failure and a failed configuration retry. Ten sequences continue
 Discard with a staff Save while the roster is pending or after a partial
 failure. They check rejection and Cancel, committed and uncertain writes,
 immediate or retried verification, available controls and both next Save
-versions. The disposable review and returning-account journeys exercise
+versions. Eight Cancel cases distinguish draft lifetimes, seven check rejected
+or conflicted account actions, and five follow a 409 through a replacement roster
+read. The disposable review and returning-account journeys exercise
 these two boundaries with real staff writes and controlled roster reads.
 The seed varies scope, category and focus where the actions are available.
 The fixture controls read completion at request barriers. The failure line is

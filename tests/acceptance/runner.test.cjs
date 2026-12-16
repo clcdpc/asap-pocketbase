@@ -395,7 +395,7 @@ test('registered suites match discovered modules and retain their mutation bound
     ['lifecycle-interruption', false], ['lifecycle-conflict', true], ['lifecycle-revert-settings', false],
     ['lifecycle-reversion', true], ['lifecycle-partial', false], ['lifecycle-focus', false],
     ['lifecycle-validation-first', true], ['lifecycle-rejection-first', true],
-    ['lifecycle-review', true], ['lifecycle-return', true],
+    ['lifecycle-review', true], ['lifecycle-reconciliation', true], ['lifecycle-removed', true], ['lifecycle-return', true],
     ['lifecycle-kept', false], ['lifecycle-destination', true],
     ['lifecycle-explore-1', false], ['lifecycle-explore-2', false],
     ['lifecycle-explore-3', false], ['lifecycle-explore-4', false]

@@ -997,6 +997,201 @@ for (const source of ['inactive', 'missing', 'system']) {
       : defaultOrganizations.slice(0, 2) }));
 }
 
+function submittedChanges(ui) {
+  return staffWrites(ui).map(({ url, init }) => [init.method, new URL(url, 'https://localhost').pathname, JSON.parse(init.body)]);
+}
+
+function staffPut(user, displayName, role = user.role) {
+  return ['PUT', '/api/asap/staff/users/' + user.id, { version: user.version, email: user.userPrincipalName,
+    displayName, role, organizationId: user.organizationId }];
+}
+
+for (const { action, phase, field, replaced } of lifecycle.replacementCases()) {
+  test(['Settings exploration ownership Cancel', action, phase, field].join(' '), () =>
+    fixture('?stage=settings&settingsScope=system', async ui => {
+      const account = rosterAccount('v1'), peer = rosterAccount('v1', '31');
+      const gate = Promise.withResolvers(), early = phase === 'configuration', add = field === 'add';
+      let reads = 0, loads = 0;
+      const latest = { ...settingsSnapshot('system'), version: 'settings-v2' };
+      const fresh = response(200, { users: [rosterAccount('v2'), rosterAccount('v2', '31')] });
+      ui.setApi(({ pathname, init }) => {
+        if (['POST', 'PUT'].includes(init.method)) return response(400, { message: 'Explicit submission' });
+        if (pathname.endsWith('/settings')) { loads++; return early ? gate.promise : response(200, latest); }
+        if (pathname.endsWith('/users')) return ++reads === 1 ? response(200, { users: [account, peer] }) : early ? fresh : gate.promise;
+      });
+      const click = selector => available(ui.get(selector)).click();
+      click('#settings-nav-staff');
+      await until(() => ui.get(staffRow('31')), 'Initial roster');
+      const toggle = add ? '#staff-add-toggle' : staffRow('30') + ' .settings-staff-summary';
+      click(toggle);
+      const input = add ? '#staff-add-email' : field === 'role' ? staffRow('30') + ' select[aria-label^="Role"]' : staffName('30');
+      const value = add ? 'next@example.org' : field === 'role' ? 'admin' : 'Replacement';
+      const enter = text => {
+        ui.edit(input, text);
+        ui.get(input).dispatchEvent(new ui.dom.window.Event('change', { bubbles: true }));
+      };
+      enter(value);
+      if (!replaced) {
+        click(staffRow('31') + ' .settings-staff-summary');
+        ui.edit(staffName('31'), 'Authorized peer edit');
+      }
+      ui.allowDiscard();
+      click({ discard: '#settings-discard', reload: '#settings-refresh', refresh: '#staff-refresh' }[action]);
+      await until(() => early ? loads === 1 : reads === 2, 'Delayed ' + phase);
+      available(add ? ui.get('#staff-add-cancel') : staffRowButton('30', 'Cancel')).click();
+      if (field === 'reopen') click(toggle);
+      if (add || field === 'reopen') click(toggle);
+      const replacement = field === 'different' ? 'Different' : value;
+      if (replaced) enter(replacement);
+      gate.resolve(early ? response(200, latest) : fresh);
+      await until(() => !ui.get('#settings-refresh').disabled && !ui.get('#staff-refresh').disabled, 'Reads settled');
+      assert.equal(ui.get('#settings-version').value, early || action === 'refresh' ? 'settings-v1' : 'settings-v2');
+      assert.equal(reads, early ? 1 : 2);
+      assert.equal(ui.get(input).value, replaced ? replacement : 'Account 30 v2');
+      assert.equal(protectedUnload(ui), replaced);
+      assert.equal(ui.get('#settings-discard').hidden, !replaced);
+      const save = add ? ui.get('#staff-add-submit') : staffRowButton('30', 'Save changes');
+      assert.equal(actionable(save), replaced);
+      assert.deepEqual(submittedChanges(ui), []);
+      if (!replaced) {
+        assert.equal(ui.get(staffName('31')).value, 'Account 31 v2', 'Cancel alone leaves sibling consent valid');
+        return;
+      }
+      save.click();
+      await until(() => staffWrites(ui).length && !ui.get('#settings-form').inert, 'Explicit replacement Save');
+      assert.deepEqual(submittedChanges(ui), [add
+        ? ['POST', '/api/asap/staff/users', { email: replacement, role: 'staff', organizationId: 2 }]
+        : field === 'role' ? staffPut(account, account.displayName, 'admin') : staffPut(account, replacement)]);
+    }));
+}
+
+for (const { action, method, suffix, active } of lifecycle.removedCases()) {
+  test('Settings exploration ownership removed after rejected ' + action, () =>
+    fixture('?stage=settings&settingsScope=system', async ui => {
+      const account = { ...rosterAccount('v1'), active, notificationEmail: null };
+      let reads = 0;
+      ui.setApi(({ pathname }) => {
+        if (pathname.endsWith('/users')) return response(200, { users: ++reads === 2 ? [] : [account] });
+        if (pathname.includes('/users/')) return response(409, { code: 'stale_version' });
+      });
+      ui.get('#settings-nav-staff').click();
+      await until(() => ui.get(staffRow('30')), 'Initial account');
+      if (!account.active) available(ui.get('#staff-show-inactive')).click();
+      available(ui.get('.settings-staff-summary')).click();
+      ui.allowDiscard();
+      available(staffRowButton('30', action)).click();
+      await until(() => reads === 2 && !ui.get('#settings-form').inert, 'Conflict reconciliation');
+      assert.equal(ui.get(staffRow('30')), null);
+      const expected = method === 'PUT' ? staffPut(account, account.displayName)
+        : [method, '/api/asap/staff/users/30' + suffix, { version: 'v1' }];
+      assert.deepEqual(submittedChanges(ui), [expected]);
+      const status = ui.get('#staff-access-status[role="status"][aria-live="polite"]');
+      assert.equal(status.closest('[hidden], [inert]'), null);
+      assert.match(status.textContent, /30@example\.org.*failed.*409.*no longer.*roster/i);
+      assert.doesNotMatch(status.textContent, /draft|deactivated|reactivated|saved/i);
+      available(ui.get('#staff-refresh')).click();
+      await until(() => reads === 3 && !ui.get('#staff-refresh').disabled, 'Current account returns');
+      assert.equal(status.textContent, '', 'A fresh action replaces the transient result');
+      assert.deepEqual(submittedChanges(ui), [expected]);
+    }));
+}
+
+for (const active of [true, false]) for (const absent of [false, true]) {
+  const action = active ? 'Deactivate' : 'Reactivate';
+  test('Settings exploration ownership ' + action + (absent ? ' absent' : ' changed'), () =>
+    fixture('?stage=settings&settingsScope=system', async ui => {
+      const account = { ...rosterAccount('v1'), active }, current = { ...rosterAccount('v2'), active };
+      let reads = 0;
+      ui.setApi(({ pathname, init }) => {
+        if (pathname.endsWith('/users')) return response(200, { users: ++reads === 1 ? [account] : absent ? [] : [current] });
+        if (pathname.includes('/users/')) return init.method === 'PUT' ? response(409, { code: 'stale_version' }) : response(400, {});
+      });
+      ui.get('#settings-nav-staff').click();
+      await until(() => ui.get(staffRow('30')), 'Account ready');
+      if (!active) available(ui.get('#staff-show-inactive')).click();
+      available(ui.get('.settings-staff-summary')).click();
+      ui.allowDiscard();
+      ui.edit(staffName('30'), 'Retained');
+      available(staffRowButton('30', 'Save changes')).click();
+      await until(() => reads === 2 && !ui.get('#settings-form').inert, 'Reconciled');
+      assert.equal(ui.get(staffName('30')).value, 'Retained');
+      assert.match(ui.get(staffRow('30')).textContent, absent ? /no longer.*roster/i : /changed elsewhere/i);
+      ui.edit(staffName('30'), account.displayName);
+      assert.equal(actionable(staffRowButton('30', 'Save changes')), false);
+      const lifecycleAction = staffRowButton('30', action);
+      lifecycleAction.click();
+      await settle();
+      assert.deepEqual(submittedChanges(ui), [staffPut(account, 'Retained')], 'Manual reversion cannot authorize a stale lifecycle request');
+      assert.equal(actionable(lifecycleAction), false);
+      available(staffRowButton('30', 'Cancel')).click();
+      assert.doesNotMatch(ui.get('#staff-access-status').textContent, /409|refreshed roster/i);
+      if (absent) return assert.equal(ui.get(staffRow('30')), null);
+      assert.equal(ui.get(staffName('30')).value, current.displayName);
+      available(lifecycleAction).click();
+      await until(() => staffWrites(ui).length === 2 && !ui.get('#settings-form').inert, 'Recovered lifecycle request');
+      assert.deepEqual(submittedChanges(ui), [staffPut(account, 'Retained'),
+        [active ? 'DELETE' : 'POST', '/api/asap/staff/users/30' + (active ? '' : '/reactivate'), { version: 'v2' }]]);
+    }));
+}
+
+for (const { action, boundary, result, obsolete, peer, unresolved } of lifecycle.conflictCases()) {
+  test(['Settings exploration ownership verification', action, boundary, result, peer ? 'peer' : 'draft'].join(' '), () =>
+    fixture('?stage=settings&settingsScope=system', async ui => {
+      const original = Promise.withResolvers(), replacement = Promise.withResolvers();
+      const account = rosterAccount('v1'), sync = { ...rosterAccount('p1', '31'), notificationEmail: null };
+      const list = users => response(200, { users });
+      let reads = 0, signal;
+      ui.setApi(({ pathname, init }) => {
+        if (pathname.endsWith('/settings')) return response(200, { ...settingsSnapshot('system'), version: 'settings-v2' });
+        if (pathname.endsWith('/users/30') || pathname.endsWith('/users/31')) return response(409, { code: 'stale_version' });
+        if (!pathname.endsWith('/users')) return;
+        if (++reads === 1) return list([account, sync]);
+        if (reads === 2) { signal = init.signal; return original.promise; }
+        return reads === 3 ? replacement.promise : list([rosterAccount('v3'), sync]);
+      });
+      const click = selector => available(ui.get(selector)).click();
+      const status = ui.get('#settings-roster-status'), form = ui.get('#settings-form');
+      click('#settings-nav-staff');
+      await until(() => ui.get(staffRow('31')), 'Initial roster');
+      for (const id of ['30', '31']) click(staffRow(id) + ' .settings-staff-summary');
+      ui.edit(staffName('30'), 'Retained');
+      ui.allowDiscard();
+      click(action === 'reload' ? '#settings-refresh' : '#settings-discard');
+      await until(() => reads === 2, 'Global roster pending');
+      if (boundary === 'partial') {
+        original.resolve(response(503, { message: 'Original unavailable' }));
+        await until(() => !ui.get('#staff-refresh').disabled, 'Partial result');
+        assert.match(status.textContent, /refresh roster/i);
+      }
+      available(staffRowButton(peer ? '31' : '30', 'Save changes')).click();
+      await until(() => reads === 3, 'Replacement verification');
+      if (obsolete) assert.ok(signal.aborted);
+      const finishOld = async () => { original.resolve(list([rosterAccount('obsolete')])); await settle(); };
+      if (obsolete === 'before') await finishOld();
+      if (!peer) click('#settings-nav-patron');
+      replacement.resolve(result === 'fail' ? response(503, { message: 'Replacement unavailable' })
+        : result === 'incomplete' ? list([{}]) : list([account, sync]));
+      await until(() => !form.inert && !ui.get('#staff-refresh').disabled, 'Definitive rejection unlocks editing');
+      if (obsolete === 'after') await finishOld();
+      assert.equal(ui.get('#settings-version').value, 'settings-v2');
+      assert.doesNotMatch(ui.get('#settings-save-detail').textContent, /organization list is unavailable/i);
+      assert.equal(ui.get(staffName('30')).value, 'Retained');
+      assert.equal(ui.get('#settings-staff').hidden, !peer);
+      assert.match(ui.get('#staff-access-status').textContent, /failed.*409/i);
+      if (unresolved) {
+        assert.match(visibleStaffNotices(ui, '#settings-view'), /roster.*staff drafts.*refresh roster.*staff access/i);
+        assert.match(ui.get('#staff-access-status').textContent, result === 'fail' ? /Replacement unavailable/ : /incomplete/);
+      } else assert.equal(status.textContent, '');
+      if (!peer) click('#settings-nav-staff');
+      available(staffRowButton('30', 'Save changes'));
+      click('#staff-refresh');
+      await until(() => reads === 4 && !ui.get('#staff-refresh').disabled, 'Explicit current recovery');
+      assert.equal(status.textContent, '');
+      assert.equal(ui.get('#staff-access-status').textContent, '');
+      assert.deepEqual(submittedChanges(ui), [peer ? staffPut(sync, sync.displayName) : staffPut(account, 'Retained')]);
+    }));
+}
+
 for (const [index, sequence] of lifecycle.readCases(lifecycleSeed).entries()) {
   const { action, edit, result, category, scope, owner, moveFocus } = sequence;
   const label = [lifecycleSeed, index, action, edit, result, category, scope, owner || 'row', sequence.consume || (moveFocus ? 'tab' : 'stay')].join(' ');
@@ -1102,7 +1297,9 @@ for (const [index, sequence] of lifecycle.readCases(lifecycleSeed).entries()) {
       if (settled.partial) {
         assert.match(notices, /staff|roster/i, 'Identify the unsuccessful portion');
         assert.match(notices, /configuration|settings (?:were |have been )?(?:reloaded|loaded|refreshed)|partial/i, 'Identify the accepted portion');
-        assert.match(notices, /reload|refresh/i);
+        assert.match(ui.get('#settings-roster-status').textContent, /refresh roster.*staff access/i);
+        available(ui.get('#settings-nav-staff'));
+        if (category === 'staff') available(ui.get('#staff-refresh'));
         assert.doesNotMatch(notices, /Settings changes discarded\./);
       }
       if (owner === 'peer') assert.equal(ui.get(staffName('31')).value, 'Account 31 v1');
@@ -1111,7 +1308,7 @@ for (const [index, sequence] of lifecycle.readCases(lifecycleSeed).entries()) {
         ui.edit(staffName('30'), 'Explicit next save');
         available(staffRowButton('30', 'Save changes')).click();
         await until(() => staffWrites(ui).length && !ui.get('#settings-form').inert, 'Explicit Save');
-        assert.deepEqual(staffWrites(ui).map(call => JSON.parse(call.init.body).version), [settled.rowVersion]);
+        assert.deepEqual(submittedChanges(ui), [staffPut(rosterAccount(settled.rowVersion), 'Explicit next save')]);
       }
       assert.equal(row, settled.dirty ? edit === 'new' ? 'Newer edit' : draft : settled.account);
       if (category === 'patron' && scope === 'system' && result === 'fail') {
@@ -1166,7 +1363,8 @@ for (const { boundary, outcome, partial, retained, verification, verifiedVersion
         assert.equal(form.inert, locked);
         assert.equal(actionable(staffRowButton('30', 'Save changes')), dirty && !locked);
         assert.equal(actionable(staffRowButton('30', 'Cancel')), dirty && !locked);
-        assert.deepEqual(staffWrites(ui).map(call => JSON.parse(call.init.body).version), writes);
+        assert.deepEqual(submittedChanges(ui), writes.map((version, index) =>
+          staffPut(rosterAccount(version), index ? 'Next change' : 'Draft')));
         if (!evidence) return assert.equal(status.textContent, '');
         assert.match(status.textContent, /roster/i);
         assert.equal(/staff drafts? (?:were |was |are )?(?:kept|retained)/i.test(status.textContent), dirty, status.textContent);

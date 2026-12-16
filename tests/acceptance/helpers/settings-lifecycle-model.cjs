@@ -98,6 +98,42 @@ function compositionCases() {
   return cases;
 }
 
+// Explicit Cancel ends consent even if the next draft looks identical.
+function replacementCases() {
+  return [
+    ['reload', 'configuration', 'role'], ['discard', 'configuration', 'name'],
+    ['reload', 'roster', 'reopen'], ['discard', 'roster', 'role'],
+    ['refresh', 'roster', 'name'], ['refresh', 'roster', 'different'],
+    ['refresh', 'roster', 'add'], ['refresh', 'roster', 'cancel only']
+  ].map(([action, phase, field]) => ({ action, phase, field, replaced: field !== 'cancel only' }));
+}
+
+function removedCases() {
+  return [
+    { action: 'Deactivate', method: 'DELETE', suffix: '', active: true },
+    { action: 'Reactivate', method: 'POST', suffix: '/reactivate', active: false },
+    { action: 'Save changes', method: 'PUT', suffix: '', active: true }
+  ];
+}
+
+function footerCases() {
+  // Focus moves to Discard after the configuration endpoint has finished.
+  return [
+    ['reload', 'fail', 'settings-discard'], ['refresh', 'incomplete', 'settings-discard'],
+    ['refresh', 'ok', 'settings-refresh'], ['reload', 'ok', 'settings-refresh']
+  ];
+}
+
+function conflictCases() {
+  return [
+    ['reload', 'pending', 'fail', 'after'], ['discard', 'pending', 'incomplete', 'before'],
+    ['discard', 'partial', 'fail'], ['reload', 'pending', 'ok', 'after'],
+    ['discard', 'pending', 'fail', 'after', 'peer']
+  ].map(([action, boundary, result, obsolete, editor]) => ({
+    action, boundary, result, obsolete, peer: editor === 'peer', unresolved: result !== 'ok'
+  }));
+}
+
 function reviewCases() {
   // Only a complete, current read can release a mutation obligation.
   const cases = [];
@@ -126,4 +162,5 @@ function contextCases() {
   })));
 }
 
-module.exports = { browserCases, expectedRead, readCases, readModel, compositionCases, reviewCases, feedbackCases, contextCases };
+module.exports = { browserCases, expectedRead, readCases, readModel, compositionCases, replacementCases,
+  removedCases, footerCases, conflictCases, reviewCases, feedbackCases, contextCases };

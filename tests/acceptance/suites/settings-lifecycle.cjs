@@ -5,7 +5,7 @@ const path = require('node:path');
 const { decideConfirmation } = require('../../browser/confirmation.cjs');
 const { checkpoint, visibleEvidence } = require('../helpers/accessibility.cjs');
 const { api } = require('../helpers/settings-api.cjs');
-const { browserCases, expectedRead } = require('../helpers/settings-lifecycle-model.cjs');
+const { browserCases, expectedRead, footerCases } = require('../helpers/settings-lifecycle-model.cjs');
 
 const users = '/api/asap/staff/users';
 const claimant = 'q1-claimant@example.org';
@@ -64,11 +64,12 @@ async function rename(t, user, displayName) {
     notificationEmail: user.userPrincipalName, displayName })).user;
 }
 
-async function save(t, editor, version, status = 200) {
+async function save(t, editor, version, displayName, status = 200, email = editor.user.userPrincipalName) {
   const url = t.origin + users + '/' + editor.user.id;
   const [response] = await Promise.all([t.page.waitForResponse(url), editor.save.press('Enter')]);
   assert.equal(response.request().method(), 'PUT');
-  assert.equal(response.request().postDataJSON().version, version, 'Explicit Save sends the accepted staff version');
+  assert.deepEqual(response.request().postDataJSON(), { version, displayName, email,
+    role: editor.user.role, organizationId: editor.user.organizationId });
   assert.equal(response.status(), status);
   await t.page.locator('#settings-form:not([aria-busy])').waitFor();
   return (await response.json()).user;
@@ -121,7 +122,7 @@ async function reversion(t) {
   });
   const accepted = await editor.name.inputValue();
   await editor.name.fill('Explicit save');
-  const saved = await save(t, editor, winner.version);
+  const saved = await save(t, editor, winner.version, 'Explicit save');
   assert.equal(accepted, winner.displayName);
   assert.notEqual(saved.version, winner.version);
   const current = await persisted(t, before.id);
@@ -150,7 +151,8 @@ async function partial(t) {
   assert.ok(messages, 'Partial discard is announced outside inactive Staff Access');
   assert.match(messages, /discarded|reloaded|applied/i, 'Configuration acceptance is explicit');
   assert.match(messages, /kept|retained|preserved|remain|not discarded/i, 'Staff draft retention is explicit');
-  assert.match(messages, /reload|refresh|retry|try again/i, 'Partial discard offers recovery');
+  assert.match(messages, /refresh roster.*staff access/i);
+  assert.ok(await page.getByRole('tab', { name: 'Staff access' }).isEnabled());
   assert.ok((await accessibleText(page)).includes(messages), 'Partial discard reaches the native Chromium accessibility tree');
   await checkpoint(page, t.directory, t.id + '-failed');
   await read(t, 'discard', 'ok', async () => assert.equal(await editor.name.inputValue(), 'Protected draft'));
@@ -164,6 +166,23 @@ async function focus(t) {
   const { page } = t;
   const [editor] = await open(t);
   const cancel = editor.row.getByRole('button', { name: 'Cancel', exact: true });
+  const discard = page.locator('#settings-discard'), reload = page.locator('#settings-refresh');
+  for (const [action, result, target] of footerCases()) {
+    await editor.name.fill('Focus during ' + action);
+    await read(t, action, result, async () => {
+      await discard.press('Shift+Tab');
+      await page.keyboard.press('Tab');
+      assert.ok(await focused(discard), 'Tab reaches Discard during roster verification');
+    });
+    assert.equal(await discard.isHidden(), result === 'ok');
+    assert.ok(await focused(page.locator('#' + target)), action + ' ' + result + ' should focus ' + target);
+  }
+  await editor.name.fill('Return to field');
+  await read(t, 'reload', 'ok', () => editor.name.focus());
+  assert.ok(await focused(editor.name));
+  await editor.name.fill('No footer focus');
+  await read(t, 'reload', 'ok', () => discard.evaluate(control => { control.focus(); control.blur(); }));
+  assert.ok(await focused(page.locator('body')), 'Unowned body focus stays put');
   await editor.name.fill('Discard this name');
   await read(t, 'reload', 'ok', () => cancel.focus());
   assert.ok(await cancel.isDisabled());
@@ -187,7 +206,6 @@ async function focus(t) {
   await settled(page);
   await read(t, 'discard', 'fail', async () => assert.ok(await page.locator('#settings-discard').isHidden()));
   assert.ok(await page.locator('.settings-save-bar').isHidden());
-  const reload = page.locator('#settings-refresh');
   assert.ok(await focused(reload), 'Failed roster read returns lost footer focus to Reload');
   assert.ok(await reload.isEnabled());
   await visibleEvidence(reload);
@@ -212,7 +230,7 @@ async function independentFeedback(t, validationFirst) {
   };
   const reject = async () => {
     await rejected.email.fill(claimant);
-    await save(t, rejected, rejected.user.version, 409);
+    await save(t, rejected, rejected.user.version, rejected.user.displayName, 409, claimant);
     assert.ok(await focused(rejected.save));
   };
   for (const act of validationFirst ? [validate, reject] : [reject, validate]) await act();
@@ -249,7 +267,7 @@ async function review(t) {
   const partial = page.locator('#settings-roster-status');
   assert.match(await partial.innerText(), /staff drafts.*refresh roster/i);
   await nextRoster(t, 'fail');
-  const saved = await save(t, editor, editor.user.version);
+  const saved = await save(t, editor, editor.user.version, 'Committed name');
   const reload = page.locator('#settings-refresh'), verification = page.locator('#staff-verification-status[role="status"]');
   assert.ok(await focused(reload), 'Keyboard Save returns to Reload when verification locks the editor');
   for (const cause of ['Roster unavailable', 'incomplete']) {
@@ -373,7 +391,7 @@ async function returnedAccount(t) {
   let first;
   await read(t, 'discard', 'superseded', async request => {
     await nextRoster(t, rows => rows.filter(row => row.id !== retained.user.id));
-    [first] = await Promise.all([save(t, peer, peer.user.version),
+    [first] = await Promise.all([save(t, peer, peer.user.version, 'Peer one'),
       t.page.waitForEvent('requestfailed', failed => failed === request)]);
     assert.equal(request.failure().errorText, 'net::ERR_ABORTED');
   });
@@ -384,16 +402,80 @@ async function returnedAccount(t) {
   assert.ok(await retained.save.isDisabled());
   assert.match(await retained.row.innerText(), /no longer.*roster.*retained/i);
   await peer.name.fill('Peer two');
-  await save(t, peer, first.version);
+  await save(t, peer, first.version, 'Peer two');
   assert.equal(await retained.name.inputValue(), 'Retained edit');
   assert.ok(await retained.save.isEnabled());
   assert.doesNotMatch(await retained.row.innerText(), /no longer.*roster/i);
-  const saved = await save(t, retained, retained.user.version);
+  const saved = await save(t, retained, retained.user.version, 'Retained edit');
   const current = await persisted(t, retained.user.id);
   assert.equal(current.displayName, 'Retained edit');
   assert.equal(current.version, saved.version);
   await evidence(t, 7, { syntheticAbsence: true, submitted: [peer.user.version, first.version, retained.user.version],
     persisted: current.version });
+}
+
+async function conflict(t) {
+  const { page } = t;
+  const [editor] = await open(t, 1);
+  const { user, row, name } = editor;
+  const winner = await rename(t, user, 'Concurrent change');
+  await name.fill('My draft');
+  await read(t, 'reload', 'superseded', async request => {
+    const gate = Promise.withResolvers();
+    await nextRoster(t, 'incomplete', gate.promise);
+    const rejected = save(t, editor, user.version, 'My draft', 409);
+    try {
+      await Promise.all([page.waitForRequest(t.origin + users), page.waitForEvent('requestfailed', r => r === request)]);
+      await page.locator('#settings-nav-patron').press('Enter');
+    } finally { gate.resolve(); }
+    await rejected;
+  });
+  assert.ok(await page.locator('#settings-staff').isHidden());
+  const guidance = await page.locator('#settings-roster-status[role="status"]').innerText();
+  assert.match(guidance, /roster.*staff drafts.*refresh roster.*staff access/i);
+  assert.ok((await accessibleText(page)).includes(guidance));
+  await checkpoint(page, t.directory, t.id + '-patron');
+  await page.getByRole('tab', { name: 'Staff access' }).press('Enter');
+  assert.ok(await page.getByRole('button', { name: 'Refresh roster' }).isEnabled());
+  assert.match(await page.locator('#staff-access-status').innerText(), /incomplete.*failed.*409/is);
+  assert.equal(await name.inputValue(), 'My draft');
+  assert.ok(await editor.save.isEnabled());
+  await save(t, editor, user.version, 'My draft', 409);
+  assert.equal(await page.locator('#settings-roster-status').textContent(), '');
+  await name.fill(user.displayName);
+  const deactivate = row.getByRole('button', { name: 'Deactivate', exact: true });
+  assert.ok(await deactivate.isDisabled());
+  assert.ok(await editor.save.isDisabled());
+  await row.getByRole('button', { name: 'Cancel', exact: true }).press('Enter');
+  assert.equal(await name.inputValue(), winner.displayName);
+  assert.ok(await deactivate.isEnabled());
+  assert.equal((await persisted(t, user.id)).version, winner.version);
+  await evidence(t, 5, { submitted: [user.version, user.version], current: winner.version, guidance });
+}
+
+async function removed(t) {
+  const { page } = t;
+  const [editor] = await open(t, 1);
+  const { user, row } = editor;
+  const winner = await rename(t, user, 'Still active');
+  await nextRoster(t, rows => rows.filter(account => account.id !== user.id));
+  const [response] = await Promise.all([page.waitForResponse(t.origin + users + '/' + user.id),
+    decideConfirmation(page, () => row.getByRole('button', { name: 'Deactivate', exact: true }).press('Enter'),
+      dialog => dialog.accept())]);
+  assert.equal(response.request().method(), 'DELETE');
+  assert.deepEqual(response.request().postDataJSON(), { version: user.version });
+  assert.equal(response.status(), 409);
+  await settled(page);
+  assert.equal(await row.count(), 0);
+  const outcome = await page.locator('#staff-access-status[role="status"]').innerText();
+  assert.ok(outcome.includes(user.userPrincipalName));
+  assert.match(outcome, /deactivation failed.*409.*no longer.*roster/i);
+  assert.ok((await accessibleText(page)).includes(outcome));
+  assert.ok(await focused(page.locator('#staff-refresh')));
+  const current = await persisted(t, user.id);
+  assert.ok(current.active);
+  assert.equal(current.version, winner.version);
+  await evidence(t, 4, { syntheticAbsence: true, submitted: user.version, current: current.version, outcome });
 }
 
 async function explore(t, sequence) {
@@ -402,6 +484,16 @@ async function explore(t, sequence) {
   const { action, edit, result, category, moveFocus } = sequence;
   const expected = expectedRead(sequence);
   const target = page.locator('#settings-nav-' + category);
+  if (action === 'reload') {
+    await editor.name.fill('Identical replacement');
+    await read(t, action, 'ok', async () => {
+      await editor.row.getByRole('button', { name: 'Cancel', exact: true }).press('Enter');
+      await editor.name.fill('Identical replacement');
+    });
+    assert.equal(await editor.name.inputValue(), 'Identical replacement');
+    assert.ok(await editor.save.isEnabled());
+    assert.ok(await page.locator('#settings-discard').isVisible());
+  }
   const projected = rows => rows.map(row => row.id === editor.user.id
     ? { ...row, displayName: 'Projected name', version: 'projected-v2' } : row);
   await editor.name.fill('Original edit');
@@ -435,6 +527,8 @@ const scenarios = [
     requirements: ['#588 B1/B2: distinguish simultaneous owners with identical names, Add, real rejection and failed roster'],
     run: t => independentFeedback(t, first === 'validation') })),
   { id: 'lifecycle-review', writes: true, requirements: ['#588 B3: failed and incomplete roster verification stays accessible and locked without replay'], run: review },
+  { id: 'lifecycle-reconciliation', writes: true, requirements: ['#588: failed replacement verification and explicit recovery after a real conflict'], run: conflict },
+  { id: 'lifecycle-removed', writes: true, requirements: ['#588: rejected deactivation outlives the absent editor'], run: removed },
   { id: 'lifecycle-return', writes: true, requirements: ['#588 B4: retained absent account returns at its original version before explicit Save'], run: returnedAccount },
   { id: 'lifecycle-kept', writes: false, requirements: ['#588: confirmed departure consumes the newer Patron draft and its notice'], run: kept },
   { id: 'lifecycle-destination', writes: true, requirements: ['#588: inactive and rejected destinations require explicit Library selection before creation'], run: destination },

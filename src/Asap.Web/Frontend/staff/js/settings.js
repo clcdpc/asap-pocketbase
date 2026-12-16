@@ -462,6 +462,7 @@ export function createSettingsController({
   let recoveryFeedback = null;
   const rosterUnverified = 'The staff roster still needs verification.';
   let latestSettingsRead = null;
+  let rosterVerification = null;
   let rosterIssue = '';
   let blockedDraftNotice = null;
   let pendingInheritanceNotice = null;
@@ -1123,6 +1124,7 @@ export function createSettingsController({
     const keepStaffReview = nextScope && state.awaitingReloadMutation?.slot === 'administration-staff-mutation';
     if (!keepStaffReview) retireMutationReview();
     // Editor owners are replaced. Only current read evidence survives same-scope reentry.
+    rosterVerification = null;
     rosterIssue = sameScope && staffFeedback.has('roster') ? rosterUnverified : '';
     for (const owner of [...staffFeedback.keys(), ...staffValidations.keys()]) {
       if (owner !== 'roster' || !sameScope) retireStaffFeedback(owner);
@@ -1546,7 +1548,7 @@ export function createSettingsController({
   function snapshotStaffEdits() {
     const edits = new Map();
     for (const [owner, draft] of staffDrafts) {
-      if (draft.dirty()) edits.set(owner, controlSnapshot(draft.root));
+      if (draft.dirty()) edits.set(draft.lifetime ?? owner, controlSnapshot(draft.root));
     }
     return edits;
   }
@@ -1588,6 +1590,7 @@ export function createSettingsController({
     const discarding = state.loading?.action === 'discard';
     const needsAttention = dirty || discarding || conflicted || state.awaitingReload || state.outcomeUncertain ||
       state.saving || catalogUnavailable || Boolean(readFailure);
+    const hidingFocusedDiscard = !dirty && !dom.discard.hidden && document.activeElement === dom.discard;
     dom.saveBar.classList.toggle('attention', needsAttention);
     dom.saveBar.hidden = !needsAttention;
     dom.save.disabled = !settingsDirty || conflicted || state.awaitingReload || state.saving ||
@@ -1597,6 +1600,11 @@ export function createSettingsController({
     dom.saveLogo.disabled = brandingLocked || logoReset;
     dom.clearLogo.disabled = brandingLocked || !isSystem() && (logoReset || !hasSavedLibraryLogo());
     dom.discard.hidden = !dirty;
+    if (hidingFocusedDiscard) {
+      // A global read may still have Reload disabled when its footer disappears.
+      if (state.loading) state.loading.restoreDiscardFocus = true;
+      else restoreSettingsActionFocus(true);
+    }
     // Keep keyboard focus on Discard while its response is pending.
     if (state.loading) dom.discard.setAttribute('aria-disabled', 'true');
     else dom.discard.removeAttribute('aria-disabled');
@@ -2353,6 +2361,7 @@ export function createSettingsController({
         unsaved.hidden = !dirty;
         syncHelp.hidden = clean(property(record.user, 'userPrincipalName')) === clean(property(record.user, 'notificationEmail'));
         save.disabled = (!dirty && syncHelp.hidden) || record.conflict || state.awaitingReload || Boolean(state.pendingMutation);
+        lifecycle.disabled = record.conflict;
         cancel.disabled = !dirty && !record.conflict;
         if (record.conflict) {
           const message = record.unavailable
@@ -2456,6 +2465,9 @@ export function createSettingsController({
         setStaffStatus('Draft discarded. The account is no longer in the current roster.', '', 'discard');
         return;
       }
+      // Cancel ends consent for this edit without retiring the mounted row's
+      // admission handle or changing any sibling's authorization.
+      staffDrafts.get(record.draft).lifetime = Symbol();
       record.reset(); drafts.touch(); updateDirtyState();
       notice.textContent = 'Unsaved edits discarded.';
       email.focus();
@@ -2466,6 +2478,7 @@ export function createSettingsController({
         role: role.value, organizationId: role.value === 'super_admin' ? 1 : Number(organization.value) }, record.draft);
     });
     listen(lifecycle, 'click', () => {
+      if (record.conflict) return;
       if (property(record.user, 'active') !== false) void deactivateStaffUser(id, record.version, staffUserDisplay(record.user));
       else void reactivateStaffUser(record.user, record.version);
     });
@@ -2948,8 +2961,9 @@ export function createSettingsController({
           return false;
         }
       } else if (reloadStaff) {
-        const roster = loadStaffAccess({ silent: true, discard: true, validationAtReadStart,
-          configurationRead: options.silent ? null : loadState.token });
+        // The current context still needs a roster if a mutation replaces this GET.
+        if (!options.silent) rosterVerification = loadState.token;
+        const roster = loadStaffAccess({ silent: true, discard: true, validationAtReadStart });
         if (options.discard && !await roster) return false;
       } else if (state.activePanel === 'staff') void loadStaffAccess({ silent: true });
       if (!loadState.isCurrent() || !isSettingsContextCurrent(context) || !state.visible) return false;
@@ -2982,8 +2996,8 @@ export function createSettingsController({
         clearLoading();
       }
       if (loadState.isCurrent() && isSettingsContextCurrent(context)) {
+        const lostDiscardFocus = state.loading?.restoreDiscardFocus && dom.discard.hidden;
         state.loading = null; dom.refresh.disabled = false; updateDirtyState(); placeholders.refresh(); suggestionLimitPlaceholders.refresh();
-        const lostDiscardFocus = options.discard && dom.discard.hidden && options.restoreReloadFocus;
         if (state.visible && document.activeElement === document.body) {
           const savedRow = resolveSavedRowFocus?.();
           if (savedRow?.control) {
@@ -2993,8 +3007,7 @@ export function createSettingsController({
             if (toggle) restoreSettingsActionFocus(true, toggle);
           }
           if (document.activeElement === document.body) {
-            restoreSettingsActionFocus(Boolean(resolveSavedRowFocus) || lostDiscardFocus ||
-              !options.discard && options.restoreReloadFocus);
+            restoreSettingsActionFocus(Boolean(resolveSavedRowFocus) || lostDiscardFocus || options.restoreReloadFocus);
           }
         } else if (lostDiscardFocus && dom.discard === document.activeElement) {
           restoreSettingsActionFocus(true);
@@ -3036,10 +3049,10 @@ export function createSettingsController({
         setStaffStatus(message, kind, 'roster');
         // Preserve unrelated header announcements. The roster owns this
         // result even when its panel is hidden or a retry is pending.
-        if (options.configurationRead && options.configurationRead === latestSettingsRead) {
+        if (rosterVerification && rosterVerification === latestSettingsRead) {
           const reason = kind === 'warning' ? 'Staff edits changed during roster reload.' : 'The staff roster could not be refreshed.';
           rosterIssue = `Settings reloaded. ${reason}`;
-        } else if (options.configurationRead || rosterIssue) rosterIssue = rosterUnverified;
+        } else if (rosterVerification || rosterIssue) rosterIssue = rosterUnverified;
       }
       return false;
     };
@@ -3080,6 +3093,7 @@ export function createSettingsController({
         state.lastStaffCleanup = null;
       }
       state.staffAccessLoaded = true;
+      rosterVerification = null;
       rosterIssue = '';
       retireStaffFeedback('roster', 'discard');
       if (staffReview) retireMutationReview();
@@ -3127,6 +3141,7 @@ export function createSettingsController({
     if (!mutation) return;
     mutation.staffId = staffId;
     const account = staffRows.get(String(staffId));
+    const editor = staffEditorLabel(account);
     const rejectionOwner = consumes || account;
     retireStaffFeedback(rejectionOwner);
     setStaffStatus(options.method === 'PUT' ? 'Saving staff changes...' : options.method === 'DELETE' ? 'Deactivating staff user...' : 'Saving staff access...');
@@ -3186,11 +3201,14 @@ export function createSettingsController({
       }
       const refreshed = error.status === 409 && await loadStaffAccess({ silent: true, owner: mutation, preserve: true });
       if (!isSettingsOperationCurrent(mutation)) return null;
-      if (account && staffRows.get(account.id) !== account) return null;
+      if (account && staffRows.get(account.id) !== account) {
+        const absent = refreshed && !staffRows.has(account.id) ? ' This account is no longer in the current roster.' : '';
+        setStaffStatus(`${editor} — ${failureMessage}${absent}`, 'error');
+        return null;
+      }
       const guidance = refreshed && error.response?.code === 'stale_version' && staffDrafts.get(consumes)?.dirty()
         ? ' Review the refreshed roster and any remaining draft.' : '';
       const identity = error.response?.code === 'identity_already_exists' ? clean(options.body.email)?.toLowerCase() : null;
-      const editor = staffEditorLabel(account);
       setStaffStatus(`${editor} — ${failureMessage}${guidance}`, 'error', rejectionOwner, identity);
       if (rejectedLibrary) staffFeedback.get(rejectionOwner).rejectedLibrary = true;
       return null;
@@ -4398,9 +4416,8 @@ export function createSettingsController({
         state.pendingMutation.clearWait = notifyOperation('Wait for the settings change to finish before discarding changes.', 'warning');
         return;
       }
-      const footerHadFocus = dom.saveBar.contains(document.activeElement);
       if (!await confirmSettings('Discard settings changes?', 'Discard unsaved settings changes?', 'Discard changes', 'danger')) return;
-      await load({ discard: true, restoreReloadFocus: footerHadFocus, report: notifyOperation });
+      await load({ discard: true, report: notifyOperation });
     });
     listen(dom.resetTrigger, 'click', () => {
       if (state.visible && !dom.resetTrigger.disabled && !dom.resetTrigger.hidden && !dom.form.inert) {

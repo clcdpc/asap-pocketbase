@@ -1155,9 +1155,11 @@ async function setupController(settingsModule, frontendRoot, staff, fetchHandler
       receipt.controller.dispose(); receipt.dom.window.close();
     }
 
-    for (const newer of ['header', 'announcement', 'validation', 'replacement actor']) {
+    for (const newer of ['header', 'announcement', 'validation', 'replacement actor', 'actor during conflict']) {
       const actor = { ...superStaff, authenticationEmail: 'staff1@example.org' };
       const users = [staffUser(1, { role: 'super_admin', organizationId: 1 }), staffUser(2)];
+      const conflict = newer === 'actor during conflict';
+      const globalRead = Promise.withResolvers(), replacement = Promise.withResolvers();
       let verified = false, sessions = 0, reads = 0, writes = 0, announcement = '', generation = 0;
       const announce = message => {
         announcement = message;
@@ -1173,8 +1175,16 @@ async function setupController(settingsModule, frontendRoot, staff, fetchHandler
           ...[2, 3].map(id => ({ id, name: 'Library ' + id, organizationCodeId: 2, parentOrganizationId: 1, isActive: true, version: 'v1' }))
         ] });
         if (url.includes('/patron-codes?')) return response(200, { data: [] });
-        if (url.endsWith('/users')) { reads++; return response(200, { users }); }
-        if (url.endsWith('/users/1') && options.method === 'PUT') { writes++; return response(503, {}); }
+        if (url.endsWith('/users')) {
+          reads++;
+          if (conflict && reads === 2) return globalRead.promise;
+          if (conflict && reads === 3) return replacement.promise;
+          return response(200, { users });
+        }
+        if (url.endsWith('/users/1') && options.method === 'PUT') {
+          writes++;
+          return conflict ? response(409, { code: 'stale_version' }) : response(503, {});
+        }
         throw new Error('Unexpected request ' + url);
       }, { announce, refreshCurrentStaff: async () => { sessions++; return verified; } });
       review.controller.activatePanel('staff');
@@ -1184,6 +1194,25 @@ async function setupController(settingsModule, frontendRoot, staff, fetchHandler
       const other = openRow(document.querySelector('[data-staff-id="2"]'));
       const save = row => [...row.querySelectorAll('button')].find(button => button.textContent === 'Save changes').click();
       edit(self.querySelector('input[type="text"]'), 'My name');
+      if (conflict) {
+        get('settings-refresh').click();
+        await waitFor(() => reads === 2);
+        save(self);
+        await waitFor(() => reads === 3);
+        review.controller.setStaff({ ...actor, id: '9' });
+        await review.controller.activate('staff');
+        await waitFor(() => reads === 4 && !get('staff-refresh').disabled);
+        replacement.resolve(response(200, { users: [] }));
+        globalRead.resolve(response(503, { message: 'Obsolete roster' }));
+        await flush();
+        assert.equal(writes, 1);
+        assert.equal(get('staff-access-status').textContent, '');
+        assert.equal(get('settings-roster-status').textContent, '');
+        assert.ok(document.querySelector('[data-staff-id="1"]'));
+        review.controller.dispose();
+        review.dom.window.close();
+        continue;
+      }
       edit(other.querySelector('input[type="email"]'), '');
       save(self);
       await waitFor(() => review.controller.hasUnconfirmedOutcome() && !review.controller.hasPendingMutation());

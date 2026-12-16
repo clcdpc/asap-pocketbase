@@ -3274,6 +3274,28 @@ async function runSourceComponents(artifacts) {
       assert.equal(await resetTrigger.isHidden(), true);
       if (configuration.name === 'desktop') {
         await captureView('clean-system-settings');
+        await page.locator('#settings-nav-staff').press('Enter');
+        await page.locator('.settings-staff-summary').press('Enter');
+        const name = page.getByLabel('Display name for Fixture Staff');
+        const discard = page.locator('#settings-discard');
+        for (const action of [reload, page.locator('#staff-refresh')]) {
+          await name.fill('Pending discard');
+          rosterRead = new Promise(resolve => { releaseRosterRead = resolve; });
+          try {
+            await Promise.all([page.waitForRequest('**/api/asap/staff/users'),
+              decideConfirmation(page, () => action.press('Enter'), dialog => dialog.accept())]);
+            await page.locator('#settings-refresh:enabled').waitFor();
+            await page.locator('.settings-staff-row').getByRole('button', { name: 'Save changes' }).press('Tab');
+            await prove(discard);
+          } finally {
+            releaseRosterRead();
+            rosterRead = null;
+          }
+          await footer.waitFor({ state: 'hidden' });
+          await prove(reload);
+          await scan('footer-focus-after-' + await action.getAttribute('id'));
+        }
+        await page.locator('#settings-nav-start').press('Enter');
         organizationCatalog = organizations.slice(0, 1);
         await reload.click();
         await page.locator('#settings-save-detail').filter({ hasText: 'The organization list is unavailable or incomplete.' }).waitFor();
