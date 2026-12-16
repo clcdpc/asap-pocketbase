@@ -180,9 +180,17 @@ async function focus(t) {
   await editor.name.fill('Return to field');
   await read(t, 'reload', 'ok', () => editor.name.focus());
   assert.ok(await focused(editor.name));
-  await editor.name.fill('No footer focus');
-  await read(t, 'reload', 'ok', () => discard.evaluate(control => { control.focus(); control.blur(); }));
-  assert.ok(await focused(page.locator('body')), 'Unowned body focus stays put');
+  for (const action of ['reload', 'refresh']) {
+    await editor.name.fill('No footer focus');
+    await read(t, action, 'ok', async () => {
+      await discard.press('Shift+Tab');
+      await page.keyboard.press('Tab');
+      assert.ok(await focused(discard));
+      await page.locator('#settings-save-title').click();
+      assert.ok(await focused(page.locator('body')));
+    });
+    assert.ok(await focused(page.locator('body')), action + ' leaves unowned body focus alone');
+  }
   await editor.name.fill('Discard this name');
   await read(t, 'reload', 'ok', () => cancel.focus());
   assert.ok(await cancel.isDisabled());
@@ -423,12 +431,13 @@ async function conflict(t) {
   await read(t, 'reload', 'superseded', async request => {
     const gate = Promise.withResolvers();
     await nextRoster(t, 'incomplete', gate.promise);
-    const rejected = save(t, editor, user.version, 'My draft', 409);
-    try {
-      await Promise.all([page.waitForRequest(t.origin + users), page.waitForEvent('requestfailed', r => r === request)]);
-      await page.locator('#settings-nav-patron').press('Enter');
-    } finally { gate.resolve(); }
-    await rejected;
+    const switchCategory = async () => {
+      try {
+        await Promise.all([page.waitForRequest(t.origin + users), page.waitForEvent('requestfailed', r => r === request)]);
+        await page.locator('#settings-nav-patron').press('Enter');
+      } finally { gate.resolve(); }
+    };
+    await Promise.all([switchCategory(), save(t, editor, user.version, 'My draft', 409)]);
   });
   assert.ok(await page.locator('#settings-staff').isHidden());
   const guidance = await page.locator('#settings-roster-status[role="status"]').innerText();
@@ -458,20 +467,27 @@ async function removed(t) {
   const [editor] = await open(t, 1);
   const { user, row } = editor;
   const winner = await rename(t, user, 'Still active');
-  await nextRoster(t, rows => rows.filter(account => account.id !== user.id));
-  const [response] = await Promise.all([page.waitForResponse(t.origin + users + '/' + user.id),
-    decideConfirmation(page, () => row.getByRole('button', { name: 'Deactivate', exact: true }).press('Enter'),
-      dialog => dialog.accept())]);
+  const gate = Promise.withResolvers();
+  await nextRoster(t, rows => rows.filter(account => account.id !== user.id), gate.promise);
+  let response;
+  try {
+    [response] = await Promise.all([page.waitForResponse(t.origin + users + '/' + user.id),
+      page.waitForRequest(t.origin + users),
+      decideConfirmation(page, () => row.getByRole('button', { name: 'Deactivate', exact: true }).press('Enter'),
+        dialog => dialog.accept())]);
+    await page.locator('#settings-nav-patron').press('Enter');
+  } finally { gate.resolve(); }
   assert.equal(response.request().method(), 'DELETE');
   assert.deepEqual(response.request().postDataJSON(), { version: user.version });
   assert.equal(response.status(), 409);
   await settled(page);
   assert.equal(await row.count(), 0);
-  const outcome = await page.locator('#staff-access-status[role="status"]').innerText();
+  assert.ok(await page.locator('#settings-staff').isHidden());
+  const outcome = await page.locator('#settings-message[role="status"]').innerText();
   assert.ok(outcome.includes(user.userPrincipalName));
   assert.match(outcome, /deactivation failed.*409.*no longer.*roster/i);
   assert.ok((await accessibleText(page)).includes(outcome));
-  assert.ok(await focused(page.locator('#staff-refresh')));
+  assert.ok(await focused(page.locator('#settings-nav-patron')) || await focused(page.locator('#settings-patron')));
   const current = await persisted(t, user.id);
   assert.ok(current.active);
   assert.equal(current.version, winner.version);

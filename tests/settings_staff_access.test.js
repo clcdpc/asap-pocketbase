@@ -1201,7 +1201,8 @@ async function setupController(settingsModule, frontendRoot, staff, fetchHandler
         await waitFor(() => reads === 3);
         review.controller.setStaff({ ...actor, id: '9' });
         await review.controller.activate('staff');
-        await waitFor(() => reads === 4 && !get('staff-refresh').disabled);
+        await waitFor(() => document.querySelector('[data-staff-id="1"]') && !get('staff-refresh').disabled);
+        assert.equal(self.isConnected, false, 'The replacement actor has a fresh roster');
         replacement.resolve(response(200, { users: [] }));
         globalRead.resolve(response(503, { message: 'Obsolete roster' }));
         await flush();

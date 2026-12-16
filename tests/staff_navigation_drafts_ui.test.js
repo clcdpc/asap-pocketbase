@@ -1069,9 +1069,10 @@ for (const { action, method, suffix, active } of lifecycle.removedCases()) {
   test('Settings exploration ownership removed after rejected ' + action, () =>
     fixture('?stage=settings&settingsScope=system', async ui => {
       const account = { ...rosterAccount('v1'), active, notificationEmail: null };
+      const reconciliation = Promise.withResolvers();
       let reads = 0;
       ui.setApi(({ pathname }) => {
-        if (pathname.endsWith('/users')) return response(200, { users: ++reads === 2 ? [] : [account] });
+        if (pathname.endsWith('/users')) return ++reads === 2 ? reconciliation.promise : response(200, { users: [account] });
         if (pathname.includes('/users/')) return response(409, { code: 'stale_version' });
       });
       ui.get('#settings-nav-staff').click();
@@ -1080,16 +1081,19 @@ for (const { action, method, suffix, active } of lifecycle.removedCases()) {
       available(ui.get('.settings-staff-summary')).click();
       ui.allowDiscard();
       available(staffRowButton('30', action)).click();
-      await until(() => reads === 2 && !ui.get('#settings-form').inert, 'Conflict reconciliation');
+      await until(() => reads === 2, 'Conflict reconciliation');
+      if (!active) available(ui.get('#settings-nav-patron')).click();
+      reconciliation.resolve(response(200, { users: [] }));
+      await until(() => !ui.get('#settings-form').inert, 'Rejected operation settled');
       assert.equal(ui.get(staffRow('30')), null);
       const expected = method === 'PUT' ? staffPut(account, account.displayName)
         : [method, '/api/asap/staff/users/30' + suffix, { version: 'v1' }];
       assert.deepEqual(submittedChanges(ui), [expected]);
-      const status = ui.get('#staff-access-status[role="status"][aria-live="polite"]');
+      const status = ui.get((active ? '#staff-access-status' : '#settings-message') + '[role="status"][aria-live="polite"]');
       assert.equal(status.closest('[hidden], [inert]'), null);
       assert.match(status.textContent, /30@example\.org.*failed.*409.*no longer.*roster/i);
       assert.doesNotMatch(status.textContent, /draft|deactivated|reactivated|saved/i);
-      available(ui.get('#staff-refresh')).click();
+      available(ui.get(active ? '#staff-refresh' : '#settings-nav-staff')).click();
       await until(() => reads === 3 && !ui.get('#staff-refresh').disabled, 'Current account returns');
       assert.equal(status.textContent, '', 'A fresh action replaces the transient result');
       assert.deepEqual(submittedChanges(ui), [expected]);

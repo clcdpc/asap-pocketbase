@@ -1314,8 +1314,8 @@ export function createSettingsController({
   // owns its rejection. Progress and receipts can replace only the transient action.
   function setStaffStatus(message, kind = '', owner = 'action', identity = null) {
     const notice = node('div', { className: kind ? 'settings-result ' + kind : 'settings-result', text: message });
-    staffFeedback.get(owner)?.notice.remove();
-    staffFeedback.set(owner, { notice, kind, identity });
+    staffFeedback.get(owner)?.clear();
+    staffFeedback.set(owner, { notice, kind, identity, clear: () => notice.remove() });
     dom.staffStatus.append(notice);
     renderStaffStatus();
     return () => {
@@ -1371,7 +1371,7 @@ export function createSettingsController({
       }
       const result = staffFeedback.get(owner);
       if (result) {
-        result.notice.remove();
+        result.clear();
         staffFeedback.delete(owner);
         changed = true;
       }
@@ -3060,8 +3060,17 @@ export function createSettingsController({
       ? setStaffStatus(`Loading staff access for ${scopedStaffLabel()}...`) : null;
     const validationAtReadStart = options.validationAtReadStart ?? new Map(staffValidations);
     // Supersession aborts synchronously. Its late finally no longer owns the button.
-    const refreshHadFocus = document.activeElement === dom.staffRefresh;
+    let refreshHadFocus = document.activeElement === dom.staffRefresh;
+    // Disabling Refresh can leave focus on BODY. Once the user moves on,
+    // a later blur no longer belongs to that button.
+    const releaseFocus = () => { refreshHadFocus = false; };
+    if (refreshHadFocus) {
+      document.addEventListener('focusin', releaseFocus, { once: true });
+      document.addEventListener('pointerdown', releaseFocus, { once: true });
+    }
     const finishLoading = () => {
+      document.removeEventListener('focusin', releaseFocus);
+      document.removeEventListener('pointerdown', releaseFocus);
       clearLoading?.();
       if (dom.staffRefresh) dom.staffRefresh.disabled = false;
       renderRosterIssue();
@@ -3095,7 +3104,7 @@ export function createSettingsController({
       state.staffAccessLoaded = true;
       rosterVerification = null;
       rosterIssue = '';
-      retireStaffFeedback('roster', 'discard');
+      retireStaffFeedback('roster', 'discard', 'outcome');
       if (staffReview) retireMutationReview();
       syncMutationLock();
       if (options.discard) resetStaffCreateDraft(validationAtReadStart);
@@ -3143,7 +3152,7 @@ export function createSettingsController({
     const account = staffRows.get(String(staffId));
     const editor = staffEditorLabel(account);
     const rejectionOwner = consumes || account;
-    retireStaffFeedback(rejectionOwner);
+    retireStaffFeedback(rejectionOwner, 'outcome');
     setStaffStatus(options.method === 'PUT' ? 'Saving staff changes...' : options.method === 'DELETE' ? 'Deactivating staff user...' : 'Saving staff access...');
     try {
       const response = await authorizedJson(path, options);
@@ -3203,7 +3212,9 @@ export function createSettingsController({
       if (!isSettingsOperationCurrent(mutation)) return null;
       if (account && staffRows.get(account.id) !== account) {
         const absent = refreshed && !staffRows.has(account.id) ? ' This account is no longer in the current roster.' : '';
-        setStaffStatus(`${editor} — ${failureMessage}${absent}`, 'error');
+        const outcome = `${editor} — ${failureMessage}${absent}`;
+        if (state.activePanel === 'staff') setStaffStatus(outcome, 'error', 'outcome');
+        else staffFeedback.set('outcome', { kind: 'error', clear: notifyOperation(outcome, 'error') });
         return null;
       }
       const guidance = refreshed && error.response?.code === 'stale_version' && staffDrafts.get(consumes)?.dirty()
