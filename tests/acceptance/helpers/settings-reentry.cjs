@@ -94,7 +94,8 @@ async function concurrentEdit(t, scope, conflict) {
 
 async function readOutcome(t, outcome) {
   const { page } = t;
-  const { note, message, version, queue, reenter } = await open(t, outcome === 'revert' ? 'system' : '47103');
+  const scope = outcome === 'revert' ? 'system' : '47103';
+  const { note, message, version, queue, reenter } = await open(t, scope);
   const baseline = await note.inputValue(), initial = await version();
   const reload = page.locator('#settings-refresh'), discard = page.locator('#settings-discard');
   const reads = [];
@@ -104,9 +105,12 @@ async function readOutcome(t, outcome) {
   };
   page.on('request', observe);
   const gate = Promise.withResolvers();
-  await page.route(url => url.origin === t.origin && url.pathname === settings, async route => {
+  await page.route(t.origin + settings + '?orgId=' + scope, async route => {
     if (!isRead(route.request())) return route.fallback();
-    if (outcome === 'failed') return route.fulfill({ status: 503, json: { message: 'Reload unavailable' } });
+    if (outcome === 'failed') {
+      await gate.promise;
+      return route.fulfill({ status: 503, json: { message: 'Reload unavailable' } });
+    }
     // The browser aborts the held GET when Cancel loading is activated.
     if (outcome === 'cancel') return gate.promise;
     const response = await route.fetch({ maxRedirects: 0 });
@@ -114,7 +118,14 @@ async function readOutcome(t, outcome) {
     return route.fulfill({ response });
   }, { times: 1 });
   if (outcome === 'failed') {
-    await reload.press('Enter');
+    // Let the context guard finish the three sibling GETs before the failure
+    // permits departure. Leaving early can abort a route still being continued.
+    const lookups = ['/organizations', '/polaris/patron-codes', '/polaris/promotion-toms'];
+    try {
+      await Promise.all([...lookups.map(path => page.waitForEvent('requestfinished', request =>
+        request.method() === 'GET' && new URL(request.url()).pathname === '/api/asap/staff' + path)),
+        reload.press('Enter')]);
+    } finally { gate.resolve(); }
     await message.filter({ hasText: 'Reload unavailable' }).waitFor();
     await queue();
   } else {
