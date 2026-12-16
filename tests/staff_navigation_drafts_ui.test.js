@@ -1098,6 +1098,12 @@ for (const { boundary, outcome, partial, retained, verification, verifiedVersion
         if (!refresh.disabled) retry();
         await until(() => reads.length === index + 2, 'Verification pending');
         check(retained, true, partial, ['v1']);
+        if (index > 0) {
+          const pending = visibleStaffNotices(ui, '#settings-view');
+          assert.match(pending, /Verification unavailable/);
+          assert.equal(actionable(reload), false);
+          assert.doesNotMatch(pending, /use reload settings|refresh roster/i);
+        }
         const failed = result === 'fail';
         reads[index + 1].resolve(failed ? response(503, { message: 'Verification unavailable' })
           : list(outcome === 'committed' ? saved : account));
@@ -1211,6 +1217,40 @@ for (const action of ['discard', 'refresh']) {
       assert.match(notice.textContent, /staff roster.*refresh roster/i);
       assert.equal(reads, 2, 'Category activation reuses the current roster check');
       assert.deepEqual(staffWrites(ui), []);
+    }));
+}
+
+for (const late of [false, true]) {
+  test('Settings exploration roster failure ' + (late ? 'after' : 'before') + ' failed configuration retry', () =>
+    fixture('?stage=settings&settingsScope=system#settings-patron', async ui => {
+      const roster = Promise.withResolvers();
+      let loads = 0, reads = 0;
+      ui.setApi(({ pathname }) => {
+        if (pathname.endsWith('/users')) return ++reads === 1 ? response(200, { users: [rosterAccount('v1')] }) : roster.promise;
+        if (pathname.endsWith('/settings') && ++loads === 2) return response(503, { message: 'New settings read failed' });
+      });
+      const reload = ui.get('#settings-refresh'), notice = ui.get('#settings-roster-status');
+      ui.allowDiscard();
+      available(ui.get('#settings-nav-staff')).click();
+      await until(() => ui.get(staffRow('30')), 'Account loaded');
+      available(ui.get(staffRow('30') + ' .settings-staff-summary')).click();
+      ui.edit(staffName('30'), 'Retain me');
+      available(ui.get('#settings-nav-patron')).click();
+      available(reload).click();
+      await until(() => reads === 2 && actionable(reload), 'Reload accepted configuration');
+      const failRoster = async () => {
+        roster.resolve(response(503, { message: 'Roster unavailable' }));
+        await until(() => !ui.get('#staff-refresh').disabled, 'Roster failed');
+      };
+      if (!late) await failRoster();
+      available(reload).click();
+      await until(() => loads === 2 && actionable(reload), 'Retry failed');
+      if (late) await failRoster();
+      assert.match(ui.get('#settings-message').textContent, /New settings read failed/);
+      assert.match(notice.textContent, /roster.*staff drafts.*refresh roster/i);
+      assert.doesNotMatch(notice.textContent, /settings reloaded/i);
+      assert.equal(ui.get(staffName('30')).value, 'Retain me');
+      assert.equal(staffWrites(ui).length, 0);
     }));
 }
 

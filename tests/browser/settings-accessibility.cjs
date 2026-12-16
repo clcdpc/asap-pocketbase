@@ -3077,7 +3077,7 @@ async function verifyStaffRecovery(page, scan) {
   assert.equal(await name('31').inputValue(), 'Account 31');
   await checkResolved();
   assert.equal(writes, 1);
-  assert.equal(reads, 4);
+  assert.equal(reads, 5, 'Reentry adds one fresh roster read');
 }
 
 

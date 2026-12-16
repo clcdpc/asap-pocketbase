@@ -459,6 +459,8 @@ export function createSettingsController({
   let clearOperationNotification = null;
   let clearScopeReadError = null;
   let recoveryFeedback = null;
+  const rosterUnverified = 'The staff roster still needs verification.';
+  let latestSettingsRead = null;
   let rosterIssue = '';
   let blockedDraftNotice = null;
   let pendingInheritanceNotice = null;
@@ -1120,14 +1122,14 @@ export function createSettingsController({
     const keepStaffReview = nextScope && state.awaitingReloadMutation?.slot === 'administration-staff-mutation';
     if (!keepStaffReview) retireMutationReview();
     // Editor owners are replaced. Only current read evidence survives same-scope reentry.
-    rosterIssue = sameScope && staffFeedback.has('roster') ? 'The staff roster still needs verification.' : '';
+    rosterIssue = sameScope && staffFeedback.has('roster') ? rosterUnverified : '';
     for (const owner of [...staffFeedback.keys(), ...staffValidations.keys()]) {
       if (owner !== 'roster' || !sameScope) retireStaffFeedback(owner);
     }
     if (!sameScope) {
       if (keepStaffReview) {
+        state.awaitingReloadMutation.verificationFailure = '';
         const guidance = staffReviewGuidance(state.awaitingReloadMutation);
-        dom.staffVerification.textContent = guidance;
         setStaffStatus(guidance, 'warning');
       }
       state.lastStaffCleanup = null;
@@ -1354,20 +1356,25 @@ export function createSettingsController({
     }
   }
 
-  function staffReviewGuidance(review) {
-    return review.outcome === 'uncertain'
-      ? 'The staff change is still uncertain. Use Reload settings to review saved staff access before retrying.'
-      : 'The staff change committed. Use Reload settings to review saved staff access before editing again.';
+  function staffReviewGuidance(review, checking = false) {
+    const outcome = review.outcome === 'uncertain' ? 'The staff change is still uncertain.' : 'The staff change committed.';
+    return outcome + (checking ? ' Checking staff access.' : ' Use Reload settings to review saved staff access.');
   }
 
   function renderRosterIssue() {
     // Keep the read evidence until a current roster succeeds. Drafts and
     // available actions can change independently while that evidence applies.
+    const checking = dom.staffRefresh.disabled || state.loading;
+    const review = state.unconfirmedMutation || state.awaitingReloadMutation;
+    if (review?.slot === 'administration-staff-mutation') {
+      const detail = [staffReviewGuidance(review, checking), review.verificationFailure].filter(Boolean).join(' ');
+      if (dom.staffVerification.textContent !== detail) dom.staffVerification.textContent = detail;
+    }
     let message = rosterIssue;
     if (message) {
       if (hasStaffDraft()) message += ' Staff drafts are retained.';
       if (hasSettingsDraft()) message += ' Newer settings edits are retained.';
-      if (dom.staffRefresh.disabled || state.loading) message += ' Reload in progress.';
+      if (checking) message += ' Reload in progress.';
       else if (state.pendingMutation) message += ' Wait for the current change to finish.';
       else if (state.awaitingReload) message += ' Use Reload settings to retry.';
       else message += ' Use Refresh roster in Staff access to retry.';
@@ -2844,6 +2851,10 @@ export function createSettingsController({
     const validationAtReadStart = new Map(staffValidations);
     const logoFile = dom.logo.files?.[0];
     const loadState = reads.begin('administration-settings');
+    // A Reload can finish before its roster. Only the latest attempt can
+    // describe a partial success, even if its predecessor's roster fails late.
+    latestSettingsRead = loadState.token;
+    if (rosterIssue) rosterIssue = rosterUnverified;
     updateDirtyState();
     dom.refresh.disabled = true;
     const clearLoading = !options.silent ? report(loadingMessage()) : null;
@@ -2902,7 +2913,7 @@ export function createSettingsController({
         }
       } else if (reloadStaff) {
         const roster = loadStaffAccess({ silent: true, discard: true, validationAtReadStart,
-          configurationAccepted: !options.silent });
+          configurationRead: options.silent ? null : loadState.token });
         if (options.discard && !await roster) return false;
       } else if (state.activePanel === 'staff') void loadStaffAccess({ silent: true });
       if (!loadState.isCurrent() || !isSettingsContextCurrent(context) || !state.visible) return false;
@@ -2983,16 +2994,16 @@ export function createSettingsController({
     const reportFailure = (message, kind = 'error') => {
       if (staffReview) {
         // The roster itself is inert until both required reads succeed.
-        dom.staffVerification.textContent = staffReviewGuidance(staffReview) + ' ' + message;
+        staffReview.verificationFailure = message;
         setStaffStatus(message, kind);
       } else {
         setStaffStatus(message, kind, 'roster');
         // Preserve unrelated header announcements. The roster owns this
         // result even when its panel is hidden or a retry is pending.
-        if (options.configurationAccepted) {
-          const reason = kind === 'warning' ? 'Staff edits changed during reload.' : 'The staff roster could not be refreshed.';
+        if (options.configurationRead && options.configurationRead === latestSettingsRead) {
+          const reason = kind === 'warning' ? 'Staff edits changed during roster reload.' : 'The staff roster could not be refreshed.';
           rosterIssue = `Settings reloaded. ${reason}`;
-        }
+        } else if (options.configurationRead || rosterIssue) rosterIssue = rosterUnverified;
       }
       return false;
     };
@@ -3122,9 +3133,8 @@ export function createSettingsController({
       recordFailure(mutation, error, failureMessage);
       if (!isSettingsOperationCurrent(mutation)) return null;
       if (mutation.outcome === 'committed') {
-        const message = `${successMessage} Current staff session and roster could not be refreshed. Reload before editing again.`;
-        dom.staffVerification.textContent = message;
-        setStaffStatus(message, 'error');
+        mutation.verificationFailure = 'Current staff session and roster could not be refreshed.';
+        setStaffStatus(`${successMessage} ${mutation.verificationFailure}`, 'error');
         return null;
       }
       if (mutation.outcome === 'uncertain') {
