@@ -1109,9 +1109,108 @@ for (const change of ['identical explicit', 'clean peer', 'absence and return'])
     }));
 }
 
+test('Settings exploration review incomplete configuration preserves edits', () =>
+  fixture('?stage=settings&settingsScope=system#settings-patron', async ui => {
+    ui.edit('#patron-login-note', 'Keep this note');
+    ui.allowDiscard();
+    let reads = 0;
+    ui.setApi(({ pathname }) => {
+      if (!pathname.endsWith('/settings')) return;
+      reads++;
+      return response(200, { orgId: 'system', version: 'v2',
+        stored: { systemSettings: settingsSnapshot('system').stored.systemSettings } });
+    });
+    available(ui.get('#settings-discard')).click();
+    await until(() => reads && !ui.get('#settings-form').inert, 'Incomplete configuration rejected');
+    assert.equal(ui.get('#patron-login-note').value, 'Keep this note');
+    assert.equal(ui.get('#settings-version').value, 'settings-v1');
+    assert.match(visibleStaffNotices(ui, '#settings-view'), /settings.*incomplete/i);
+    assert.equal(reads, 1);
+    assert.deepEqual(submittedChanges(ui), []);
+  }));
+
+for (const cancel of [false, true]) {
+  test('Settings exploration review Staff visit during configuration ' + (cancel ? 'cancellation' : 'acceptance'), () =>
+    fixture('?stage=settings&settingsScope=system#settings-patron', async ui => {
+      const gate = Promise.withResolvers();
+      let reads = 0, rosters = 0;
+      ui.setApi(({ pathname }) => {
+        if (pathname.endsWith('/settings')) { reads++; return gate.promise; }
+        if (pathname.endsWith('/users')) return response(200, { users: [rosterAccount('v' + ++rosters)] });
+      });
+      if (!cancel) {
+        ui.get('#settings-nav-staff').click();
+        await until(() => ui.get(staffRow('30')), 'Accepted roster');
+        ui.get('#settings-nav-patron').click();
+      }
+      available(ui.get('#settings-refresh')).click();
+      await until(() => reads, 'Pending configuration');
+      available(ui.get('#settings-nav-staff')).click();
+      assert.equal(rosters, cancel ? 0 : 1);
+      if (cancel) available(ui.get('#settings-cancel-loading')).click();
+      gate.resolve(response(200, { ...settingsSnapshot('system'), version: 'v2' }));
+      const version = cancel ? 'v1' : 'v2';
+      await until(() => ui.get(staffName('30'))?.value === 'Account 30 ' + version, 'Staff visit refresh');
+      assert.equal(ui.get('#settings-version').value, cancel ? 'settings-v1' : 'v2');
+      assert.equal(reads, 1);
+      assert.equal(rosters, cancel ? 1 : 2);
+      assert.deepEqual(submittedChanges(ui), []);
+    }));
+}
+
+test('Settings exploration review roster permits local group reset', () =>
+  fixture('?stage=settings&settingsScope=2', async ui => {
+    const gate = Promise.withResolvers();
+    let reads = 0;
+    ui.setApi(({ pathname }) => {
+      if (!pathname.endsWith('/users')) return;
+      return ++reads === 1 ? response(200, { users: [] }) : gate.promise;
+    });
+    ui.get('#settings-nav-staff').click();
+    await until(() => reads && !ui.get('#staff-refresh').disabled, 'Initial roster');
+    available(ui.get('#staff-refresh')).click();
+    await until(() => reads === 2, 'Explicit refresh');
+    ui.get('#settings-nav-patron').click();
+    available(ui.get('#add-publication-option')).click();
+    const row = '#publication-options-editor [data-option-id]';
+    assert.ok(ui.get(row));
+    ui.allowDiscard();
+    available(ui.get('#publication-options-inherit-field .settings-use-system')).click();
+    await until(() => !ui.get(row), 'Local reset during roster read');
+    gate.resolve(response(200, { users: [] }));
+    await until(() => !ui.get('#staff-refresh').disabled, 'Roster accepted');
+    assert.equal(ui.confirms.length, 1);
+    assert.equal(reads, 2);
+    assert.deepEqual(submittedChanges(ui), []);
+  }));
+
+test('Settings exploration review roster retry retires cancellation', () =>
+  fixture('?stage=settings&settingsScope=system', async ui => {
+    const gate = Promise.withResolvers();
+    let reads = 0;
+    ui.setApi(({ pathname }) => {
+      if (!pathname.endsWith('/users')) return;
+      if (++reads === 2) return gate.promise;
+      return response(200, { users: [rosterAccount('v' + reads)] });
+    });
+    ui.get('#settings-nav-staff').click();
+    await until(() => ui.get(staffRow('30')), 'Initial roster');
+    available(ui.get('#staff-refresh')).click();
+    await until(() => reads === 2, 'Explicit refresh');
+    available(ui.get('#settings-cancel-loading')).click();
+    assert.match(ui.get('#app-status').textContent, /canceled/i);
+    available(ui.get('#staff-refresh')).click();
+    await until(() => ui.get(staffName('30')).value === 'Account 30 v3', 'Retry accepted');
+    gate.resolve(response(200, { users: [rosterAccount('v2')] }));
+    await new Promise(resolve => setImmediate(resolve));
+    assert.equal(ui.get(staffName('30')).value, 'Account 30 v3');
+    assert.equal(reads, 3);
+    assert.doesNotMatch(visibleStaffNotices(ui, '#settings-view') + ui.get('#app-status').textContent, /canceled/i);
+  }));
+
 for (const action of ['Save changes', 'Add', 'Deactivate', 'Reactivate', 'Settings', 'actor change']) {
   test('Settings exploration boundary session before ' + action, () =>
-    fixture('?stage=settings&settingsScope=system', async ui => {
+    fixture('?stage=settings&settingsScope=' + (action === 'Settings' ? '2' : 'system'), async ui => {
       const user = { ...rosterAccount('v1'), active: action !== 'Reactivate' };
       ui.setApi(({ pathname }) => pathname.endsWith('/users') ? response(200, { users: [user] }) : undefined);
       const settings = action === 'Settings', add = action === 'Add', retire = action === 'actor change';
@@ -1157,10 +1256,9 @@ for (const action of ['Save changes', 'Add', 'Deactivate', 'Reactivate', 'Settin
       await until(() => attempts.length && !ui.get('#settings-form').inert, 'Deliberate retry');
       assert.equal(checks, 2);
       if (settings) {
-        assert.equal(attempts.length, 1);
-        assert.deepEqual(attempts[0].slice(0, 2), ['POST', '/api/asap/staff/settings']);
-        assert.equal(attempts[0][2].version, 'settings-v1');
-        assert.equal(attempts[0][2].patron.loginNote, value);
+        assert.deepEqual(attempts, [['POST', '/api/asap/staff/settings', {
+          orgId: '2', version: 'settings-v1', workflow: {}, patron: { loginNote: value }, email: {}
+        }]]);
       } else assert.deepEqual(attempts, [add ? ['POST', '/api/asap/staff/users', { email: value, role: 'staff', organizationId: 2 }]
         : edited ? staffPut(user, value) : [user.active ? 'DELETE' : 'POST',
           '/api/asap/staff/users/30' + (user.active ? '' : '/reactivate'), { version: 'v1' }]]);

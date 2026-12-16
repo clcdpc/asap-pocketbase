@@ -22,10 +22,15 @@ async function diagnosticFixture(journey) {
       if (path === '/api/asap/staff/polaris/test') { diagnosticCalls++; return diagnostic(init); }
       if (path.includes('/settings?')) {
         settingsReads++;
+        const empty = { exists: false, values: [] };
         return response(200, { orgId: 'system', version: 'settings-v1',
-          stored: { configuredSystem: { patron: { loginNote: 'Saved' } },
+          stored: { configuredSystem: { workflow: {}, patron: { loginNote: 'Saved' }, email: {},
+              publicationOptions: empty, commonCreators: empty, allowedPatronCodeIds: empty,
+              providers: [], formats: [], templates: [] },
+            templates: [], customFields: [], autoClaimRules: [],
             systemSettings: { enabledLibraryOrgIds: [2], libraryOrgIds: [2] }, polaris: {} },
-          effective: {}, ui_text: { loginNote: 'Saved' }, emails: {}, workflow: {} });
+          effective: { formats: [], externalSearchProviders: [], customFields: [] },
+          ui_text: { loginNote: 'Saved' }, emails: {}, workflow: {} });
       }
       if (path.endsWith('/organizations')) return response(200, { code: 'ok', data: [
         { id: 1, name: 'System', abbreviation: null, organizationCodeId: 1, parentOrganizationId: null, isActive: true, version: 'org-1' },

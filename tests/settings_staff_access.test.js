@@ -37,7 +37,11 @@ function settingsData(orgId = 'system') {
         templates: [],
         branding: { hasLogo: false, altText: 'System alt' }
       },
-      libraryOverride: null,
+      libraryOverride: orgId === 'system' ? null : {
+        workflow: null, patron: null, email: null,
+        publicationOptions: emptySet, commonCreators: emptySet, allowedPatronCodeIds: emptySet,
+        providers: [], formats: [], templates: [], branding: { hasLogo: false, altText: null }
+      },
       workflow: {},
       patron: {},
       email: {},

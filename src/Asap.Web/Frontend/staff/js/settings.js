@@ -645,7 +645,7 @@ export function createSettingsController({
     onTemplatesRendered: () => placeholders.refresh(),
     onInvalidTemplate: (control, message) => placeholders.showError(control, message),
     onRetryCodes: retryPatronCodes,
-    confirmReset: message => confirmSettings('Use system value?', message, 'Use system value'),
+    confirmReset: message => confirmSettings('Use system value?', message, 'Use system value', 'normal', () => !loadingSettings()),
     canRemoveTemplate: template => {
       const id = stringValue(template.id);
       const savedReference = state.savedRejectionTemplateId;
@@ -829,11 +829,11 @@ export function createSettingsController({
 
   const suggestionLimitPlaceholders = createSuggestionLimitPlaceholderPicker();
 
-  async function confirmSettings(title, message, confirmLabel, tone = 'normal', eligible = () => true, edits = captureEdits()) {
+  async function confirmSettings(title, message, confirmLabel, tone = 'normal', eligible = () => !state.loading, edits = captureEdits()) {
     const context = captureSettingsContext(), data = state.data, panel = state.activePanel;
     const awaitingReload = state.awaitingReload;
     const isCurrent = () => isSettingsContextCurrent(context) && state.visible && root.isConnected &&
-      !state.pendingMutation && !state.loading && state.activePanel === panel && state.data === data &&
+      !state.pendingMutation && state.activePanel === panel && state.data === data &&
       state.awaitingReload === awaitingReload && editsCurrent(edits, true) && eligible();
     return await confirmAction({ title, message, confirmLabel, tone, isCurrent }) && isCurrent();
   }
@@ -1093,18 +1093,23 @@ export function createSettingsController({
     dom.saveActions.inert = locked || readOwns();
     dom.cancelLoading.hidden = !readOwns();
     dom.organizations.inert = readOwns();
-    dom.syncOrganizations.disabled = !isSystem() || readOwns() ||
-      state.pendingMutation?.slot === 'administration-settings-organization-sync';
+    syncProviderActions();
     renderRosterIssue();
   }
 
-  function finishSettingsRead() {
+  function syncProviderActions() {
+    const locked = !isSystem() || readOwns();
+    dom.testPolaris.disabled = locked || Boolean(polarisTest);
+    dom.syncOrganizations.disabled = locked || state.pendingMutation?.slot === 'administration-settings-organization-sync';
+  }
+
+  function finishSettingsRead(resumeVisit) {
     const read = state.loading;
     if (!read) return;
     const restore = document.activeElement === dom.cancelLoading;
     state.loading = null;
     dom.refresh.disabled = false;
-    if (read.ownsRoster) dom.staffRefresh.disabled = false;
+    if (read.action || read.needsRoster) dom.staffRefresh.disabled = false;
     syncOperationLock();
     updateDirtyState();
     placeholders.refresh();
@@ -1115,11 +1120,17 @@ export function createSettingsController({
         !((dom.form.inert && dom.form.contains(target)) || (dom.saveActions.inert && dom.saveActions.contains(target)));
       (available ? target : dom.refresh).focus();
     }
+    // A visit to Staff during a configuration-only Reload had to wait for
+    // the lock. Resume that ordinary visit once, including after user Cancel.
+    if (resumeVisit && !read.needsRoster && (read.action || !state.staffAccessLoaded) &&
+        state.visible && state.activePanel === 'staff' && !state.awaitingReload && !dom.staffRefresh.disabled) {
+      void loadStaffAccess({ silent: true });
+    }
   }
 
-  function cancelSettingsLoad() {
+  function cancelSettingsLoad(resumeVisit = false) {
     state.loading?.abort();
-    finishSettingsRead();
+    finishSettingsRead(resumeVisit);
   }
 
   function holdSettingsMutation(operation) {
@@ -1214,7 +1225,7 @@ export function createSettingsController({
   function cancelPolarisTest() {
     reads.begin('administration-polaris-test').abort();
     polarisTest = null;
-    dom.testPolaris.disabled = !isSystem();
+    syncProviderActions();
     clearPolarisFeedback();
   }
 
@@ -2083,8 +2094,7 @@ export function createSettingsController({
 
   function configureScopedFields() {
     const system = isSystem();
-    dom.testPolaris.disabled = !system || Boolean(polarisTest);
-    dom.syncOrganizations.disabled = !system || readOwns() || state.pendingMutation?.slot === 'administration-settings-organization-sync';
+    syncProviderActions();
     dom.manageParticipation.textContent = system ? 'Manage library participation' : 'Open System participation settings';
     root.querySelector('#patron-embed-origins-field').hidden = !system;
     document.getElementById('email-clear-postmark-token').disabled = !system;
@@ -2911,6 +2921,19 @@ export function createSettingsController({
     return encodeURIComponent(state.scope || 'system');
   }
 
+  function validSettingsConfiguration({ orgId, stored, effective }) {
+    const record = value => value !== null && typeof value === 'object' && !Array.isArray(value);
+    const validScope = (view, library) => record(view) &&
+      ['workflow', 'patron', 'email'].every(key => record(view[key]) || library && view[key] === null) &&
+      ['publicationOptions', 'commonCreators', 'allowedPatronCodeIds'].every(key =>
+        typeof view[key]?.exists === 'boolean' && Array.isArray(view[key].values)) &&
+      [view.providers, view.formats, view.templates].every(Array.isArray);
+    return record(stored?.systemSettings) && record(stored.polaris) && validScope(stored.configuredSystem, false) &&
+      (orgId === 'system' || validScope(stored.libraryOverride, true)) &&
+      [stored.templates, stored.customFields, stored.autoClaimRules,
+        effective?.formats, effective?.externalSearchProviders, effective?.customFields].every(Array.isArray);
+  }
+
   async function fetchSettingsData(scope, signal) {
     const query = encodeURIComponent(scope);
     const reference = endpoint => authorizedJson(`/api/asap/staff/polaris/${endpoint}?orgId=${query}`, { signal })
@@ -2929,6 +2952,9 @@ export function createSettingsController({
       : settingsResponse;
     if (String(settings?.orgId) !== scope || !isNonemptyString(settings?.version)) {
       throw new Error('The settings scope or version is invalid. Reload settings to try again.');
+    }
+    if (!validSettingsConfiguration(settings)) {
+      throw new Error('The settings configuration is incomplete. Reload settings to try again.');
     }
     const patronCodeChoices = patronCodesResponse?.data ?? patronCodesResponse;
     const toms = tomResponse?.data ?? tomResponse;
@@ -2984,10 +3010,10 @@ export function createSettingsController({
     const { context, signal } = operation;
     state.loading = operation;
     operation.action = action;
-    operation.ownsRoster = Boolean(action || needsRoster);
+    operation.needsRoster = Boolean(needsRoster);
     operation.opener = options.opener;
     dom.refresh.disabled = true;
-    if (operation.ownsRoster) dom.staffRefresh.disabled = true;
+    if (action || needsRoster) dom.staffRefresh.disabled = true;
     syncOperationLock();
     updateDirtyState();
     const clearLoading = !options.silent && !rosterOnly ? report(loadingMessage()) : null;
@@ -3067,7 +3093,7 @@ export function createSettingsController({
         clearLoading();
       }
       if (isSettingsOperationCurrent(operation)) {
-        finishSettingsRead();
+        finishSettingsRead(true);
         if (state.visible && document.activeElement === document.body && resolveSavedRowFocus) {
           const savedRow = resolveSavedRowFocus();
           if (savedRow?.control) focusSettingControl(savedRow.control);
@@ -3075,8 +3101,6 @@ export function createSettingsController({
             restoreSettingsActionFocus(true, commonAuthorsFocusTarget());
           } else restoreSettingsActionFocus(true);
         }
-        if (!needsRoster && state.activePanel === 'staff' && state.visible && !state.awaitingReload &&
-            !state.staffAccessLoaded && !dom.staffRefresh.disabled) void loadStaffAccess({ silent: true });
       }
       reads.finish('administration-settings', operation.token);
     }
@@ -3138,7 +3162,7 @@ export function createSettingsController({
       state.lastStaffCleanup = null;
     }
     state.staffAccessLoaded = true;
-    retireStaffFeedback('roster', 'discard', 'outcome', 'decision');
+    retireStaffFeedback('roster', 'discard', 'outcome', 'decision', 'cancellation');
     if (review) retireMutationReview();
     syncOperationLock();
     if (discard) resetStaffCreateDraft(validationAtReadStart);
@@ -3969,7 +3993,7 @@ export function createSettingsController({
 
   async function testPolaris() {
     if (disposed || !state.staff || !state.visible || !root.isConnected || !isSystem() ||
-        state.pendingMutation || state.awaitingReload || polarisTest) return;
+        state.pendingMutation || state.awaitingReload || readOwns() || polarisTest) return;
     const edits = captureEdits();
     if (isDirty() && !await confirmSettings('Test saved Polaris configuration?',
       'Test the saved Polaris configuration and discard current unsaved edits?', 'Discard edits and test', 'danger')) return;
@@ -4001,7 +4025,7 @@ export function createSettingsController({
         setPolarisFeedback(dom.polarisResult, unavailable ? 'Polaris is unavailable.' : 'The Polaris connection test could not be completed.', 'error');
       }
     } finally {
-      if (polarisTest === operation) { polarisTest = null; if (!disposed) dom.testPolaris.disabled = !isSystem(); }
+      if (polarisTest === operation) { polarisTest = null; if (!disposed) syncProviderActions(); }
       reads.finish('administration-polaris-test', operation.token);
     }
   }
@@ -4492,8 +4516,10 @@ export function createSettingsController({
     }
     listen(dom.cancelLoading, 'click', () => {
       if (!state.loading?.action) return;
-      cancelSettingsLoad();
-      notifyOperation('Loading canceled. Current values were kept.');
+      const rosterOnly = state.loading.action === 'roster';
+      cancelSettingsLoad(true);
+      const clear = notifyOperation('Loading canceled. Current values were kept.');
+      if (rosterOnly) staffFeedback.set('cancellation', { clear });
     });
     const refresh = async (action, opener) => {
       if (state.loading || !state.visible || action !== 'reload' && state.awaitingReload ||
