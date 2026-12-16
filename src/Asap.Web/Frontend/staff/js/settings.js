@@ -2390,7 +2390,7 @@ export function createSettingsController({
     const record = { id, row, summary, user, version: '', baseline: [], conflict: false,
       dirty: () => controls.some((control, index) => control.value !== record.baseline[index]),
       recovery() {
-        if (record.unavailable) return 'For unavailable staff accounts, use Cancel to remove the retained draft.';
+        if (record.unavailable) return 'For accounts no longer in the current roster, use Cancel to discard only that account’s draft.';
         if (record.conflict) return 'For staff accounts changed elsewhere, use Cancel to load the saved values.';
         return staffCorrection(email, role, organization);
       },
