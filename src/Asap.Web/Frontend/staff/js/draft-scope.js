@@ -61,11 +61,23 @@ export function createDraftScope() {
       }
       changed();
     },
+    // A handle survives reversion for admission. Consent lasts only for the
+    // uninterrupted edit that was present when the decision was made.
+    lifetime(handle) {
+      const draft = drafts.get(handle);
+      if (!draft || !draft.isDirty()) return null;
+      return draft.edit ??= Symbol('edit');
+    },
     stamp: () => stamp,
     revision: () => revision,
     isDirty() {
       prune();
-      return !disposed && [...drafts.values()].some(draft => draft.isDirty());
+      let dirty = false;
+      for (const draft of drafts.values()) {
+        if (draft.isDirty()) dirty = true;
+        else draft.edit = null;
+      }
+      return dirty;
     },
     admit(declaration) {
       if (!declaration || !Object.hasOwn(declaration, 'consumes')) {

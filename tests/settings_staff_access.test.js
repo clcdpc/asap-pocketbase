@@ -512,7 +512,8 @@ async function setupController(settingsModule, frontendRoot, staff, fetchHandler
     assert.equal(controller.hasUnconfirmedOutcome(), false, 'failed review does not make the confirmed commit uncertain');
     assert.equal(controller.inspectDeparture().blocked, false, 'a confirmed commit permits navigation');
     revokeStaffRefresh = false;
-    document.getElementById('staff-refresh').click();
+    assert.equal(document.getElementById('settings-form').inert, true);
+    document.getElementById('settings-refresh').click();
     await waitFor(() => !document.getElementById('staff-refresh').disabled &&
       document.getElementById('staff-access-status').textContent === '');
     loseProfileResponse = true; failRoster = true;
@@ -530,7 +531,7 @@ async function setupController(settingsModule, frontendRoot, staff, fetchHandler
     assert.match(document.getElementById('settings-message').textContent, /staff change is still uncertain/);
     assert.equal(document.getElementById('settings-form').inert, true);
     failRoster = false;
-    document.getElementById('staff-refresh').click();
+    document.getElementById('settings-refresh').click();
     await waitFor(() => !controller.hasUnconfirmedOutcome());
     assert.equal(document.getElementById('settings-message').textContent, '', 'a roster retry retires the replacement warning');
     assert.equal(document.getElementById('staff-access-status').textContent, '');
@@ -712,7 +713,7 @@ async function setupController(settingsModule, frontendRoot, staff, fetchHandler
       blockers.hidden = false; blockers.append(uncertainLink); uncertainLink.click();
       assert.match(document.getElementById('settings-message').textContent, /Refresh settings to reconcile/);
       assert.equal(mounted.controller.hasUnconfirmedOutcome(), true); assert.equal(name.value, 'Unconfirmed draft');
-      document.getElementById('staff-refresh').click();
+      document.getElementById('settings-refresh').click();
       await waitFor(() => !mounted.controller.hasUnconfirmedOutcome());
       assert.equal(name.value, 'Zoe Zulu', 'explicit authoritative review resolves the uncertain draft');
       assert.equal(document.getElementById('settings-message').textContent, '', 'review retires the reconciliation prompt');
@@ -927,7 +928,9 @@ async function setupController(settingsModule, frontendRoot, staff, fetchHandler
       assert.equal(writes.at(-1).body.version, 'saved-2', 'Preserved review does not silently advance the sibling version.');
       assert.equal(filtered.controller.isDirty(), false);
 
-      holdRead = true; document.getElementById('staff-refresh').click();
+      holdRead = true;
+      filtered.controller.activatePanel('patron');
+      filtered.controller.activatePanel('staff');
       await waitFor(() => releaseRead);
       filter.click(); releaseRead(); holdRead = false;
       await waitFor(() => !document.getElementById('staff-refresh').disabled);
@@ -948,7 +951,7 @@ async function setupController(settingsModule, frontendRoot, staff, fetchHandler
         'A failed follow-up GET cannot leave counts contradicting the confirmed deactivation receipt.');
       assert.equal(other.querySelector('.status-badge').textContent, 'Inactive');
       assert.match(document.getElementById('staff-access-status').textContent, /deactivated.*could not be refreshed/);
-      failRead = false; document.getElementById('staff-refresh').click();
+      failRead = false; document.getElementById('settings-refresh').click();
       await waitFor(() => !document.getElementById('settings-form').inert && !document.getElementById('staff-refresh').disabled);
       button(other, 'Reactivate').click();
       await waitFor(() => writes.length === 9 && !filtered.controller.hasPendingMutation());
@@ -1218,6 +1221,12 @@ async function setupController(settingsModule, frontendRoot, staff, fetchHandler
       if (conflict) {
         get('settings-refresh').click();
         await waitFor(() => reads === 2);
+        assert.equal(get('settings-form').inert, true);
+        save(self);
+        assert.equal(writes, 0);
+        assert.equal(reads, 2);
+        get('settings-cancel-loading').click();
+        assert.equal(self.querySelector('input[type="text"]').value, 'My name');
         save(self);
         await waitFor(() => reads === 3);
         review.controller.setStaff({ ...actor, id: '9' });
@@ -1236,6 +1245,10 @@ async function setupController(settingsModule, frontendRoot, staff, fetchHandler
         continue;
       }
       edit(other.querySelector('input[type="email"]'), '');
+      if (newer === 'validation') {
+        save(other);
+        assert.equal(get('staff-access-status').textContent, 'Email address is required.');
+      }
       save(self);
       await waitFor(() => review.controller.hasUnconfirmedOutcome() && !review.controller.hasPendingMutation());
       get('settings-refresh').click();
@@ -1259,7 +1272,8 @@ async function setupController(settingsModule, frontendRoot, staff, fetchHandler
           // Validation for the preserved sibling has its own status generation.
           const validate = [...other.querySelectorAll('button')].find(button => button.textContent === 'Save changes');
           validate.dispatchEvent(new window.Event('click', { bubbles: true }));
-          assert.equal(get('staff-access-status').textContent, 'Email address is required.');
+          assert.match(get('staff-access-status').textContent, /Email address is required/);
+          assert.equal(writes, 1);
         }
         await waitFor(() => !review.controller.hasUnconfirmedOutcome());
         assert.equal(get('settings-form').inert, false);
