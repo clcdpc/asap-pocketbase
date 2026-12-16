@@ -165,7 +165,12 @@ async function partial(t) {
   const settings = t.origin + '/api/asap/staff/settings?orgId=system';
   const roster = Promise.withResolvers(), configuration = Promise.withResolvers();
   await nextRoster(t, 'ok', roster.promise);
-  await page.route(settings, async route => { await configuration.promise; await route.fallback(); }, { times: 1 });
+  await page.route(settings, async route => {
+    if (route.request().method() !== 'GET') return route.fallback();
+    const response = await route.fetch({ maxRedirects: 0 });
+    await configuration.promise;
+    return route.fulfill({ response });
+  }, { times: 1 });
   await editor.name.fill('Repeated edit');
   try {
     await Promise.all([page.waitForRequest(t.origin + users), confirm(page, 'refresh')]);
