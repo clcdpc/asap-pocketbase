@@ -5537,6 +5537,12 @@ for (const collapsed of [false, true]) {
       creator.dispatchEvent(new ui.dom.window.Event('change', { bubbles: true }));
       assert.deepEqual(feedback(), [error, error, error]);
       ui.edit(selector, ' ');
+      assert.deepEqual(feedback(), [error, error, error], 'Whitespace still fails the blank Creator check.');
+      assert.equal(creator.getAttribute('aria-describedby'), 'settings-draft-error');
+      assert.equal(ui.get('#settings-draft-error').textContent, error);
+      submitForm(ui, ui.get('#settings-form'));
+      assert.deepEqual(feedback(), [error, error, error]);
+      ui.edit(selector, 'Corrected creator');
       assert.deepEqual(feedback(), ['', '', '']);
       assert.equal(ui.get('#settings-draft-error'), null);
       assert.equal(creator.hasAttribute('aria-describedby'), false);
