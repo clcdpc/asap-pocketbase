@@ -989,10 +989,18 @@ export function createSettingsController({
 
   // Staff middleware can refuse any action. Other rejections belong to the
   // endpoint that produced them (AdministrationEndpoints / StaffLifecycleEndpoints).
-  function rejectedSettingsWrite(slot, path, method, error) {
-    if (!(error instanceof HttpError) || error.outcomeUnknown) return false;
+  function rejectedSettingsWrite(slot, path, { method, body }, error) {
+    if (!(error instanceof HttpError) || !error.responseReceived) return false;
     const { status, response } = error;
     const code = response?.code;
+    // These provider reads can refuse the request before the write transaction.
+    if (status === 502 && method === 'POST') {
+      if (slot === 'administration-settings-organization-sync') return code === 'polaris_unavailable';
+      if (slot !== 'administration-settings-save') return false;
+      return code === 'patron_codes_unavailable' && body.workflow.allowedPatronCodeIds?.length > 0 ||
+        code === 'polaris_unavailable' && body.orgId === 'system' && Array.isArray(body.workflow.excludedPromotionToms);
+    }
+    if (error.outcomeUnknown) return false;
     if (status === 401) return code === 'staff_session_invalid';
     if (status === 403) return code === 'staff_scope_forbidden';
     if (status === 400 && code === 'antiforgery_failed') return true;
@@ -1064,7 +1072,7 @@ export function createSettingsController({
           }
           operation.outcome = 'dispatched';
         }, onDispatchFailure(error) {
-          if (rejectedSettingsWrite(slot, path, options.method, error)) operation.outcome = 'rejected';
+          if (rejectedSettingsWrite(slot, path, options, error)) operation.outcome = 'rejected';
         } });
       } };
     holdSettingsMutation(operation);
@@ -3022,6 +3030,10 @@ export function createSettingsController({
       : settingsResponse;
     if (String(settings?.orgId) !== scope || !isNonemptyString(settings?.version)) {
       throw new Error('The settings scope or version is invalid. Reload settings to try again.');
+    }
+    if (scope === 'system' ? settings.organization != null && settings.organization.id !== 1
+      : settings.organization?.id !== Number(scope)) {
+      throw new Error('The settings organization is inconsistent with the selected scope. Reload settings to try again.');
     }
     const patronCodeChoices = patronCodesResponse?.data ?? patronCodesResponse;
     const toms = tomResponse?.data ?? tomResponse;

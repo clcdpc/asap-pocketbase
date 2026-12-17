@@ -1226,6 +1226,245 @@ test('Settings exploration consistency deliberate rule edit preserves stored and
     ? init.method === 'POST' ? response(400, { code: 'settings_invalid' }) : response(200, data) : undefined });
 });
 
+test('Settings projection rejects contradictory library identity on entry', () =>
+  fixture('?stage=settings&settingsScope=2#settings-patron', async ui => {
+    assert.equal(ui.get('#settings-version').value, '');
+    assert.equal(ui.get('#settings-form').hidden, true);
+    assert.deepEqual(staffWrites(ui), []);
+  }, { api: ({ pathname }) => pathname.endsWith('/settings')
+    ? response(200, { ...settingsSnapshot('2'), organization: settingsSnapshot('3').organization }) : undefined }));
+
+for (const prepared of [false, true]) {
+  test('Settings projection retains ' + (prepared ? 'scope draft' : 'Profile') + ' on wrong library', () =>
+    fixture('?stage=settings&settingsScope=' + (prepared ? 'system' : '2') + '#settings-patron', async ui => {
+      if (prepared) {
+        ui.edit('#patron-login-note', 'Keep me');
+        ui.allowDiscard();
+      } else {
+        ui.get('[data-view="profile"]').click();
+        await until(() => !ui.get('#profile-view').hidden, 'Profile');
+      }
+      let reads = 0;
+      ui.setApi(({ pathname }) => {
+        if (!pathname.endsWith('/settings')) return;
+        const data = settingsSnapshot('2');
+        data.version = 'review2';
+        if (++reads === 1) data.organization = settingsSnapshot('3').organization;
+        return response(200, data);
+      });
+      const enter = () => prepared ? selectSettingsScope(ui, '2') : ui.get('[data-view="settings"]').click();
+      enter();
+      await until(() => reads === 1, 'Read attempted');
+      await settle();
+      assert.equal(ui.get('#settings-version').value, 'settings-v1');
+      if (prepared) {
+        assert.equal(ui.get('#settings-scope').value, 'system');
+        assert.equal(ui.get('#patron-login-note').value, 'Keep me');
+      } else assert.equal(ui.get('#profile-view').hidden, false);
+      enter();
+      await until(() => ui.get('#settings-version').value === 'review2', 'Matching scope accepted');
+      if (prepared) assert.equal(ui.confirms.length, 2);
+      assert.deepEqual(staffWrites(ui), []);
+    }));
+}
+
+test('Settings projection protects uncertain Save until Reset consent matches the reviewed library', () =>
+  fixture('?stage=settings&settingsScope=2#settings-patron', async ui => {
+    let reads = 0;
+    ui.setApi(({ pathname, init }) => {
+      if (init.method === 'POST') return response(503, {});
+      if (!pathname.endsWith('/settings')) return;
+      const data = settingsSnapshot('2');
+      data.version = 'review2';
+      if (++reads === 1) data.organization = settingsSnapshot('3').organization;
+      else data.organization.name = 'Library A renamed';
+      return response(200, data);
+    });
+    ui.edit('#patron-login-note', 'My draft');
+    available(ui.get('#settings-save')).click();
+    await until(() => /uncertain/i.test(ui.get('#settings-save-title').textContent), 'Uncertain Save');
+    ui.allowDiscard();
+    available(ui.get('#settings-refresh')).click();
+    await until(() => reads === 1 && !ui.get('#settings-refresh').disabled, 'Wrong organization');
+    assert.equal(ui.get('#settings-version').value, 'settings-v1');
+    assert.equal(ui.get('#settings-form').inert, true);
+    assert.equal(ui.get('#patron-login-note').value, 'My draft');
+    assert.equal(ui.get('#settings-reset-trigger').disabled, true);
+    available(ui.get('#settings-refresh')).click();
+    await until(() => !ui.get('#settings-form').inert, 'Matching organization');
+    assert.equal(ui.get('#settings-scope').value, '2');
+    assert.equal(ui.get('#settings-save-scope').textContent, 'Library A renamed');
+    let consent;
+    require('./helpers/confirmation.cjs').answerConfirmations(ui.dom.window, (_, dialog) => {
+      consent = dialog.textContent;
+      return true;
+    });
+    ui.get('#settings-reset-trigger').click();
+    ui.get('#settings-reset').click();
+    await until(() => staffWrites(ui).length === 2, 'Reset dispatched');
+    assert.match(consent, /Reset all inherited overrides for Library A renamed\?/);
+    assert.equal(staffWrites(ui)[1].url, '/api/asap/staff/settings/reset?organizationId=2');
+    assert.deepEqual(submittedChanges(ui)[1], ['POST', '/api/asap/staff/settings/reset', { version: 'review2' }]);
+  }));
+
+for (const custom of [false, true]) {
+  test('Settings projection rejects conflicting template content for ' + (custom ? 'custom' : 'override'), () => {
+    const id = custom ? '904' : '903';
+    const data = settingsSnapshot('2');
+    libraryTemplates(data.stored, '901', true);
+    const copies = [data.stored.templates, data.stored.libraryOverride.templates].map(rows => rows.find(row => row.id === id));
+    for (const row of copies) row.body = 'Old notice';
+    let reads = 0;
+    return fixture('?stage=settings&settingsScope=2#settings-templates', async ui => {
+      const field = '[data-template-id="' + id + '"] .template-body';
+      const post = (version, body) => ['POST', '/api/asap/staff/settings', {
+        orgId: '2', version, workflow: {}, patron: {}, email: {}, templates: [
+          { templateKey: 'rejection:first', ...(custom ? { isCustom: true } : { sourceTemplateId: '901' }), body }
+        ]
+      }];
+      ui.edit(field, 'Approved notice');
+      available(ui.get('#settings-save')).click();
+      await until(() => /uncertain/i.test(ui.get('#settings-save-title').textContent), 'Uncertain template Save');
+      data.version = 'settings-v2';
+      for (const row of copies) Object.assign(row, { version: 'row-v2', body: 'Approved notice' });
+      ui.allowDiscard();
+      for (const [key, wrong] of [['body', 'Old notice'], ['subject', 'Old subject'], ['subject', '']]) {
+        const original = copies[0][key];
+        copies[0][key] = wrong;
+        const before = reads;
+        available(ui.get('#settings-refresh')).click();
+        await until(() => reads > before && !ui.get('#settings-refresh').disabled, 'Reviewed ' + key);
+        assert.equal(ui.get('#settings-form').inert, true);
+        assert.equal(ui.get('#settings-version').value, 'settings-v1');
+        assert.equal(ui.get(field).value, 'Approved notice');
+        assert.deepEqual(submittedChanges(ui), [post('settings-v1', 'Approved notice')]);
+        copies[0][key] = original;
+      }
+      // Only an override can inherit blank or null raw content.
+      for (const rows of [data.stored.templates, data.stored.libraryOverride.templates]) {
+        rows.find(row => row.id === '903').subject = custom ? '' : null;
+      }
+      available(ui.get('#settings-refresh')).click();
+      await until(() => !ui.get('#settings-form').inert, 'Complete copies accepted');
+      assert.equal(ui.get(field).value, 'Approved notice');
+      ui.edit(field, ui.get(field).value + '!');
+      available(ui.get('#settings-save')).click();
+      await until(() => staffWrites(ui).length === 2, 'Deliberate template edit');
+      assert.deepEqual(submittedChanges(ui), [post('settings-v1', 'Approved notice'), post('settings-v2', 'Approved notice!')]);
+    }, { api: ({ pathname, init }) => {
+      if (!pathname.endsWith('/settings')) return;
+      if (init.method === 'POST') return response(503, {});
+      reads++;
+      return response(200, structuredClone(data));
+    } });
+  });
+}
+
+for (const sync of [false, true]) {
+  test('Settings projection provider refusal permits deliberate retry ' + (sync ? 'sync' : 'eligibility'), () =>
+    fixture(sync ? '?stage=settings&settingsScope=system#settings-polaris' : '?stage=settings&settingsScope=2#settings-workflow', async ui => {
+      const button = ui.get(sync ? '#btn-sync-organizations' : '#settings-save');
+      if (!sync) {
+        ui.get('#patron-code-eligibility-enabled').click();
+        ui.edit('#patron-code-picker', 'Adult');
+        ui.get('#patron-code-options [role="option"]').click();
+      }
+      const expected = sync ? ['POST', '/api/asap/staff/organizations/sync', {}] : ['POST', '/api/asap/staff/settings', {
+        orgId: '2', version: 'settings-v1', workflow: { patronCodeEligibilityEnabled: true, allowedPatronCodeIds: [1] },
+        patron: {}, email: {}
+      }];
+      let code = sync ? 'polaris_unavailable' : 'patron_codes_unavailable';
+      ui.setApi(({ init }) => init.method === 'POST' ? response(502, { code, message: 'Provider refused', data: null }) : undefined);
+      available(button).click();
+      await until(() => staffWrites(ui).length && !ui.get('#settings-form').hasAttribute('aria-busy'), 'Provider refusal');
+      assert.deepEqual(submittedChanges(ui), [expected]);
+      assert.match(ui.get(sync ? '#organizations-sync-result' : '#settings-message').textContent, /Provider refused/);
+      if (!sync) assert.ok(ui.get('#patron-codes-editor [data-code-id="1"]'));
+      code = sync ? 'patron_codes_unavailable' : 'polaris_unavailable';
+      available(button).click();
+      await until(() => staffWrites(ui).length === 2 && !ui.get('#settings-form').hasAttribute('aria-busy'), 'Wrong provider');
+      assert.equal(ui.get('#settings-form').inert, true);
+      button.click();
+      await settle();
+      assert.deepEqual(submittedChanges(ui), [expected, expected]);
+    }, { api: ({ pathname }) => pathname.endsWith('/patron-codes') ? response(200, { data: [{ id: 1, description: 'Adult' }] }) : undefined }));
+}
+
+for (const [status, code] of [[429, 'temporary_error'], [409], [429, 'email_test_cooldown'], [409, 'email_test_configuration_changed']]) {
+  test('Settings projection email attempt ' + (code || 'empty conflict'), () =>
+    fixture('?stage=settings&settingsScope=system#settings-smtp', async ui => {
+      const send = ui.get('#settings-email-test [data-email-test="send"]');
+      const feedback = ui.get('#settings-email-test [data-email-test="result"]');
+      const key = 'asap.staff.email-test.' + encodeURIComponent(actorKey(ui.readStaff())) + '.1';
+      const stored = () => JSON.parse(ui.dom.window.sessionStorage.getItem(key));
+      const operations = [], observations = [];
+      ui.setApi(({ pathname, parsed, init }) => {
+        if (!pathname.endsWith('/email-operations/test')) return;
+        const operationId = parsed.searchParams.get('operationId');
+        if (init.method === 'GET') {
+          observations.push(operationId);
+          return response(200, { code: 'ok', data: { id, organizationId: 1, operationId, status: 'sent',
+            sentUtc: '2026-11-01T06:01:00Z', deliveryClass: 'operational_test', deliveryMode: 'postmark', version: 'AAAAAAAAAAE=' } });
+        }
+        operations.push(operationId);
+        return response(status, code ? { code, data: code === 'email_test_cooldown' ? { retryAfterSeconds: 21 } : null } : null);
+      });
+      await until(() => !send.disabled, 'Saved email ready');
+      send.click();
+      await until(() => operations.length && !/Requesting/.test(feedback.textContent), 'Test settled');
+      const attempt = stored();
+      const intent = { configurationVersion: 'A'.repeat(64), intendedDeliveryMode: 'postmark' };
+      assert.match(operations[0], /^[\da-f]{8}-[\da-f-]{27}$/i);
+      assert.equal(attempt.operationId, operations[0]);
+      assert.equal(attempt.configurationVersion, intent.configurationVersion);
+      assert.equal(attempt.intendedDeliveryMode, intent.intendedDeliveryMode);
+      assert.deepEqual(submittedChanges(ui), [['POST', '/api/asap/staff/email-operations/test', intent]]);
+      const cooldown = code === 'email_test_cooldown';
+      if (cooldown || code === 'email_test_configuration_changed') {
+        assert.equal(attempt.pending, false);
+        assert.equal(attempt.rejected, true);
+        assert.equal(attempt.rejectionCode, code);
+        assert.equal(send.disabled, !cooldown);
+        assert.match(feedback.textContent, cooldown ? /Wait 21 seconds/ : /account changed/);
+        return;
+      }
+      send.dispatchEvent(new ui.dom.window.Event('click'));
+      await settle();
+      assert.deepEqual(operations, [attempt.operationId]);
+      assert.equal(attempt.pending, true);
+      assert.equal(attempt.rejected, undefined);
+      assert.equal(send.disabled, true);
+      assert.match(feedback.textContent, /outcome is unconfirmed/);
+      assert.ok(feedback.textContent.includes(attempt.operationId));
+      assert.deepEqual(stored(), attempt);
+      assert.deepEqual(observations, []);
+      available(ui.get('#settings-email-test [data-email-test="operations"]')).click();
+      await until(() => stored().status === 'sent' && !ui.get('#send-test-email').disabled, 'Original intent observed');
+      assert.ok(observations.length > 0);
+      assert.deepEqual([...new Set(observations)], [attempt.operationId]);
+      assert.equal(stored().operationId, attempt.operationId);
+      assert.equal(stored().pending, false);
+      assert.deepEqual(operations, [attempt.operationId]);
+    }));
+}
+
+test('Settings projection System Save recognizes the promotion lookup refusal', () =>
+  fixture('?stage=settings&settingsScope=system#settings-workflow', async ui => {
+    ui.get('#promotion-toms-chips [data-tom-code="ebk"] button').click();
+    available(ui.get('#settings-save')).click();
+    await until(() => staffWrites(ui).length && !ui.get('#settings-form').hasAttribute('aria-busy'), 'Promotion refusal');
+    assert.deepEqual(submittedChanges(ui)[0][2].workflow.excludedPromotionToms, ['aeb']);
+    assert.match(ui.get('#settings-message').textContent, /Promotion lookup failed/);
+    available(ui.get('#settings-save'));
+  }, { api: ({ pathname, init }) => {
+    if (pathname.endsWith('/promotion-toms')) return response(200, { data: promotionTomChoices });
+    if (pathname.endsWith('/settings') && init.method === 'POST') {
+      return response(502, { code: 'polaris_unavailable', message: 'Promotion lookup failed' });
+    }
+    if (pathname.endsWith('/settings')) return response(200, tomSettingsSnapshot('system'));
+  } }));
+
+
 test('Settings exploration consistency same-key custom and override use distinct targets', () => {
   const data = settingsSnapshot('2');
   libraryTemplates(data.stored, '901', true);
@@ -1273,6 +1512,9 @@ for (const domain of ['formats', 'fields', 'origins', 'lineage', 'rules']) {
       });
       const invalid = {
         lineage: [
+          stored => { stored.configuredSystem.templates[0].sortOrder = 90; },
+          stored => { stored.libraryOverride.templates[0].enabled = false; },
+          stored => { stored.libraryOverride.templates[0].body = ''; },
           stored => libraryTemplates(stored, '902'),
           stored => libraryTemplates(stored, '903'),
           stored => libraryTemplates(stored, '999'),
@@ -1361,7 +1603,7 @@ for (const domain of ['formats', 'fields', 'origins', 'lineage', 'rules']) {
         ui.edit('[data-rule-code="lost"] [data-format-label="title"]', 'Another title');
         expected.formatRules = [
           { code: 'good', customFields: { branch: { mode: 'required', labelOverride: 'Preferred branch' } } },
-          { code: 'lost', title: { mode: 'required', label: 'Another title' },
+          { code: 'lost', title: { label: 'Another title' },
             customFields: { branch: { mode: 'hidden', labelOverride: null } } }
         ];
       } else if (domain === 'formats') {
@@ -1447,6 +1689,7 @@ for (const scope of ['system', '2']) {
         assert.equal(reads, before + 1);
       };
       for (corrupt of [
+        data => { data.organization = settingsSnapshot('3').organization; },
         data => { data.effective.externalSearchProviders[0].label = 'Other catalog'; },
         data => { data.stored.providers[0].urlTemplate = 'https://other.example.org/'; },
         data => { data.stored.templates = [{ ...rejectionTemplate, displayName: 'Other rejection' }]; },
@@ -1486,7 +1729,7 @@ for (const scope of ['system', '2']) {
         assert.equal(ui.get('#patron-login-note').value, 'Note draft');
         assert.equal(ui.get(staffName('30')).value, 'Staff draft');
         assert.equal(rosters, 1);
-        assert.match(ui.get('#settings-message').textContent, /incomplete|malformed|invalid/i);
+        assert.match(ui.get('#settings-message').textContent, /incomplete|malformed|invalid|inconsistent/i);
         assert.deepEqual(submittedChanges(ui), []);
       }
       corrupt = null;
@@ -1551,6 +1794,7 @@ for (const outcome of ['committed', 'uncertain', 'staff uncertain']) {
           next.stored.customFields.splice(1, 1);
         }
         if (reads === 4) libraryTemplates(next.stored, '902');
+        if (reads === 6) next.organization = settingsSnapshot('3').organization;
         if (reads === 5) {
           libraryDefinitions(next);
           libraryRules(next.stored, next.effective, 'lost');
@@ -1570,18 +1814,18 @@ for (const outcome of ['committed', 'uncertain', 'staff uncertain']) {
         { orgId: '2', version: 'settings-v1', workflow: {}, patron: { loginNote: 'My edit' }, email: {} }]];
       assert.equal(reads, committed ? 1 : 0);
       ui.allowDiscard();
-      for (let attempt = 1; attempt <= 6; attempt++) {
+      for (let attempt = 1; attempt <= 7; attempt++) {
         if (!committed || attempt !== 1) available(ui.get('#settings-refresh')).click();
         await until(() => reads === attempt && !ui.get('#settings-refresh').disabled, 'Verification ' + attempt);
         assert.deepEqual(submittedChanges(ui), expected);
-        if (attempt === 6) break;
+        if (attempt === 7) break;
         assert.equal(form.inert, true);
         assert.equal(ui.get('#settings-version').value, 'settings-v1');
         assert.equal(ui.get(field).value, 'My edit');
         assert.equal(ui.get('.settings-save-bar').hidden, false);
         assert.match(ui.get('#settings-save-title').textContent, committed ? /saved/i : /uncertain/i);
         assert.match(ui.get('#settings-save-detail').textContent, committed ? /save committed/i : /may have committed/i);
-        assert.match(visibleStaffNotices(ui, '#settings-view'), /incomplete|malformed/i);
+        assert.match(visibleStaffNotices(ui, '#settings-view'), /incomplete|malformed|inconsistent/i);
       }
       assert.equal(form.inert, false);
       assert.equal(ui.get('#settings-version').value, 'settings-v2');
@@ -1830,7 +2074,8 @@ for (const staff of [false, true]) {
       const form = ui.get('#settings-form');
       ui.allowDiscard();
       for (const [status, code] of [[400, 'staff_session_changed'], [409], [422, 'staff_session_changed'],
-        [429, 'temporary_error'], [400, staff ? 'staff_session_invalid' : 'invalid_staff_user'], [422, 'stale_version'], [405]]) {
+        [429, 'temporary_error'], [400, staff ? 'staff_session_invalid' : 'invalid_staff_user'], [422, 'stale_version'], [405],
+        [502], [502, 'temporary_error'], [502, 'patron_codes_unavailable']]) {
         if (staff && !actionable(ui.get(staffName('30')))) ui.get('.settings-staff-summary').click();
         const save = staff ? staffRowButton('30', 'Save changes') : ui.get('#settings-save');
         const field = staff ? staffName('30') : '#patron-login-note';

@@ -5,6 +5,7 @@ export class HttpError extends Error {
     this.status = status || 0;
     this.response = response || null;
     this.outcomeUnknown = Boolean(options.outcomeUnknown);
+    this.responseReceived = Boolean(options.responseReceived);
     this.correlationId = /^[A-Za-z0-9][A-Za-z0-9._:-]{0,63}$/.test(options.correlationId || '') ? options.correlationId : null;
   }
 }
@@ -74,7 +75,7 @@ export async function requestJson(path, options = {}) {
 
     if (!response.ok) {
       throw new HttpError(data?.message || response.statusText || 'Request failed.', response.status, data,
-        { outcomeUnknown: isMutationMethod(method) && (response.status === 408 || response.status >= 500), correlationId });
+        { responseReceived: true, outcomeUnknown: isMutationMethod(method) && (response.status === 408 || response.status >= 500), correlationId });
     }
 
     if (options.requireObjectResponse &&

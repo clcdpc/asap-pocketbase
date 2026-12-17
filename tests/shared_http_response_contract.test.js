@@ -67,6 +67,17 @@ function response(status, body, parseError = null) {
       error => error.status === 500 && error.outcomeUnknown,
       'server failures after a mutation may leave a committed result');
 
+    for (const received of [false, true]) {
+      const refusal = { code: 'polaris_unavailable' };
+      global.fetch = async () => {
+        if (received) return response(502, refusal);
+        throw Object.assign(new Error('Connection lost'), { status: 502, response: refusal });
+      };
+      await assert.rejects(requestJson('/mutation', { method: 'POST', body: {} }),
+        error => error.outcomeUnknown && error.responseReceived === received,
+        'Only a received response can support an endpoint-specific exception to 5xx uncertainty');
+    }
+
     global.fetch = async () => response(400, null, new SyntaxError('invalid error JSON'));
     await assert.rejects(
       requestJson('/rejected', { method: 'POST', body: {} }),

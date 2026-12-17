@@ -481,19 +481,21 @@ function validateTemplates(values, description, owner) {
     const system = organizationId === '1';
     const override = !system && !custom;
     const identity = override ? `${organizationId}:source:${sourceId}` : `${organizationId}:key:${String(key).toLowerCase()}`;
-    const text = [property(template, 'displayName'), property(template, 'subject') ?? property(template, 'subjectTemplate'),
-      property(template, 'body') ?? property(template, 'bodyTemplate')];
+    const name = property(template, 'displayName');
+    const subject = property(template, 'subject') ?? property(template, 'subjectTemplate') ?? null;
+    const body = property(template, 'body') ?? property(template, 'bodyTemplate') ?? null;
     if (!isRecord(template) || typeof key !== 'string' || key !== clean(key) || keys.has(identity) ||
         !validPositiveIdentity(property(template, 'id')) || templates.has(id) || !validPositiveIdentity(property(template, 'organizationId')) ||
         owner && organizationId !== owner || system && custom ||
         (override ? !validPositiveIdentity(source) : source != null) ||
-        text.some(value => value != null && typeof value !== 'string') ||
+        [name, subject, body].some(value => value != null && typeof value !== 'string') ||
         ['enabled', 'isCustom'].some(name => property(template, name) !== undefined && typeof property(template, name) !== 'boolean')) {
       throw new Error(`The ${description} snapshot is malformed. Reload settings before saving.`);
     }
     keys.add(identity);
-    templates.set(id, { organizationId, key, sourceId, name: property(template, 'displayName'),
-      custom, version: property(template, 'version') });
+    // Compare stored columns before the editor resolves inherited text and order.
+    templates.set(id, { organizationId, key, sourceId, name, subject, body, custom,
+      enabled: property(template, 'enabled'), sortOrder: property(template, 'sortOrder'), version: property(template, 'version') });
   }
   return templates;
 }
@@ -631,6 +633,7 @@ export function validateEditorSnapshot(data, system) {
     for (const [id, raw] of validateTemplates(property(scope, 'templates'), 'configured template', owner)) {
       const row = templates.get(id);
       if (!row || row.organizationId !== raw.organizationId || row.key !== raw.key || row.sourceId !== raw.sourceId || row.name !== raw.name ||
+          row.subject !== raw.subject || row.body !== raw.body || row.enabled !== raw.enabled || row.sortOrder !== raw.sortOrder ||
           row.custom !== raw.custom || row.version !== raw.version) {
         throw new Error('The stored template snapshot is malformed. Reload settings before saving.');
       }
@@ -1757,22 +1760,36 @@ export function createSettingsDomainEditors({ root, onChange = () => {}, onRetry
       row?.querySelector('[data-options-editor] > button'))?.focus();
   }
 
+  // Single-line inputs strip CR and LF. A replacement must retain the accepted
+  // text when the displayed value hasn't changed, including after reordering.
+  function replacementText(value, saved) {
+    return typeof saved === 'string' && value === saved.replace(/[\r\n]/g, '') ? saved : clean(value);
+  }
+
   function readFields() {
-    return [...(dom.fields?.querySelectorAll('[data-domain-row]') || [])].map((row, index) => ({
-      id: stringId(row.dataset.fieldId),
-      key: clean(row.dataset.fieldKey),
-      label: clean(row.querySelector('[data-custom-field="label"]')?.value),
-      type: row.querySelector('[data-custom-field="type"]')?.value || 'text',
-      helpText: clean(row.querySelector('[data-custom-field="helpText"]')?.value),
-      enabled: Boolean(row.querySelector('[data-custom-field="enabled"]')?.checked),
-      sortOrder: (index + 1) * 10,
-      options: [...(row.querySelectorAll('[data-option-row]') || [])].map((option, optionIndex) => ({
-        id: stringId(option.dataset.optionId),
-        label: clean(option.querySelector('[data-option-field="label"]')?.value),
-        enabled: Boolean(option.querySelector('[data-option-field="enabled"]')?.checked),
-        sortOrder: (optionIndex + 1) * 10
-      }))
-    }));
+    return [...(dom.fields?.querySelectorAll('[data-domain-row]') || [])].map((row, index) => {
+      const key = clean(row.dataset.fieldKey);
+      const saved = state.models.fields.find(item => item.key === key);
+      return {
+        id: stringId(row.dataset.fieldId),
+        key,
+        label: replacementText(row.querySelector('[data-custom-field="label"]')?.value, saved?.label),
+        type: row.querySelector('[data-custom-field="type"]')?.value || 'text',
+        helpText: replacementText(row.querySelector('[data-custom-field="helpText"]')?.value, saved?.helpText),
+        enabled: Boolean(row.querySelector('[data-custom-field="enabled"]')?.checked),
+        sortOrder: (index + 1) * 10,
+        options: [...row.querySelectorAll('[data-option-row]')].map((option, optionIndex) => {
+          const id = stringId(option.dataset.optionId);
+          const original = saved?.options.find(item => item.id === id);
+          return {
+            id,
+            label: replacementText(option.querySelector('[data-option-field="label"]')?.value, original?.label),
+            enabled: Boolean(option.querySelector('[data-option-field="enabled"]')?.checked),
+            sortOrder: (optionIndex + 1) * 10
+          };
+        })
+      };
+    });
   }
 
   function updateRuleSummary(row) {
@@ -1979,10 +1996,9 @@ export function createSettingsDomainEditors({ root, onChange = () => {}, onRetry
         const key = group.dataset.customRuleKey;
         const label = group.querySelector('[data-custom-rule-property="labelOverride"]')?.value;
         const saved = customRuleLabel(state.models.savedCustomFieldRules.get(result.code)?.[key]);
-        // Text inputs strip line breaks. Keep the stored label on unrelated edits.
         return [key, {
           mode: group.querySelector('[data-custom-rule-property="mode"]')?.value || 'hidden',
-          labelOverride: saved !== null && label === saved.replace(/[\r\n]/g, '') ? saved : clean(label)
+          labelOverride: replacementText(label, saved)
         }];
       }));
       return result;
@@ -2963,8 +2979,15 @@ export function createSettingsDomainEditors({ root, onChange = () => {}, onRetry
         if (state.system || format?.ownerOrganizationId === currentOrganizationId()) {
           const original = baseline.rules?.find(item => item.code === value.code);
           const result = { code: value.code };
-          for (const key of ['messageBehavior', 'message', 'title', 'author', 'identifier', 'publication']) {
-            if (!original || JSON.stringify(original[key]) !== JSON.stringify(value[key])) result[key] = value[key];
+          for (const key of ['messageBehavior', 'message']) {
+            if (original?.[key] !== value[key]) result[key] = value[key];
+          }
+          for (const key of ['title', 'author', 'identifier', 'publication']) {
+            for (const member of ['mode', 'label']) {
+              if (original?.[key]?.[member] === value[key][member]) continue;
+              result[key] ||= {};
+              result[key][member] = value[key][member];
+            }
           }
           if (!state.system) result.customFields = value.customFields;
           return result;
