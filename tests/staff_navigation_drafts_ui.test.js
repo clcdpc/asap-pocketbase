@@ -1198,6 +1198,8 @@ for (const domain of ['formats', 'fields', 'origins']) {
           stored => { stored.libraryOverride.formats[1].id = '7'; }
         ],
         fields: [
+          stored => { [stored.customFields[0].label, stored.customFields[1].label] = ['Lost', 'Good']; },
+          stored => { stored.customFields[1].options[0].label = 'B'; },
           stored => { stored.customFields.splice(1, 1); },
           stored => { stored.customFields[1].options.shift(); },
           (_, effective) => { effective.customFields[1].id = '10'; },
@@ -1312,6 +1314,9 @@ for (const scope of ['system', '2']) {
         assert.equal(reads, before + 1);
       };
       for (corrupt of [
+        data => { data.effective.externalSearchProviders[0].label = 'Other catalog'; },
+        data => { data.stored.providers[0].urlTemplate = 'https://other.example.org/'; },
+        data => { data.stored.templates = [{ ...rejectionTemplate, displayName: 'Other rejection' }]; },
         data => { data.stored.publicationOptions = [{ organizationId: 1, id: 'past', label: 'Old', enabled: false }]; },
         data => { data.stored.allowedPatronCodeIds = [77]; },
         data => { data.effective.externalSearchProviders[0].key = 'other'; },

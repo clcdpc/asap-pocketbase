@@ -391,9 +391,13 @@ function validateCollectionMetadata(stored, configured, libraryOverride, effecti
     const storedValue = storedProviders.get(id);
     const overridden = property(value, 'overridden');
     const key = property(value, 'key');
-    const overrideKey = property(providerOverrides.get(id), 'key');
-    if (!storedValue || key !== property(storedValue, 'key') || key !== property(providers.get(id), 'key') ||
-        overrideKey != null && key !== overrideKey || overridden !== providerOverrides.has(id) ||
+    const original = providers.get(id);
+    const override = providerOverrides.get(id);
+    const overrideKey = property(override, 'key');
+    if (!original || !storedValue || key !== property(storedValue, 'key') || key !== property(original, 'key') ||
+        overrideKey != null && key !== overrideKey || overridden !== Boolean(override) ||
+        ['label', 'urlTemplate'].some(name => property(value, name) !== property(storedValue, name) ||
+          property(value, name) !== (property(override, name) ?? property(original, name))) ||
         property(storedValue, 'overridden') !== overridden) {
       throw new Error('The effective provider override metadata snapshot is malformed. Reload settings before saving.');
     }
@@ -468,7 +472,8 @@ function validateTemplates(values, description, owner) {
       throw new Error(`The ${description} snapshot is malformed. Reload settings before saving.`);
     }
     keys.add(identity);
-    templates.set(id, { identity, sourceId: stringId(sourceId), custom: property(template, 'isCustom'), version: property(template, 'version') });
+    templates.set(id, { identity, sourceId: stringId(sourceId), name: property(template, 'displayName'),
+      custom: property(template, 'isCustom'), version: property(template, 'version') });
   }
   return templates;
 }
@@ -598,7 +603,7 @@ export function validateEditorSnapshot(data, system) {
     const owner = scope === configured ? '1' : String(property(data, 'orgId'));
     for (const [id, raw] of validateTemplates(property(scope, 'templates'), 'configured template', owner)) {
       const row = templates.get(id);
-      if (!row || row.identity !== raw.identity || row.sourceId !== raw.sourceId ||
+      if (!row || row.identity !== raw.identity || row.sourceId !== raw.sourceId || row.name !== raw.name ||
           row.custom !== raw.custom || row.version !== raw.version) {
         throw new Error('The stored template snapshot is malformed. Reload settings before saving.');
       }
@@ -651,7 +656,7 @@ export function validateEditorSnapshot(data, system) {
         throw new Error('The custom-field snapshot is malformed. Reload settings before saving.');
       }
       ids.add(String(id));
-      const optionKeys = new Set(), enabledOptions = new Set();
+      const optionKeys = new Set(), enabledOptions = new Map();
       for (const option of options) {
         const optionKey = clean(property(option, 'id') ?? property(option, 'key'));
         if (!isRecord(option) || !optionKey || optionKeys.has(optionKey) ||
@@ -660,9 +665,10 @@ export function validateEditorSnapshot(data, system) {
           throw new Error('A custom-field option snapshot is malformed. Reload settings before saving.');
         }
         optionKeys.add(optionKey);
-        if (property(option, 'enabled') !== false) enabledOptions.add(optionKey);
+        if (property(option, 'enabled') !== false) enabledOptions.set(optionKey, property(option, 'label'));
       }
-      fields.set(key, { id: String(id), type, enabled: property(fieldValue, 'enabled') !== false, optionKeys, enabledOptions });
+      fields.set(key, { id: String(id), type, label: property(fieldValue, 'label'),
+        enabled: property(fieldValue, 'enabled') !== false, optionCount: optionKeys.size, enabledOptions });
     }
     return fields;
   };
@@ -673,9 +679,9 @@ export function validateEditorSnapshot(data, system) {
   for (const [key, field] of fields) {
     if (!field.enabled) continue;
     const current = active.get(key);
-    if (!current?.enabled || field.id !== current.id || field.type !== current.type ||
-        field.enabledOptions.size !== current.optionKeys.size ||
-        [...field.enabledOptions].some(key => !current.enabledOptions.has(key))) {
+    if (!current?.enabled || field.id !== current.id || field.type !== current.type || field.label !== current.label ||
+        field.enabledOptions.size !== current.optionCount ||
+        [...field.enabledOptions].some(([id, label]) => !current.enabledOptions.has(id) || current.enabledOptions.get(id) !== label)) {
       throw new Error('The effective custom-field snapshot is malformed. Reload settings before saving.');
     }
     active.delete(key);

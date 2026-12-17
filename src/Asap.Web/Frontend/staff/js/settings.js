@@ -3346,7 +3346,7 @@ export function createSettingsController({
         if (state.awaitingReload && state.visible && (document.activeElement === document.body ||
             (document.activeElement === focused && dom.form.contains(focused)))) {
           dom.refresh.focus();
-        } else if ((mutation.outcome === 'committed' || mutation.outcome === 'rejected') && !state.awaitingReload && state.activePanel === 'staff' &&
+        } else if (!state.awaitingReload && state.activePanel === 'staff' &&
             (document.activeElement === document.body || document.activeElement === focused)) {
           const record = staffRows.get(String(staffId));
           const fallback = staffId === null ? dom.staffCreateToggle

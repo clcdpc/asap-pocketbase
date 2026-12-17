@@ -3016,9 +3016,11 @@ async function verifyStaffRecovery(page, scan) {
   let reads = 0, sessionUnavailable = false;
   const session = 'https://asap.test/api/asap/staff/session';
   const staff = { id: '20', tenantId: 'fixture-tenant', role: 'super_admin', organizationId: 1, displayName: 'Fixture Staff', version: 'actor-v1' };
-  await page.route(session, route => route.fulfill(sessionUnavailable
-    ? { status: 503, json: { message: 'Session check unavailable' } }
-    : { json: { authenticated: true, accessAllowed: true, staff, antiforgeryToken: 'fixture-token' } }));
+  const failedCheck = Promise.withResolvers();
+  await page.route(session, async route => {
+    if (sessionUnavailable) return route.fulfill(await failedCheck.promise);
+    return route.fulfill({ json: { authenticated: true, accessAllowed: true, staff, antiforgeryToken: 'fixture-token' } });
+  });
   await page.route('https://asap.test/api/asap/staff/users', route => {
     reads++;
     if (reads === 2 || reads === 3) return route.fulfill({ status: 503, json: { message: 'Roster review unavailable' } });
@@ -3052,6 +3054,9 @@ async function verifyStaffRecovery(page, scan) {
   const save = page.locator('[data-staff-id="30"]').getByRole('button', { name: 'Save changes' });
   sessionUnavailable = true;
   await save.press('Enter');
+  // Let the inert editor lose native focus before the session check finishes.
+  await page.waitForFunction(() => document.querySelector('#settings-form').inert && document.activeElement === document.body);
+  failedCheck.resolve({ status: 503, json: { message: 'Session check unavailable' } });
   await page.locator('#staff-access-status').filter({ hasText: 'Session check unavailable' }).waitFor();
   assert.doesNotMatch(await staffLiveMessages(page), /uncertain|may have committed/i);
   assert.deepEqual(writes, []);
