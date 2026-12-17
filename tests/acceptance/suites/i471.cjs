@@ -178,6 +178,7 @@ const scenarios = [
     const empty = async route => {
       const response = await route.fetch(), data = await response.json();
       data.effective.formats = []; data.stored.configuredSystem.formats = []; data.stored.formatRules = [];
+      data.stored.formats = [];
       await route.fulfill({ response, json: data });
     };
     await t.page.route('**/api/asap/staff/settings?orgId=system', empty);
