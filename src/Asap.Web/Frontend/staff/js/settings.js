@@ -3418,7 +3418,8 @@ export function createSettingsController({
     };
     if (outcome === 'preparing') return `${action} was not sent${status}. ${error.message || 'Session verification failed.'}${reference}`;
     if (outcome === 'dispatched') {
-      return `${action} outcome is uncertain${status}. Reload settings to review saved staff access.${reference}`;
+      // The live verification status owns the guidance while review starts or stops.
+      return `${action} outcome is uncertain${status}.${reference}`;
     }
     const detail = details[error.response?.code] || error.response?.message || 'The server did not confirm this staff change.';
     return `${action} failed${status}. ${detail}${reference}`;

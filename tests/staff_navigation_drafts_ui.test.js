@@ -927,7 +927,7 @@ for (const editor of ['add', 'row']) for (const cause of ['inactive', 'missing',
         }
         const reason = { inactive: 'organization_inactive', missing: 'organization_not_found' }[cause] || cause;
         if (pathname.includes('/users')) return libraryRejections[reason] && staffWrites(ui).length === 1
-          ? response(libraryRejections[reason], { code: reason }) : response(400, { message: 'Explicit submission' });
+          ? response(libraryRejections[reason], { code: reason }) : response(400, { code: 'invalid_staff_user', message: 'Explicit submission' });
       });
       ui.get('#settings-nav-staff').click();
       await until(() => ui.get(staffRow('30')), 'Roster ready');
@@ -1085,7 +1085,7 @@ for (const change of ['identical explicit', 'clean peer', 'absence and return'])
       ui.setApi(({ pathname }) => {
         if (pathname.endsWith('/users')) return ++reads === 2 ? gate.promise :
           response(200, { users: [reads === 1 ? original : rosterAccount('v2')] });
-        if (pathname.includes('/users/')) return response(400, { code: 'invalid_staff_user' });
+        if (pathname.includes('/users/')) return response(400, { code: 'invalid_version' });
       });
       ui.get('#settings-nav-staff').click();
       await until(() => ui.get(staffRow('30')), 'Initial account');
@@ -2096,7 +2096,7 @@ for (const [active, change] of [[true, 'version'], [false, 'version'], [true, 'a
       let reads = 0;
       ui.setApi(({ pathname }) => {
         if (pathname.endsWith('/users')) return ++reads === 1 ? response(200, { users: [original] }) : gate.promise;
-        if (pathname.includes('/users/')) return response(400, { code: 'invalid_staff_user' });
+        if (pathname.includes('/users/')) return response(400, { code: 'invalid_version' });
       });
       ui.get('#settings-nav-staff').click();
       await until(() => ui.get(staffRow('30')), 'Initial account');
@@ -2222,7 +2222,7 @@ for (const active of [true, false]) for (const absent of [false, true]) {
       let reads = 0;
       ui.setApi(({ pathname, init }) => {
         if (pathname.endsWith('/users')) return response(200, { users: ++reads === 1 ? [account] : absent ? [] : [current] });
-        if (pathname.includes('/users/')) return init.method === 'PUT' ? response(409, { code: 'stale_version' }) : response(400, {});
+        if (pathname.includes('/users/')) return init.method === 'PUT' ? response(409, { code: 'stale_version' }) : response(400, { code: 'invalid_version' });
       });
       ui.get('#settings-nav-staff').click();
       await until(() => ui.get(staffRow('30')), 'Account ready');
