@@ -1178,8 +1178,10 @@ async function verifyRejectionTemplatePicker(page, suffix, scope, saveSettings, 
   await page.route(url => url.pathname === '/api/asap/staff/settings' && url.searchParams.get('orgId') === scope, async route => {
     const response = await route.fetch();
     const data = await response.json();
-    data.stored.templates.find(row => row.sourceTemplateId === b).enabled = false;
-    data.stored.templates.find(row => row.id === custom).displayName = unavailable;
+    for (const rows of [data.stored.templates, data.stored.libraryOverride.templates]) {
+      rows.find(row => row.sourceTemplateId === b).enabled = false;
+      rows.find(row => row.id === custom).displayName = unavailable;
+    }
     await route.fulfill({ response, json: data });
   }, { times: 1 });
   await page.reload({ waitUntil: 'networkidle' });
