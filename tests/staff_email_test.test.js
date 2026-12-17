@@ -495,7 +495,7 @@ const recoveryFixture = journey => fixture(async environment => {
     value = { ...value, active: false }; controller.sync();
     controller.dispose();
   });
-  for (const status of [200, 400]) {
+  for (const status of [200, 400, 409]) {
     await fixture(async ({ load, get }) => {
       const { createEmailTestController } = await load('email-test');
       const value = { ownerKey: `ack-${status}`, organizationId: 2, active: true, ready: true, dirty: false, blocked: false };
@@ -506,7 +506,7 @@ const recoveryFixture = journey => fixture(async environment => {
         if (init.method === 'POST') {
           posts += 1;
           throw Object.assign(new Error('Controlled acknowledgement'), { status,
-            outcomeUnknown: status === 200, response: { code: 'email_test_configuration_changed' } });
+            responseReceived: status >= 400, outcomeUnknown: status === 200, response: { code: 'email_test_configuration_changed' } });
         }
         observations += 1;
         throw Object.assign(new Error('No recorded reference yet'), { status: 404 });
@@ -514,14 +514,14 @@ const recoveryFixture = journey => fixture(async environment => {
       const controller = createEmailTestController(options);
       controller.sync(); await settle(); await controller.send();
       assert.equal(root.querySelector('[data-email-test="send"]').disabled, true);
-      if (status === 200) assert.match(root.textContent, /outcome is unconfirmed/);
+      if (status !== 409) assert.match(root.textContent, /outcome is unconfirmed/);
       else assert.match(root.textContent, /configuration|account changed/);
       controller.dispose();
       const restored = createEmailTestController(options); restored.sync(); await settle();
       assert.equal(posts, 1);
-      assert.equal(observations, status === 200 ? 1 : 0,
+      assert.equal(observations, status !== 409 ? 1 : 0,
         'only an uncertain acknowledgement needs by-click observation; a definite rejection is never relabeled unknown');
-      if (status === 200) {
+      if (status !== 409) {
         await restored.send(); assert.equal(posts, 1);
         assert.equal(root.querySelector('[data-email-test="send"]').disabled, true);
       }

@@ -863,6 +863,7 @@ td.gridjs-td, th.gridjs-th { min-width: 0; padding: 11px 12px; overflow-wrap: an
 }
 .settings-staff-roster { min-width: 0; margin-bottom: 16px; }
 .settings-staff-roster > .settings-result:not(:empty) { margin-bottom: 10px; }
+#staff-verification-status, .settings-staff-roster .settings-result { overflow-wrap: anywhere; }
 .settings-staff-toolbar { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 14px; min-width: 0; margin-bottom: 10px; }
 .settings-staff-toolbar h3, .settings-staff-create h4, .settings-staff-editor h4 { margin: 0; }
 .settings-staff-toolbar > .settings-inline-actions { margin-inline-start: auto; }
@@ -893,7 +894,7 @@ td.gridjs-td, th.gridjs-th { min-width: 0; padding: 11px 12px; overflow-wrap: an
 .settings-staff-sync-help { margin: 10px 0 0; color: var(--muted); font-size: .84rem; }
 .settings-staff-footer { display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 12px; min-width: 0; border-top: 1px solid var(--line); margin-top: 20px; padding-top: 16px; }
 .settings-staff-actions { display: flex; flex-wrap: wrap; gap: 8px; justify-content: flex-end; min-width: 0; }
-.settings-staff-editor .settings-result:empty, #staff-access-status:empty { display: none; }
+.settings-staff-editor .settings-result:empty { display: none; }
 .settings-staff-roster .settings-result.warning { color: var(--warning); }
 @media (width > 48rem) {
   .settings-staff-roster.single-library .settings-staff-columns { grid-template-columns: minmax(0, 1.5fr) minmax(0, 1fr) 70px 20px; }

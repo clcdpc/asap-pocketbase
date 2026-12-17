@@ -16,7 +16,7 @@ export function createSessionCoordinator({ identity, shell, navigation, getFeatu
     // Authoritative session loss retires all owners even if draft/context stamps
     // changed during Sign Out. It is revocation, not discard consent for a target.
     for (const feature of getFeatures()) {
-      const result = feature.signedOut?.(); if (typeof result === 'string') featureMessage = result;
+      const result = feature.signedOut?.(message); if (typeof result === 'string') featureMessage = result;
     }
     identity.clear();
     if (authenticationFailure) shell.showAuthenticationFailure(authenticationFailure);

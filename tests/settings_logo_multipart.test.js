@@ -33,7 +33,7 @@ function settingsData(organizationId) {
     version: `library-${organizationId}-version`,
     organization: { id: organizationId, name: 'Library Two', abbreviation: 'TWO', active: true },
     stored: {
-      systemSettings: { enabledLibraryOrgIds: [2, 3], libraryOrgIds: [2, 3] },
+      systemSettings: { patronEmbedAllowedOrigins: [], enabledLibraryOrgIds: [2, 3], libraryOrgIds: [2, 3] },
       polaris: {},
       configuredSystem,
       libraryOverride: organizationId === 1 ? null : {
@@ -58,6 +58,7 @@ function settingsData(organizationId) {
       providers: [],
       formats: [],
       customFields: [],
+      formatRules: [],
       templates: [],
       autoClaimRules: [],
       branding: { hasLogo: false, altText: null }

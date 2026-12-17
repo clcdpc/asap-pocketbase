@@ -25,7 +25,7 @@ function settingsSnapshot(systemSettings = { enabledLibraryOrgIds: [2], libraryO
   return {
     orgId: 'system', version: 'settings-v1', organization: null,
     stored: {
-      systemSettings, polaris: {}, configuredSystem, libraryOverride: null,
+      systemSettings: { patronEmbedAllowedOrigins: [], ...systemSettings }, polaris: {}, configuredSystem, libraryOverride: null,
       workflow: {}, patron: {}, email: {}, origins: [], publicationOptions: [],
       commonCreators: [], allowedPatronCodeIds: [], providers: [], formats: [],
       customFields: [], formatRules: [], templates: [], autoClaimRules: [],

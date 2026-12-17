@@ -58,7 +58,8 @@ export function requestedSettingsPanelFromUrl(href) {
 }
 
 export function requestedSettingsScopeFromUrl(href) {
-  return readUrl(href).searchParams.get('settingsScope') || '';
+  const scope = readUrl(href).searchParams.get('settingsScope') || '';
+  return scope === '1' ? 'system' : scope;
 }
 
 export function requestedOperationalScopeFromUrl(href) {

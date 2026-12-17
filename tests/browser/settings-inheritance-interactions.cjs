@@ -288,7 +288,7 @@ async function verifyCustomizationDiscovery(page, args, report, ready, scan, sav
     await choose('Purchase reminder → Subject');
     await resetSubject.press('Enter');
     const rejectSave = route => route.request().method() === 'POST'
-      ? route.fulfill({ status: 400, json: { code: 'validation_error', message: 'Settings test rejection.' } })
+      ? route.fulfill({ status: 400, json: { code: 'settings_invalid', message: 'Settings test rejection.' } })
       : route.fallback();
     const settingsRoute = '**/api/asap/staff/settings';
     await page.route(settingsRoute, rejectSave);
@@ -472,7 +472,7 @@ async function verifyLogoReset(page, args, report, ready, saveSettings, { read, 
     await stage();
     const settingsRoute = '**/api/asap/staff/settings';
     const rejectSave = route => route.request().method() === 'POST'
-      ? route.fulfill({ status: 400, json: { code: 'validation_error', message: 'Logo reset test rejection.' } })
+      ? route.fulfill({ status: 400, json: { code: 'settings_invalid', message: 'Logo reset test rejection.' } })
       : route.fallback();
     await page.route(settingsRoute, rejectSave);
     try {

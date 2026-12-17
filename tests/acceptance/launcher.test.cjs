@@ -114,7 +114,7 @@ function Invoke-ReviewNative {
             $report.scenarios = @(
                 @{ id = 'fixture-first'; category = 'functional'; status = $status },
                 @{ id = 'fixture-second'; category = 'functional'; status = 'PASS' })
-            $partial = $case -eq 'skipped' -or ($Arguments -contains '--read-only' -and $selected -in @('smoke', 'd1', 'pr410'))
+            $partial = $case -eq 'skipped' -or ($Arguments -contains '--read-only' -and $selected -in @('smoke', 'd1', 'pr410', 'settings-lifecycle'))
             if ($partial) { $report.scenarios[1].status = 'NOT RUN'; $status = 'INCOMPLETE' }
             $report.automatedFunctionalAcceptance = $status
             $report.actualExitCode = if ($partial) { 2 } else { switch ($case) { 'failed' { 1 }; 'failed-cleanup' { 1 }; 'failed-image-cleanup' { 1 }; 'blocked' { 2 }; 'mismatch' { 1 }; default { 0 } } }
@@ -176,7 +176,7 @@ function Invoke-ReviewNative {
 `);
   const suites = path.join(repository, 'tests/acceptance/suites');
   await fs.mkdir(suites, { recursive: true });
-  await fs.writeFile(path.join(suites, 'registry.json'), '["d1","pr410","q1","s1","smoke"]');
+  await fs.writeFile(path.join(suites, 'registry.json'), '["d1","pr410","q1","s1","settings-lifecycle","smoke"]');
   const git = (...args) => execute('git', ['-C', repository, ...args], { windowsHide: true });
   await git('init');
   await git('add', '.');
@@ -395,6 +395,7 @@ test('default smoke, explicit single suites, HEAD/commit naming and write-mode c
   const f = await fixture(t), customRoot = path.join(f.directory, 'mode exports');
   for (const [selection, flags, selector, expected, status] of [
     [undefined, '', '', 'smoke', 'PASS'], ['s1', '', '-Commit HEAD', 's1', 'PASS'],
+    ['settings-lifecycle', '-ReadOnly', '-Commit HEAD', 'settings-lifecycle', 'BLOCKED'],
     ['smoke', '-AllowReviewWrites', '-Commit HEAD', 'smoke', 'PASS'],
     ['smoke', '-ReadOnly', '-Commit HEAD', 'smoke', 'BLOCKED'], ['s1', '-ReadOnly', '', 's1', 'PASS']
   ]) {
@@ -416,7 +417,7 @@ test('complete selection validation rejects empty, unsafe, duplicate and unavail
   for (const selection of ["''", '@()', '$null', "@('s1','')", 's1,S1', 's1,unknown', "'s1,d1'", "'../s1'"]) {
     const outcome = await f.launch({ customRoot, selection });
     assert.equal(outcome.code, 2, outcome.stdout + outcome.stderr);
-    assert.match(outcome.stdout, /Available suites: d1, pr410, q1, s1, smoke/);
+    assert.match(outcome.stdout, /Available suites: d1, pr410, q1, s1, settings-lifecycle, smoke/);
     assert.match(outcome.stdout, /local tooling checkout.*updating/);
     assert.deepEqual(outcome.calls, [], 'No resolution, WSLC call or execution before complete validation');
   }

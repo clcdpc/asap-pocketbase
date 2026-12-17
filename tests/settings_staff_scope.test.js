@@ -57,6 +57,8 @@ let libraryCommonAuthorText = {
 };
 
 function settingsData(librarySetsExist = false) {
+  const templates = [{ id: '9007199254740993', organizationId: '2', templateKey: 'rejection:used',
+    displayName: 'Used rejection', subject: 'Subject', body: 'Body', enabled: true, isCustom: true }];
   const emptySet = { exists: false, values: [] };
   const librarySet = { exists: librarySetsExist, values: [] };
   return {
@@ -64,7 +66,7 @@ function settingsData(librarySetsExist = false) {
     version: 'library-2-version',
     organization: { id: 2, name: 'Library Two', abbreviation: 'TWO', active: true },
     stored: {
-      systemSettings: {},
+      systemSettings: { enabledLibraryOrgIds: [2], libraryOrgIds: [2] },
       polaris: {},
       configuredSystem: {
         workflow: { ...systemTimeoutValues, suggestionLimitMessage: systemSuggestionLimitMessage,
@@ -93,7 +95,7 @@ function settingsData(librarySetsExist = false) {
         allowedPatronCodeIds: emptySet,
         providers: [],
         formats: [],
-        templates: [],
+        templates,
         branding: { hasLogo: false, altText: null }
       },
       workflow: {
@@ -112,8 +114,7 @@ function settingsData(librarySetsExist = false) {
       formats: [],
       formatRules: [],
       customFields: [],
-      templates: [{ id: '9007199254740993', organizationId: '2', templateKey: 'rejection:used',
-        displayName: 'Used rejection', subject: 'Subject', body: 'Body', enabled: true, isCustom: true }],
+      templates,
       autoClaimRules: [],
       branding: { hasLogo: false, altText: null }
     },

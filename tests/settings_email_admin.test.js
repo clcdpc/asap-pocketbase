@@ -117,7 +117,7 @@ async function flush() {
       orgId: 'system', version: `v${version}`,
       organization: { id: 1, name: 'System', active: true },
       stored: {
-        systemSettings: { ...systemLinks, staffUrl, enabledLibraryOrgIds: [2], libraryOrgIds: [2, 3] }, polaris: {},
+        systemSettings: { patronEmbedAllowedOrigins: [], ...systemLinks, staffUrl, enabledLibraryOrgIds: [2], libraryOrgIds: [2, 3] }, polaris: {},
         configuredSystem: {
           workflow: { excludedPromotionToms }, patron: {}, email: { fromAddress: 'system@example.org', fromName, hasPostmarkToken: hasToken },
           publicationOptions: emptySet, commonCreators: emptySet, allowedPatronCodeIds: emptySet,
@@ -143,6 +143,7 @@ async function flush() {
         return response(200, { authenticated: true, antiforgeryToken: 'test-token' });
       }
       if (requestUrl.includes('/api/asap/staff/settings?orgId=system')) return response(200, data());
+      if (requestUrl.endsWith('/api/asap/staff/users')) return response(200, { users: [] });
       if (requestUrl.endsWith('/api/asap/staff/organizations')) return response(200, organizationResponse);
       if (requestUrl.includes('/api/asap/staff/polaris/promotion-toms?')) {
         return tomsUnavailable ? response(502, {}) : response(200, { data: [
@@ -442,7 +443,9 @@ async function flush() {
     for (let attempt = 0; attempt < 30 && saved.length < 4; attempt++) await flush();
     assert.strictEqual(saved.length, 4);
     assert.strictEqual(saved[3].systemSettings.staffUrl, expectedCandidate, 'The normal Settings payload persists the selected URL.');
-    for (let attempt = 0; attempt < 30 && (staffUrlInput.value !== expectedCandidate || controller.isDirty()); attempt++) await flush();
+    for (let attempt = 0; attempt < 30 &&
+      (staffUrlInput.value !== expectedCandidate || controller.isDirty() || controller.hasPendingMutation()); attempt++) await flush();
+    assert.strictEqual(controller.hasPendingMutation(), false);
     assert.strictEqual(staffUrlInput.value, expectedCandidate, 'The authoritative reload retains the saved URL.');
     assert.strictEqual(controller.isDirty(), false);
 

@@ -39,6 +39,14 @@ const { pathToFileURL } = require('node:url');
     let invalidations = 0;
     http.onSessionInvalid(() => { invalidations += 1; });
     await http.loadStaffSession();
+    const events = [];
+    const circular = {};
+    circular.self = circular;
+    await assert.rejects(http.authorizedJson('/api/asap/staff/test-mutation', {
+      method: 'POST', body: circular, beforeDispatch: () => events.push('dispatch'),
+      onDispatchFailure: () => events.push('failure')
+    }), error => error instanceof TypeError && error.beforeDispatch === true);
+    assert.deepEqual(events, [], 'Serialization failure has no dispatch or response evidence');
     holdOldProbe = true;
     const oldProbe = assert.rejects(http.authorizedJson('/api/asap/staff/test-read'),
       error => error.status === 401 && error.response?.code === 'staff_session_changed');

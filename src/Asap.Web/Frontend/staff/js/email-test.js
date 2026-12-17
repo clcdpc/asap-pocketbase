@@ -26,6 +26,21 @@ function failureIsUncertain(row) {
   return row.status === 'failed' && !preSendFailures.has(failureCode(row));
 }
 const intentNotFound = error => !error.beforeDispatch && error.status === 404 && error.response?.code === 'not_found';
+// QueueTestEmailAsync and staff middleware reject these requests before enqueue.
+function rejectedEmailTest(error) {
+  if (!error.responseReceived) return false;
+  const code = error.response?.code;
+  switch (error.status) {
+    case 400: return ['operation_id_invalid', 'email_test_context_required', 'antiforgery_failed',
+      'organization_not_found', 'staff_session_invalid'].includes(code);
+    case 401: return code === 'staff_session_invalid';
+    case 403: return code === 'staff_scope_forbidden';
+    case 409: return ['organization_inactive', 'email_test_configuration_changed', 'live_delivery_disabled'].includes(code);
+    case 429: return code === 'email_test_cooldown';
+    case 503: return code === 'email_transport_unavailable';
+    default: return false;
+  }
+}
 function isProvisional(record) {
   // Earlier POST receipts had configuration evidence but no observed failure or retirement fields.
   return record.provisional === true || record.provisional === undefined && record.intendedDeliveryMode === 'postmark' &&
@@ -551,8 +566,7 @@ export function createEmailTestController({ root, context, request = authorizedJ
         : `Test email queued for processing. View Email operations for its saved result. Reference ${data.id}.`, response.code === 'queued');
       deadline = Date.now() + observationLimit;
     } catch (error) {
-      const uncertain = !error.beforeDispatch &&
-        (error.outcomeUnknown === true || !error.status || error.status === 408 || error.status >= 500 || isAbortError(error));
+      const uncertain = !error.beforeDispatch && !rejectedEmailTest(error);
       if (!uncertain && !attempt.id && !attempt.version) {
         attempt.pending = false; attempt.rejected = true;
         if (error.beforeDispatch) {
@@ -567,7 +581,7 @@ export function createEmailTestController({ root, context, request = authorizedJ
         if (!previous?.id && !previous?.version) updateStored(attempt);
       }
       if (!current(owner) || record !== attempt) return;
-      const code = error.response?.code;
+      const code = uncertain || error.beforeDispatch ? null : error.response?.code;
       if (code === 'email_test_configuration_changed') { saved = null; renderSaved(); }
       message(uncertain ? `The test request outcome is unconfirmed. ${dom.retire ? 'Refresh operations to check it.' : 'Use View email operations to check it and review recovery options.'} Reference ${attempt.id || attempt.operationId}.`
         : code === 'email_test_cooldown' ? `Wait ${error.response?.data?.retryAfterSeconds || 60} seconds before requesting another test.`

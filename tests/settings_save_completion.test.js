@@ -37,7 +37,7 @@ function settingsData(note, version, formats = []) {
     commonCreators: emptySet,
     allowedPatronCodeIds: emptySet,
     providers: [],
-    formats,
+    formats: [],
     templates: [],
     branding: { hasLogo: false, altText: 'System alt' }
   };
@@ -354,8 +354,8 @@ async function flush() {
     assert.match(committedMessages.at(-1), /Format deletions confirmed: 1 of 3/);
     assert.equal(configurationCommits.length, 5, 'Settings and each confirmed format deletion invalidate before a partial follow-up failure');
     assert.match(document.getElementById('settings-message').textContent,
-      /Settings saved\. Format deletions confirmed: 1 of 3\. A follow-up action failed/);
-    assert.strictEqual(document.getElementById('settings-save-title').textContent, 'Saved; reload needed');
+      /Settings saved\. Format deletions confirmed: 1 of 3\. Format deletion outcome is uncertain/);
+    assert.strictEqual(document.getElementById('settings-save-title').textContent, 'Outcome uncertain; reload needed');
     assert.strictEqual(saveBar.classList.contains('attention'), true);
     assert.strictEqual(document.getElementById('settings-form').inert, true,
       'the committed Settings save remains locked until current values are reloaded');

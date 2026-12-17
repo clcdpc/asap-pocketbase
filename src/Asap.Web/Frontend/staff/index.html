@@ -40,7 +40,7 @@
     <section id="signed-out" class="signed-out" hidden aria-labelledby="signed-out-title">
       <img src="/jpl.png" alt="" width="88" height="88">
       <h1 id="signed-out-title" tabindex="-1" aria-describedby="signed-out-message">ASAP Staff</h1>
-      <p id="signed-out-message">Sign in with your authorized library account.</p>
+      <p id="signed-out-message" role="status">Sign in with your authorized library account.</p>
       <a class="primary-button sign-in" href="/api/asap/staff/sign-in?returnUrl=%2Fstaff%2F">
         <i class="fa fa-windows" aria-hidden="true"></i>
         <span id="sign-in-label">Sign in with Microsoft</span>
@@ -343,6 +343,7 @@
               <select id="settings-scope" aria-label="Settings scope"></select>
             </label>
             <span id="settings-library-scope" hidden></span>
+            <button id="settings-cancel-loading" class="secondary-button" type="button" hidden>Cancel loading</button>
             <button id="settings-refresh" class="secondary-button" type="button" title="Reload settings" aria-label="Reload settings"><i class="fa fa-refresh" aria-hidden="true"></i></button>
             <button id="settings-reset-trigger" class="secondary-button settings-quiet-button" type="button" aria-haspopup="dialog" aria-controls="settings-reset-actions" hidden>Reset…</button>
             <p id="settings-message" class="settings-message" role="status" aria-live="polite"></p>
@@ -350,6 +351,8 @@
         </div>
 
         <div id="settings-draft-blockers" class="settings-draft-blockers settings-callout" hidden></div>
+        <p id="settings-roster-status" class="settings-result error" role="status" aria-live="polite"></p>
+        <p id="staff-verification-status" class="settings-result error" role="status" aria-live="polite"></p>
         <!-- Polaris mutations make the form inert; keep their live announcements outside it. -->
         <p id="polaris-action-announcement" class="sr-only" role="status" aria-live="polite" aria-atomic="true"></p>
         <div class="settings-layout">
@@ -525,7 +528,7 @@
                   <button id="staff-add-cancel" class="secondary-button" type="button">Cancel</button>
                 </div>
                 </fieldset>
-                <p id="staff-access-status" class="settings-result" role="status" aria-live="polite"></p>
+                <div id="staff-access-status" class="settings-result" role="status" aria-live="polite" aria-atomic="false"></div>
                 <div class="settings-staff-columns settings-staff-column-headings" aria-hidden="true"><span>Staff member</span><span>Role</span><span class="settings-staff-library">Library</span><span>Status</span><span></span></div>
                 <div id="settings-staff-users-list" class="settings-staff-list"></div>
               </div>

@@ -22,10 +22,15 @@ async function diagnosticFixture(journey) {
       if (path === '/api/asap/staff/polaris/test') { diagnosticCalls++; return diagnostic(init); }
       if (path.includes('/settings?')) {
         settingsReads++;
+        const empty = { exists: false, values: [] };
         return response(200, { orgId: 'system', version: 'settings-v1',
-          stored: { configuredSystem: { patron: { loginNote: 'Saved' } },
-            systemSettings: { enabledLibraryOrgIds: [2], libraryOrgIds: [2] }, polaris: {} },
-          effective: {}, ui_text: { loginNote: 'Saved' }, emails: {}, workflow: {} });
+          stored: { configuredSystem: { workflow: {}, patron: { loginNote: 'Saved' }, email: {},
+              publicationOptions: empty, commonCreators: empty, allowedPatronCodeIds: empty,
+              providers: [], formats: [], templates: [] },
+            origins: [], providers: [], formats: [], formatRules: [], templates: [], customFields: [], autoClaimRules: [],
+            systemSettings: { patronEmbedAllowedOrigins: [], enabledLibraryOrgIds: [2], libraryOrgIds: [2] }, polaris: {} },
+          effective: { formats: [], externalSearchProviders: [], customFields: [] },
+          ui_text: { loginNote: 'Saved' }, emails: {}, workflow: {}, autoClaimStaff: [] });
       }
       if (path.endsWith('/organizations')) return response(200, { code: 'ok', data: [
         { id: 1, name: 'System', abbreviation: null, organizationCodeId: 1, parentOrganizationId: null, isActive: true, version: 'org-1' },
@@ -46,7 +51,7 @@ async function diagnosticFixture(journey) {
 
 (async () => {
   for (const outcome of ['connected', 'unavailable', 'transport']) {
-    await diagnosticFixture(async ({ get, controller, setDiagnostic, receipts, commits, calls, requests }) => {
+    await diagnosticFixture(async ({ get, controller, setDiagnostic, receipts, commits, calls, reads, requests }) => {
       setDiagnostic(async init => {
         assert.equal(init.method, 'POST');
         if (outcome === 'transport') throw new TypeError('Network offline');
@@ -62,10 +67,20 @@ async function diagnosticFixture(journey) {
       assert.equal(controller.inspectDeparture().blocked, false); assert.equal(controller.inspectDeparture().dirty, false);
       assert.equal(get('#settings-save-title').textContent, 'No unsaved changes');
       assert.equal(commits.length, 0); assert.equal(receipts.length, 0);
+      assert.equal(reads(), 1, 'the diagnostic did not trigger a mutation refresh');
+      assert.equal(controller.isReady(), true, 'the diagnostic did not set awaitingReload');
       assert.equal(controller.suspend(), true, 'diagnostic failure does not guard departure');
-      const priorReads = requests.length;
+      const priorRequests = requests.length;
       await controller.activate('polaris');
-      assert.equal(requests.length, priorReads, 'diagnostic did not set awaitingReload');
+      assert.equal(reads(), 2, 'one authoritative Settings read for the new visit');
+      const reentry = requests.slice(priorRequests);
+      assert.ok(reentry.every(request => request.init.method === 'GET'), 'returning only reads current state');
+      assert.deepEqual(reentry.map(request => request.path).filter(path => !path.endsWith('/session')).sort(), [
+        '/api/asap/staff/organizations', '/api/asap/staff/polaris/patron-codes?orgId=system',
+        '/api/asap/staff/polaris/promotion-toms?orgId=system', '/api/asap/staff/settings?orgId=system'
+      ]);
+      assert.equal(controller.isReady(), true);
+      assert.equal(calls(), 1, 'returning does not repeat the diagnostic');
     });
   }
   const malformedAcknowledgements = [

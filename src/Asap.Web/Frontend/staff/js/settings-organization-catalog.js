@@ -31,14 +31,18 @@ export function organizationCatalogRows(response) {
 
 export function validateOrganizationCatalog(response, scope, settingsData, superAdmin) {
   const rows = organizationCatalogRows(response);
-  const ids = new Set(rows.map(row => row.id));
+  const systemSettings = property(property(settingsData, 'stored'), 'systemSettings');
+  const expectedLibraries = property(systemSettings, 'libraryOrgIds');
+  // Inactive libraries remain selectable. A library admin's catalog can be scoped.
+  if (scope !== 'system' && (!Array.isArray(expectedLibraries) || !expectedLibraries.includes(Number(scope)) ||
+      !rows.some(row => isLibraryOrganization(row) && String(row.id) === scope))) {
+    throw new Error('The organization list or participation snapshot is incomplete for the selected library. Reload settings before saving.');
+  }
   if (superAdmin) {
-    if (!ids.has(1)) {
+    if (!rows.some(row => row.id === 1)) {
       throw new Error('The organization list is missing the system organization. Reload settings before saving.');
     }
-    const systemSettings = property(property(settingsData, 'stored'), 'systemSettings');
     const expectedEnabled = property(systemSettings, 'enabledLibraryOrgIds');
-    const expectedLibraries = property(systemSettings, 'libraryOrgIds');
     if (!Array.isArray(expectedEnabled) || expectedEnabled.some(id => !Number.isSafeInteger(id) || id <= 1) ||
         new Set(expectedEnabled).size !== expectedEnabled.length ||
         !Array.isArray(expectedLibraries) || expectedLibraries.some(id => !Number.isSafeInteger(id) || id <= 1) ||
@@ -56,8 +60,6 @@ export function validateOrganizationCatalog(response, scope, settingsData, super
     if (JSON.stringify(activeRows) !== JSON.stringify(expectedRows)) {
       throw new Error('The organization list is missing active libraries. Reload settings before saving.');
     }
-  } else if (scope !== 'system' && !ids.has(Number(scope))) {
-    throw new Error('The organization list is missing the selected library. Reload settings before saving.');
   }
 
   return rows;

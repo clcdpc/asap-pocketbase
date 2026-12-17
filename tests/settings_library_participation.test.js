@@ -60,7 +60,7 @@ async function participationFixture(journey, { staff = actor, organizations = ca
             active: librarySettings.active ?? libraries.find(row => row.id === Number(scope))?.isActive },
           publicPatron: librarySettings.publicPatron, publicPatronUnavailableReason: librarySettings.unavailableReason,
           stored: { configuredSystem: configured, libraryOverride: scope === 'system' ? null : { ...configured, patron: {} },
-            systemSettings: { enabledLibraryOrgIds: libraries.filter(row => row.isActive).map(row => row.id),
+            systemSettings: { patronEmbedAllowedOrigins: [], enabledLibraryOrgIds: libraries.filter(row => row.isActive).map(row => row.id),
               libraryOrgIds: libraries.map(row => row.id) },
             polaris: {}, origins: [], formats: [], providers: [], formatRules: [], customFields: [],
             templates: [], autoClaimRules: [] },
@@ -166,7 +166,7 @@ test('canonical actions retain confirmation, rowversion conflicts, explicit retr
     require('./helpers/confirmation.cjs').answerConfirmations(dom.window, () => true);
     model.mutate = () => {
       model.catalog.find(row => row.id === 3).version = 'external-org-3';
-      return response(409, { message: 'Participation changed elsewhere. Review current values.' });
+      return response(409, { code: 'stale_version', message: 'Participation changed elsewhere. Review current values.' });
     };
     bexleySwitch(get).click();
     await until(() => writes.length === 1 && !controller.hasPendingMutation());
@@ -221,7 +221,7 @@ test('participation restores its updated action focus after success/conflict and
     assert.equal(dom.window.document.activeElement, bexleySwitch(get));
     model.mutate = () => {
       model.catalog.find(row => row.id === 3).version = 'external-focus-version';
-      return response(409, { message: 'Participation changed elsewhere.' });
+      return response(409, { code: 'stale_version', message: 'Participation changed elsewhere.' });
     };
     bexleySwitch(get).click();
     await until(() => writes.length === 2 && !controller.hasPendingMutation());

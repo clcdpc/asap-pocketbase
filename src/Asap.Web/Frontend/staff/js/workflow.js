@@ -69,7 +69,8 @@ export function createWorkflowApp() {
       { key: 'analytics', inspectDeparture: analytics.inspectDeparture },
       { key: 'bulk', inspectDeparture: bulk.inspectDeparture, discardDeparture: () => bulk.close({ navigation: true }) },
       { key: 'profile', inspectDeparture: profile.inspectDeparture, discardDeparture: () => { if (profile.isDirty()) profile.discardDraft(); } },
-      { key: 'settings', inspectDeparture: settings.inspectDeparture, discardDeparture: () => { if (settings.isDirty()) settings.discardDraft(); } },
+      { key: 'settings', inspectDeparture: settings.inspectDeparture, reportBlocked: settings.reportBlocked,
+        discardDeparture: () => { if (settings.isDirty()) settings.discardDraft(); } },
       { key: 'request', inspectDeparture: titleDetail.inspectDeparture },
       { key: 'copy', inspectDeparture: copyDetail.inspectDeparture },
       { key: 'suggestion', inspectDeparture: suggestion.inspectDeparture, reportBlocked: suggestion.reportBlocked }
@@ -99,7 +100,7 @@ export function createWorkflowApp() {
         closeOverlay: () => detailHost.isOpen() ? detailHost.requestClose() : suggestion.isOpen() ? suggestion.close() : null
       },
       settings: { activate: options => { void settings.activate(options.panel); }, deactivate: () => settings.suspend(),
-        prepare: scope => settings.prepareScope(scope),
+        prepare: (scope, isCurrent) => settings.prepareScope(scope, isCurrent),
         isReady: () => settings.isReady(),
         currentScope: () => settings.currentScope(), currentPanel: () => settings.currentPanel() },
       operations: { activate: () => operations.activate(router.requested().stage === 'operations' ? router.requested().operations : undefined), deactivate: () => operations.deactivate(),
@@ -228,9 +229,12 @@ export function createWorkflowApp() {
     onOrganizationCatalogCommitted: organizationCatalogCommitted,
     onCommitted: (message, owner, attempt) => shell.recordReceipt(`${message} Sign in again to review the current values.`, owner, attempt, { feature: 'settings' }),
     onUnconfirmed: (message, owner, attempt) => shell.recordReceipt(`${message} Sign in again and check saved values before retrying.`, owner, attempt, { feature: 'settings' }),
+    onInterrupted: (message, owner, attempt) => shell.recordReceipt(message, owner, attempt, { feature: 'settings' }),
     onRefreshed: (owner, review) => {
       shell.settingsRefreshed(owner, review);
-      if (sessionIdentity.isCurrent(owner) && review.kind === 'settings') titleDetail.invalidateConfiguration(review.scope);
+      if (sessionIdentity.isCurrent(owner) && review.kind === 'settings' && !review.unchangedLibrary) {
+        titleDetail.invalidateConfiguration(review.scope);
+      }
       if (sessionIdentity.isCurrent(owner) && review.kind === 'staff' && review.changed) {
         if (!review.confirmed) { refreshTitleProjection(); }
         copyQueue.markStale();

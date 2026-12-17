@@ -29,15 +29,24 @@ export function createStaffShell({ root, sessionIdentity, getContext, settingsSc
     // error or another feature's announcement retains presentation ownership.
     const current = () => !disposed && sequence === announcementSequence;
     const clear = () => { if (current()) announce(''); };
+    clear.isCurrent = current;
     clear.update = text => { if (current()) dom.status.textContent = text; };
     return clear;
   }
 
   function storage() { try { return window.sessionStorage; } catch { return null; } }
-  function latestReceipt() {
+  function receiptMessage() {
     const owner = sessionIdentity.preferences() || lastOwner;
-    return [...receipts.values()].filter(receipt => sessionIdentity.sameSession(receipt.owner, owner))
-      .sort((left, right) => right.sequence - left.sequence)[0];
+    const current = [...receipts.values()].filter(receipt => sessionIdentity.sameSession(receipt.owner, owner))
+      .sort((left, right) => right.sequence - left.sequence);
+    const latest = current[0];
+    if (latest?.feature !== 'settings') return latest?.message;
+    const settings = current.filter(receipt => receipt.feature === 'settings');
+    if (settings.length === 1) return latest.message;
+    return settings.map(receipt => {
+      const label = receipt.scope === 'system' ? 'System' : `Library ${receipt.scope}`;
+      return `${label} — ${receipt.message}`;
+    }).join(' ');
   }
   function isPresentationOwner(owner) {
     return owner ? sessionIdentity.sameSession(owner, sessionIdentity.preferences() || lastOwner) : !lastOwner && !sessionIdentity.actor();
@@ -50,8 +59,8 @@ export function createStaffShell({ root, sessionIdentity, getContext, settingsSc
       return;
     }
     const sequence = receipt?.sequence ?? ++receiptSequence;
-    receipts.set(attempt, { message, owner, ...evidence, sequence });
-    if (!disposed && dom.workspace.hidden) dom.message.textContent = latestReceipt()?.message || message;
+    receipts.set(attempt, { message, owner, ...evidence, sequence, scope: attempt.context?.scope });
+    if (!disposed && dom.workspace.hidden) dom.message.textContent = receiptMessage();
   }
   function clearReceipt(attempt) {
     const receipt = receipts.get(attempt);
@@ -185,7 +194,7 @@ export function createStaffShell({ root, sessionIdentity, getContext, settingsSc
     reads.begin('readiness').abort(); dom.readiness.hidden = true;
     const store = storage(); if (store && recentKey) { try { store.removeItem(recentKey); } catch { /* Storage may be unavailable. */ } }
     reads.begin('recent').abort(); recentKey = null; dom.recent.open = false; dom.recentList.replaceChildren();
-    dom.message.textContent = latestReceipt()?.message || featureMessage || message || 'Sign in with your authorized library account.';
+    dom.message.textContent = receiptMessage() || featureMessage || message || 'Sign in with your authorized library account.';
     if (dom.signInLabel) dom.signInLabel.textContent = 'Sign in with Microsoft';
     dom.signedOut.hidden = false; dom.workspace.hidden = true; dom.actions.hidden = !accessUnavailable;
     if (profileEntry) profileEntry.hidden = true;

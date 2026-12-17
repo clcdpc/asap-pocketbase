@@ -115,6 +115,10 @@ export function createNavigationController({ router, sessionIdentity, detailHost
 
   function organizationCatalogChanged(change) {
     if (disposed || !sessionIdentity.actor()) return;
+    // Invalidation cancels the route owner that would normally reject this traversal.
+    if (context.activeView === 'settings' && !router.busy() && router.snapshot()?.href !== window.location.href) {
+      router.reject();
+    }
     invalidate(); catalogStale = true;
     if (sessionIdentity.actor().role === 'super_admin' && change?.active === false && String(change.id) === context.scope) {
       align({ scope: 'all' }); syncQueueRoute();
@@ -226,7 +230,7 @@ export function createNavigationController({ router, sessionIdentity, detailHost
   }
 
   async function enterSettings(previous, departure) {
-    const target = await views.settings.prepare(views.settings.currentScope());
+    const target = await views.settings.prepare(views.settings.currentScope(), departure.isCurrent);
     if (!target?.isCurrent() || !await departure.revalidate() || !target.isCurrent() || !departure.commit()) return false;
     closeTransient(); invalidate(); target.accept(); activate('settings');
     if (previous !== 'settings') writeStage('settings');
@@ -246,7 +250,7 @@ export function createNavigationController({ router, sessionIdentity, detailHost
     return true;
   }
 
-  async function validate(route, signal, owner) {
+  async function validate(route, signal, owner, departure) {
     let stage = route.stage;
     let warning = '';
     let organizations = null;
@@ -265,7 +269,7 @@ export function createNavigationController({ router, sessionIdentity, detailHost
         if (context.activeView === 'settings' && scope === views.settings.currentScope()) {
           return { name: 'settings', settingsScope: scope, panel: route.panel || undefined, warning };
         }
-        const replacement = await views.settings.prepare(scope);
+        const replacement = await views.settings.prepare(scope, departure.isCurrent);
         return replacement ? { name: 'settings', settingsScope: scope, panel: route.panel || undefined, replacement, warning } : null;
       }
     }
@@ -300,7 +304,7 @@ export function createNavigationController({ router, sessionIdentity, detailHost
     if (!load.isCurrent() || !sessionIdentity.isCurrent(owner)) return false;
     if (!departure) { router.reject(); return false; }
     try {
-      const target = await validate(requested, load.signal, owner);
+      const target = await validate(requested, load.signal, owner, departure);
       if (!load.isCurrent() || !sessionIdentity.isCurrent(owner)) return false;
       if (!target) { router.reject(); return false; }
       if (target.replacement && !target.replacement.isCurrent()) { router.reject(); return false; }
@@ -320,7 +324,8 @@ export function createNavigationController({ router, sessionIdentity, detailHost
       // or commands must obtain fresh permission before any source is discarded.
       const ready = (detail || await reviewCachedQueue(target.name, target, departure)) && await departure.revalidate();
       if (!load.isCurrent() || !sessionIdentity.isCurrent(owner)) return false;
-      if (!ready || (queue && !queue.isCurrent()) || (detail && !detail.isCurrent()) || !departure.commit()) { router.reject(); return false; }
+      if (!ready || (target.replacement && !target.replacement.isCurrent()) ||
+          (queue && !queue.isCurrent()) || (detail && !detail.isCurrent()) || !departure.commit()) { router.reject(); return false; }
       closeTransient();
       const ticket = invalidate();
       if (target.replacement) target.replacement.accept();

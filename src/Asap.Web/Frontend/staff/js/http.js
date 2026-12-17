@@ -51,7 +51,7 @@ export async function loadStaffSession(options = {}) {
 }
 
 export async function authorizedJson(path, options = {}) {
-  const { beforeDispatch, ...requestOptions } = options;
+  const { beforeDispatch, onDispatchFailure, ...requestOptions } = options;
   const method = String(options.method || 'GET').toUpperCase();
   const headers = { ...(options.headers || {}) };
   let dispatched = false;
@@ -67,17 +67,23 @@ export async function authorizedJson(path, options = {}) {
       headers['X-ASAP-Antiforgery'] = antiforgeryToken;
     }
 
-    beforeDispatch?.();
-    dispatched = true;
-    const result = await requestJson(path, { ...requestOptions, method, headers, cache: 'no-store' });
+    const result = await requestJson(path, { ...requestOptions, method, headers, cache: 'no-store',
+      beforeDispatch() {
+        beforeDispatch?.();
+        dispatched = true;
+      }
+    });
     options.signal?.throwIfAborted();
     if (method === 'GET' && sessionContext) await loadStaffSession({ signal: options.signal });
     return result;
   } catch (error) {
     if (!dispatched && error instanceof Error) error.beforeDispatch = true;
     options.signal?.throwIfAborted();
-    if (error && error.status === 401 && error.response?.code !== 'staff_session_changed' &&
-        sessionInvalidHandler) sessionInvalidHandler(error);
+    // Let the operation evaluate its own response contract before observers
+    // can synchronously retire the session.
+    if (dispatched) onDispatchFailure?.(error);
+    // Only loadStaffSession can have already delivered local identity loss.
+    if (error?.status === 401 && !sessionInvalidated) sessionInvalidHandler?.(error);
     if (error?.status === 403 && error.response?.accessAllowed === false && accessUnavailableHandler) accessUnavailableHandler(error);
     throw error;
   }

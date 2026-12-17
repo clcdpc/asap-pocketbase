@@ -214,19 +214,24 @@ async function runSystemFormatRuleEditor(page, report, waitForSettingsReady) {
   report.systemFormatRuleRoundTrip = true;
 }
 
-async function runLibraryRuleCompletenessEditor(page, axeSource, args, report) {
+async function assertRejectedSettingsLoad(page, expectedError) {
+  // A rejected initial scope never opens Settings. The shell owns the visible error.
+  const message = page.locator('#app-status');
+  await message.filter({ hasText: expectedError }).waitFor();
+  assert.equal(await page.locator('#settings-message.error').textContent(), await message.innerText());
+  assert.equal(await page.locator('#settings-form').isHidden(), true);
+  assert.equal(await page.locator('#settings-version').inputValue(), '');
+  assert.equal(await page.locator('#settings-save').isHidden(), true);
+}
+
+async function exerciseMissingLibraryRule(page, args, report) {
   await page.locator('#settings-nav-patron').click();
   const targetRule = page.locator(`#format-rules-editor [data-rule-code="${args.formatCode}"]`);
-  if (args.mode === 'library-rule-missing-row') {
-    assert.equal(await targetRule.count(), 1,
-      'The full library snapshot must initially render the format row backed by the saved custom rule.');
-    report.libraryFormatRuleWitness.targetRowInitiallyPresent = true;
-    await targetRule.evaluate(element => element.remove());
-    report.libraryFormatRuleWitness.targetRowRemoved = true;
-  } else {
-    assert.equal(await targetRule.count(), 0,
-      'The endpoint-shaped partial effective snapshot must omit the saved format row.');
-  }
+  assert.equal(await targetRule.count(), 1,
+    'The full library snapshot must initially render the format row backed by the saved custom rule.');
+  report.libraryFormatRuleWitness.targetRowInitiallyPresent = true;
+  await targetRule.evaluate(element => element.remove());
+  report.libraryFormatRuleWitness.targetRowRemoved = true;
 
   const bookRule = page.locator('#format-rules-editor [data-rule-code="book"]');
   await bookRule.locator('[data-rule-toggle]').click();
@@ -249,12 +254,6 @@ async function runLibraryRuleCompletenessEditor(page, axeSource, args, report) {
     report.libraryFormatRuleWitness.responseStatus = response.status;
     report.libraryFormatRuleWitness.responseBody = response.body;
   }
-  report.libraryFormatRuleWitness.blocked = await page.locator('#settings-message')
-    .evaluate(element => element.classList.contains('error'));
-  report.libraryFormatRuleWitness.blockedMessage = await page.locator('#settings-message').textContent();
-  await scan(page, axeSource, args.artifactRoot, report, 'desktop');
-  await page.setViewportSize({ width: 390, height: 844 });
-  await scan(page, axeSource, args.artifactRoot, report, 'mobile');
 }
 
 async function verifyTemplateResetOnlyDrafts(page, args, report, saveSettings, ready) {
@@ -356,6 +355,34 @@ async function verifyTemplateResetOnlyDrafts(page, args, report, saveSettings, r
       assert.equal(row.subject, null); assert.equal(Object.hasOwn(row, 'body'), false);
     }
     report.templateResetKeepsSiblingPinsAndRawRows = true;
+    // SQL identifies an override by its System source and a library custom template by key.
+    const templateKey = keys[1];
+    await post(args.scopeId, [{ templateKey, isCustom: true, displayName: 'Same key', subject: 'Owned', body: 'Own body' }]);
+    await reload();
+    const together = await read(args.scopeId);
+    const sibling = together.stored.libraryOverride.templates.find(item => item.isCustom && item.templateKey === templateKey);
+    const inherited = lineage(together).find(item => item.templateKey === templateKey);
+    assert.ok(sibling?.id && inherited?.id && sibling.id !== inherited.id);
+    const customCard = page.locator(`[data-template-id="${sibling.id}"]`);
+    await customCard.locator('[data-template-toggle]').click();
+    await customCard.locator('.template-subject').fill('Owned change');
+    const edited = await saveSettings();
+    assert.deepEqual(edited, { orgId: args.scopeId, version: together.version, workflow: {}, patron: {}, email: {},
+      templates: [{ templateKey, isCustom: true, subject: 'Owned change' }] });
+    const changed = await read(args.scopeId);
+    const updated = changed.stored.templates.find(item => item.id === sibling.id);
+    assert.notEqual(updated.version, sibling.version);
+    assert.deepEqual(updated, { ...sibling, subject: 'Owned change', version: updated.version });
+    assert.deepEqual(lineage(changed), lineage(together));
+    if (await customCard.locator('[data-template-toggle]').getAttribute('aria-expanded') !== 'true') {
+      await customCard.locator('[data-template-toggle]').click();
+    }
+    await customCard.locator('[aria-label="Delete"]').click();
+    assert.deepEqual(await saveSettings(), { orgId: args.scopeId, version: changed.version, workflow: {}, patron: {}, email: {},
+      templates: [{ templateKey, isCustom: true, reset: true }] });
+    const removed = await read(args.scopeId);
+    assert.equal(removed.stored.templates.some(item => item.id === sibling.id), false);
+    assert.deepEqual(lineage(removed), lineage(together));
     await post(args.scopeId, sources.map(row => ({ templateKey: row.templateKey, sourceTemplateId: row.id, reset: true })));
     const cleared = await read(args.scopeId);
     assert.deepEqual(lineage(cleared), []); assert.deepEqual(custom(cleared), owned);
@@ -440,6 +467,151 @@ async function verifyRejectionEmailRecovery(page, library, staffId, ready) {
     await scope.selectOption(library); await ready(library);
     assert.deepEqual(writes, []);
   } finally { page.off('request', record); }
+}
+
+async function verifyAcceptedFieldText(page, args, save, ready) {
+  const library = args.scopeId;
+  const inherited = `audit_inherited_${args.formatCode}`;
+  const owned = `audit_sparse_${args.formatCode}`;
+  const read = scope => page.evaluate(async scope => {
+    const response = await fetch('/api/asap/staff/settings?orgId=' + scope);
+    if (!response.ok) throw new Error('Settings GET ' + response.status);
+    return response.json();
+  }, scope);
+  const seed = async (orgId, changes) => {
+    const { version } = await read(orgId);
+    await page.evaluate(async body => {
+      const { authorizedJson } = await import('/staff/js/http.js');
+      await authorizedJson('/api/asap/staff/settings', { method: 'POST', body });
+    }, { orgId, version, ...changes });
+  };
+  const enter = async scope => {
+    await page.goto(args.baseOrigin + '/staff/?stage=settings&settingsScope=' + scope, { waitUntil: 'networkidle' });
+    await ready(scope);
+    await page.locator('#settings-nav-patron').click();
+  };
+  const rule = async code => {
+    const row = page.locator('[data-rule-code="' + code + '"]');
+    const toggle = row.locator('[data-rule-toggle]');
+    if (await toggle.getAttribute('aria-expanded') !== 'true') await toggle.click();
+    return row;
+  };
+  const saveRules = async (orgId, edits) => {
+    const before = await read(orgId);
+    const formatRules = before.effective.formats.map(({ code, ownerOrganizationId }) => {
+      const rule = { code, ...edits[code] };
+      if (orgId === library) {
+        rule.customFields = {};
+        if (ownerOrganizationId === '1') rule.pinOverrides = true;
+      }
+      return rule;
+    });
+    const expected = { orgId, version: before.version, workflow: {}, patron: {}, email: {}, formatRules };
+    if (orgId === 'system') expected.templates = [];
+    if (edits[inherited] && orgId === library) {
+      expected.formats = before.effective.formats.filter(row => row.ownerOrganizationId === library)
+        .map(({ id, version, code }) => ({ id, version, code, ownerOrganizationId: Number(library) }));
+    }
+    const { systemSettings, polaris, ...payload } = await save();
+    assert.deepEqual(payload, expected);
+    return read(orgId);
+  };
+  const systemLabel = 'System\r\ncreator';
+  const label = 'First or\nlast name';
+  await seed('system', { formatRules: [{ code: inherited, author: { mode: 'optional', label: systemLabel } }] });
+  await enter('system');
+  await (await rule(inherited)).locator('[data-format-field="author"]').selectOption('required');
+  const system = await saveRules('system', { [inherited]: { author: { mode: 'required' } } });
+  assert.deepEqual(system.stored.configuredSystem.formats.find(row => row.code === inherited).authorLabel, systemLabel);
+  assert.deepEqual(system.effective.formats.find(row => row.code === inherited).author, { mode: 'required', label: systemLabel });
+
+  await seed(library, { formatRules: [{ code: owned, author: { mode: 'optional', label }, customFields: {} }] });
+  await enter(library);
+  await (await rule(owned)).locator('[data-format-field="author"]').selectOption('required');
+  await (await rule(inherited)).locator('[data-format-field="author"]').selectOption('optional');
+  const modes = await saveRules(library, {
+    [owned]: { author: { mode: 'required' } }, [inherited]: { author: { mode: 'optional' } }
+  });
+  const raw = (data, code) => data.stored.libraryOverride.formats.find(row => row.code === code);
+  const inheritedId = system.effective.formats.find(row => row.code === inherited).id;
+  assert.deepEqual(modes.stored.libraryOverride.formats.find(row => row.materialFormatId === inheritedId).authorLabel, null);
+  assert.deepEqual(modes.effective.formats.find(row => row.code === inherited).author, { mode: 'optional', label: systemLabel });
+  assert.deepEqual(raw(modes, owned).authorLabel, label);
+  assert.deepEqual(modes.effective.formats.find(row => row.code === owned).author, { mode: 'required', label });
+  await (await rule(owned)).locator('[data-format-label="identifier"]').fill('Catalog number');
+  const sibling = await saveRules(library, { [owned]: { identifier: { label: 'Catalog number' } } });
+  assert.deepEqual(raw(sibling, owned).identifierLabel, 'Catalog number');
+  assert.deepEqual(raw(sibling, owned).authorLabel, label);
+  await (await rule(owned)).locator('[data-format-label="author"]').fill('Creator');
+  const renamed = await saveRules(library, { [owned]: { author: { label: 'Creator' } } });
+  assert.deepEqual(raw(renamed, owned).authorLabel, 'Creator');
+
+  const pinned = 'Pinned\r\ncreator';
+  const override = data => data.stored.libraryOverride.formats.find(row => row.materialFormatId === inheritedId);
+  await seed(library, { formatRules: [{ code: inherited, pinOverrides: true, author: { label: pinned }, customFields: {} }] });
+  await enter(library);
+  const accepted = await read(library);
+  assert.equal(override(accepted).authorLabel, pinned);
+  const author = (await rule(inherited)).locator('[data-format-label="author"]');
+  assert.equal(await author.inputValue(), 'Pinnedcreator');
+  await author.fill('Interim');
+  await author.fill('Pinnedcreator');
+  await (await rule(owned)).locator('[data-format-label="identifier"]').fill('Changed identifier');
+  const reverted = await saveRules(library, {
+    [inherited]: { author: { label: pinned } }, [owned]: { identifier: { label: 'Changed identifier' } }
+  });
+  assert.notEqual(reverted.version, accepted.version);
+  assert.equal(override(reverted).authorLabel, pinned);
+  assert.equal(reverted.effective.formats.find(row => row.code === inherited).author.label, pinned);
+  assert.equal(raw(reverted, owned).identifierLabel, 'Changed identifier');
+
+  assert.deepEqual(renamed.stored.customFields, []);
+  assert.equal(renamed.stored.libraryOverride.publicationOptions.exists, false);
+  const publicationOptions = [
+    { id: 'print', label: 'Printed\r\nbook', enabled: true, sortOrder: 10 },
+    { id: 'old', label: 'Disabled\nlabel', enabled: false, sortOrder: 20 },
+    { id: 'video', label: 'Video', enabled: true, sortOrder: 30 }
+  ];
+  try {
+    await seed(library, { patron: { publicationOptions }, customFields: [
+      { key: 'creator', type: 'text', label: 'Other\ncreator', helpText: 'Second\r\nline', enabled: true, sortOrder: 10 },
+      { key: 'rename', type: 'text', label: 'Rename', enabled: true, sortOrder: 20 },
+      { key: 'old', type: 'text', label: 'Retired\nfield', enabled: false, sortOrder: 30 },
+      { key: 'choice', type: 'select', label: 'Choice', enabled: true, sortOrder: 40, options: [
+        { key: 'one', label: 'One\nchoice', enabled: false, sortOrder: 10 },
+        { key: 'two', label: 'Two\r\nchoices', enabled: true, sortOrder: 20 }
+      ] }
+    ] });
+    const before = await read(library);
+    await enter(library);
+    await page.locator('.settings-custom-field-row[data-field-key="rename"] [data-custom-field="label"]').fill('Renamed');
+    await page.locator('#publication-options-editor [data-option-id="video"] [data-publication-field="label"]').fill('Disc');
+    publicationOptions[2].label = 'Disc';
+    const fields = before.stored.customFields.map(({ version, ...field }) =>
+      field.key === 'rename' ? { ...field, label: 'Renamed' } : field);
+    assert.deepEqual(await save(), { orgId: library, version: before.version, workflow: {},
+      patron: { publicationOptions }, email: {}, customFields: fields });
+    const after = await read(library);
+    assert.deepEqual(after.stored.libraryOverride.publicationOptions.values, publicationOptions);
+    assert.deepEqual(after.stored.customFields.map(({ version, ...field }) => field), fields);
+
+    const print = page.locator('#publication-options-editor [data-option-id="print"]');
+    const input = print.locator('[data-publication-field="label"]');
+    assert.equal(await input.inputValue(), 'Printedbook');
+    await input.fill('Interim');
+    await print.locator('[data-row-action="down"]').click();
+    await input.fill('Printedbook');
+    const reordered = [
+      { ...publicationOptions[1], sortOrder: 10 }, { ...publicationOptions[0], sortOrder: 20 }, publicationOptions[2]
+    ];
+    assert.deepEqual(await save(), { orgId: library, version: after.version, workflow: {},
+      patron: { publicationOptions: reordered }, email: {} });
+    const fresh = await read(library);
+    assert.notEqual(fresh.version, after.version);
+    assert.deepEqual(fresh.stored.libraryOverride.publicationOptions.values, reordered);
+  } finally {
+    await seed(library, { patron: { publicationOptions: null }, customFields: [] });
+  }
 }
 
 async function runLibraryOverrideMetadataEditor(page, args, report, saveSettings, waitForSettingsReady) {
@@ -726,19 +898,17 @@ async function runLibraryOverrideMetadataEditor(page, args, report, saveSettings
       await route.fulfill({ status: response.status(), contentType: 'application/json', body: JSON.stringify(data) });
     });
     await page.reload({ waitUntil: 'networkidle' });
-    await waitForSettingsReady(args.scopeId);
-    await page.locator('#settings-nav-patron').click();
-    await page.locator('#patron-login-note').fill(`Blocked ${corruption}`);
-    await page.locator('#settings-save').click();
-    await page.locator('#settings-message.error').waitFor();
-    assert.match(await page.locator('#settings-message').textContent(), /metadata snapshot is malformed/);
-    assert.equal(posts, 0, 'Malformed metadata must block the shipped editor before a destructive POST.');
+    await assertRejectedSettingsLoad(page, corruption === 'provider-override'
+      ? /effective provider override metadata snapshot is malformed/
+      : /effective format owner, version, or override metadata snapshot is malformed/);
     await page.unroute('**/api/asap/staff/settings?*');
+    await page.reload({ waitUntil: 'networkidle' });
+    await waitForSettingsReady(args.scopeId);
+    assert.equal(await page.locator('#settings-version').inputValue(), before.version);
+    assert.equal(posts, 0, 'Neither rejected metadata nor a complete retry may submit a settings POST.');
     page.off('request', listener);
     assert.deepEqual(await read(), before, 'Blocked metadata must leave authoritative SQL/audit/version unchanged.');
   }
-  await page.reload({ waitUntil: 'networkidle' });
-  await waitForSettingsReady(args.scopeId);
   report.libraryOverrideMetadataRoundTrip = true;
 }
 
@@ -1181,8 +1351,10 @@ async function verifyRejectionTemplatePicker(page, suffix, scope, saveSettings, 
   await page.route(url => url.pathname === '/api/asap/staff/settings' && url.searchParams.get('orgId') === scope, async route => {
     const response = await route.fetch();
     const data = await response.json();
-    data.stored.templates.find(row => row.sourceTemplateId === b).enabled = false;
-    data.stored.templates.find(row => row.id === custom).displayName = unavailable;
+    for (const rows of [data.stored.templates, data.stored.libraryOverride.templates]) {
+      rows.find(row => row.sourceTemplateId === b).enabled = false;
+      rows.find(row => row.id === custom).displayName = unavailable;
+    }
     await route.fulfill({ response, json: data });
   }, { times: 1 });
   await page.reload({ waitUntil: 'networkidle' });
@@ -2693,8 +2865,14 @@ async function runLibraryParticipation(page, axeSource, args, report, ready, pos
     await page.setViewportSize({ width: 1280, height: 900 });
     report.organizationReferenceCatalogPreserved = true;
 
-    const failSync = route => route.fulfill({ status: 502, contentType: 'application/json',
-      body: JSON.stringify({ code: 'polaris_unavailable', message: 'Deterministic organization provider unavailable.' }) });
+    const refused = 'Deterministic organization provider unavailable.';
+    await page.route('**/api/asap/staff/organizations/sync', route =>
+      route.fulfill({ status: 502, json: { code: 'polaris_unavailable', message: refused } }), { times: 1 });
+    await page.locator('#btn-sync-organizations').click();
+    await page.locator('#organizations-sync-result').filter({ hasText: refused }).waitFor();
+    assert.deepEqual(await visibleCatalog(), initial);
+    assert.equal(await page.locator('#btn-sync-organizations').isEnabled(), true);
+    const failSync = route => route.fulfill({ status: 502, json: { message: 'Bad gateway' } });
     await page.route('**/api/asap/staff/organizations/sync', failSync);
     await page.locator('#btn-sync-organizations').click();
     await page.locator('#organizations-sync-result').filter({ hasText: /outcome is uncertain/ }).waitFor();
@@ -2922,7 +3100,7 @@ async function main() {
 
     const initialScope = args.mode.startsWith('library-') || args.mode === 'campaign2-library-admin' ? args.scopeId : 'system';
     await page.goto(`${args.baseOrigin}/staff/?stage=settings&settingsScope=${encodeURIComponent(initialScope)}#settings-start`, { waitUntil: 'networkidle' });
-    await waitForSettingsReady(initialScope);
+    if (args.mode !== 'library-rule-partial-snapshot') await waitForSettingsReady(initialScope);
     if (args.mode.startsWith('campaign2')) {
       if (args.mode === 'campaign2-library-admin') {
         assert.equal(await page.locator('#settings-scope-field').isHidden(), true);
@@ -2976,6 +3154,7 @@ async function main() {
       report.systemDuplicateTemplateSummaries = true;
       await verifyRetiredPromotionExclusion(page, saveSettings);
       report.retiredTomRoundTrip = true;
+      await verifyAcceptedFieldText(page, args, saveSettings, waitForSettingsReady);
       assert.deepEqual(pageErrors, [], 'The library metadata journey raised browser errors.');
       assert.equal(traffic.externalRequests, 0, 'The library metadata journey requested external assets.');
       await page.close();
@@ -3006,7 +3185,26 @@ async function main() {
       return;
     }
     if (args.mode.startsWith('library-rule-')) {
-      await runLibraryRuleCompletenessEditor(page, axeSource, args, report);
+      const partial = args.mode === 'library-rule-partial-snapshot';
+      const target = page.locator(`#format-rules-editor [data-rule-code="${args.formatCode}"]`);
+      if (partial) {
+        await assertRejectedSettingsLoad(page, /effective format metadata snapshot is incomplete/);
+        assert.equal(await target.count(), 0);
+      } else {
+        await exerciseMissingLibraryRule(page, args, report);
+      }
+      report.libraryFormatRuleWitness.blocked = await page.locator('#settings-message')
+        .evaluate(element => element.classList.contains('error'));
+      report.libraryFormatRuleWitness.blockedMessage = await page.locator('#settings-message').textContent();
+      await scan(page, axeSource, args.artifactRoot, report, 'desktop');
+      await page.setViewportSize({ width: 390, height: 844 });
+      await scan(page, axeSource, args.artifactRoot, report, 'mobile');
+      if (partial) {
+        await page.unroute('**/api/asap/staff/settings*');
+        await page.reload({ waitUntil: 'networkidle' });
+        await waitForSettingsReady(initialScope);
+        assert.equal(await target.count(), 1, 'A complete retry restores the saved format row.');
+      }
       await page.close();
       await context.close();
       assert.deepEqual(pageErrors, [], 'The library rule-completeness journey raised browser errors.');
@@ -3015,7 +3213,7 @@ async function main() {
         `An incomplete rule projection must block the save before HTTP. Body: ${report.libraryFormatRuleWitness.responseBody || ''}`);
       assert.equal(report.libraryFormatRuleWitness.blocked, true,
         'The editor must explain that an incomplete rule projection cannot be saved.');
-      if (args.mode === 'library-rule-partial-snapshot') {
+      if (partial) {
         assert.equal(report.libraryFormatRuleWitness.partialSnapshotProjectionApplied, true);
         assert.equal(report.libraryFormatRuleWitness.storedTargetRulePresent, true);
       } else {

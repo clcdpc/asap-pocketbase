@@ -13,6 +13,8 @@ const rejectedLoginNote = 'Bring a favorite book.';
 const loginNoteError = 'Include a library card reminder in the Login note.';
 const keys = ['suggestion_submitted', 'purchase_approved', 'already_owned', 'hold_placed', 'rejected'];
 const frontend = path.resolve(__dirname, '../../src/Asap.Web/Frontend');
+const fixtureStaff = { id: '20', displayName: 'Fixture Staff', userPrincipalName: 'fixture@example.org',
+  notificationEmail: 'fixture@example.org', role: 'staff', organizationId: 2, active: true, version: 'user-v1' };
 const organizations = [
   { id: 1, name: 'System', organizationCodeId: 1, parentOrganizationId: null, isActive: true, version: 'org1' },
   { id: 2, name: 'Library Two', organizationCodeId: 2, parentOrganizationId: 1, isActive: true, version: 'org2' },
@@ -34,10 +36,11 @@ function settingsData(scope) {
     publicationOptions: empty,
     commonCreators: { exists: true, values: ['Fixture creator one', `A long fixture creator name ${'catalog label '.repeat(10)}`] },
     allowedPatronCodeIds: { exists: true, values: [1, 2] },
-    providers: [], formats: [], templates: [], branding: { hasLogo: false, altText: 'Fixture' } };
+    providers: [], formats: [], templates, branding: { hasLogo: false, altText: 'Fixture' } };
   return { orgId: scope, version: 'settings-v1', organization: scope === 'system' ? null : { id: 2, name: 'Library Two', active: true },
-    stored: { systemSettings: { enabledLibraryOrgIds: [2], libraryOrgIds: organizations.slice(1).map(row => row.id) }, polaris: {},
+    stored: { systemSettings: { patronEmbedAllowedOrigins: [], enabledLibraryOrgIds: [2], libraryOrgIds: organizations.slice(1).map(row => row.id) }, polaris: {},
       configuredSystem: configured, libraryOverride: scope === 'system' ? null : {
+        workflow: null, patron: null, email: null,
         publicationOptions: empty, commonCreators: { exists: false, values: [] }, allowedPatronCodeIds: empty,
         providers: [], formats: [], templates: []
       },
@@ -1989,32 +1992,36 @@ async function verifyShortDiscardFocus(page, prove, scan, beforeLibraryRead) {
   const viewport = page.viewportSize();
   await page.setViewportSize({ width: 390, height: 260 });
   await page.locator('#settings-nav-workflow').click();
-  const label = page.getByRole('textbox', { name: 'Common creators label', exact: true });
+  const label = page.locator('#common-authors-label');
   const savedLabel = await label.inputValue();
   const draftLabel = 'Edited common creators label';
   await label.fill(draftLabel);
 
   const readHeld = Promise.withResolvers();
+  const discard = page.locator('#settings-discard');
+  const version = await page.locator('#settings-version').inputValue();
   beforeLibraryRead(() => readHeld.promise);
   try {
-    const discard = page.locator('#settings-discard');
-    await decideConfirmation(page, () => discard.press('Enter'), dialog => dialog.accept());
-    await page.locator('#settings-refresh:disabled').waitFor();
-    for (let step = 0; step < 20 && !await label.evaluate(node => node === document.activeElement); step++) {
-      await page.keyboard.press('Shift+Tab');
-    }
-    assert.equal((await prove(label)).fullVertical, true);
+    await Promise.all([page.waitForRequest('**/api/asap/staff/settings?orgId=2'), confirmByKeyboard(page, discard)]);
+    const cancel = await verifyReadLock(page, prove);
+    await assert.rejects(label.click({ timeout: 350 }), /Timeout/);
+    await scan('short-viewport-discard-pending');
+    await cancel.press('Enter');
+    await prove(discard);
     assert.equal(await label.inputValue(), draftLabel);
+    assert.equal(await page.locator('#settings-version').inputValue(), version);
+    assert.ok(await discard.isEnabled());
   } finally {
     beforeLibraryRead(null);
     readHeld.resolve();
   }
 
+  await confirmByKeyboard(page, discard);
   await page.locator('#settings-message').filter({ hasText: 'Settings changes discarded.' }).waitFor();
   assert.equal(await label.inputValue(), savedLabel);
   await assertHiddenSettingsFooter(page);
-  assert.equal((await prove(label)).fullVertical, true, 'Discard completion keeps the focused editor fully visible.');
-  await scan('short-viewport-discard-keeps-editor-focus');
+  assert.ok((await prove(page.locator('#settings-refresh'))).fullVertical);
+  await scan('short-viewport-discard-restores-reload');
   await page.setViewportSize(viewport);
 }
 
@@ -2047,8 +2054,8 @@ async function verifyShortDiscardFeedback(page, prove, scan, beforeLibraryRead) 
     await page.locator('#settings-refresh:disabled').waitFor();
     assert.equal(await message.textContent(), 'Discarding settings changes...');
     assert.equal(await detail.textContent(), 'Discarding settings changes...');
-    await prove(discard);
-    await assertVisibleWithoutScrolling(detail);
+    await prove(page.locator('#settings-cancel-loading'));
+    await assertVisibleWithoutScrolling(message);
     assert.equal(await reset.isDisabled(), true, 'Reset is unavailable while Settings reloads.');
   } finally {
     beforeLibraryRead(null);
@@ -2121,85 +2128,87 @@ async function verifyShortConflictDiscardFeedback(page, prove, scan, beforeLibra
   await page.setViewportSize(viewport);
 }
 
+// Background reads still allow keyboard navigation into editors while data is pending.
+async function withBackgroundReload(page, beforeLibraryRead, duringRead) {
+  const gate = Promise.withResolvers();
+  beforeLibraryRead(() => gate.promise);
+  try {
+    await Promise.all([page.waitForRequest('**/api/asap/staff/settings?orgId=2'),
+      page.evaluate(() => { window.backgroundReload = window.accessibilitySettings.load({ silent: true }); })]);
+    assert.ok(await page.locator('#settings-cancel-loading').isHidden());
+    assert.equal(await page.locator('#settings-form').evaluate(form => form.inert), false);
+    await duringRead();
+  } finally {
+    beforeLibraryRead(null);
+    gate.resolve();
+  }
+  assert.ok(await page.evaluate(() => window.backgroundReload));
+}
+
 async function verifyShortSavedRowReloadFocus(page, prove, scan, beforeLibraryRead) {
   const viewport = page.viewportSize();
   await page.setViewportSize({ width: 390, height: 260 });
-  const discard = page.locator('#settings-discard');
-  const status = page.locator('#settings-message');
   const reload = page.locator('#settings-refresh');
 
-  for (const initiator of [reload, discard]) {
-    for (const control of ['creator-textbox', 'creator-move-up', 'creator-move-down', 'creator-move-down-boundary',
-      'publication-label', 'publication-enabled', 'publication-move-up', 'publication-move-down',
-      'publication-move-down-boundary', 'publication-delete', 'draft-only-creator']) {
-      const publication = control.startsWith('publication-');
-      await page.locator(publication ? '#settings-nav-patron' : '#settings-nav-workflow').click();
-      const rows = page.locator(publication ? '#publication-options-editor [data-domain-row]' : '#common-creators-editor [data-domain-row]');
-      const inputs = rows.getByRole('textbox');
-      const values = () => inputs.evaluateAll(nodes => nodes.map(node => node.value));
-      const saved = await values();
-      const moveUp = rows.last().locator('[data-row-action="up"]');
-      let target = inputs.first(), restored = inputs.last();
-      if (control === 'draft-only-creator') {
-        await rows.last().getByRole('button', { name: 'Delete' }).click();
-        await page.getByRole('button', { name: 'Add creator' }).click();
-        target = inputs.last(); restored = reload;
-        await target.fill(saved.at(-1));
-      } else if (control.endsWith('-move-up')) {
-        await inputs.last().fill('Edited saved row with focus on Move up');
-        target = restored = moveUp;
-      } else if (control.endsWith('-move-down') || control === 'publication-delete') {
-        await inputs.first().fill('Edited saved row with focus on an available action');
-        target = restored = rows.first().locator(control === 'publication-delete' ? '[data-row-action="delete"]' : '[data-row-action="down"]');
-      } else if (control.endsWith('-move-down-boundary')) {
-        await moveUp.click();
-        assert.equal(await inputs.first().inputValue(), saved.at(-1));
-        target = rows.first().locator('[data-row-action="down"]');
-      } else {
-        await moveUp.click();
-        assert.equal(await target.inputValue(), saved.at(-1));
-        await target.fill('Edited saved row after reordering');
-        if (control === 'publication-enabled') {
-          target = rows.first().getByRole('checkbox');
-          restored = rows.last().getByRole('checkbox');
-        }
+  for (const control of ['creator-textbox', 'creator-move-up', 'creator-move-down', 'creator-move-down-boundary',
+    'publication-label', 'publication-enabled', 'publication-move-up', 'publication-move-down',
+    'publication-move-down-boundary', 'publication-delete', 'draft-only-creator']) {
+    const publication = control.startsWith('publication-');
+    await page.locator(publication ? '#settings-nav-patron' : '#settings-nav-workflow').click();
+    const rows = page.locator(publication ? '#publication-options-editor [data-domain-row]' : '#common-creators-editor [data-domain-row]');
+    const inputs = rows.getByRole('textbox');
+    const values = () => inputs.evaluateAll(nodes => nodes.map(node => node.value));
+    const saved = await values();
+    const moveUp = rows.last().locator('[data-row-action="up"]');
+    let target = inputs.first(), restored = inputs.last();
+    if (control === 'draft-only-creator') {
+      await rows.last().getByRole('button', { name: 'Delete' }).click();
+      await page.getByRole('button', { name: 'Add creator' }).click();
+      target = inputs.last(); restored = reload;
+      await target.fill(saved.at(-1));
+    } else if (control.endsWith('-move-up')) {
+      await inputs.last().fill('Edited saved row with focus on Move up');
+      target = restored = moveUp;
+    } else if (control.endsWith('-move-down') || control === 'publication-delete') {
+      await inputs.first().fill('Edited saved row with focus on an available action');
+      target = restored = rows.first().locator(control === 'publication-delete' ? '[data-row-action="delete"]' : '[data-row-action="down"]');
+    } else if (control.endsWith('-move-down-boundary')) {
+      await moveUp.click();
+      assert.equal(await inputs.first().inputValue(), saved.at(-1));
+      target = rows.first().locator('[data-row-action="down"]');
+    } else {
+      await moveUp.click();
+      assert.equal(await target.inputValue(), saved.at(-1));
+      await target.fill('Edited saved row after reordering');
+      if (control === 'publication-enabled') {
+        target = rows.first().getByRole('checkbox');
+        restored = rows.last().getByRole('checkbox');
       }
-
-      const readHeld = Promise.withResolvers();
-      beforeLibraryRead(() => readHeld.promise);
-      try {
-        await decideConfirmation(page, () => initiator.press('Enter'), dialog => dialog.accept());
-        await page.locator('#settings-refresh:disabled').waitFor();
-        for (let step = 0; step < 60 && !await target.evaluate(node => node === document.activeElement); step++) {
-          await page.keyboard.press(initiator === discard ? 'Shift+Tab' : 'Tab');
-        }
-        assert.equal((await prove(target)).fullVertical, true);
-      } finally {
-        beforeLibraryRead(null);
-        readHeld.resolve();
-      }
-
-      await page.locator('#settings-refresh:not(:disabled)').waitFor();
-      if (initiator === discard) await status.filter({ hasText: 'Settings changes discarded.' }).waitFor();
-      assert.deepEqual(await values(), saved);
-      if (control.endsWith('-move-down-boundary')) assert.equal(await rows.last().locator('[data-row-action="down"]').isDisabled(), true);
-      await assertHiddenSettingsFooter(page);
-      const operation = initiator === discard ? 'discard' : 'reload';
-      assert.equal(await restored.evaluate(node => node === document.activeElement), true, operation + ' restores ' + control);
-      assert.equal((await prove(restored)).fullVertical, true, control);
-      await scan('short-' + operation + '-' + control + '-focus');
     }
+
+    await reload.focus();
+    await withBackgroundReload(page, beforeLibraryRead, async () => {
+      for (let step = 0; step < 60 && !await target.evaluate(node => node === document.activeElement); step++) {
+        await page.keyboard.press('Tab');
+      }
+      assert.equal((await prove(target)).fullVertical, true);
+    });
+
+    assert.deepEqual(await values(), saved);
+    if (control.endsWith('-move-down-boundary')) assert.equal(await rows.last().locator('[data-row-action="down"]').isDisabled(), true);
+    await assertHiddenSettingsFooter(page);
+    assert.equal(await restored.evaluate(node => node === document.activeElement), true, 'Background reload restores ' + control);
+    assert.equal((await prove(restored)).fullVertical, true, control);
+    await scan('short-background-reload-' + control + '-focus');
   }
   await page.setViewportSize(viewport);
 }
 
-async function verifyShortPatronCodeDiscardFocus(page, prove, scan, beforeLibraryRead, setPatronCodeLookupAvailable) {
+async function verifyShortPatronCodeReloadFocus(page, prove, scan, beforeLibraryRead, setPatronCodeLookupAvailable) {
   const viewport = page.viewportSize();
   await page.setViewportSize({ width: 390, height: 260 });
   const label = page.locator('#common-authors-label');
   const savedLabel = await label.inputValue();
-  const discard = page.locator('#settings-discard');
-  const status = page.locator('#settings-message');
   const eligibility = page.locator('#patron-code-eligibility-enabled');
   const configuration = page.locator('#patron-code-configuration');
   const summary = configuration.locator('summary');
@@ -2207,35 +2216,25 @@ async function verifyShortPatronCodeDiscardFocus(page, prove, scan, beforeLibrar
 
   for (const [target, lookupAvailable] of [[page.locator('#patron-code-eligibility-message'), true], [picker, false]]) {
     assert.equal(await eligibility.isChecked(), false);
-    assert.equal(await status.textContent(), 'Settings changes discarded.');
     if (await configuration.evaluate(node => node.open)) await summary.press('Enter');
     const draftLabel = 'Edited while patron-code eligibility is disabled';
     await label.fill(draftLabel);
     setPatronCodeLookupAvailable(lookupAvailable);
-    const readHeld = Promise.withResolvers();
-    beforeLibraryRead(() => readHeld.promise);
-    try {
-      await decideConfirmation(page, () => discard.press('Enter'), dialog => dialog.accept());
-      await page.locator('#settings-refresh:disabled').waitFor();
-      assert.equal(await status.textContent(), 'Discarding settings changes...');
+    await withBackgroundReload(page, beforeLibraryRead, async () => {
       assert.equal(await label.inputValue(), draftLabel);
       await summary.press('Enter');
       for (let step = 0; step < 20 && !await target.evaluate(node => node === document.activeElement); step++) {
         await page.keyboard.press('Tab');
       }
       assert.equal((await prove(target)).fullVertical, true);
-    } finally {
-      beforeLibraryRead(null);
-      readHeld.resolve();
-    }
-    await status.filter({ hasText: 'Settings changes discarded.' }).waitFor();
+    });
     assert.equal(await label.inputValue(), savedLabel);
     assert.equal(await eligibility.isChecked(), false);
     await assertHiddenSettingsFooter(page);
     if (!lookupAvailable) assert.equal(await picker.isDisabled(), true);
     assert.equal(await configuration.evaluate(node => node.open), true);
     assert.equal((await prove(lookupAvailable ? target : summary)).fullVertical, true);
-    await scan(lookupAvailable ? 'short-discard-keeps-patron-code-focus' : 'short-discard-restores-patron-code-summary-focus');
+    await scan(lookupAvailable ? 'short-reload-keeps-patron-code-focus' : 'short-reload-restores-patron-code-summary-focus');
   }
   setPatronCodeLookupAvailable(true);
   await page.locator('#settings-refresh').click();
@@ -2439,6 +2438,886 @@ async function verifyPatronClipboard(page, prove, beforeLibraryRead) {
   await assertRetiredCopy('disposing Settings', () => page.evaluate(() => window.accessibilitySettings.dispose()));
 }
 
+async function verifySettingsReentry(page, prove, scan) {
+  // Mount the shipped shell for real navigation, consent and live-region ownership.
+  const { titleQueuePage } = require('../helpers/staff-controller.cjs');
+  const staff = { id: '20', role: 'super_admin', organizationId: 1, displayName: 'Fixture Staff', version: 'actor-v1' };
+  const reads = [], writes = [];
+  const library = settingsData('2');
+  let failure, pending;
+  await page.route('https://asap.test/staff/?*', route => route.fulfill({ path: path.join(frontend, 'staff/index.html') }));
+  await page.route('https://asap.test/api/asap/staff/**', async route => {
+    const request = route.request(), url = new URL(request.url());
+    const scope = url.searchParams.get('orgId');
+    switch (url.pathname.split('/').at(-1)) {
+      case 'session': return route.fulfill({ json: { authenticated: true, accessAllowed: true, staff, antiforgeryToken: 'fixture-token' } });
+      case 'email-readiness': return route.fulfill({ json: {} });
+      case 'counts': return route.fulfill({ json: { scope: 'all', openCount: 0, closedCount: 0 } });
+      case 'queue': return route.fulfill({ json: titleQueuePage(request.postDataJSON(), { items: [], organizations: [organizations[1]] }) });
+      case 'settings':
+        if (request.method() !== 'GET') {
+          writes.push(request.postDataJSON());
+          return route.fulfill({ status: 409, json: { code: 'stale_version' } });
+        }
+        reads.push(scope);
+        if (failure) return route.fulfill({ status: 503, json: { message: failure } });
+        if (pending) await pending.promise;
+        return route.fulfill({ json: scope === '2' ? library : settingsData(scope) });
+      default: return route.fallback();
+    }
+  });
+  await page.goto('https://asap.test/staff/?stage=settings&settingsScope=2#settings-patron', { waitUntil: 'networkidle' });
+  const note = page.locator('#patron-login-note'), save = page.locator('#settings-save');
+  const message = page.locator('#settings-message'), detail = page.locator('#settings-save-detail');
+  const queue = page.locator('[data-view="queue"]'), reload = page.locator('#settings-refresh');
+  const enter = async () => {
+    await page.locator('#settings-view-tab').press('Enter');
+    await note.waitFor();
+    assert.equal(await message.textContent(), '');
+    assert.equal(await detail.textContent(), '');
+    assert.equal(await page.locator('#app-status').textContent(), '');
+    await assertHiddenSettingsFooter(page);
+  };
+  await note.waitFor();
+  await queue.click();
+  await page.locator('#queue-view').waitFor();
+  library.version = 'external';
+  library.stored.libraryOverride.patron = { loginNote: 'Saved elsewhere' };
+  await enter();
+  assert.equal(await note.inputValue(), 'Saved elsewhere');
+  await note.fill('Conflicting edit');
+  await save.press('Enter');
+  await message.filter({ hasText: 'Your edits are retained' }).waitFor();
+  assert.deepEqual(writes.map(body => [body.orgId, body.version]), [['2', 'external']]);
+  await decideConfirmation(page, () => queue.click(), dialog => dialog.dismiss());
+  assert.equal(await note.inputValue(), 'Conflicting edit');
+  assert.equal(await save.isDisabled(), true);
+  await scan('conflict-canceled-departure');
+  await decideConfirmation(page, () => queue.click(), dialog => dialog.accept());
+  await page.locator('#queue-view').waitFor();
+  assert.doesNotMatch(await message.textContent(), /retained/);
+  await enter();
+  assert.equal(await note.inputValue(), 'Saved elsewhere');
+  failure = 'Reload unavailable';
+  await reload.press('Enter');
+  await message.filter({ hasText: failure }).waitFor();
+  await prove(reload);
+  await queue.click();
+  await page.locator('#queue-view').waitFor();
+  failure = null;
+  await enter();
+  await scan('recovered-library');
+
+  await page.locator('#settings-scope').selectOption('system');
+  await page.locator('#settings-save-scope').filter({ hasText: 'System level' }).waitFor({ state: 'attached' });
+  assert.equal(await note.inputValue(), '');
+  await note.fill('Draft awaiting discard');
+  pending = Promise.withResolvers();
+  try {
+    await confirmByKeyboard(page, page.locator('#settings-discard'));
+    await detail.filter({ hasText: 'Discarding settings changes...' }).waitFor();
+    await verifyReadLock(page, prove);
+    await note.focus();
+    assert.equal(await page.evaluate(() => document.activeElement.id), 'settings-cancel-loading');
+    assert.equal(await note.inputValue(), 'Draft awaiting discard');
+    assert.equal(await save.isDisabled(), true);
+    await page.locator('#settings-form').evaluate(form => form.requestSubmit());
+    assert.equal(await page.locator('#confirmation-dialog').isHidden(), true);
+    await scan('pending-discard-protects-draft');
+  } finally { pending.resolve(); }
+  await page.locator('#settings-refresh:not(:disabled)').waitFor();
+  await prove(reload);
+  assert.equal(await note.inputValue(), '');
+  await assertHiddenSettingsFooter(page);
+  assert.equal(await message.textContent(), 'Settings changes discarded.');
+  assert.deepEqual(reads, ['2', '2', '2', '2', '2', 'system', 'system']);
+  assert.equal(writes.length, 1);
+}
+
+async function verifyScopeDuringSave(page, scan, failRefresh) {
+  const old = Promise.withResolvers();
+  const writes = [], reads = [];
+  const pattern = /\/api\/asap\/staff\/settings\?orgId=/;
+  await page.route(pattern, async route => {
+    const request = route.request();
+    const scope = new URL(request.url()).searchParams.get('orgId');
+    reads.push(scope);
+    const snapshot = settingsData(scope);
+    if (reads.length === 2) {
+      await old.promise;
+    } else if (writes.length) {
+      if (failRefresh && reads.length === 3) return route.fulfill({ status: 503, json: { message: 'Refresh unavailable' } });
+      snapshot.version = scope + '-current';
+      snapshot.stored.configuredSystem.patron.loginNote = 'Saved System note';
+    }
+    return route.fulfill({ json: snapshot });
+  });
+  const endpoint = 'https://asap.test/api/asap/staff/settings';
+  await page.route(endpoint, route => {
+    const { orgId, version } = route.request().postDataJSON();
+    writes.push([orgId, version]);
+    return route.fulfill(orgId === 'system' ? { json: { code: 'saved', data: { orgId, version: 'ack' } } }
+      : { status: 409, json: { code: 'stale_version' } });
+  });
+  const note = page.locator('#patron-login-note'), save = page.locator('#settings-save');
+  const message = page.locator('#settings-message'), scope = page.locator('#settings-scope');
+  await page.goto('about:blank');
+  await page.goto('https://asap.test/staff/?stage=settings&settingsScope=system#settings-patron', { waitUntil: 'networkidle' });
+  try {
+    const [request] = await Promise.all([page.waitForRequest(/settings\?orgId=2$/), scope.selectOption('2')]);
+    await note.fill('Saved System note');
+    await save.press('Enter');
+    await message.filter({ hasText: failRefresh ? 'Refresh unavailable' : 'Settings saved.' }).waitFor();
+    await page.locator('#settings-form:not([aria-busy])').waitFor();
+    old.resolve();
+    const response = await request.response();
+    if (response) await response.finished();
+    await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
+    assert.equal(await note.inputValue(), 'Saved System note');
+    assert.equal(await scope.inputValue(), 'system');
+    assert.equal(await page.locator('#settings-form').evaluate(form => form.inert), failRefresh);
+    if (failRefresh) {
+      assert.match(await message.textContent(), /Refresh unavailable/);
+      await scan('obsolete-library-after-refresh-failure');
+      await page.locator('#settings-refresh').press('Enter');
+      await page.locator('#settings-form:not([inert])').waitFor();
+    }
+    assert.equal(await page.locator('#settings-version').inputValue(), 'system-current');
+    await scope.selectOption('2');
+    await page.waitForFunction(() => document.querySelector('#settings-version').value === '2-current');
+    assert.equal(await note.inputValue(), 'Saved System note');
+    await note.fill('Library draft');
+    await save.press('Enter');
+    await message.filter({ hasText: 'Your edits are retained' }).waitFor();
+    assert.deepEqual(writes, [['system', 'settings-v1'], ['2', '2-current']]);
+    assert.deepEqual(reads, failRefresh ? ['system', '2', 'system', 'system', '2'] : ['system', '2', 'system', '2']);
+  } finally {
+    old.resolve();
+    await page.unroute(pattern);
+    await page.unroute(endpoint);
+  }
+}
+
+async function verifyStaffOwnership(page, scan) {
+  const endpoint = 'https://asap.test/api/asap/staff/users';
+  const user = { id: '32', role: 'staff', organizationId: 2, active: true,
+    userPrincipalName: 'account@example.org', notificationEmail: 'account@example.org', displayName: 'Original', version: 'v1' };
+  const creates = [], saves = [];
+  let unavailable = true;
+  await page.route(endpoint, route => {
+    if (route.request().method() === 'POST') {
+      creates.push(route.request().postDataJSON());
+      return route.fulfill({ status: 400, json: { code: 'invalid_staff_user', message: 'Synthetic rejection' } });
+    }
+    if (unavailable) return route.fulfill({ status: 503, json: { message: 'Roster unavailable' } });
+    return route.fulfill({ json: { users: [user] } });
+  });
+  await page.route(endpoint + '/32', route => {
+    saves.push(route.request().postDataJSON());
+    Object.assign(user, { displayName: 'Updated', version: 'v2' });
+    return route.fulfill({ status: 409, json: { code: 'stale_version' } });
+  });
+  await page.goto('https://asap.test/staff/?stage=settings&settingsScope=system#settings-staff', { waitUntil: 'networkidle' });
+  const status = page.locator('#staff-access-status'), reload = page.locator('#settings-refresh');
+  const row = page.locator('[data-staff-id="32"]'), name = row.locator('input[type="text"]');
+  await status.filter({ hasText: 'Roster unavailable' }).waitFor();
+  unavailable = false;
+  await reload.click();
+  await row.waitFor();
+  assert.equal(await status.textContent(), '');
+  await row.locator('.settings-staff-summary').click();
+  await name.fill('Draft');
+  await row.getByRole('button', { name: 'Save changes' }).click();
+  await status.filter({ hasText: /409.*draft/ }).waitFor();
+  await decideConfirmation(page, () => reload.click(), dialog => dialog.dismiss());
+  assert.equal(await name.inputValue(), 'Draft');
+  assert.match(await status.textContent(), /409.*draft/);
+  Object.assign(user, { displayName: 'Current', version: 'v3' });
+  await decideConfirmation(page, () => reload.click(), dialog => dialog.accept());
+  await page.getByLabel('Display name for Current', { exact: true }).waitFor();
+  assert.equal(await name.inputValue(), 'Current');
+  assert.equal(await status.textContent(), '');
+  assert.deepEqual(saves.map(body => body.version), ['v1']);
+  await scan('staff-conflict-discarded');
+
+  const toggle = page.locator('#staff-add-toggle'), role = page.locator('#staff-add-role');
+  const submit = page.locator('#staff-add-submit'), email = page.locator('#staff-add-email');
+  await toggle.click();
+  await role.selectOption('super_admin');
+  await decideConfirmation(page, () => page.locator('[data-view="queue"]').click(), dialog => dialog.accept());
+  await page.locator('#queue-view').waitFor();
+  await page.locator('#settings-view-tab').press('Enter');
+  await row.waitFor();
+  await toggle.click();
+  await email.fill('fresh@example.org');
+  await submit.click();
+  await status.filter({ hasText: 'Synthetic rejection' }).waitFor();
+  assert.deepEqual(creates, [{ email: 'fresh@example.org', role: 'staff', organizationId: 2 }]);
+  await role.selectOption('super_admin');
+  await email.fill('intentional@example.org');
+  await Promise.all([page.waitForResponse(response => response.url() === endpoint && response.request().method() === 'POST'),
+    submit.click()]);
+  assert.deepEqual(creates.slice(1), [{ email: 'intentional@example.org', role: 'super_admin', organizationId: 1 }]);
+  await page.locator('#settings-form:not([inert])').waitFor();
+  await page.locator('#staff-add-cancel').click();
+  await toggle.click();
+  assert.equal(await role.inputValue(), 'staff');
+  assert.equal(await email.inputValue(), '');
+  assert.equal(await status.textContent(), '');
+  await scan('staff-create-fresh');
+}
+
+async function verifyStaffCleanupReentry(page, scan) {
+  const endpoint = 'https://asap.test/api/asap/staff/users';
+  const user = { id: '33', role: 'staff', organizationId: 2, active: true, displayName: 'Reassigned',
+    userPrincipalName: 'staff@example.org', notificationEmail: 'staff@example.org', version: 'v1' };
+  const saves = [];
+  let reads = 0;
+  const settings = settingsData('system');
+  settings.stored.systemSettings.enabledLibraryOrgIds = [2, 3];
+  await page.route('https://asap.test/api/asap/staff/settings?*', route => route.fulfill({ json: settings }));
+  await page.route('https://asap.test/api/asap/staff/organizations', route => route.fulfill({
+    json: { data: organizations.map(org => org.id === 3 ? { ...org, isActive: true } : org) }
+  }));
+  await page.route(endpoint, route => {
+    assert.equal(route.request().method(), 'GET');
+    reads++;
+    return route.fulfill({ json: { users: [user] } });
+  });
+  await page.route(endpoint + '/33', route => {
+    assert.equal(route.request().method(), 'PUT');
+    saves.push(route.request().postDataJSON());
+    Object.assign(user, { organizationId: 3, version: 'v2' });
+    return route.fulfill({ json: { user, cleanup: {
+      rulesDeactivated: 2, openTitleClaimsCleared: 3, openAdditionalCopyClaimsCleared: 4
+    } } });
+  });
+  await page.goto('about:blank');
+  await page.goto('https://asap.test/staff/?stage=settings&settingsScope=system#settings-staff', { waitUntil: 'networkidle' });
+  const row = page.locator('[data-staff-id="33"]'), cleanup = row.locator('.settings-cleanup-result');
+  const library = row.getByLabel('Library for Reassigned');
+  await row.locator('.settings-staff-summary').click();
+  await library.selectOption('3');
+  await row.getByRole('button', { name: 'Save changes' }).click();
+  await page.locator('#staff-access-status.success').waitFor();
+  const summary = 'Cleanup: 2 auto-claim rules deactivated; 3 open title claims cleared; 4 open additional-copy claims cleared.';
+  assert.equal(await cleanup.innerText(), summary);
+  assert.ok(await cleanup.isVisible());
+  await page.locator('[data-view="queue"]').click();
+  await page.locator('#queue-view').waitFor();
+  await page.locator('#settings-view-tab').press('Enter');
+  await library.waitFor();
+  assert.equal(await library.inputValue(), '3');
+  assert.equal(reads, 3);
+  assert.deepEqual(saves.map(body => [body.version, body.organizationId]), [['v1', 3]]);
+  assert.equal(await cleanup.innerText(), summary);
+  assert.ok(await cleanup.isVisible());
+  await scan('staff-cleanup-reentry');
+}
+
+async function staffLiveMessages(page) {
+  const regions = page.locator(':is([role="status"], [role="alert"], [aria-live="polite"], [aria-live="assertive"]):visible:not([aria-live="off"])');
+  return (await regions.allInnerTexts()).join('\n');
+}
+
+async function verifyStaffLibraryAfterFailure(page, scan) {
+  const settings = settingsData('system');
+  settings.stored.systemSettings.enabledLibraryOrgIds = [];
+  const pending = Promise.withResolvers(), writes = [];
+  await page.route('https://asap.test/api/asap/staff/organizations', route => route.fulfill({
+    json: { data: organizations.map(org => org.id === 2 ? { ...org, isActive: false } : org) }
+  }));
+  await page.route('https://asap.test/api/asap/staff/settings?*', route => route.fulfill({ json: settings }));
+  await page.route('https://asap.test/api/asap/staff/users**', async route => {
+    if (route.request().method() !== 'GET') {
+      writes.push(route.request().postDataJSON());
+      return route.fulfill({ status: 400, json: { code: 'invalid_staff_user', message: 'Synthetic rejection' } });
+    }
+    await pending.promise;
+    return route.fulfill({ status: 503, json: { message: 'Roster unavailable' } });
+  });
+  await page.goto('about:blank');
+  const form = page.locator('#staff-add-form'), library = form.getByRole('combobox', { name: 'Library' });
+  const role = form.getByRole('combobox', { name: 'Role' }), submit = page.locator('#staff-add-submit');
+  try {
+    await page.goto('https://asap.test/staff/?stage=settings&settingsScope=system#settings-staff');
+    await page.locator('#staff-add-toggle').click();
+    assert.equal(await library.inputValue(), '');
+    assert.equal(await role.inputValue(), 'staff');
+  } finally { pending.resolve(); }
+  const failure = page.getByText('Roster unavailable', { exact: true });
+  await failure.waitFor();
+  assert.match(await staffLiveMessages(page), /Roster unavailable/);
+  await page.locator('#staff-add-email').fill('new@example.org');
+  await submit.click();
+  const described = name => form.getByRole('combobox', { name, description: /no active library/i }).isVisible();
+  assert.ok(await library.evaluate(select => select === document.activeElement));
+  assert.deepEqual({
+    library: await described('Library'), role: await described('Role'),
+    announced: /no active library/i.test(await staffLiveMessages(page)),
+    rosterError: await failure.isVisible(), writes
+  }, { library: true, role: false, announced: true, rosterError: true, writes: [] });
+  await scan('staff-library-validation-after-roster-failure');
+  await role.selectOption('super_admin');
+  assert.equal(await library.isDisabled(), true);
+  assert.equal(await described('Library'), false);
+  assert.doesNotMatch(await page.locator('#settings-staff').innerText(), /no active library/i);
+  assert.ok(await failure.isVisible());
+  await submit.click();
+  await page.getByText(/Synthetic rejection/).first().waitFor();
+  assert.deepEqual(writes, [{ email: 'new@example.org', role: 'super_admin', organizationId: 1 }]);
+}
+
+async function verifyStaffEmailAfterRefresh(page, scan, source) {
+  const user = { id: '34', role: 'staff', organizationId: 2, active: false, displayName: 'Inactive account',
+    userPrincipalName: null, notificationEmail: 'notify@example.org', version: 'v1' };
+  const endpoint = 'https://asap.test/api/asap/staff/users', settings = 'https://asap.test/api/asap/staff/settings?*';
+  const pending = Promise.withResolvers(), writes = [];
+  let delay = false;
+  await page.route(settings, async route => {
+    if (delay && source === 'settings') await pending.promise;
+    return route.fulfill({ json: settingsData('system') });
+  });
+  await page.route(endpoint + '**', async route => {
+    if (route.request().method() !== 'GET') {
+      writes.push(route.request().method());
+      return route.fulfill({ status: 400, json: { code: 'invalid_staff_user' } });
+    }
+    if (delay && source === 'staff') await pending.promise;
+    return route.fulfill({ json: { users: [user] } });
+  });
+  await page.goto('about:blank');
+  await page.goto('https://asap.test/staff/?stage=settings&settingsScope=system#settings-staff', { waitUntil: 'networkidle' });
+  await page.locator('#staff-show-inactive').check();
+  const row = page.locator('[data-staff-id="34"]'), name = row.getByLabel('Display name for Inactive account');
+  const email = row.getByLabel('Email address for Inactive account'), save = row.getByRole('button', { name: 'Save changes' });
+  const checkEmail = async () => {
+    assert.equal(await email.inputValue(), '');
+    assert.ok(await row.getByRole('textbox', { name: /Email address/, description: /Used for sign-in and notifications/ }).isVisible());
+    assert.ok(await row.getByRole('textbox', { name: /Email address/, description: /Email address is required/ }).isVisible(),
+      source + ' refresh must keep the correction on the empty email');
+    assert.ok(await page.getByText('Email address is required.', { exact: true }).isVisible());
+  };
+  await row.locator('.settings-staff-summary').click();
+  await name.fill('Discard this edit');
+  await save.click();
+  await checkEmail();
+  assert.ok(await email.evaluate(input => input === document.activeElement));
+  assert.match(await staffLiveMessages(page), /Email address is required/);
+  const refresh = page.locator('#' + source + '-refresh');
+  delay = true;
+  try {
+    await Promise.all([page.waitForRequest(source === 'staff' ? endpoint : settings), confirmByKeyboard(page, refresh)]);
+    assert.equal(await name.inputValue(), 'Discard this edit');
+    await assert.rejects(row.locator('.settings-staff-actions .primary-button').click({ timeout: 350 }), /Timeout/);
+    if (source === 'staff') {
+      await page.locator('#settings-cancel-loading').press('Enter');
+      assert.ok(await refresh.evaluate(button => button === document.activeElement && !button.disabled));
+      assert.equal(await name.inputValue(), 'Discard this edit');
+      await checkEmail();
+    }
+  } finally { pending.resolve(); }
+  if (source === 'staff') await confirmByKeyboard(page, refresh);
+  await page.locator('#staff-refresh:enabled').waitFor();
+  assert.ok(await refresh.evaluate(button => button === document.activeElement));
+  assert.equal(await name.inputValue(), 'Inactive account');
+  assert.ok(await row.getByRole('button', { name: 'Cancel' }).isDisabled());
+  assert.ok(await save.isEnabled());
+  assert.deepEqual(writes, []);
+  await checkEmail();
+  await scan('staff-email-validation-after-' + source + '-refresh');
+}
+
+async function verifyStaffValidationRecovery(page, scan) {
+  const pending = Promise.withResolvers();
+  let reads = 0, writes = 0;
+  await page.route('https://asap.test/api/asap/staff/users', async route => {
+    if (route.request().method() !== 'GET') writes++;
+    if (++reads === 2) {
+      await pending.promise;
+      return route.fulfill({ status: 503, json: { message: 'Roster unavailable' } });
+    }
+    return route.fulfill({ json: { users: [] } });
+  });
+  await page.goto('about:blank');
+  await page.goto('https://asap.test/staff/?stage=settings&settingsScope=system#settings-staff', { waitUntil: 'networkidle' });
+  const refresh = page.locator('#staff-refresh'), email = page.locator('#staff-add-email');
+  const status = page.locator('#staff-access-status[role="status"][aria-live="polite"]');
+  const required = 'Email address is required.';
+  await page.locator('#staff-add-toggle').click();
+  await page.locator('#staff-add-submit').click();
+  assert.equal(await status.innerText(), required);
+  assert.ok(await email.evaluate(input => input === document.activeElement));
+  try {
+    await Promise.all([page.waitForRequest('**/staff/users'), refresh.press('Enter')]);
+    await assert.rejects(page.locator('#staff-add-cancel').click({ timeout: 350 }), /Timeout/);
+  } finally { pending.resolve(); }
+  await status.filter({ hasText: 'Roster unavailable' }).waitFor();
+  assert.match(await staffLiveMessages(page), /Roster unavailable/);
+  assert.ok(await page.getByRole('textbox', { name: 'Email address', description: /Used for sign-in and notifications/ }).isVisible());
+  const during = await page.getByText(required, { exact: true }).isVisible();
+  const described = await email.evaluate(input => input.ariaDescribedByElements.map(node => node.textContent));
+  await scan('staff-validation-failed-roster');
+  await refresh.click();
+  await page.locator('#staff-refresh:enabled').waitFor();
+  assert.equal(reads, 3);
+  assert.equal(writes, 0);
+  assert.ok(await email.isVisible());
+  assert.equal(await email.inputValue(), '');
+  assert.deepEqual([during, await status.innerText()], [true, required]);
+  assert.ok(described.includes(required));
+  assert.ok(await page.getByRole('textbox', { name: 'Email address', description: /Email address is required/ }).isVisible());
+  await scan('staff-validation-recovered-roster');
+  await email.fill('corrected@example.org');
+  assert.equal(await status.textContent(), '');
+  assert.equal(await email.getAttribute('aria-describedby'), 'staff-add-email-help');
+}
+
+async function verifyStaffDraftConflict(page, scan, outcome, account) {
+  const endpoint = 'https://asap.test/api/asap/staff/users';
+  const users = ['35', '36'].map(id => ({ id, role: 'staff', organizationId: 2, active: true, version: 'v1',
+    displayName: 'Account ' + id, userPrincipalName: id + '@example.org', notificationEmail: id + '@example.org' }));
+  const saved = { ...users[1], displayName: 'Intentional edit', version: 'v2' };
+  const updated = { ...users[0], displayName: 'Changed elsewhere', version: 'v2' };
+  const roster = account === 'changed' ? [updated, saved] : [saved];
+  const writes = [];
+  let reads = 0;
+  const routeStaff = route => {
+    const request = route.request();
+    if (request.method() === 'GET') {
+      assert.equal(request.url(), endpoint + '?orgId=2');
+      return route.fulfill({ json: { users: ++reads === 1 ? users : roster } });
+    }
+    writes.push([request.method(), request.url(), request.postDataJSON().version]);
+    if (outcome === 'uncertain') return route.fulfill({ status: 503, json: { message: 'Response lost' } });
+    return route.fulfill({ json: { user: saved, cleanup: {
+      rulesDeactivated: 0, openTitleClaimsCleared: 0, openAdditionalCopyClaimsCleared: 0
+    } } });
+  };
+  await page.route(endpoint + '**', routeStaff);
+  await page.goto('about:blank');
+  await page.goto('https://asap.test/staff/?stage=settings&settingsScope=2#settings-staff', { waitUntil: 'networkidle' });
+  const row = page.locator('[data-staff-id="35"]'), other = page.locator('[data-staff-id="36"]');
+  for (const account of [row, other]) await account.locator('.settings-staff-summary').click();
+  const email = row.getByLabel(/^Email address/), name = row.getByLabel(/^Display name/);
+  const save = row.getByRole('button', { name: 'Save changes' }), cancel = row.getByRole('button', { name: 'Cancel' });
+  const correction = page.getByText('Email address is required.', { exact: true });
+  await name.fill('Retained name');
+  await email.fill('');
+  await save.click();
+  assert.ok(await correction.isVisible());
+  assert.ok(await row.getByRole('textbox', { description: 'Used for sign-in and notifications. Email address is required.', exact: true }).isVisible());
+  if (outcome === 'successful' && account === 'changed') {
+    const peer = other.getByLabel(/^Email address/), add = page.locator('#staff-add-email');
+    await peer.fill('');
+    await other.getByRole('button', { name: 'Save changes' }).click();
+    assert.ok(await peer.evaluate(input => input === document.activeElement));
+    await page.locator('#staff-add-toggle').click();
+    await page.locator('#staff-add-submit').click();
+    assert.ok(await add.evaluate(input => input === document.activeElement));
+    const invalid = page.getByRole('textbox', { name: /^Email address/, description: /Used for sign-in and notifications.*Email address is required/ });
+    assert.equal(await invalid.count(), 3);
+    const ids = await invalid.evaluateAll(inputs => inputs.map(input =>
+      input.ariaDescribedByElements.find(node => node.textContent.includes('Email address is required')).id));
+    assert.equal(new Set(ids).size, 3);
+    await scan('staff-concurrent-email-corrections');
+    await add.press('Escape');
+    assert.equal(await invalid.count(), 2);
+    await peer.fill(users[1].userPrincipalName);
+    assert.equal(await invalid.count(), 1);
+    assert.ok(await row.getByRole('textbox', { description: /Email address is required/ }).isVisible());
+  }
+  assert.deepEqual(writes, []);
+  await other.getByLabel(/^Display name/).fill('Intentional edit');
+  await other.getByRole('button', { name: 'Save changes' }).click();
+  if (outcome === 'uncertain') {
+    await page.locator('#settings-message').filter({ hasText: /uncertain.*503/ }).waitFor();
+    await page.locator('#settings-form[inert]:not([aria-busy])').waitFor();
+    assert.equal(reads, 1);
+    await page.locator('#settings-refresh').press('Enter');
+  } else {
+    await page.locator('#staff-access-status.success').waitFor();
+  }
+  await page.locator('#settings-form:not([inert])').waitFor();
+  const guidance = account === 'changed'
+    ? 'Saved values changed elsewhere. Your draft is retained. Cancel to load the saved values before editing again.'
+    : 'This account is no longer in the current roster. Your draft is retained. Cancel to discard this draft.';
+  await row.getByText(guidance, { exact: true }).waitFor();
+  assert.equal(reads, 2);
+  assert.equal(await email.inputValue(), '');
+  assert.equal(await name.inputValue(), 'Retained name');
+  assert.ok(await save.isDisabled());
+  assert.ok(await cancel.isEnabled());
+  assert.equal(await correction.count(), 0);
+  assert.ok(await row.getByRole('textbox', { description: 'Used for sign-in and notifications.', exact: true }).isVisible());
+  await scan(account + '-staff-draft-' + outcome);
+  await cancel.click();
+  if (account === 'changed') {
+    assert.equal(await name.inputValue(), updated.displayName);
+    assert.equal(await email.inputValue(), updated.userPrincipalName);
+    assert.equal(await row.getByText(guidance).count(), 0);
+  } else assert.equal(await row.count(), 0);
+  assert.deepEqual(writes, [['PUT', endpoint + '/36', 'v1']]);
+  await page.unroute(endpoint + '**', routeStaff);
+}
+
+async function verifyStaffRejections(page, scan) {
+  const endpoint = 'https://asap.test/api/asap/staff/users';
+  const users = ['37', '38'].map(id => ({ id, role: 'staff', organizationId: 2, active: true, version: 'v1',
+    displayName: 'Pat Smith', userPrincipalName: id + '@example.org', notificationEmail: id + '@example.org' }));
+  const writes = [];
+  const routeStaff = async route => {
+    const request = route.request();
+    if (request.method() === 'GET') return route.fulfill({ json: { users } });
+    const { email, version } = request.postDataJSON();
+    writes.push([request.method(), email, version]);
+    if (email === 'corrected@example.org') {
+      users[1] = { ...users[1], userPrincipalName: email, notificationEmail: email, version: 'v2' };
+      return route.fulfill({ json: { user: users[1], cleanup: {
+        rulesDeactivated: 0, openTitleClaimsCleared: 0, openAdditionalCopyClaimsCleared: 0
+      } } });
+    }
+    return route.fulfill({ status: 409, json: { code: 'identity_already_exists' } });
+  };
+  await page.route(endpoint + '**', routeStaff);
+  await page.goto('about:blank');
+  await page.goto('https://asap.test/staff/?stage=settings&settingsScope=system#settings-staff', { waitUntil: 'networkidle' });
+  const status = page.locator('#staff-access-status');
+  const row = id => page.locator('[data-staff-id="' + id + '"]');
+  const restored = [];
+  for (const { id } of users) {
+    await row(id).locator('.settings-staff-summary').click();
+    await row(id).getByLabel(/^Email address/).fill('duplicate@example.org');
+    const save = row(id).getByRole('button', { name: 'Save changes' });
+    await Promise.all([page.waitForResponse(endpoint + '/' + id), save.press('Enter')]);
+    await page.locator('#settings-form:not([inert])').waitFor();
+    restored.push(await save.evaluate(button => button === document.activeElement));
+  }
+  const duplicate = status.getByText(/already exists/);
+  const messages = await duplicate.allInnerTexts();
+  await row('38').getByLabel(/^Email address/).fill('corrected@example.org');
+  await row('38').getByRole('button', { name: 'Save changes' }).click();
+  await status.filter({ hasText: /Staff changes saved/ }).waitFor();
+  assert.equal(await duplicate.count(), 1);
+  const color = locator => locator.evaluate(element => getComputedStyle(element).color);
+  const distinct = await color(duplicate) !== await color(status.getByText(/Staff changes saved/));
+  assert.deepEqual({ restored, messages: new Set(messages).size, distinct },
+    { restored: [true, true], messages: 2, distinct: true });
+  assert.deepEqual(writes, [['PUT', 'duplicate@example.org', 'v1'], ['PUT', 'duplicate@example.org', 'v1'],
+    ['PUT', 'corrected@example.org', 'v1']]);
+  await scan('staff-same-name-rejection-and-success');
+  await page.unroute(endpoint + '**', routeStaff);
+}
+
+async function verifyStaffRecovery(page, scan) {
+  const users = ['30', '31'].map(id => ({ id, role: 'staff', organizationId: 2, active: true,
+    userPrincipalName: id + '@example.org', notificationEmail: null, displayName: 'Account ' + id, version: 'v1' }));
+  const writes = [];
+  let reads = 0, sessionUnavailable = false;
+  const session = 'https://asap.test/api/asap/staff/session';
+  const staff = { id: '20', tenantId: 'fixture-tenant', role: 'super_admin', organizationId: 1, displayName: 'Fixture Staff', version: 'actor-v1' };
+  const failedCheck = Promise.withResolvers();
+  await page.route(session, async route => {
+    if (sessionUnavailable) return route.fulfill(await failedCheck.promise);
+    return route.fulfill({ json: { authenticated: true, accessAllowed: true, staff, antiforgeryToken: 'fixture-token' } });
+  });
+  await page.route('https://asap.test/api/asap/staff/users', route => {
+    reads++;
+    if (reads === 2 || reads === 3) return route.fulfill({ status: 503, json: { message: 'Roster review unavailable' } });
+    return route.fulfill({ json: { users } });
+  });
+  await page.route('https://asap.test/api/asap/staff/users/30', route => {
+    writes.push([route.request().method(), route.request().postDataJSON()]);
+    return route.fulfill({ status: 503, json: { message: 'Response lost' } });
+  });
+  await page.goto('about:blank');
+  await page.goto('https://asap.test/staff/?stage=settings&settingsScope=system#settings-staff', { waitUntil: 'networkidle' });
+  const name = id => page.getByLabel('Display name for Account ' + id, { exact: true });
+  for (const { id } of users) {
+    await page.locator('[data-staff-id="' + id + '"] .settings-staff-summary').click();
+    await name(id).fill('Draft ' + id);
+  }
+  const header = page.locator('#settings-message'), status = page.locator('#app-status');
+  const queue = page.locator('[data-view="queue"]');
+  const settings = page.locator('#settings-view');
+  const checkResolved = async () => {
+    assert.equal(await header.textContent(), '');
+    assert.doesNotMatch(await status.textContent(), /uncertain/i);
+    assert.equal(await page.locator('#staff-access-status').textContent(), '');
+    assert.doesNotMatch(await settings.ariaSnapshot(), /Roster review unavailable/);
+  };
+  await decideConfirmation(page, () => page.locator('#settings-discard').press('Enter'), dialog => dialog.accept());
+  const issue = page.locator('#settings-roster-status');
+  await issue.filter({ hasText: /refresh roster/i }).waitFor();
+  assert.match(await issue.textContent(), /Roster review unavailable/);
+  for (const { id } of users) assert.equal(await name(id).inputValue(), 'Draft ' + id);
+  const save = page.locator('[data-staff-id="30"]').getByRole('button', { name: 'Save changes' });
+  sessionUnavailable = true;
+  await save.press('Enter');
+  // Let the inert editor lose native focus before the session check finishes.
+  await page.waitForFunction(() => document.querySelector('#settings-form').inert && document.activeElement === document.body);
+  failedCheck.resolve({ status: 503, json: { message: 'Session check unavailable' } });
+  await page.locator('#staff-access-status').filter({ hasText: 'Session check unavailable' }).waitFor();
+  assert.doesNotMatch(await staffLiveMessages(page), /uncertain|may have committed/i);
+  assert.deepEqual(writes, []);
+  assert.equal(await name('30').inputValue(), 'Draft 30');
+  assert.ok(await save.evaluate(button => button === document.activeElement && !button.disabled && !button.closest('[inert]')));
+  await scan('session-check-failed-before-staff-save');
+  sessionUnavailable = false;
+  await save.press('Enter');
+  await header.filter({ hasText: 'uncertain' }).waitFor();
+  assert.match(await issue.innerText(), /staff drafts.*reload settings/i);
+  assert.match(await status.textContent(), /uncertain.*503/);
+  await page.locator('#settings-form[inert]:not([aria-busy])').waitFor();
+  assert.equal(await page.evaluate(() => document.activeElement.id), 'settings-refresh', 'Uncertain Save leaves keyboard access to recovery');
+  await page.locator('#settings-refresh').press('Enter');
+  await page.locator('#staff-verification-status').filter({ hasText: /Roster review unavailable/ }).waitFor();
+  assert.equal(await page.locator('#settings-form').evaluate(form => form.inert), true);
+  const locked = (await accessibleNodes(page)).filter(node => node.role.value === 'StaticText')
+    .map(node => node.name.value).join(' ');
+  assert.match(locked, /uncertain/i);
+  assert.match(locked, /reload settings/i);
+  assert.doesNotMatch(locked, /refresh roster/i);
+  assert.ok(locked.includes('Roster review unavailable'), 'The locked roster failure must reach the accessibility tree');
+  await scan('locked-staff-review-failed');
+  await page.locator('#settings-refresh').press('Enter');
+  await page.locator('#settings-form:not([inert])').waitFor();
+  assert.equal(reads, 4);
+  assert.equal(await issue.textContent(), '');
+  for (const { id } of users) assert.equal(await name(id).inputValue(), 'Draft ' + id);
+  await checkResolved();
+  await name('31').fill('Still editing');
+  await scan('recovered-staff-with-competing-draft');
+  await decideConfirmation(page, () => queue.click(), dialog => dialog.dismiss());
+  assert.equal(await name('31').inputValue(), 'Still editing');
+  await decideConfirmation(page, () => queue.click(), dialog => dialog.accept());
+  await page.locator('#queue-view').waitFor();
+  await page.locator('#settings-view-tab').press('Enter');
+  await name('31').waitFor();
+  assert.equal(await name('31').inputValue(), 'Account 31');
+  await checkResolved();
+  assert.deepEqual(writes, [['PUT', { version: 'v1', email: '30@example.org', displayName: 'Draft 30', role: 'staff', organizationId: 2 }]]);
+  assert.equal(reads, 5, 'Reentry adds one fresh roster read');
+  // Retire the tenant-bound session before restoring the ordinary shell fixture.
+  await page.goto('about:blank');
+  await page.unroute(session);
+}
+
+function confirmByKeyboard(page, opener) {
+  return decideConfirmation(page, () => opener.press('Enter'), async () => {
+    await page.keyboard.press('Tab');
+    await page.keyboard.press('Enter');
+  });
+}
+
+// Chromium omits inert descendants from its accessibility tree. DOM snapshots can include them.
+async function accessibleNodes(page) {
+  const evidence = await page.context().newCDPSession(page);
+  try {
+    const { nodes } = await evidence.send('Accessibility.getFullAXTree');
+    return nodes.filter(node => !node.ignored);
+  } finally { await evidence.detach(); }
+}
+
+async function verifyReadLock(page, prove, rosterOnly = false) {
+  assert.equal(await page.locator('#settings-form').evaluate(form => form.inert), !rosterOnly,
+    'Only a global read locks ordinary settings');
+  assert.equal(await page.locator('.settings-staff-roster').evaluate(node => Boolean(node.closest('[inert]'))), true,
+    'An explicit read protects mounted staff editors through roster acceptance');
+  for (const id of ['settings-refresh', 'staff-refresh']) {
+    assert.ok(await page.locator('#' + id).isDisabled(), id + ' must not supersede an authorized read');
+  }
+  const discard = page.locator('#settings-discard');
+  assert.ok(await discard.isDisabled() || await discard.evaluate(node => Boolean(node.closest('[inert]'))));
+  const cancel = page.getByRole('button', { name: 'Cancel loading', exact: true });
+  assert.ok((await prove(cancel)).fullVertical);
+  const progress = page.locator((rosterOnly ? '#settings-roster-status' : '#settings-message') + '[role="status"][aria-live="polite"]');
+  const message = await progress.innerText();
+  assert.match(message, /loading|discarding|refreshing/i);
+  const tree = await accessibleNodes(page);
+  assert.ok(tree.some(node => node.role.value === 'StaticText' && node.name.value.includes(message)), message);
+  assert.ok(tree.some(node => node.role.value === 'button' && node.name.value === 'Cancel loading'));
+  assert.ok(!tree.some(node => node.role.value === 'button' && node.name.value === 'Add staff'));
+  return cancel;
+}
+
+async function verifyUnavailableCancel(page, prove, scan) {
+  const endpoint = 'http://asap.test/api/asap/staff/users';
+  const account = { id: '30', displayName: 'Example 30 v1', userPrincipalName: '30@example.org',
+    notificationEmail: '30@example.org', role: 'staff', organizationId: 2, active: true, version: 'v1' };
+  const peer = { ...account, id: '31', displayName: 'Peer', userPrincipalName: '31@example.org', notificationEmail: '31@example.org' };
+  const writes = [];
+  const refresh = page.locator('#staff-refresh');
+  const row = page.locator('[data-staff-id="30"]');
+  for (const [action, result] of [['staff-refresh', 'empty'], ['settings-refresh', 'failed'],
+    ['settings-discard', 'incomplete'], ['settings-refresh', 'canceled'], [null, 'peer'], [null, 'idle']]) {
+    const gate = Promise.withResolvers();
+    const remaining = result === 'peer' ? [peer] : [];
+    let reads = 0, stopped = false;
+    const routeStaff = async route => {
+      const request = route.request();
+      if (request.method() !== 'GET') {
+        writes.push([request.method(), request.url(), request.postDataJSON()]);
+        return route.fulfill({ status: 409, json: { code: 'stale_version' } });
+      }
+      if (++reads === 1) return route.fulfill({ json: { users: [account, ...remaining] } });
+      if (reads === 3) {
+        await gate.promise;
+        if (stopped) return;
+        if (result === 'failed') return route.fulfill({ status: 503, json: { message: 'Roster unavailable' } });
+        if (result === 'incomplete') return route.fulfill({ json: { users: [{}] } });
+      }
+      return route.fulfill({ json: { users: remaining } });
+    };
+    await page.route(endpoint + '**', routeStaff);
+    try {
+      await refresh.press('Enter');
+      await row.locator('.settings-staff-summary').press('Enter');
+      await row.getByLabel(/^Display name/).fill('New Name');
+      await row.getByRole('button', { name: 'Save changes' }).press('Enter');
+      await row.getByText(/no longer in the current roster/).waitFor();
+      await page.locator('#settings-form:not([inert])').waitFor();
+      assert.deepEqual(writes.splice(0), [['PUT', endpoint + '/30', { version: 'v1', displayName: 'New Name',
+        email: '30@example.org', role: 'staff', organizationId: 2 }]]);
+      if (action) {
+        const note = page.locator('#patron-login-note');
+        const globalRead = action !== 'staff-refresh';
+        if (globalRead) {
+          await page.locator('#settings-nav-patron').press('Enter');
+          await note.fill('Retain this configuration draft');
+          await page.locator('#settings-nav-staff').press('Enter');
+          await page.route('**/api/asap/staff/settings?orgId=system', route => route.fulfill({
+            json: { ...settingsData('system'), version: 'unaccepted-v2' }
+          }), { times: 1 });
+        }
+        const [request] = await Promise.all([page.waitForRequest(endpoint), confirmByKeyboard(page, page.locator('#' + action))]);
+        const cancel = await verifyReadLock(page, prove, action === 'staff-refresh');
+        await row.locator('button', { hasText: 'Cancel' }).dispatchEvent('click');
+        assert.equal(await row.locator('input[type="text"]').inputValue(), 'New Name');
+        assert.equal(await page.locator('#settings-version').inputValue(), 'settings-v1');
+        if (globalRead) assert.equal(await note.inputValue(), 'Retain this configuration draft');
+        if (result === 'canceled') await cancel.press('Enter');
+        if (result === 'failed') await page.locator('#settings-nav-patron').press('Enter');
+        const focus = await page.evaluate(() => document.activeElement.id);
+        gate.resolve();
+        const response = await request.response();
+        if (response) await response.finished();
+        await page.waitForFunction(() => !document.querySelector('#staff-refresh').disabled && !document.querySelector('#settings-refresh').disabled);
+        assert.equal(reads, 3);
+        assert.deepEqual(writes, []);
+        if (result === 'empty') {
+          assert.equal(await row.count(), 0);
+          await prove(refresh);
+          await assertHiddenSettingsFooter(page);
+          await scan('discard-unavailable-empty');
+          continue;
+        }
+        if (result === 'failed') assert.equal(await page.evaluate(() => document.activeElement.id), focus);
+        else await prove(page.locator('#' + action));
+        if (result !== 'canceled') {
+          const feedback = await page.locator('#settings-roster-status').innerText();
+          assert.match(feedback, result === 'failed' ? /Roster unavailable/ : /incomplete/);
+          assert.match(feedback, /retained/i);
+          assert.match(feedback, /refresh roster/i);
+        }
+        assert.equal(await page.locator('#settings-version').inputValue(), 'settings-v1');
+        assert.equal(await note.inputValue(), 'Retain this configuration draft');
+        if (result !== 'failed') await page.locator('#settings-nav-patron').press('Enter');
+        await note.fill('');
+        await page.locator('#settings-nav-staff').press('Enter');
+        assert.equal(await row.getByLabel(/^Display name/).inputValue(), 'New Name');
+      }
+      const other = page.locator('[data-staff-id="31"]');
+      if (remaining.length) {
+        await other.locator('.settings-staff-summary').press('Enter');
+        await other.getByLabel(/^Display name/).fill('Unrelated draft');
+      }
+      await row.getByRole('button', { name: 'Cancel' }).press('Enter');
+      assert.equal(await row.count(), 0);
+      await prove(refresh);
+      assert.equal(await page.locator('#settings-discard').isVisible(), Boolean(remaining.length));
+      assert.equal(reads, action ? 3 : 2);
+      assert.deepEqual(writes, []);
+      await scan('cancel-unavailable-' + result);
+      if (remaining.length) {
+        assert.equal(await other.getByLabel(/^Display name/).inputValue(), 'Unrelated draft');
+        await other.getByRole('button', { name: 'Cancel' }).press('Enter');
+      }
+      await page.locator('#staff-refresh:enabled').waitFor();
+    } finally {
+      stopped = true;
+      gate.resolve();
+      await page.unroute(endpoint + '**', routeStaff);
+    }
+  }
+  await refresh.press('Enter');
+  await page.locator('#staff-refresh:enabled').waitFor();
+}
+
+async function verifyAutomaticDecisions(page, prove, scan) {
+  const endpoint = 'http://asap.test/api/asap/staff/users';
+  const refresh = page.locator('#staff-refresh');
+  const dialog = page.locator('#confirmation-dialog');
+  const deactivate = page.getByRole('button', { name: 'Deactivate', exact: true });
+  const writes = [];
+  const reject = route => {
+    const request = route.request();
+    writes.push([request.method(), request.url(), request.postDataJSON()]);
+    return route.fulfill({ status: 400, json: { code: 'invalid_version' } });
+  };
+  await page.route(endpoint + '/*', reject);
+  await page.locator('.settings-staff-summary').press('Enter');
+  for (const [change, users] of [['unchanged', [fixtureStaff]], ['version', [{ ...fixtureStaff, version: 'user-v2' }]], ['absent', []]]) {
+    if (change === 'absent') {
+      await page.locator('#staff-add-toggle').click();
+      await page.locator('#staff-add-submit').click();
+    }
+    await page.locator('#settings-nav-patron').press('Enter');
+    const pending = Promise.withResolvers();
+    await page.route(endpoint, async route => {
+      await pending.promise;
+      await route.fulfill({ json: { users } });
+    }, { times: 1 });
+    try {
+      await Promise.all([page.waitForRequest(endpoint), page.locator('#settings-nav-staff').press('Enter')]);
+      assert.ok(await page.locator('#settings-cancel-loading').isHidden());
+      await deactivate.press('Enter');
+      await dialog.waitFor();
+    } finally { pending.resolve(); }
+    await page.locator('#staff-refresh:enabled').waitFor();
+    if (change === 'unchanged') {
+      // The modal must remain actionable after the identical response.
+      assert.ok(await dialog.isVisible());
+      await scan('unchanged-automatic-roster-confirmation');
+    } else {
+      await dialog.waitFor({ state: 'hidden' });
+      assert.equal(writes.length, change === 'version' ? 1 : 2);
+      if (change === 'absent') break;
+      await deactivate.press('Enter');
+      await dialog.waitFor();
+    }
+    await page.keyboard.press('Tab');
+    await Promise.all([page.waitForResponse(endpoint + '/20'), page.keyboard.press('Enter')]);
+    await page.locator('#staff-access-status').filter({ hasText: /Refresh roster to obtain the current staff version/ }).waitFor();
+    await page.locator('#settings-form:not([inert])').waitFor();
+  }
+  await page.unroute(endpoint + '/*', reject);
+  assert.deepEqual(writes, [['DELETE', endpoint + '/20', { version: 'user-v1' }],
+    ['DELETE', endpoint + '/20', { version: 'user-v2' }]]);
+  assert.equal(await page.locator('.settings-staff-row').count(), 0);
+  await prove(refresh);
+  const status = page.locator('#staff-access-status');
+  assert.match(await status.innerText(), /no longer/i);
+  assert.match(await status.innerText(), /Email address is required/);
+  await page.locator('#settings-nav-patron').press('Enter');
+  await page.locator('#settings-nav-staff').press('Enter');
+  await page.locator('#staff-refresh:enabled').waitFor();
+  await page.locator('.settings-staff-summary').waitFor();
+  assert.doesNotMatch(await status.innerText(), /no longer/i);
+  assert.ok(await page.getByRole('textbox', { name: 'Email address', description: /Email address is required/ }).isVisible());
+  await page.locator('#staff-add-cancel').press('Enter');
+}
+
 async function runSourceComponents(artifacts) {
   await fs.mkdir(artifacts, { recursive: true });
   const axe = await fs.readFile(require.resolve('axe-core/axe.min.js'), 'utf8');
@@ -2462,12 +3341,12 @@ async function runSourceComponents(artifacts) {
     let tomChoicesAvailable = true, shortFooterFixtures = false;
     let patronCodeLookupAvailable = true;
     let savedPatronOverrides, savedCommonCreators, libraryVersion = 'settings-v1', systemSaveFixture;
-    let rosterRead, releaseRosterRead, beforeLibraryRead;
+    let configurationRead, rosterRead, releaseRosterRead, beforeLibraryRead;
     let organizationCatalog = organizations;
     try {
       await context.route('**/*', async route => {
         const url = new URL(route.request().url());
-        if (url.origin !== 'http://asap.test') { external.push(url.href); return route.abort(); }
+        if (!['http://asap.test', 'https://asap.test'].includes(url.origin)) { external.push(url.href); return route.abort(); }
         if (url.pathname === '/api/asap/staff/session') return route.fulfill({ json: { authenticated: true, antiforgeryToken: 'fixture-token' } });
         if (url.pathname === '/api/asap/staff/settings') {
           if (route.request().method() !== 'GET') {
@@ -2490,6 +3369,7 @@ async function runSourceComponents(artifacts) {
             }
             return route.fulfill({ json: { code: 'saved', data: { orgId: body.orgId, version: 'settings-v2' } } });
           }
+          if (configurationRead) await configurationRead;
           const scope = url.searchParams.get('orgId');
           const data = scope === 'system' && systemSaveFixture || settingsData(scope);
           if (shortFooterFixtures) {
@@ -2546,10 +3426,7 @@ async function runSourceComponents(artifacts) {
         if (url.pathname === '/api/asap/staff/users') {
           if (route.request().method() !== 'GET') { writes.push({ staff: route.request().postDataJSON() }); return route.fulfill({ status: 400, json: { message: 'Unexpected staff mutation in the presentation fixture.' } }); }
           if (rosterRead) await rosterRead;
-          return route.fulfill({ json: { canAssignSuperAdmin: true, users: [
-          { id: '20', displayName: 'Fixture Staff', userPrincipalName: 'fixture@example.org', notificationEmail: 'fixture@example.org',
-            role: 'staff', organizationId: 2, active: true, version: 'user-v1' }
-        ] } });
+          return route.fulfill({ json: { canAssignSuperAdmin: true, users: [fixtureStaff] } });
         }
         if (url.pathname === '/staff/') return route.fulfill({ contentType: 'text/html', body: html });
         const file = path.resolve(frontend, `.${decodeURIComponent(url.pathname)}`);
@@ -2632,6 +3509,84 @@ async function runSourceComponents(artifacts) {
       assert.equal(await resetTrigger.isHidden(), true);
       if (configuration.name === 'desktop') {
         await captureView('clean-system-settings');
+        await page.locator('#settings-nav-staff').press('Enter');
+        await page.locator('#staff-refresh:enabled').waitFor();
+        await verifyAutomaticDecisions(page, prove, scan);
+        await verifyUnavailableCancel(page, prove, scan);
+        await page.locator('.settings-staff-summary').press('Enter');
+        const name = page.getByLabel('Display name for Fixture Staff');
+        const discard = page.locator('#settings-discard');
+        const refreshRoster = page.locator('#staff-refresh');
+        const loginNote = page.locator('#patron-login-note');
+        for (const action of [reload, refreshRoster]) {
+          await name.fill('Pending discard');
+          rosterRead = new Promise(resolve => { releaseRosterRead = resolve; });
+          try {
+            await Promise.all([page.waitForRequest('**/api/asap/staff/users'), confirmByKeyboard(page, action)]);
+            await verifyReadLock(page, prove, action === refreshRoster);
+            await assert.rejects(name.click({ timeout: 350 }), /Timeout/);
+            // Queued events bypass the browser's inert hit testing and native disabled checks.
+            for (const control of [reload, discard, refreshRoster, page.locator('#staff-add-toggle'),
+              page.locator('.settings-staff-editor .danger-button'), page.locator('.settings-staff-actions .primary-button')]) {
+              await control.dispatchEvent('click');
+            }
+            assert.equal(await page.locator('#confirmation-dialog').isHidden(), true);
+            assert.ok(await page.locator('#staff-add-form').isHidden());
+            assert.equal(await name.inputValue(), 'Pending discard');
+            assert.ok(await discard.isVisible());
+            await scan('locked-' + await action.getAttribute('id'));
+            if (action === refreshRoster) {
+              await page.locator('#settings-nav-patron').press('Enter');
+              await loginNote.fill('An unrelated draft');
+              await loginNote.press('End');
+            }
+          } finally {
+            releaseRosterRead();
+            rosterRead = null;
+          }
+          if (action === refreshRoster) {
+            await page.locator('#staff-refresh:enabled').waitFor({ state: 'attached' });
+            await prove(loginNote);
+            assert.equal(await loginNote.inputValue(), 'An unrelated draft');
+            await loginNote.fill('');
+            await page.locator('#settings-nav-staff').press('Enter');
+            await page.locator('#staff-refresh:enabled').waitFor();
+          } else await prove(action);
+          await footer.waitFor({ state: 'hidden' });
+          assert.equal(await name.inputValue(), 'Fixture Staff');
+          await scan('footer-focus-after-' + await action.getAttribute('id'));
+        }
+        // Deliberate focus departure survives either barrier, even when the footer disappears.
+        for (const action of [reload, discard]) {
+          const gate = Promise.withResolvers();
+          const endpoint = action === reload ? '**/api/asap/staff/settings?orgId=system' : '**/api/asap/staff/users';
+          if (action === reload) await name.fill('Discard on reload');
+          else {
+            await page.locator('#settings-nav-patron').press('Enter');
+            await loginNote.fill('Only a configuration edit');
+            await Promise.all([page.waitForResponse(endpoint), page.locator('#settings-nav-staff').press('Enter')]);
+            await page.locator('#staff-refresh:enabled').waitFor();
+          }
+          if (action === reload) configurationRead = gate.promise;
+          else rosterRead = gate.promise;
+          try {
+            await Promise.all([page.waitForRequest(endpoint), confirmByKeyboard(page, action)]);
+            await verifyReadLock(page, prove);
+            assert.ok(await discard.isVisible());
+            if (action === discard) {
+              assert.equal(await loginNote.inputValue(), 'Only a configuration edit');
+            }
+            await page.locator('#settings-save-title').click();
+            assert.equal(await page.evaluate(() => document.activeElement.tagName), 'BODY');
+          } finally {
+            gate.resolve();
+            configurationRead = rosterRead = null;
+          }
+          await footer.waitFor({ state: 'hidden' });
+          await page.locator('#staff-refresh:enabled').waitFor();
+          assert.equal(await page.evaluate(() => document.activeElement.tagName), 'BODY', 'Leave deliberate focus departure alone');
+        }
+        await page.locator('#settings-nav-start').press('Enter');
         organizationCatalog = organizations.slice(0, 1);
         await reload.click();
         await page.locator('#settings-save-detail').filter({ hasText: 'The organization list is unavailable or incomplete.' }).waitFor();
@@ -3213,9 +4168,10 @@ async function runSourceComponents(artifacts) {
       await page.keyboard.press('Tab');
       await prove(rowSummary);
       await page.keyboard.press('Enter'); await page.keyboard.press('Tab');
-      const email = row.locator('input[type="email"]'); await page.keyboard.type('x'); await prove(email);
+      const email = row.locator('input[type="email"]'); await page.keyboard.press('Control+a'); await page.keyboard.type('x'); await prove(email);
       assert.equal(await footer.isVisible(), true);
-      assert.match(await page.locator('#settings-save-detail').innerText(), /Save changes in each staff editor/);
+      assert.equal(await email.inputValue(), 'x');
+      assert.match(await page.locator('#settings-save-detail').innerText(), /correct invalid staff entries or cancel/i);
       if (rosterRead) {
         const draftEmail = await email.inputValue();
         assert.notEqual(draftEmail, 'fixture@example.org');
@@ -3274,18 +4230,38 @@ async function runSourceComponents(artifacts) {
       assert.equal(await role.inputValue(), 'admin'); await prove(role);
       await row.getByRole('button', { name: 'Cancel', exact: true }).click();
       const rowCancel = row.getByRole('button', { name: 'Cancel', exact: true });
-      await email.fill(''); await row.getByRole('button', { name: 'Save changes', exact: true }).click();
-      assert.equal(await page.locator('#staff-access-status').textContent(), 'Email address is required.');
+      const interruption = rosterRead ? 'Edits changed during roster reload. The new roster was not applied.' : '';
+      const staffStatus = page.locator('#staff-access-status');
+      const requireEmail = async () => {
+        await email.fill(''); await row.getByRole('button', { name: 'Save changes', exact: true }).click();
+        await prove(email);
+        assert.ok(await row.getByRole('textbox', { name: /Email address/,
+          description: /Used for sign-in and notifications\. Email address is required\./ }).isVisible());
+        assert.match(await staffLiveMessages(page), /Email address is required\./);
+        if (interruption) assert.ok(await staffStatus.getByText(interruption, { exact: true }).isVisible());
+      };
+      const checkRetired = async () => {
+        assert.deepEqual(await email.evaluate(input => input.ariaDescribedByElements.map(node => node.textContent)),
+          ['Used for sign-in and notifications.']);
+        assert.doesNotMatch(await page.locator('#settings-staff').textContent(), /Email address is required/);
+        assert.equal(await staffStatus.textContent(), interruption);
+      };
+      await requireEmail();
       await rowCancel.click(); await prove(email);
       assert.equal(await email.inputValue(), 'fixture@example.org');
       assert.equal(await page.evaluate(() => window.accessibilitySettings.isDirty()), false);
-      assert.equal(await page.locator('#staff-access-status').textContent(), '', 'Row Cancel retires its owned required notice.');
-      await email.fill(''); await row.getByRole('button', { name: 'Save changes', exact: true }).click();
+      await checkRetired();
+      await requireEmail();
       await page.keyboard.press('Escape'); await prove(row.locator('.settings-staff-summary'));
       assert.equal(await email.inputValue(), '', 'Row Escape retains its draft.');
       assert.equal(await page.evaluate(() => window.accessibilitySettings.isDirty()), true);
-      assert.equal(await page.locator('#staff-access-status').textContent(), '', 'Row Escape retires its owned required notice.');
+      await checkRetired();
       await row.locator('.settings-staff-summary').press('Enter'); await rowCancel.click();
+      if (interruption) {
+        await page.locator('#staff-refresh').click();
+        await page.locator('#staff-refresh:enabled').waitFor();
+        assert.equal(await staffStatus.textContent(), '', 'A successful roster refresh resolves the interruption.');
+      }
       await page.locator('#staff-add-toggle').click(); // Give the edge-click setup page scroll room at desktop height too.
       await email.fill('pointer-draft@example.org');
       await page.evaluate(() => document.getElementById('staff-show-inactive').focus({ preventScroll: true }));
@@ -3438,7 +4414,7 @@ async function runSourceComponents(artifacts) {
         await verifyShortDiscardFeedback(page, prove, scan, callback => { beforeLibraryRead = callback; });
         await verifyShortConflictDiscardFeedback(page, prove, scan, callback => { beforeLibraryRead = callback; });
         await verifyShortSavedRowReloadFocus(page, prove, scan, callback => { beforeLibraryRead = callback; });
-        await verifyShortPatronCodeDiscardFocus(page, prove, scan, callback => { beforeLibraryRead = callback; },
+        await verifyShortPatronCodeReloadFocus(page, prove, scan, callback => { beforeLibraryRead = callback; },
           available => { patronCodeLookupAvailable = available; });
         await verifyShortFormSaveFocus(page, prove, scan, writes);
         await verifyShortLocalSaveValidation(page, prove, scan, writes, evidence);
@@ -3521,6 +4497,23 @@ async function runSourceComponents(artifacts) {
       if (configuration.name === 'desktop' || configuration.name === 'mobile') {
         await verifyPatronClipboard(page, prove, callback => { beforeLibraryRead = callback; });
         receipt.clipboardOwnership = true;
+      }
+      if (configuration.name === 'desktop') {
+        await verifySettingsReentry(page, prove, scan);
+        await verifyScopeDuringSave(page, scan, false);
+        await verifyScopeDuringSave(page, scan, true);
+        for (const outcome of ['successful', 'uncertain']) {
+          await verifyStaffDraftConflict(page, scan, outcome, 'unavailable');
+          await verifyStaffDraftConflict(page, scan, outcome, 'changed');
+        }
+        await verifyStaffRejections(page, scan);
+        await verifyStaffRecovery(page, scan);
+        await verifyStaffOwnership(page, scan);
+        await verifyStaffEmailAfterRefresh(page, scan, 'staff');
+        await verifyStaffEmailAfterRefresh(page, scan, 'settings');
+        await verifyStaffLibraryAfterFailure(page, scan);
+        await verifyStaffCleanupReentry(page, scan);
+        await verifyStaffValidationRecovery(page, scan);
       }
       assert.deepEqual(errors, []); assert.deepEqual(external, []); states.push(receipt);
       await fs.writeFile(path.join(artifacts, `${configuration.name}.json`), JSON.stringify(receipt, null, 2));

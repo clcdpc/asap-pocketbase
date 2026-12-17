@@ -3834,6 +3834,8 @@ async function runNavigationSupport(browser, args, axeSource, report) {
     assert.equal(await page.locator('#clear-branding-logo').isDisabled(), true,
       'A conflicting Settings version cannot clear the saved logo before explicit resolution');
     assert.equal(await page.locator('#save-branding-logo').isDisabled(), true);
+    assert.doesNotMatch(await page.locator('#branding-preview-source').textContent(), /Save the image to publish/i,
+      'A conflicted preview must not direct staff to a locked Save action');
     assert.equal(await page.locator('#settings-save-title').textContent(), 'Conflict; edits retained');
     const conflictLayout = await settingsLayout(page);
     assertBoundedSettings(conflictLayout);
@@ -4220,7 +4222,7 @@ async function runStaffRoster(browser, args, axeSource, report) {
     assert.equal(await inactiveRow.isHidden(), true);
     assert.equal(await mountedInactive.evaluate(input => input.willValidate), false);
     assert.equal(await page.locator('#settings-save-title').textContent(), 'Unsaved changes');
-    assert.equal(await page.locator('#settings-save-detail').innerText(), 'Save changes in each staff editor, or cancel the edits.');
+    assert.match(await page.locator('#settings-save-detail').innerText(), /correct invalid staff entries or cancel/i);
     await capture('desktop', 'staff-roster-inactive-draft-hidden');
     await page.keyboard.press('Space');
     assert.equal(await mountedInactive.evaluate(input => input === document.querySelector(`[data-staff-id="${input.closest('article').dataset.staffId}"] input[type="email"]`)), true);

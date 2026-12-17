@@ -44,11 +44,11 @@ function settingsData(organizationId, version, prefix) {
     branding: { hasLogo: false, altText: null }
   };
   return {
-    orgId: String(organizationId),
+    orgId: organizationId === 1 ? 'system' : String(organizationId),
     version,
     organization: { id: organizationId, name: prefix + ' Library', abbreviation: prefix, active: true, version },
     stored: {
-      systemSettings: { enabledLibraryOrgIds: [2, 3], libraryOrgIds: [2, 3] },
+      systemSettings: { patronEmbedAllowedOrigins: [], enabledLibraryOrgIds: [2, 3], libraryOrgIds: [2, 3] },
       polaris: {},
       configuredSystem: configured,
       libraryOverride: organizationId === 1 ? null : {
@@ -197,6 +197,8 @@ async function flush() {
       await flush();
       assert.strictEqual(scope.value, '2');
 
+      const prepared = await controller.prepareScope('3');
+      assert.equal(prepared.isCurrent(), true);
       const libraryTwoDraft = document.getElementById('patron-login-note');
       libraryTwoDraft.value = 'Draft for library two';
       libraryTwoDraft.dispatchEvent(new dom.window.Event('input', { bubbles: true }));
@@ -207,6 +209,7 @@ async function flush() {
       document.getElementById('settings-form').dispatchEvent(new dom.window.Event('submit', { bubbles: true, cancelable: true }));
       await saveFinished;
       assert.strictEqual(saveRequestCount, 1);
+      assert.equal(prepared.isCurrent(), false, 'admission retires even a completed scope read');
       assert.strictEqual(signalOldSettingsGet.aborted, true);
       releaseOldSettingsGet();
       await obsoleteLoad;
@@ -306,8 +309,7 @@ async function flush() {
           const organizationId = decodeURIComponent(requestUrl.split('orgId=')[1]);
           const data = settingsData(organizationId === 'system' ? 1 : 2,
             `${organizationId}-version`, organizationId === 'system' ? 'System' : 'Two');
-          if (organizationId === 'system') data.orgId = 'system';
-          else if (mutation === 'clear') {
+          if (organizationId !== 'system' && mutation === 'clear') {
             data.stored.libraryOverride.branding.hasLogo = true;
             data.effective.hasLogo = true;
           }

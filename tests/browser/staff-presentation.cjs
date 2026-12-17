@@ -68,7 +68,7 @@ async function verifyPolarisSettings(page, width, scope, scan, report) {
   };
   const saveRoute = async route => {
     const body = route.request().postDataJSON(); posted.push(body);
-    if (saveRejected) return route.fulfill({ status: 400, json: { message: 'Polaris replacement rejected.' } });
+    if (saveRejected) return route.fulfill({ status: 400, json: { code: 'settings_invalid', message: 'Polaris replacement rejected.' } });
     if (body.polaris?.apiKey) savedKey = true;
     if (body.polaris?.adminPassword) savedPassword = true;
     await route.fulfill({ status: 200, json: { code: 'saved', data: { orgId: body.orgId, version: `polaris-browser-${++version}` } } });
@@ -82,14 +82,15 @@ async function verifyPolarisSettings(page, width, scope, scan, report) {
   const syncRoute = async route => {
     if (syncReply === 'pending') await new Promise(resolve => { releaseSync = resolve; syncStarted?.(); });
     await route.fulfill(syncReply === 'uncertain' ? { status: 503, json: { message: 'Fixture provider unavailable.' } }
-      : syncReply === 'rejected' ? { status: 400, json: { message: 'Organizations could not be synchronized because the provider rejected this configuration. Review the saved system integration settings before trying again.' } }
+      : syncReply === 'rejected' ? { status: 400, json: { code: 'polaris_organizations_invalid', message: 'Organizations could not be synchronized because the provider rejected this configuration. Review the saved system integration settings before trying again.' } }
         : { status: 200, json: { code: 'synced', data: { received: 4, changed: 1 } } });
   };
   await page.route('**/api/asap/staff/settings?*', settingsRoute);
   await page.route('**/api/asap/staff/settings', saveRoute);
   await page.route('**/api/asap/staff/polaris/test', testRoute);
   await page.route('**/api/asap/staff/organizations/sync', syncRoute);
-  const ready = () => page.waitForFunction(() => !document.getElementById('settings-form').inert &&
+  const ready = () => page.waitForFunction(() => document.getElementById('settings-form').checkVisibility() &&
+    !document.getElementById('settings-form').inert &&
     !document.getElementById('settings-refresh').disabled);
   const reload = async () => { await page.locator('#settings-refresh').click(); await ready(); };
   const save = async () => { await page.locator('#settings-save').click(); await ready(); };
@@ -200,7 +201,10 @@ async function verifyPolarisSettings(page, width, scope, scan, report) {
     await local('#polaris-test-result', 'Testing saved Polaris connection...');
     await page.locator('#profile-button').click(); await page.locator('#profile-view:not([hidden])').waitFor();
     testReply = 'success'; releaseTest();
+    // The hidden form can still be enabled while the return GET is pending.
+    const returnVersion = `polaris-browser-${++version}`;
     await page.locator('[data-view="settings"]').click(); await ready();
+    assert.equal(await page.locator('#settings-version').inputValue(), returnVersion);
     assert.equal(await page.locator('#polaris-test-result').textContent(), '', 'retired diagnostic feedback stays cleared after returning');
     assert.equal(await page.locator('#polaris-action-announcement').textContent(), '');
     report.polarisSettings.push({ width, scope, blankReplacements: true, savedFlags: true,

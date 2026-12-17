@@ -4,6 +4,7 @@ const fs = require('node:fs/promises');
 const path = require('node:path');
 const { checkpoint, nativeZoom, visibleEvidence } = require('../helpers/accessibility.cjs');
 const { openPatronCodeConfiguration } = require('../helpers/workflow-settings.cjs');
+const { api } = require('../helpers/settings-api.cjs');
 const { decideConfirmation } = require('../../browser/confirmation.cjs');
 const { runLibraryFormatRuleDrafts } = require('../../browser/settings-format-rule-drafts.cjs');
 const { verifyInheritanceInteractions } = require('../../browser/settings-inheritance-interactions.cjs');
@@ -25,18 +26,6 @@ async function open(t, scope, section = 'patron') {
   await ready(t.page, scope);
   await t.page.locator(`#settings-nav-${section}`).click();
   return read(t, scope);
-}
-async function api(t, method, url, data, status = 200) {
-  // Page fetch uses the ordinary session/antiforgery and the runner's request
-  // guard, including read-only mode. Do not install native-harness identities.
-  const response = await t.page.evaluate(async ({ method, url, data }) => {
-    const session = await (await fetch('/api/asap/staff/session')).json();
-    const response = await fetch(url, { method, headers: { 'Content-Type': 'application/json',
-      'X-ASAP-Antiforgery': session.antiforgeryToken }, ...(data === undefined ? {} : { body: JSON.stringify(data) }) });
-    return { status: response.status, text: await response.text() };
-  }, { method, url, data });
-  assert.equal(response.status, status, `Expected ${method} ${url} status`);
-  return JSON.parse(response.text);
 }
 const read = (t, scope) => api(t, 'GET', `${settingsPath}?orgId=${scope}`);
 async function post(t, scope, values) {
@@ -189,6 +178,7 @@ const scenarios = [
     const empty = async route => {
       const response = await route.fetch(), data = await response.json();
       data.effective.formats = []; data.stored.configuredSystem.formats = []; data.stored.formatRules = [];
+      data.stored.formats = [];
       await route.fulfill({ response, json: data });
     };
     await t.page.route('**/api/asap/staff/settings?orgId=system', empty);
