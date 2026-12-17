@@ -76,15 +76,15 @@ export async function authorizedJson(path, options = {}) {
   } catch (error) {
     if (!dispatched && error instanceof Error) error.beforeDispatch = true;
     options.signal?.throwIfAborted();
-    // The session observers retire the workspace synchronously. Only this
-    // request's explicit refusal can settle its outcome before they run.
-    if (dispatched && error instanceof HttpError && !error.outcomeUnknown &&
-        (error.status === 401 && error.response?.code === 'staff_session_invalid' ||
-         error.status === 403 && error.response?.code === 'staff_scope_forbidden' && error.response.accessAllowed === false)) {
-      onAccessRejected?.();
+    // Settle this operation before synchronous retirement. An action-level
+    // refusal can leave the session active, but an unknown reply proves nothing.
+    if (dispatched && onAccessRejected && error instanceof HttpError && [401, 403].includes(error.status)) {
+      const refusal = error.status === 401 ? 'staff_session_invalid' : 'staff_scope_forbidden';
+      if (!error.outcomeUnknown && error.response?.code === refusal) onAccessRejected();
+      else error.outcomeUnknown = true;
     }
-    if (error && error.status === 401 && error.response?.code !== 'staff_session_changed' &&
-        sessionInvalidHandler) sessionInvalidHandler(error);
+    // Only loadStaffSession can have already delivered local identity loss.
+    if (error?.status === 401 && !sessionInvalidated) sessionInvalidHandler?.(error);
     if (error?.status === 403 && error.response?.accessAllowed === false && accessUnavailableHandler) accessUnavailableHandler(error);
     throw error;
   }

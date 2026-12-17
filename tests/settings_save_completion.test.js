@@ -37,7 +37,7 @@ function settingsData(note, version, formats = []) {
     commonCreators: emptySet,
     allowedPatronCodeIds: emptySet,
     providers: [],
-    formats,
+    formats: [],
     templates: [],
     branding: { hasLogo: false, altText: 'System alt' }
   };

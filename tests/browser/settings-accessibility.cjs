@@ -36,9 +36,9 @@ function settingsData(scope) {
     publicationOptions: empty,
     commonCreators: { exists: true, values: ['Fixture creator one', `A long fixture creator name ${'catalog label '.repeat(10)}`] },
     allowedPatronCodeIds: { exists: true, values: [1, 2] },
-    providers: [], formats: [], templates: [], branding: { hasLogo: false, altText: 'Fixture' } };
+    providers: [], formats: [], templates, branding: { hasLogo: false, altText: 'Fixture' } };
   return { orgId: scope, version: 'settings-v1', organization: scope === 'system' ? null : { id: 2, name: 'Library Two', active: true },
-    stored: { systemSettings: { enabledLibraryOrgIds: [2], libraryOrgIds: organizations.slice(1).map(row => row.id) }, polaris: {},
+    stored: { systemSettings: { patronEmbedAllowedOrigins: [], enabledLibraryOrgIds: [2], libraryOrgIds: organizations.slice(1).map(row => row.id) }, polaris: {},
       configuredSystem: configured, libraryOverride: scope === 'system' ? null : {
         workflow: null, patron: null, email: null,
         publicationOptions: empty, commonCreators: { exists: false, values: [] }, allowedPatronCodeIds: empty,

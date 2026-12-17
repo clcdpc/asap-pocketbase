@@ -78,7 +78,7 @@ const { JSDOM } = require('jsdom');
           allowedPatronCodeIds: emptySet,
           providers: [],
           formats: [],
-          templates: []
+          templates: storedTemplates.slice(1)
         },
         origins: [],
         providers: [],
@@ -203,7 +203,8 @@ const { JSDOM } = require('jsdom');
     assert.strictEqual(lineage.querySelector('.settings-template-preview-body').textContent, systemTemplate.body,
       'An explicit blank library override previews its inherited runtime fallback.');
 
-    editors.populate({ ...data, stored: { ...data.stored, templates: storedTemplates.filter(item => item.id !== '21') } }, false);
+    editors.populate({ ...data, stored: { ...data.stored, templates: storedTemplates.filter(item => item.id !== '21'),
+      libraryOverride: { ...data.stored.libraryOverride, templates: [storedTemplates[2]] } } }, false);
     const inherited = document.querySelector('#email-templates-editor [data-template-kind="lineage"]');
     const templateOrder = () => [...document.querySelectorAll('#email-templates-editor [data-domain-row]')]
       .map(row => row.dataset.templateUiId);
@@ -307,6 +308,7 @@ const { JSDOM } = require('jsdom');
       body: '  Raw line one\r\nRaw line two  ', sortOrder: index < 4 ? 0 : (index - 3) * 100 }));
     const populateOrdered = (values, system = true) => systemEditors.populate({ ...data, orgId: system ? 'system' : '2',
       stored: { ...data.stored, configuredSystem: { ...completeSystem, templates: values.filter(item => item.organizationId === '1') },
+        libraryOverride: { ...data.stored.libraryOverride, templates: values.filter(item => item.organizationId === '2') },
         templates: [...values].reverse() } }, system);
     const orderKeys = () => [...document.querySelectorAll('#email-templates-editor [data-domain-row]')]
       .map(row => row.dataset.templateKey);

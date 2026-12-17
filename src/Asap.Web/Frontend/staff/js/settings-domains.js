@@ -336,11 +336,12 @@ function validateProviders(values, description, libraryOverride = false) {
 
 function validateFormats(values, description) {
   const codes = new Set();
+  const ids = new Set();
   for (const format of values) {
     const code = clean(property(format, 'code'));
     const id = property(format, 'id');
     const behavior = property(format, 'messageBehavior');
-    if (!isRecord(format) || !code || codes.has(code) || !validPositiveIdentity(id) ||
+    if (!isRecord(format) || !code || codes.has(code) || !validPositiveIdentity(id) || ids.has(String(id)) ||
         behavior != null && !MESSAGE_BEHAVIORS.includes(behavior) ||
         property(format, 'isEnabled') !== undefined && typeof property(format, 'isEnabled') !== 'boolean') {
       throw new Error(`The ${description} snapshot is malformed. Reload settings before saving.`);
@@ -352,19 +353,25 @@ function validateFormats(values, description) {
       }
     }
     codes.add(code);
+    ids.add(String(id));
     if (property(format, 'customFields') !== undefined) {
       validateCustomRuleMap(property(format, 'customFields'), `${description} format ${code} customFields`);
     }
   }
 }
 
-function validateRawFormats(values, description) {
+function validateRawFormats(values, description, owner) {
   const overrides = values.filter(value => property(value, 'kind') === 'systemOverride');
-  validateFormats(values.filter(value => property(value, 'kind') !== 'systemOverride'), description);
+  const owned = values.filter(value => property(value, 'kind') !== 'systemOverride');
+  validateFormats(owned, description);
+  if (owned.some(value => String(property(value, 'ownerOrganizationId')) !== owner ||
+      property(value, 'kind') != null && property(value, 'kind') !== (owner === '1' ? 'system' : 'custom'))) {
+    throw new Error(`The ${description} owner snapshot is malformed. Reload settings before saving.`);
+  }
   const identities = new Set();
   for (const value of overrides) {
     const id = property(value, 'materialFormatId');
-    if (!validPositiveIdentity(id) || identities.has(String(id)) ||
+    if (owner === '1' || !validPositiveIdentity(id) || identities.has(String(id)) ||
         String(property(value, 'ownerOrganizationId')) !== '1' ||
         typeof property(value, 'version') !== 'string' || !clean(property(value, 'version')) ||
         property(value, 'code') !== null) {
@@ -374,29 +381,43 @@ function validateRawFormats(values, description) {
   }
 }
 
-function validateCollectionMetadata(stored, configured, libraryOverride, effective, system, organizationId) {
-  const providerOverrides = new Set(array(property(libraryOverride, 'providers')).map(value => String(property(value, 'id'))));
-  const storedProviders = new Map(property(stored, 'providers').map(value => [String(property(value, 'id')), value]));
+function validateCollectionMetadata(stored, configured, libraryOverride, effective) {
+  const byId = values => new Map(values.map(value => [String(property(value, 'id')), value]));
+  const providers = byId(property(configured, 'providers'));
+  const providerOverrides = byId(array(property(libraryOverride, 'providers')));
+  const storedProviders = byId(property(stored, 'providers'));
   for (const value of property(effective, 'externalSearchProviders')) {
     const id = String(property(value, 'id'));
     const storedValue = storedProviders.get(id);
     const overridden = property(value, 'overridden');
-    if (!storedValue || typeof overridden !== 'boolean' ||
-        overridden !== (!system && providerOverrides.has(id)) ||
+    const key = property(value, 'key');
+    const overrideKey = property(providerOverrides.get(id), 'key');
+    if (!storedValue || key !== property(storedValue, 'key') || key !== property(providers.get(id), 'key') ||
+        overrideKey != null && key !== overrideKey || overridden !== providerOverrides.has(id) ||
         property(storedValue, 'overridden') !== overridden) {
       throw new Error('The effective provider override metadata snapshot is malformed. Reload settings before saving.');
     }
+    providers.delete(id);
+    providerOverrides.delete(id);
+    storedProviders.delete(id);
   }
-  if (storedProviders.size !== property(effective, 'externalSearchProviders').length) {
+  if (providers.size || providerOverrides.size || storedProviders.size) {
     throw new Error('The effective provider override metadata snapshot is incomplete. Reload settings before saving.');
   }
-  const owned = new Map(property(configured, 'formats').map(value => [String(property(value, 'id')), value]));
+  // Override row IDs have their own namespace. Join on the System format
+  // reference and consume each original and stored identity exactly once.
+  const owned = byId(property(configured, 'formats'));
   const overrides = new Map();
   for (const value of array(property(libraryOverride, 'formats'))) {
-    if (property(value, 'kind') === 'systemOverride') overrides.set(String(property(value, 'materialFormatId')), value);
-    else owned.set(String(property(value, 'id')), value);
+    if (property(value, 'kind') === 'systemOverride') {
+      overrides.set(String(property(value, 'materialFormatId')), value);
+    } else {
+      const id = String(property(value, 'id'));
+      if (owned.has(id)) throw new Error('The format identity snapshot is malformed. Reload settings before saving.');
+      owned.set(id, value);
+    }
   }
-  const storedFormats = new Map(property(stored, 'formats').map(value => [String(property(value, 'id')), value]));
+  const storedFormats = byId(property(stored, 'formats'));
   for (const value of property(effective, 'formats')) {
     const id = String(property(value, 'id'));
     const original = owned.get(id);
@@ -405,7 +426,11 @@ function validateCollectionMetadata(stored, configured, libraryOverride, effecti
     const owner = String(property(value, 'ownerOrganizationId'));
     const version = property(value, 'version');
     const overridden = property(value, 'overridden');
-    if (!original || !storedValue || !['1', String(organizationId)].includes(owner) ||
+    const code = property(value, 'code');
+    if (!original || !storedValue || override && owner !== '1' ||
+        code !== property(original, 'code') || code !== property(storedValue, 'code') ||
+        property(value, 'label') !== property(storedValue, 'label') ||
+        property(value, 'label') !== (property(override, 'label') ?? property(original, 'label')) ||
         owner !== String(property(original, 'ownerOrganizationId')) ||
         owner !== String(property(storedValue, 'ownerOrganizationId')) ||
         typeof overridden !== 'boolean' || overridden !== Boolean(override) ||
@@ -414,16 +439,20 @@ function validateCollectionMetadata(stored, configured, libraryOverride, effecti
         version !== property(override || original, 'version') || version !== property(storedValue, 'version')) {
       throw new Error('The effective format owner, version, or override metadata snapshot is malformed. Reload settings before saving.');
     }
+    owned.delete(id);
+    storedFormats.delete(id);
+    overrides.delete(id);
   }
-  if (storedFormats.size !== property(effective, 'formats').length ||
-      [...overrides.keys()].some(id => !storedFormats.has(id))) {
+  if (owned.size || storedFormats.size || overrides.size) {
     throw new Error('The effective format metadata snapshot is incomplete. Reload settings before saving.');
   }
 }
 
-function validateTemplates(values, description) {
+function validateTemplates(values, description, owner) {
   const keys = new Set();
+  const templates = new Map();
   for (const template of values) {
+    const id = stringId(property(template, 'id'));
     const key = property(template, 'templateKey') ?? property(template, 'key');
     const organizationId = property(template, 'organizationId');
     const sourceId = property(template, 'sourceTemplateId');
@@ -431,14 +460,17 @@ function validateTemplates(values, description) {
     const text = [property(template, 'displayName'), property(template, 'subject') ?? property(template, 'subjectTemplate'),
       property(template, 'body') ?? property(template, 'bodyTemplate')];
     if (!isRecord(template) || typeof key !== 'string' || !clean(key) || keys.has(identity) ||
-        !validPositiveIdentity(property(template, 'id')) || !validPositiveIdentity(organizationId) ||
+        !validPositiveIdentity(property(template, 'id')) || templates.has(id) || !validPositiveIdentity(organizationId) ||
+        owner && String(organizationId) !== owner ||
         sourceId != null && !validPositiveIdentity(sourceId) ||
         text.some(value => value != null && typeof value !== 'string') ||
         ['enabled', 'isCustom'].some(name => property(template, name) !== undefined && typeof property(template, name) !== 'boolean')) {
       throw new Error(`The ${description} snapshot is malformed. Reload settings before saving.`);
     }
     keys.add(identity);
+    templates.set(id, { identity, sourceId: stringId(sourceId), custom: property(template, 'isCustom'), version: property(template, 'version') });
   }
+  return templates;
 }
 
 function validateAutoClaimRules(values, formats) {
@@ -467,7 +499,7 @@ export function validateEditorSnapshot(data, system) {
       !Array.isArray(property(configured, 'formats'))) {
     throw new Error('The settings snapshot is incomplete. Reload settings before saving.');
   }
-  const libraryOverride = property(stored, 'libraryOverride');
+  const libraryOverride = system ? null : property(stored, 'libraryOverride');
   if (!system && (!isRecord(libraryOverride) || !Array.isArray(property(libraryOverride, 'formats')))) {
     throw new Error('The selected library settings snapshot is incomplete. Reload settings before saving.');
   }
@@ -497,12 +529,46 @@ export function validateEditorSnapshot(data, system) {
         throw new Error(`The selected library ${key} snapshot is incomplete. Reload settings before saving.`);
       }
     }
+    // A replacement starts from the selected raw set. An explicit empty
+    // override and an absent override have different effective values.
+    const selected = snapshotSet(librarySet?.exists ? librarySet : systemSet);
+    const compare = (view, expected, project = value => value, unordered = false) => {
+      const values = property(view, key);
+      if (values === undefined) return;
+      const actual = array(values).map(project);
+      if (unordered) actual.sort();
+      if (!Array.isArray(values) || actual.length !== expected.length ||
+          actual.some((value, index) => value !== expected[index])) {
+        throw new Error(`The ${key} snapshot is malformed. Reload settings before saving.`);
+      }
+    };
     if (key === 'publicationOptions') {
       validateSnapshotOptions(property(systemSet, 'values'), `system ${key}`);
       if (!system) validateSnapshotOptions(property(librarySet, 'values'), `library ${key}`);
+      const rows = property(stored, key);
+      if (rows !== undefined) {
+        const defaults = snapshotSet(systemSet);
+        const all = [...defaults, ...snapshotSet(librarySet)];
+        if (!Array.isArray(rows) || rows.length !== all.length || rows.some((row, index) =>
+          String(property(row, 'organizationId')) !== String(index < defaults.length ? 1 : property(data, 'orgId')) ||
+          property(row, 'id') !== property(all[index], 'id') || property(row, 'label') !== property(all[index], 'label') ||
+          (property(row, 'enabled') !== false) !== (property(all[index], 'enabled') !== false))) {
+          throw new Error('The stored publication options snapshot is malformed. Reload settings before saving.');
+        }
+      }
+      compare(effective, selected.filter(row => property(row, 'enabled') !== false).map(row => property(row, 'label')));
     } else if (key === 'commonCreators') {
       validateCreatorSnapshot(property(systemSet, 'values'), `system ${key}`);
       if (!system) validateCreatorSnapshot(property(librarySet, 'values'), `library ${key}`);
+      const creator = row => typeof row === 'string' ? row : property(row, 'value');
+      compare(effective, selected.map(creator));
+      // The stored list uses the System rows if the library has no rows.
+      compare(stored, snapshotSet(librarySet).length ? selected.map(creator) : snapshotSet(systemSet).map(creator));
+    } else {
+      const code = row => normalizePatronCodeId(property(row, 'id') ?? row);
+      const expected = selected.map(code).sort();
+      compare(stored, expected, code, true);
+      compare(effective, expected, code, true);
     }
   }
   for (const key of ['providers', 'formats', 'templates']) {
@@ -523,20 +589,27 @@ export function validateEditorSnapshot(data, system) {
     [property(stored, 'formats'), 'stored format'],
     [property(effective, 'formats'), 'effective format']
   ]) validateFormats(collection, description);
-  validateRawFormats(property(configured, 'formats'), 'system format');
-  if (!system) validateRawFormats(property(libraryOverride, 'formats'), 'library override format');
-  validateCollectionMetadata(stored, configured, libraryOverride, effective, system,
-    system ? 1 : property(data, 'orgId'));
-  for (const [collection, description] of [
-    [property(configured, 'templates'), 'system template'],
-    [property(stored, 'templates'), 'stored template']
-  ]) validateTemplates(collection, description);
-  if (!system) validateTemplates(property(libraryOverride, 'templates'), 'library override template');
+  validateRawFormats(property(configured, 'formats'), 'system format', '1');
+  if (!system) validateRawFormats(property(libraryOverride, 'formats'), 'library override format', String(property(data, 'orgId')));
+  validateCollectionMetadata(stored, configured, libraryOverride, effective);
+  const templates = validateTemplates(property(stored, 'templates'), 'stored template');
+  for (const scope of [configured, libraryOverride]) {
+    if (!scope) continue;
+    const owner = scope === configured ? '1' : String(property(data, 'orgId'));
+    for (const [id, raw] of validateTemplates(property(scope, 'templates'), 'configured template', owner)) {
+      const row = templates.get(id);
+      if (!row || row.identity !== raw.identity || row.sourceId !== raw.sourceId ||
+          row.custom !== raw.custom || row.version !== raw.version) {
+        throw new Error('The stored template snapshot is malformed. Reload settings before saving.');
+      }
+      templates.delete(id);
+    }
+  }
+  if (templates.size) throw new Error('The configured template snapshot is incomplete. Reload settings before saving.');
   validateAutoClaimRules(property(stored, 'autoClaimRules'), property(effective, 'formats'));
   const origins = property(stored, 'origins');
   if (!Array.isArray(origins)) throw new Error('The embed-origin snapshot is incomplete. Reload settings before saving.');
-  for (const value of origins) {
-    const origin = typeof value === 'string' ? value : isRecord(value) ? property(value, 'origin') : null;
+  for (const origin of origins) {
     if (typeof origin !== 'string' || !clean(origin)) {
       throw new Error('The embed-origin snapshot is malformed. Reload settings before saving.');
     }
@@ -565,18 +638,20 @@ export function validateEditorSnapshot(data, system) {
   }
 
   const definitions = property(stored, 'customFields');
-  const fieldKeys = new Set();
-  const validateFields = (values, keys) => {
+  const validateFields = values => {
+    const fields = new Map(), ids = new Set();
     for (const fieldValue of values) {
+      const id = property(fieldValue, 'id');
       const key = clean(property(fieldValue, 'key') ?? property(fieldValue, 'fieldKey'));
       const type = clean(property(fieldValue, 'type') ?? property(fieldValue, 'fieldType'));
       const options = property(fieldValue, 'options');
-      if (!isRecord(fieldValue) || !key || keys.has(key) ||
+      if (!isRecord(fieldValue) || !key || fields.has(key) || !validPositiveIdentity(id) || ids.has(String(id)) ||
+          property(fieldValue, 'enabled') !== undefined && typeof property(fieldValue, 'enabled') !== 'boolean' ||
           !['text', 'textarea', 'select'].includes(type) || !Array.isArray(options)) {
         throw new Error('The custom-field snapshot is malformed. Reload settings before saving.');
       }
-      keys.add(key);
-      const optionKeys = new Set();
+      ids.add(String(id));
+      const optionKeys = new Set(), enabledOptions = new Set();
       for (const option of options) {
         const optionKey = clean(property(option, 'id') ?? property(option, 'key'));
         if (!isRecord(option) || !optionKey || optionKeys.has(optionKey) ||
@@ -585,11 +660,27 @@ export function validateEditorSnapshot(data, system) {
           throw new Error('A custom-field option snapshot is malformed. Reload settings before saving.');
         }
         optionKeys.add(optionKey);
+        if (property(option, 'enabled') !== false) enabledOptions.add(optionKey);
       }
+      fields.set(key, { id: String(id), type, enabled: property(fieldValue, 'enabled') !== false, optionKeys, enabledOptions });
     }
+    return fields;
   };
-  validateFields(definitions, fieldKeys);
-  validateFields(property(effective, 'customFields'), new Set());
+  // The editor replaces all definitions. The patron projection includes only
+  // enabled fields and their enabled options, with option keys local to a field.
+  const fields = validateFields(definitions);
+  const active = validateFields(property(effective, 'customFields'));
+  for (const [key, field] of fields) {
+    if (!field.enabled) continue;
+    const current = active.get(key);
+    if (!current?.enabled || field.id !== current.id || field.type !== current.type ||
+        field.enabledOptions.size !== current.optionKeys.size ||
+        [...field.enabledOptions].some(key => !current.enabledOptions.has(key))) {
+      throw new Error('The effective custom-field snapshot is malformed. Reload settings before saving.');
+    }
+    active.delete(key);
+  }
+  if (active.size) throw new Error('The stored custom-field snapshot is incomplete. Reload settings before saving.');
 
   const effectiveFormatCodes = new Set();
   for (const format of property(effective, 'formats')) {
@@ -599,6 +690,9 @@ export function validateEditorSnapshot(data, system) {
     }
     effectiveFormatCodes.add(code);
     validateCustomRuleMap(property(format, 'customFields'), `Format ${code} customFields`);
+    if (Object.keys(property(format, 'customFields')).some(key => !fields.has(key))) {
+      throw new Error('The custom-field snapshot is incomplete for an effective format rule. Reload settings before saving.');
+    }
   }
   const ruleCodes = new Set();
   for (const rule of property(stored, 'formatRules')) {
@@ -612,7 +706,7 @@ export function validateEditorSnapshot(data, system) {
     ruleCodes.add(code);
     const customFields = property(rule, 'customFields');
     validateCustomRuleMap(customFields, `Format ${code} customFields`);
-    if (Object.keys(customFields).some(key => !fieldKeys.has(key))) {
+    if (Object.keys(customFields).some(key => !fields.has(key))) {
       throw new Error('A stored format rule refers to a missing custom field. Reload settings before saving.');
     }
   }

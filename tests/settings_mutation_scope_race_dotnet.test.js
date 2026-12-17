@@ -48,7 +48,7 @@ function settingsData(organizationId, version, prefix) {
     version,
     organization: { id: organizationId, name: prefix + ' Library', abbreviation: prefix, active: true, version },
     stored: {
-      systemSettings: { enabledLibraryOrgIds: [2, 3], libraryOrgIds: [2, 3] },
+      systemSettings: { patronEmbedAllowedOrigins: [], enabledLibraryOrgIds: [2, 3], libraryOrgIds: [2, 3] },
       polaris: {},
       configuredSystem: configured,
       libraryOverride: organizationId === 1 ? null : {

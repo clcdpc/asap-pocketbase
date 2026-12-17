@@ -23,7 +23,7 @@ function settingsData(orgId = 'system') {
       id: Number(orgId), name: 'Library Two', abbreviation: 'TWO', active: true, version: `${orgId}-version`
     },
     stored: {
-      systemSettings: { enabledLibraryOrgIds: [2, 3], libraryOrgIds: [2, 3] },
+      systemSettings: { patronEmbedAllowedOrigins: [], enabledLibraryOrgIds: [2, 3], libraryOrgIds: [2, 3] },
       polaris: {},
       configuredSystem: {
         workflow: {},

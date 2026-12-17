@@ -229,6 +229,7 @@ export function createWorkflowApp() {
     onOrganizationCatalogCommitted: organizationCatalogCommitted,
     onCommitted: (message, owner, attempt) => shell.recordReceipt(`${message} Sign in again to review the current values.`, owner, attempt, { feature: 'settings' }),
     onUnconfirmed: (message, owner, attempt) => shell.recordReceipt(`${message} Sign in again and check saved values before retrying.`, owner, attempt, { feature: 'settings' }),
+    onInterrupted: (message, owner, attempt) => shell.recordReceipt(message, owner, attempt, { feature: 'settings' }),
     onRefreshed: (owner, review) => {
       shell.settingsRefreshed(owner, review);
       if (sessionIdentity.isCurrent(owner) && review.kind === 'settings' && !review.unchangedLibrary) {

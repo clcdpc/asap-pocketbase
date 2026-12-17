@@ -17,7 +17,7 @@ fixture(async ({ load }) => {
     const config = { publicationOptions: { exists: true, values: [{ id: 'OPTION_' + uuid(1), label: 'Saved publication', enabled: true }] },
       commonCreators: empty, allowedPatronCodeIds: empty, formats: [format], providers: [], templates: [] };
     const data = { orgId: '2', stored: { configuredSystem: config,
-      libraryOverride: { ...config, formats: [], templates: [], publicationOptions: config.publicationOptions },
+      libraryOverride: { ...config, formats: [], templates: [template], publicationOptions: config.publicationOptions },
       formats: [format], providers: [], templates: [template], customFields: [field],
       formatRules: [{ code: format.code, customFields: { [field.key]: { mode: 'required', labelOverride: 'Saved rule' } } }],
       origins: [], autoClaimRules: [] }, effective: { formats: [format], externalSearchProviders: [], customFields: [field] },

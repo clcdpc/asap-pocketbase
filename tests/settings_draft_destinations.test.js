@@ -25,11 +25,12 @@ const data = {
       allowedPatronCodeIds: set([1]), providers: [provider], formats: [format], templates: [template], branding: { hasLogo: false, altText: '' } },
     libraryOverride: { workflow: {}, patron: {}, email: {}, publicationOptions: absent, commonCreators: absent, allowedPatronCodeIds: absent,
       providers: [], formats: [], templates: [], branding: { hasLogo: false, altText: null } },
-    workflow: {}, patron: {}, email: {}, origins: [], publicationOptions: publication, commonCreators: ['Accepted creator'], allowedPatronCodeIds: [1],
+    workflow: {}, patron: {}, email: {}, origins: [], publicationOptions: publication.map(row => ({ ...row, organizationId: 1 })),
+    commonCreators: ['Accepted creator'], allowedPatronCodeIds: [1],
     providers: [provider], formats: [format], customFields: [field], formatRules: [{ code: 'book', customFields: {} }], templates: [template],
     autoClaimRules: [{ materialFormatId: '10', staffUserId: '2', active: true }], branding: { hasLogo: false, altText: null }
   },
-  effective: { formats: [format], externalSearchProviders: [provider], customFields: [field], publicationOptions: publication,
+  effective: { formats: [format], externalSearchProviders: [provider], customFields: [field], publicationOptions: ['Any year'],
     commonCreators: ['Accepted creator'], allowedPatronCodeIds: [1], email, logoAltText: '' },
   autoClaimStaff: users.map(user => ({ id: user.id, label: user.displayName })), patronCodeChoices: codes
 };

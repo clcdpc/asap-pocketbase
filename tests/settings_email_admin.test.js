@@ -117,7 +117,7 @@ async function flush() {
       orgId: 'system', version: `v${version}`,
       organization: { id: 1, name: 'System', active: true },
       stored: {
-        systemSettings: { ...systemLinks, staffUrl, enabledLibraryOrgIds: [2], libraryOrgIds: [2, 3] }, polaris: {},
+        systemSettings: { patronEmbedAllowedOrigins: [], ...systemLinks, staffUrl, enabledLibraryOrgIds: [2], libraryOrgIds: [2, 3] }, polaris: {},
         configuredSystem: {
           workflow: { excludedPromotionToms }, patron: {}, email: { fromAddress: 'system@example.org', fromName, hasPostmarkToken: hasToken },
           publicationOptions: emptySet, commonCreators: emptySet, allowedPatronCodeIds: emptySet,

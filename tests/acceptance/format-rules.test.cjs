@@ -69,7 +69,8 @@ test('format cards retain complete drafts and use the actual container width at 
     window.ruleData = { orgId: '2', stored: { configuredSystem: config, libraryOverride: { ...config, formats: [], providers: [], templates: [] },
       providers: [], formats, templates: [], customFields: fields, autoClaimRules: [], origins: [],
       formatRules: formats.map(format => ({ code: format.code, customFields: format.customFields })) },
-      effective: { formats, customFields: fields.filter(field => field.enabled), externalSearchProviders: [] },
+      effective: { formats, customFields: fields.filter(field => field.enabled)
+        .map(field => ({ ...field, options: field.options.filter(option => option.enabled) })), externalSearchProviders: [] },
       patronCodeChoices: [], autoClaimStaff: [] };
     window.editors.populate(window.ruleData, false);
   });

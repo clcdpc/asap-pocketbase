@@ -50,7 +50,7 @@ async function until(predicate, message) {
     const settings = {
       orgId: 'system', version: 'settings-v1', organization: null,
       stored: {
-        systemSettings: { enabledLibraryOrgIds: [2], libraryOrgIds: [2] }, polaris: {}, configuredSystem, libraryOverride: null,
+        systemSettings: { patronEmbedAllowedOrigins: [], enabledLibraryOrgIds: [2], libraryOrgIds: [2] }, polaris: {}, configuredSystem, libraryOverride: null,
         workflow: {}, patron: {}, email: {}, origins: [], publicationOptions: [],
         commonCreators: [], allowedPatronCodeIds: [], providers: [], formats: [],
         customFields: [], formatRules: [], templates: [], autoClaimRules: [], branding: { hasLogo: false, altText: null }

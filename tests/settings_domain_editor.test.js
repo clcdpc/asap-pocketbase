@@ -104,6 +104,7 @@ const axe = require('axe-core');
       patronCodeChoices: [{ id: 2, description: 'Adult' }],
       autoClaimStaff: []
     };
+    data.effective.customFields = data.stored.customFields.filter(field => field.enabled);
 
     const root = document.getElementById('settings-view');
     const changes = [];

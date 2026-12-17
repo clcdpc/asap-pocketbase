@@ -28,7 +28,7 @@ async function diagnosticFixture(journey) {
               publicationOptions: empty, commonCreators: empty, allowedPatronCodeIds: empty,
               providers: [], formats: [], templates: [] },
             origins: [], providers: [], formats: [], formatRules: [], templates: [], customFields: [], autoClaimRules: [],
-            systemSettings: { enabledLibraryOrgIds: [2], libraryOrgIds: [2] }, polaris: {} },
+            systemSettings: { patronEmbedAllowedOrigins: [], enabledLibraryOrgIds: [2], libraryOrgIds: [2] }, polaris: {} },
           effective: { formats: [], externalSearchProviders: [], customFields: [] },
           ui_text: { loginNote: 'Saved' }, emails: {}, workflow: {}, autoClaimStaff: [] });
       }

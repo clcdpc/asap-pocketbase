@@ -60,7 +60,7 @@ async function participationFixture(journey, { staff = actor, organizations = ca
             active: librarySettings.active ?? libraries.find(row => row.id === Number(scope))?.isActive },
           publicPatron: librarySettings.publicPatron, publicPatronUnavailableReason: librarySettings.unavailableReason,
           stored: { configuredSystem: configured, libraryOverride: scope === 'system' ? null : { ...configured, patron: {} },
-            systemSettings: { enabledLibraryOrgIds: libraries.filter(row => row.isActive).map(row => row.id),
+            systemSettings: { patronEmbedAllowedOrigins: [], enabledLibraryOrgIds: libraries.filter(row => row.isActive).map(row => row.id),
               libraryOrgIds: libraries.map(row => row.id) },
             polaris: {}, origins: [], formats: [], providers: [], formatRules: [], customFields: [],
             templates: [], autoClaimRules: [] },

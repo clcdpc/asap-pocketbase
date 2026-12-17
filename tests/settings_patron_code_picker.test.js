@@ -40,7 +40,7 @@ async function until(check) {
         allowedPatronCodeIds: { exists: sets[scope] !== null, values: sets[scope] || [] } };
       return JSON.parse(JSON.stringify({ orgId: scope, version: scope + '-v' + versions[scope],
         organization: scope === 'system' ? null : { id: Number(scope), name: 'Library ' + scope, active: true },
-        stored: { systemSettings: { enabledLibraryOrgIds: [2, 3], libraryOrgIds: [2, 3] }, polaris: {},
+        stored: { systemSettings: { patronEmbedAllowedOrigins: [], enabledLibraryOrgIds: [2, 3], libraryOrgIds: [2, 3] }, polaris: {},
           configuredSystem: configured, libraryOverride: library, workflow: {}, patron: {}, email: {},
           origins: [], formats: [], providers: [], customFields: [], formatRules: [], templates: [], autoClaimRules: [],
           branding: { hasLogo: false, altText: null } },

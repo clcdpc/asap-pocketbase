@@ -43,7 +43,7 @@ async function polarisFixture(journey, initialAccepted = {}) {
         return response(200, { orgId: scope, version: `settings-${version}`,
           organization: scope === 'system' ? null : { id: 2, name: 'Library', active: true },
           stored: { configuredSystem: configured, libraryOverride: scope === 'system' ? null : { ...configured, patron: null },
-            systemSettings: { enabledLibraryOrgIds: [2], libraryOrgIds: [2] }, polaris: { ...accepted },
+            systemSettings: { patronEmbedAllowedOrigins: [], enabledLibraryOrgIds: [2], libraryOrgIds: [2] }, polaris: { ...accepted },
             origins: [], formats: [], providers: [], formatRules: [], customFields: [], templates: [], autoClaimRules: [] },
           effective: { formats: [], customFields: [], externalSearchProviders: [], allowedPatronCodeIds: [],
             publicationOptions: [], commonCreators: [] }, ui_text: { loginNote: 'Saved' }, emails: {}, workflow: {}, autoClaimStaff: [] });

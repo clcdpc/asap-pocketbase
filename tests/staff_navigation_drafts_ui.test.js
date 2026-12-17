@@ -60,6 +60,7 @@ function settingsSnapshot(organizationId, organizations = defaultOrganizations) 
       configuredSystem,
       libraryOverride: system ? null : libraryOverride,
       systemSettings: {
+        patronEmbedAllowedOrigins: [],
         enabledLibraryOrgIds: libraries.filter(item => item.isActive).map(item => item.id).sort((first, second) => first - second),
         libraryOrgIds: libraries.map(item => item.id).sort((first, second) => first - second)
       }, polaris: {}, workflow: {}, patron: {}, email: {}, origins: [],
@@ -77,6 +78,11 @@ function settingsSnapshot(organizationId, organizations = defaultOrganizations) 
     emails: { fromAddress: 'system@example.org', fromName: 'System', templates: [] }
   };
 }
+function setSavedCreators(snapshot, values = ['Saved creator']) {
+  snapshot.stored.configuredSystem.commonCreators = { exists: true, values };
+  snapshot.stored.commonCreators = snapshot.effective.commonCreators = values;
+}
+
 async function until(predicate, message) {
   const deadline = Date.now() + 2500;
   while (!predicate() && Date.now() < deadline) await settle();
@@ -1144,6 +1150,121 @@ test('Settings exploration review incomplete configuration preserves edits', () 
 const rejectionTemplate = { id: '888', version: 'v11', organizationId: '1', templateKey: 'rejection:blocked',
   displayName: 'Blocked', subject: 'Title', body: 'Hello', enabled: true, isCustom: false };
 
+function libraryDefinitions(data) {
+  const formats = [['7', 'good', 'Good'], ['8', 'lost', 'Lost']].map(([id, code, label], index) => ({
+    id, code, label, ownerOrganizationId: '2', version: 'f' + id, sortOrder: 10 * (index + 1),
+    isEnabled: true, overridden: false, customFields: {}
+  }));
+  data.stored.libraryOverride.formats = formats.map(format => ({ ...format, kind: 'custom' }));
+  data.stored.formats = formats;
+  data.effective.formats = structuredClone(formats);
+  const fields = [
+    { id: '10', key: 'good', type: 'text', label: 'Good', helpText: null, enabled: true, sortOrder: 10, options: [] },
+    { id: '11', key: 'lost', type: 'select', label: 'Lost', helpText: 'Choose', enabled: true, sortOrder: 20,
+      options: [{ id: 'a', label: 'A', enabled: true, sortOrder: 10 }, { id: 'b', label: 'B', enabled: false, sortOrder: 20 }] },
+    { id: '9007199254740993', key: 'old', type: 'text', label: 'Old', helpText: null, enabled: false, sortOrder: 30, options: [] }
+  ];
+  data.stored.customFields = fields;
+  data.effective.customFields = structuredClone(fields.slice(0, 2));
+  data.effective.customFields[1].options.pop();
+}
+
+for (const domain of ['formats', 'fields', 'origins']) {
+  test('Settings exploration consistency ' + domain, () => {
+    const scope = domain === 'origins' ? 'system' : '2';
+    return fixture('?stage=settings&settingsScope=' + scope + '#settings-patron', async ui => {
+      const origins = ['https://catalog.example.org'];
+      let corrupt, reads = 0;
+      ui.setApi(({ pathname, init }) => {
+        if (init.method === 'POST') return domain === 'formats'
+          ? response(200, { code: 'saved', data: { orgId: scope, version: 'v3' } }) : response(400, {});
+        if (init.method === 'DELETE') return response(403, { code: 'staff_scope_forbidden' });
+        if (!pathname.endsWith('/settings')) return;
+        reads++;
+        const data = settingsSnapshot(scope);
+        data.version = 'settings-v2';
+        if (scope === '2') libraryDefinitions(data);
+        data.stored.origins = [...origins];
+        data.stored.systemSettings.patronEmbedAllowedOrigins = [...origins];
+        corrupt?.(data.stored, data.effective);
+        return response(200, data);
+      });
+      const invalid = {
+        formats: [
+          (_, effective) => Object.assign(effective.formats[1], { id: '7', version: 'f7' }),
+          (_, effective) => { [effective.formats[0].code, effective.formats[1].code] = ['lost', 'good']; },
+          stored => { stored.formats[0].code = 'different'; },
+          (stored, effective) => { stored.formats.pop(); effective.formats.pop(); },
+          stored => { stored.libraryOverride.formats[1].id = '7'; }
+        ],
+        fields: [
+          stored => { stored.customFields.splice(1, 1); },
+          stored => { stored.customFields[1].options.shift(); },
+          (_, effective) => { effective.customFields[1].id = '10'; },
+          (_, effective) => { effective.customFields[1].options[0].id = 'b'; },
+          (_, effective) => { effective.customFields.pop(); }
+        ],
+        origins: [
+          stored => { delete stored.systemSettings.patronEmbedAllowedOrigins; },
+          stored => { stored.systemSettings.patronEmbedAllowedOrigins = 'invalid'; },
+          stored => { stored.systemSettings.patronEmbedAllowedOrigins = []; }
+        ]
+      };
+      ui.edit('#patron-login-note', 'Keep draft');
+      ui.allowDiscard();
+      const discard = async () => {
+        const before = reads;
+        available(ui.get('#settings-discard')).click();
+        await until(() => reads > before && !ui.get('#settings-form').inert, 'Discard settled');
+        assert.equal(reads, before + 1);
+      };
+      for (corrupt of invalid[domain]) {
+        await discard();
+        assert.equal(ui.get('#settings-version').value, 'settings-v1');
+        assert.equal(ui.get('#patron-login-note').value, 'Keep draft');
+        assert.match(ui.get('#settings-message').textContent, /malformed|incomplete/i);
+        assert.deepEqual(staffWrites(ui), []);
+      }
+      corrupt = null;
+      await discard();
+      assert.equal(ui.get('#settings-version').value, 'settings-v2');
+      const expected = { orgId: scope, version: 'settings-v2', workflow: {}, patron: {}, email: {} };
+      if (domain === 'formats') {
+        const row = ui.get('[data-format-code="lost"]');
+        assert.equal(row.querySelector('[data-material-field="label"]').value, 'Lost');
+        available(row.querySelector('[data-row-action="delete"]')).click();
+        expected.formats = [{ id: '7', code: 'good', version: 'f7', ownerOrganizationId: 2 }];
+      } else if (domain === 'fields') {
+        ui.edit('[data-field-key="good"] [data-custom-field="label"]', 'Renamed');
+        const complete = settingsSnapshot('2');
+        libraryDefinitions(complete);
+        expected.customFields = complete.stored.customFields;
+        expected.customFields[0].label = 'Renamed';
+      } else {
+        assert.equal(ui.get('#patron-embed-allowed-origins').value, origins[0]);
+        ui.edit('#patron-login-note', 'Unrelated');
+      }
+      available(ui.get('#settings-save')).click();
+      await until(() => staffWrites(ui).length && !ui.get('#settings-form').hasAttribute('aria-busy'), 'Save settled');
+      const writes = staffWrites(ui).map(({ url, init }) => [init.method, url, init.body && JSON.parse(init.body)]);
+      if (domain === 'origins') {
+        assert.equal(writes.length, 1);
+        const [[method, url, body]] = writes;
+        assert.deepEqual([method, url, body.orgId, body.version, body.patron.loginNote, body.systemSettings.patronEmbedAllowedOrigins],
+          ['POST', '/api/asap/staff/settings', 'system', 'settings-v2', 'Unrelated', origins]);
+      } else {
+        const requests = [['POST', '/api/asap/staff/settings', expected]];
+        if (domain === 'formats') {
+          requests.push(['DELETE', '/api/asap/staff/settings/formats/8?version=f8', undefined]);
+          assert.match(ui.get('#settings-message').textContent, /Settings saved.*0 of 1/i);
+          assert.equal(ui.get('#settings-form').inert, true);
+        }
+        assert.deepEqual(writes, requests);
+      }
+    });
+  });
+}
+
 for (const scope of ['system', '2']) {
   test('Settings exploration closure staged configuration ' + scope, () =>
     fixture('?stage=settings&settingsScope=' + scope, async ui => {
@@ -1191,9 +1312,18 @@ for (const scope of ['system', '2']) {
         assert.equal(reads, before + 1);
       };
       for (corrupt of [
+        data => { data.stored.publicationOptions = [{ organizationId: 1, id: 'past', label: 'Old', enabled: false }]; },
+        data => { data.stored.allowedPatronCodeIds = [77]; },
+        data => { data.effective.externalSearchProviders[0].key = 'other'; },
+        data => { data.stored.configuredSystem.providers = []; },
+        data => { data.stored.templates = [{ ...rejectionTemplate, id: '889' }]; },
+        data => { data.effective.commonCreators = ['Missing creator']; },
+        data => { data.effective.allowedPatronCodeIds = [77]; },
+        data => { data.effective.publicationOptions = ['Missing option']; },
         data => { data.effective.formats[0].author = { mode: 'malformed', label: 'Author' }; },
         data => { data.effective.formats[0].messageBehavior = 'malformed'; },
         ...(scope === '2' ? [
+          data => { data.effective.formats[0].customFields = { missing: { mode: 'optional' } }; },
           data => { data.stored.autoClaimRules[0].active = true; },
           data => { Object.assign(data.stored.autoClaimRules[0], { active: true, materialFormatId: '8', staffUserId: '30' }); }
         ] : []),
@@ -1241,17 +1371,23 @@ test('Settings exploration closure scope preparation validates before departure'
       const next = settingsSnapshot('2');
       next.version = 'settings-v2';
       if (++reads === 1) delete next.stored.providers;
+      if (reads === 2) {
+        libraryDefinitions(next);
+        next.stored.customFields.splice(1, 1);
+      }
       return response(200, next);
     });
-    selectSettingsScope(ui, '2');
-    await until(() => reads && (ui.get('#settings-scope').value === 'system' || ui.params().get('settingsScope') === '2'), 'Scope result');
-    assert.equal(ui.params().get('settingsScope'), 'system');
-    assert.equal(ui.get('#settings-version').value, 'settings-v1');
-    assert.equal(ui.get('#patron-login-note').value, 'Keep my original edit');
+    for (let attempt = 1; attempt <= 2; attempt++) {
+      selectSettingsScope(ui, '2');
+      await until(() => reads === attempt && (ui.get('#settings-scope').value === 'system' || ui.params().get('settingsScope') === '2'), 'Scope result');
+      assert.equal(ui.params().get('settingsScope'), 'system');
+      assert.equal(ui.get('#settings-version').value, 'settings-v1');
+      assert.equal(ui.get('#patron-login-note').value, 'Keep my original edit');
+    }
     selectSettingsScope(ui, '2');
     await until(() => ui.params().get('settingsScope') === '2', 'Fresh consent and complete scope');
     assert.equal(ui.get('#settings-version').value, 'settings-v2');
-    assert.equal(ui.confirms.length, 2);
+    assert.equal(ui.confirms.length, 3);
     assert.deepEqual(submittedChanges(ui), []);
   }));
 
@@ -1272,6 +1408,10 @@ for (const outcome of ['committed', 'uncertain', 'staff uncertain']) {
         next.stored.libraryOverride.patron.loginNote = 'Server';
         if (++reads === 1) delete next.stored.formatRules;
         if (reads === 2) next.stored.templates = [{ ...rejectionTemplate, subject: 123 }];
+        if (reads === 3) {
+          libraryDefinitions(next);
+          next.stored.customFields.splice(1, 1);
+        }
         return response(200, next);
       });
       if (staff) {
@@ -1287,11 +1427,11 @@ for (const outcome of ['committed', 'uncertain', 'staff uncertain']) {
         { orgId: '2', version: 'settings-v1', workflow: {}, patron: { loginNote: 'My edit' }, email: {} }]];
       assert.equal(reads, committed ? 1 : 0);
       ui.allowDiscard();
-      for (let attempt = 1; attempt <= 3; attempt++) {
+      for (let attempt = 1; attempt <= 4; attempt++) {
         if (!committed || attempt !== 1) available(ui.get('#settings-refresh')).click();
         await until(() => reads === attempt && !ui.get('#settings-refresh').disabled, 'Verification ' + attempt);
         assert.deepEqual(submittedChanges(ui), expected);
-        if (attempt === 3) break;
+        if (attempt === 4) break;
         assert.equal(form.inert, true);
         assert.equal(ui.get('#settings-version').value, 'settings-v1');
         assert.equal(ui.get(field).value, 'My edit');
@@ -1481,6 +1621,133 @@ for (const refusal of [null, 401, 403]) for (const action of ['Save changes', 'A
       assert.deepEqual(attempts, [expected]);
     }, { staff: { tenantId: 'preparation', authenticationEmail: 'admin@example.org' } }));
 }
+
+for (const staff of [false, true]) {
+  test('Settings exploration outcome action rejection then unknown 403 ' + (staff ? 'account' : 'configuration'), () =>
+    fixture('?stage=settings&settingsScope=2#settings-patron', async ui => {
+      const account = rosterAccount('v1');
+      let writes = 0, reads = 0;
+      ui.setApi(({ pathname, init }) => {
+        if (init.method !== 'GET') return response(403, ++writes === 1
+          ? { code: 'staff_scope_forbidden' } : staff ? { code: 'other' } : {});
+        if (pathname.endsWith('/users')) return response(200, { users: [rosterAccount(reads ? 'v2' : 'v1')] });
+        if (pathname.endsWith('/settings')) {
+          reads++;
+          return response(200, { ...settingsSnapshot('2'), version: 'settings-v2' });
+        }
+      });
+      if (staff) {
+        ui.get('#settings-nav-staff').click();
+        await until(() => ui.get(staffRow('30')), 'Account loaded');
+        ui.get('.settings-staff-summary').click();
+      }
+      const save = staff ? staffRowButton('30', 'Save changes') : ui.get('#settings-save');
+      const field = staff ? staffName('30') : '#patron-login-note';
+      const request = staff ? staffPut(account, 'Keep draft') : ['POST', '/api/asap/staff/settings',
+        { orgId: '2', version: 'settings-v1', workflow: {}, patron: { loginNote: 'Keep draft' }, email: {} }];
+      ui.edit(field, 'Keep draft');
+      const form = ui.get('#settings-form');
+      available(save).click();
+      await until(() => writes === 1 && !form.hasAttribute('aria-busy'), 'Action rejected');
+      assert.deepEqual(submittedChanges(ui), [request]);
+      assert.equal(ui.get(field).value, 'Keep draft');
+      available(save).click();
+      await until(() => writes === 2 && !form.hasAttribute('aria-busy'), 'Unknown response');
+      assert.equal(ui.get('#workspace').hidden, false);
+      assert.equal(ui.get(field).value, 'Keep draft');
+      assert.equal(ui.get('#settings-version').value, 'settings-v1');
+      assert.equal(actionable(save), false);
+      assert.match(ui.get('#settings-save-title').textContent, /uncertain/i);
+      save.click();
+      assert.equal(reads, 0);
+      ui.allowDiscard();
+      available(ui.get('#settings-refresh')).click();
+      await until(() => reads && !form.inert, 'Complete review');
+      assert.equal(ui.get('#settings-version').value, 'settings-v2');
+      assert.equal(reads, 1);
+      assert.deepEqual(submittedChanges(ui), [request, request]);
+    }, { staff: { tenantId: 'outcomes', authenticationEmail: 'admin@example.org' } }));
+}
+
+for (const result of ['wire identity code', 'refused', 'late rejection', 'late forbidden', 'late success', 'late unavailable']) {
+  test('Settings exploration outcome earlier library receipt and ' + result, () =>
+    fixture('?stage=settings&settingsScope=2#settings-patron', async ui => {
+      const readiness = Promise.withResolvers(), pending = Promise.withResolvers();
+      const independent = result.startsWith('late');
+      let writes = 0, reads = 0, checking = false;
+      ui.setApi(({ pathname, parsed, init }) => {
+        if (independent && pathname.endsWith('/email-readiness') && parsed.searchParams.get('organizationId') === '3') {
+          checking = true;
+          return readiness.promise;
+        }
+        if (!pathname.endsWith('/settings')) return;
+        if (init.method === 'POST') return ++writes === 1
+          ? response(200, { code: 'saved', data: { orgId: '2', version: 'settings-v2' } }) : pending.promise;
+        return ++reads === 1 ? response(503, {}) : response(200, { ...settingsSnapshot('3'), version: 'settings-v3' });
+      });
+      const save = note => {
+        ui.edit('#patron-login-note', note);
+        available(ui.get('#settings-save')).click();
+      };
+      const message = () => ui.get('#signed-out-message').textContent;
+      save('First intent');
+      await until(() => reads && !ui.get('#settings-form').hasAttribute('aria-busy'), 'Failed verification');
+      assert.equal(ui.get('#settings-form').inert, true);
+      ui.allowDiscard();
+      selectSettingsScope(ui, '3');
+      await until(() => ui.get('#settings-version').value === 'settings-v3' && (!independent || checking), 'Other scope');
+      save('Second intent');
+      await until(() => writes === 2, 'Second dispatch');
+      if (independent) readiness.resolve(response(401, { code: 'staff_session_invalid' }));
+      else pending.resolve(result === 'refused' ? response(403, { code: 'staff_scope_forbidden', accessAllowed: false })
+        : response(401, { code: 'staff_session_changed' }));
+      await until(() => ui.get('#workspace').hidden || !ui.get('#settings-form').hasAttribute('aria-busy'), 'Retirement');
+      assert.equal(ui.get('#signed-out').hidden, false);
+      assert.equal(ui.get('#signed-out-message').getAttribute('role'), 'status');
+      assert.match(message(), result === 'refused' ? /access is not currently available/i : /outcome is uncertain/i);
+      assert.match(message(), /library 2.*Settings saved/i);
+      if (independent) {
+        const before = message();
+        pending.resolve(result === 'late success' ? response(200, { code: 'saved', data: { orgId: '3', version: 'v4' } })
+          : result === 'late forbidden' ? response(403, { code: 'staff_scope_forbidden' })
+          : response(result === 'late rejection' ? 409 : 503, {}));
+        await until(() => message() !== before, 'Current attempt settled');
+      }
+      const current = message().split(/library 2/i)[0];
+      if (result === 'late success') assert.match(current, /library 3.*Settings saved/i);
+      else if (['late rejection', 'late forbidden', 'refused'].includes(result)) assert.match(current, /library 3.*rejected/i);
+      else assert.match(current, /library 3.*uncertain/i);
+      if (['late rejection', 'late forbidden', 'late success', 'refused'].includes(result)) assert.doesNotMatch(message(), /uncertain/i);
+      assert.match(message(), /library 2.*Settings saved/i);
+      assert.equal(reads, 2);
+      assert.deepEqual(submittedChanges(ui), [
+        ['POST', '/api/asap/staff/settings', { orgId: '2', version: 'settings-v1', workflow: {}, patron: { loginNote: 'First intent' }, email: {} }],
+        ['POST', '/api/asap/staff/settings', { orgId: '3', version: 'settings-v3', workflow: {}, patron: { loginNote: 'Second intent' }, email: {} }]
+      ]);
+    }, { staff: { tenantId: 'receipts', authenticationEmail: 'admin@example.org' } }));
+}
+
+test('Settings exploration outcome interrupted format deletion retains the Save receipt', () =>
+  fixture('?stage=settings&settingsScope=2#settings-patron', async ui => {
+    const data = settingsSnapshot('2');
+    libraryDefinitions(data);
+    ui.setApi(({ init, pathname }) => {
+      if (init.method === 'DELETE') return response(401, {});
+      if (pathname.endsWith('/settings')) return init.method === 'POST'
+        ? response(200, { code: 'saved', data: { orgId: '2', version: 'v2' } }) : response(200, data);
+    });
+    available(ui.get('#settings-refresh')).click();
+    await until(() => ui.get('[data-format-code="lost"]'), 'Formats loaded');
+    available(ui.get('[data-format-code="lost"] [data-row-action="delete"]')).click();
+    available(ui.get('#settings-save')).click();
+    await until(() => ui.get('#workspace').hidden, 'Access lost during deletion');
+    assert.deepEqual(staffWrites(ui).map(({ url, init }) => [init.method, url, init.body && JSON.parse(init.body)]), [
+      ['POST', '/api/asap/staff/settings', { orgId: '2', version: 'settings-v1', workflow: {}, email: {}, patron: {},
+        formats: [{ id: '7', code: 'good', version: 'f7', ownerOrganizationId: 2 }] }],
+      ['DELETE', '/api/asap/staff/settings/formats/8?version=f8', undefined]
+    ]);
+    assert.match(ui.get('#signed-out-message').textContent, /Settings saved.*0 of 1.*deletion.*uncertain/i);
+  }, { staff: { tenantId: 'chain', authenticationEmail: 'admin@example.org' } }));
 
 for (const result of ['unrecognized 401', 'rejected', 'committed']) {
   test('Settings exploration closure access loss after ' + result, () =>
@@ -4439,8 +4706,10 @@ for (const [operation, focused, accepted] of [
     const first = { id: 'book', label: 'Printed book', enabled: true, sortOrder: 10 };
     const second = { id: 'video', label: 'Video', enabled: true, sortOrder: 20 };
     snapshot.stored.configuredSystem.publicationOptions = { exists: true, values: [first, second] };
+    snapshot.stored.publicationOptions = [first, second].map(row => ({ ...row, organizationId: 1 }));
+    snapshot.effective.publicationOptions = ['Printed book', 'Video'];
     snapshot.stored.configuredSystem.workflow.commonAuthorsEnabled = true;
-    snapshot.stored.configuredSystem.commonCreators = { exists: true, values: ['Saved creator'] };
+    setSavedCreators(snapshot);
     const panel = focused === 'creator' ? 'workflow' : 'patron';
     return fixture('?stage=settings&settingsScope=2#settings-' + panel, async ui => {
       const selected = '#publication-options-editor [data-option-id="book"] ';
@@ -4475,8 +4744,10 @@ for (const [operation, focused, accepted] of [
       }
       if (accepted === 'removed row') {
         snapshot.stored.configuredSystem.publicationOptions.values = [second];
+        snapshot.stored.publicationOptions = [{ ...second, organizationId: 1 }];
+        snapshot.effective.publicationOptions = ['Video'];
         snapshot.stored.configuredSystem.workflow.commonAuthorsEnabled = false;
-        snapshot.stored.configuredSystem.commonCreators.values = [];
+        setSavedCreators(snapshot, []);
       }
       completion.resolve(response(200, { ...(accepted === 'different scope' ? settingsSnapshot('3') : snapshot), version: 'reloaded' }));
       await until(() => !reload.disabled && ui.get('#settings-version').value === 'reloaded', 'Read is accepted');
@@ -4604,7 +4875,7 @@ for (const collapsed of [false, true]) {
   test('Settings feedback targets the blank Creator from Success title (collapsed: ' + collapsed + ')', () => {
     const snapshot = settingsSnapshot('system');
     snapshot.stored.configuredSystem.workflow.commonAuthorsEnabled = true;
-    snapshot.stored.configuredSystem.commonCreators = { exists: true, values: ['Saved creator'] };
+    setSavedCreators(snapshot);
     return fixture('?stage=settings&settingsScope=system#settings-workflow', async ui => {
       const selector = '#common-creators-editor input[data-domain-editable]';
       const creator = ui.get(selector);
@@ -4638,7 +4909,7 @@ for (const collapsed of [false, true]) {
 test('Settings feedback keeps an incomplete Creator row at form level', () => {
   const snapshot = settingsSnapshot('system');
   snapshot.stored.configuredSystem.workflow.commonAuthorsEnabled = true;
-  snapshot.stored.configuredSystem.commonCreators = { exists: true, values: ['Saved creator'] };
+  setSavedCreators(snapshot);
   return fixture('?stage=settings&settingsScope=system#settings-workflow', async ui => {
     ui.edit('#common-authors-label', 'Authors');
     ui.get('#common-creators-editor input[data-domain-editable]').remove();
@@ -4658,7 +4929,7 @@ for (const outcome of ['cancel', 'reject', 'commit', 'remove creator']) {
   test('Settings lifecycle of a Creator correction on ' + outcome, () => {
     const snapshot = settingsSnapshot('2');
     snapshot.stored.configuredSystem.workflow.commonAuthorsEnabled = true;
-    snapshot.stored.configuredSystem.commonCreators = { exists: true, values: ['Saved creator'] };
+    setSavedCreators(snapshot);
     return fixture('?stage=settings&settingsScope=2#settings-workflow', async ui => {
       const selector = '#common-creators-editor input[data-domain-editable]';
       const creator = ui.get(selector);
@@ -5032,7 +5303,7 @@ for (const failure of ['local validation', 'native validation', 'server rejectio
   test('Settings feedback ownership keeps ' + failure + ' through an unrelated lookup until the draft changes', () => {
     const snapshot = settingsSnapshot('system');
     snapshot.stored.configuredSystem.workflow.commonAuthorsEnabled = true;
-    snapshot.stored.configuredSystem.commonCreators = { exists: true, values: ['Saved creator'] };
+    setSavedCreators(snapshot);
     const native = failure === 'native validation';
     const rejected = failure === 'server rejection';
     const rejection = 'That creator is unavailable.';
@@ -5078,7 +5349,7 @@ for (const transition of ['restored Days', 'unchanged restored Days', 'automatic
     const snapshot = settingsSnapshot(scope);
     const system = snapshot.stored.configuredSystem;
     system.workflow = { commonAuthorsEnabled: true, outstandingTimeoutEnabled: true, outstandingTimeoutDays: 7 };
-    system.commonCreators = { exists: true, values: ['Saved creator'] };
+    setSavedCreators(snapshot);
     if (scope === '2') snapshot.stored.libraryOverride.patron.loginNote = system.patron.loginNote;
     const rejection = 'Changes rejected.';
     return fixture('?stage=settings&settingsScope=' + scope + '#settings-workflow', async ui => {
@@ -5179,7 +5450,7 @@ for (const failedDiscard of [false, true]) {
   test('Settings feedback ownership retires payload validation with its draft (failed Discard: ' + failedDiscard + ')', () => {
     const scope = failedDiscard ? '2' : 'system';
     const snapshot = settingsSnapshot(scope);
-    snapshot.stored.configuredSystem.commonCreators = { exists: true, values: ['Saved creator'] };
+    setSavedCreators(snapshot);
     const error = 'Remove or complete blank creator rows before saving.';
     const recovery = 'Discard could not reload Library A.';
     const newerNotice = 'Choose an image before saving the logo.';
