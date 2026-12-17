@@ -751,7 +751,7 @@ const axe = require('axe-core');
     }
 
     const sortedStaffData = JSON.parse(JSON.stringify(data));
-    const configuredFormats = [...systemFormats, { ...systemFormats[0], id: '8', code: 'audio', label: 'Audio' }];
+    const configuredFormats = [...systemFormats, { ...systemFormats[0], id: '8', code: 'audio', label: 'Audio', customFields: {} }];
     sortedStaffData.stored.configuredSystem.formats = configuredFormats;
     sortedStaffData.stored.formats = configuredFormats;
     sortedStaffData.effective.formats = configuredFormats;

@@ -36,6 +36,7 @@ export async function requestJson(path, options = {}) {
     body = JSON.stringify(body);
   }
 
+  options.beforeDispatch?.();
   try {
     const response = await fetch(path, {
       method,

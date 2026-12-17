@@ -355,6 +355,34 @@ async function verifyTemplateResetOnlyDrafts(page, args, report, saveSettings, r
       assert.equal(row.subject, null); assert.equal(Object.hasOwn(row, 'body'), false);
     }
     report.templateResetKeepsSiblingPinsAndRawRows = true;
+    // SQL identifies an override by its System source and a library custom template by key.
+    const templateKey = keys[1];
+    await post(args.scopeId, [{ templateKey, isCustom: true, displayName: 'Same key', subject: 'Owned', body: 'Own body' }]);
+    await reload();
+    const together = await read(args.scopeId);
+    const sibling = together.stored.libraryOverride.templates.find(item => item.isCustom && item.templateKey === templateKey);
+    const inherited = lineage(together).find(item => item.templateKey === templateKey);
+    assert.ok(sibling?.id && inherited?.id && sibling.id !== inherited.id);
+    const customCard = page.locator(`[data-template-id="${sibling.id}"]`);
+    await customCard.locator('[data-template-toggle]').click();
+    await customCard.locator('.template-subject').fill('Owned change');
+    const edited = await saveSettings();
+    assert.deepEqual(edited, { orgId: args.scopeId, version: together.version, workflow: {}, patron: {}, email: {},
+      templates: [{ templateKey, isCustom: true, subject: 'Owned change' }] });
+    const changed = await read(args.scopeId);
+    const updated = changed.stored.templates.find(item => item.id === sibling.id);
+    assert.notEqual(updated.version, sibling.version);
+    assert.deepEqual(updated, { ...sibling, subject: 'Owned change', version: updated.version });
+    assert.deepEqual(lineage(changed), lineage(together));
+    if (await customCard.locator('[data-template-toggle]').getAttribute('aria-expanded') !== 'true') {
+      await customCard.locator('[data-template-toggle]').click();
+    }
+    await customCard.locator('[aria-label="Delete"]').click();
+    assert.deepEqual(await saveSettings(), { orgId: args.scopeId, version: changed.version, workflow: {}, patron: {}, email: {},
+      templates: [{ templateKey, isCustom: true, reset: true }] });
+    const removed = await read(args.scopeId);
+    assert.equal(removed.stored.templates.some(item => item.id === sibling.id), false);
+    assert.deepEqual(lineage(removed), lineage(together));
     await post(args.scopeId, sources.map(row => ({ templateKey: row.templateKey, sourceTemplateId: row.id, reset: true })));
     const cleared = await read(args.scopeId);
     assert.deepEqual(lineage(cleared), []); assert.deepEqual(custom(cleared), owned);

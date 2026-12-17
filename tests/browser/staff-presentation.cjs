@@ -68,7 +68,7 @@ async function verifyPolarisSettings(page, width, scope, scan, report) {
   };
   const saveRoute = async route => {
     const body = route.request().postDataJSON(); posted.push(body);
-    if (saveRejected) return route.fulfill({ status: 400, json: { message: 'Polaris replacement rejected.' } });
+    if (saveRejected) return route.fulfill({ status: 400, json: { code: 'settings_invalid', message: 'Polaris replacement rejected.' } });
     if (body.polaris?.apiKey) savedKey = true;
     if (body.polaris?.adminPassword) savedPassword = true;
     await route.fulfill({ status: 200, json: { code: 'saved', data: { orgId: body.orgId, version: `polaris-browser-${++version}` } } });
@@ -82,7 +82,7 @@ async function verifyPolarisSettings(page, width, scope, scan, report) {
   const syncRoute = async route => {
     if (syncReply === 'pending') await new Promise(resolve => { releaseSync = resolve; syncStarted?.(); });
     await route.fulfill(syncReply === 'uncertain' ? { status: 503, json: { message: 'Fixture provider unavailable.' } }
-      : syncReply === 'rejected' ? { status: 400, json: { message: 'Organizations could not be synchronized because the provider rejected this configuration. Review the saved system integration settings before trying again.' } }
+      : syncReply === 'rejected' ? { status: 400, json: { code: 'polaris_organizations_invalid', message: 'Organizations could not be synchronized because the provider rejected this configuration. Review the saved system integration settings before trying again.' } }
         : { status: 200, json: { code: 'synced', data: { received: 4, changed: 1 } } });
   };
   await page.route('**/api/asap/staff/settings?*', settingsRoute);

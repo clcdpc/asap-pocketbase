@@ -2607,7 +2607,7 @@ async function verifyStaffOwnership(page, scan) {
   await page.route(endpoint, route => {
     if (route.request().method() === 'POST') {
       creates.push(route.request().postDataJSON());
-      return route.fulfill({ status: 400, json: { message: 'Synthetic rejection' } });
+      return route.fulfill({ status: 400, json: { code: 'invalid_staff_user', message: 'Synthetic rejection' } });
     }
     if (unavailable) return route.fulfill({ status: 503, json: { message: 'Roster unavailable' } });
     return route.fulfill({ json: { users: [user] } });
@@ -2731,7 +2731,7 @@ async function verifyStaffLibraryAfterFailure(page, scan) {
   await page.route('https://asap.test/api/asap/staff/users**', async route => {
     if (route.request().method() !== 'GET') {
       writes.push(route.request().postDataJSON());
-      return route.fulfill({ status: 400, json: { message: 'Synthetic rejection' } });
+      return route.fulfill({ status: 400, json: { code: 'invalid_staff_user', message: 'Synthetic rejection' } });
     }
     await pending.promise;
     return route.fulfill({ status: 503, json: { message: 'Roster unavailable' } });
@@ -2781,7 +2781,7 @@ async function verifyStaffEmailAfterRefresh(page, scan, source) {
   await page.route(endpoint + '**', async route => {
     if (route.request().method() !== 'GET') {
       writes.push(route.request().method());
-      return route.fulfill({ status: 400, json: {} });
+      return route.fulfill({ status: 400, json: { code: 'invalid_staff_user' } });
     }
     if (delay && source === 'staff') await pending.promise;
     return route.fulfill({ json: { users: [user] } });
@@ -3263,7 +3263,7 @@ async function verifyAutomaticDecisions(page, prove, scan) {
   const reject = route => {
     const request = route.request();
     writes.push([request.method(), request.url(), request.postDataJSON()]);
-    return route.fulfill({ status: 400, json: { message: 'Synthetic refusal' } });
+    return route.fulfill({ status: 400, json: { code: 'invalid_staff_user', message: 'Synthetic refusal' } });
   };
   await page.route(endpoint + '/*', reject);
   await page.locator('.settings-staff-summary').press('Enter');

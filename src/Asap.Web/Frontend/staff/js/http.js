@@ -51,7 +51,7 @@ export async function loadStaffSession(options = {}) {
 }
 
 export async function authorizedJson(path, options = {}) {
-  const { beforeDispatch, onAccessRejected, ...requestOptions } = options;
+  const { beforeDispatch, onDispatchFailure, ...requestOptions } = options;
   const method = String(options.method || 'GET').toUpperCase();
   const headers = { ...(options.headers || {}) };
   let dispatched = false;
@@ -67,22 +67,21 @@ export async function authorizedJson(path, options = {}) {
       headers['X-ASAP-Antiforgery'] = antiforgeryToken;
     }
 
-    beforeDispatch?.();
-    dispatched = true;
-    const result = await requestJson(path, { ...requestOptions, method, headers, cache: 'no-store' });
+    const result = await requestJson(path, { ...requestOptions, method, headers, cache: 'no-store',
+      beforeDispatch() {
+        beforeDispatch?.();
+        dispatched = true;
+      }
+    });
     options.signal?.throwIfAborted();
     if (method === 'GET' && sessionContext) await loadStaffSession({ signal: options.signal });
     return result;
   } catch (error) {
     if (!dispatched && error instanceof Error) error.beforeDispatch = true;
     options.signal?.throwIfAborted();
-    // Settle this operation before synchronous retirement. An action-level
-    // refusal can leave the session active, but an unknown reply proves nothing.
-    if (dispatched && onAccessRejected && error instanceof HttpError && [401, 403].includes(error.status)) {
-      const refusal = error.status === 401 ? 'staff_session_invalid' : 'staff_scope_forbidden';
-      if (!error.outcomeUnknown && error.response?.code === refusal) onAccessRejected();
-      else error.outcomeUnknown = true;
-    }
+    // Let the operation evaluate its own response contract before observers
+    // can synchronously retire the session.
+    if (dispatched) onDispatchFailure?.(error);
     // Only loadStaffSession can have already delivered local identity loss.
     if (error?.status === 401 && !sessionInvalidated) sessionInvalidHandler?.(error);
     if (error?.status === 403 && error.response?.accessAllowed === false && accessUnavailableHandler) accessUnavailableHandler(error);

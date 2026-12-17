@@ -574,7 +574,9 @@ async function setupController(settingsModule, frontendRoot, staff, fetchHandler
           if (rejection === 409) roster = roster.map(user => user.id === '51' ? {
             ...user, displayName: 'Externally Accepted', version: 'external-v2', organizationId: 4
           } : user);
-          if (typeof rejection === 'number') return response(rejection, { message: `Rejected atomic save ${rejection}` });
+          if (typeof rejection === 'number') return response(rejection, {
+            code: rejection === 409 ? 'stale_version' : 'invalid_staff_user', message: `Rejected atomic save ${rejection}`
+          });
           const saved = { ...roster.find(user => user.id === '51'), userPrincipalName: body.email,
             notificationEmail: rejection === 'partial' ? 'old@example.org' : body.email,
             displayName: body.displayName, role: body.role, organizationId: body.organizationId, version: `accepted-${writes.length}` };

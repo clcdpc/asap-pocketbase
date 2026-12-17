@@ -152,26 +152,21 @@ function normalizeOption(value, index) {
   };
 }
 
+function formatField(value, name, override) {
+  const nested = property(value, name);
+  const mode = property(override, `${name}Mode`) ?? property(nested, 'mode') ?? property(value, `${name}Mode`);
+  const label = property(override, `${name}Label`) ?? property(nested, 'label') ?? property(value, `${name}Label`);
+  return {
+    mode: clean(mode) || (name === 'title' ? 'required' : 'optional'),
+    label: typeof label === 'string' && label.trim() ? label : (name === 'title' ? 'Title' : name === 'identifier' ? 'Identifier number' : name === 'publication' ? 'Publication Timing' : 'Author')
+  };
+}
+
 function normalizeFormats(values) {
   return array(values).map((value, index) => {
     const fields = {};
     for (const name of ['title', 'author', 'identifier', 'publication']) {
-      const nested = property(value, name);
-      const rawLabel = property(nested, 'label') ?? property(value, `${name}Label`);
-      fields[name] = {
-        mode: clean(property(nested, 'mode') ?? property(value, `${name}Mode`)) || (name === 'title' ? 'required' : 'optional'),
-        label: typeof rawLabel === 'string' && rawLabel.trim() ? rawLabel : (name === 'title' ? 'Title' : name === 'identifier' ? 'Identifier number' : name === 'publication' ? 'Publication Timing' : 'Author')
-      };
-    }
-    const customFields = {};
-    const rawCustomFields = property(value, 'customFields');
-    if (rawCustomFields && typeof rawCustomFields === 'object' && !Array.isArray(rawCustomFields)) {
-      for (const [key, rule] of Object.entries(rawCustomFields)) {
-        customFields[key] = {
-          mode: clean(property(rule, 'mode')) || 'hidden',
-          labelOverride: property(rule, 'labelOverride') ?? property(rule, 'label') ?? null
-        };
-      }
+      fields[name] = formatField(value, name);
     }
     return {
       id: stringId(property(value, 'id') ?? property(value, 'materialFormatId')),
@@ -184,10 +179,13 @@ function normalizeFormats(values) {
       messageBehavior: clean(property(value, 'messageBehavior')) || 'none',
       message: property(value, 'message') ?? null,
       fields,
-      customFields,
       overridden: bool(property(value, 'overridden'))
     };
   });
+}
+
+function customRuleLabel(rule) {
+  return property(rule, 'labelOverride') ?? property(rule, 'label') ?? null;
 }
 
 function normalizeRule(value, fallback = {}) {
@@ -206,12 +204,10 @@ function normalizeRule(value, fallback = {}) {
   }
   const custom = property(value, 'customFields') || property(fallback, 'customFields');
   if (custom && typeof custom === 'object' && !Array.isArray(custom)) {
-    for (const [key, item] of Object.entries(custom)) {
-      result.customFields[key] = {
-        mode: clean(property(item, 'mode')) || 'hidden',
-        labelOverride: property(item, 'labelOverride') ?? property(item, 'label') ?? null
-      };
-    }
+    result.customFields = Object.fromEntries(Object.entries(custom).map(([key, item]) => [key, {
+      mode: clean(property(item, 'mode')) || 'hidden',
+      labelOverride: customRuleLabel(item)
+    }]));
   }
   return result;
 }
@@ -285,8 +281,8 @@ function validateCustomRuleMap(value, description) {
     if (!key || !isRecord(rule) || !RULE_MODES.includes(property(rule, 'mode'))) {
       throw new Error(`${description} contains an unsupported field rule.`);
     }
-    const labelOverride = property(rule, 'labelOverride') ?? property(rule, 'label');
-    if (labelOverride !== undefined && labelOverride !== null && typeof labelOverride !== 'string') {
+    const labelOverride = customRuleLabel(rule);
+    if (labelOverride !== null && typeof labelOverride !== 'string') {
       throw new Error(`${description} contains an invalid label override.`);
     }
   }
@@ -443,6 +439,24 @@ function validateCollectionMetadata(stored, configured, libraryOverride, effecti
         version !== property(override || original, 'version') || version !== property(storedValue, 'version')) {
       throw new Error('The effective format owner, version, or override metadata snapshot is malformed. Reload settings before saving.');
     }
+    // Stored columns resolve nullable overrides. The patron view also supplies
+    // default modes and labels, including a default label for a blank pin.
+    for (const name of ['title', 'author', 'identifier', 'publication']) {
+      const expected = formatField(original, name, override);
+      for (const projection of [storedValue, value]) {
+        const actual = formatField(projection, name);
+        if (actual.mode !== expected.mode || actual.label !== expected.label) {
+          throw new Error('The format field rule snapshot is malformed. Reload settings before saving.');
+        }
+      }
+    }
+    for (const name of ['messageBehavior', 'message']) {
+      const fallback = name === 'messageBehavior' ? 'none' : null;
+      const expected = property(override, name) ?? property(original, name) ?? fallback;
+      if ((property(storedValue, name) ?? fallback) !== expected || (property(value, name) ?? fallback) !== expected) {
+        throw new Error('The format message rule snapshot is malformed. Reload settings before saving.');
+      }
+    }
     owned.delete(id);
     storedFormats.delete(id);
     overrides.delete(id);
@@ -457,23 +471,29 @@ function validateTemplates(values, description, owner) {
   const templates = new Map();
   for (const template of values) {
     const id = stringId(property(template, 'id'));
-    const key = property(template, 'templateKey') ?? property(template, 'key');
-    const organizationId = property(template, 'organizationId');
-    const sourceId = property(template, 'sourceTemplateId');
-    const identity = `${organizationId}:${clean(key)}`;
+    const key = property(template, 'templateKey');
+    const organizationId = String(property(template, 'organizationId'));
+    const source = property(template, 'sourceTemplateId');
+    const sourceId = stringId(source);
+    const custom = property(template, 'isCustom');
+    // EmailTemplate has separate unique indexes for System keys, library
+    // custom keys and overrides of a System source.
+    const system = organizationId === '1';
+    const override = !system && !custom;
+    const identity = override ? `${organizationId}:source:${sourceId}` : `${organizationId}:key:${String(key).toLowerCase()}`;
     const text = [property(template, 'displayName'), property(template, 'subject') ?? property(template, 'subjectTemplate'),
       property(template, 'body') ?? property(template, 'bodyTemplate')];
-    if (!isRecord(template) || typeof key !== 'string' || !clean(key) || keys.has(identity) ||
-        !validPositiveIdentity(property(template, 'id')) || templates.has(id) || !validPositiveIdentity(organizationId) ||
-        owner && String(organizationId) !== owner ||
-        sourceId != null && !validPositiveIdentity(sourceId) ||
+    if (!isRecord(template) || typeof key !== 'string' || key !== clean(key) || keys.has(identity) ||
+        !validPositiveIdentity(property(template, 'id')) || templates.has(id) || !validPositiveIdentity(property(template, 'organizationId')) ||
+        owner && organizationId !== owner || system && custom ||
+        (override ? !validPositiveIdentity(source) : source != null) ||
         text.some(value => value != null && typeof value !== 'string') ||
         ['enabled', 'isCustom'].some(name => property(template, name) !== undefined && typeof property(template, name) !== 'boolean')) {
       throw new Error(`The ${description} snapshot is malformed. Reload settings before saving.`);
     }
     keys.add(identity);
-    templates.set(id, { identity, sourceId: stringId(sourceId), name: property(template, 'displayName'),
-      custom: property(template, 'isCustom'), version: property(template, 'version') });
+    templates.set(id, { organizationId, key, sourceId, name: property(template, 'displayName'),
+      custom, version: property(template, 'version') });
   }
   return templates;
 }
@@ -598,12 +618,19 @@ export function validateEditorSnapshot(data, system) {
   if (!system) validateRawFormats(property(libraryOverride, 'formats'), 'library override format', String(property(data, 'orgId')));
   validateCollectionMetadata(stored, configured, libraryOverride, effective);
   const templates = validateTemplates(property(stored, 'templates'), 'stored template');
+  for (const row of templates.values()) {
+    if (!row.sourceId) continue;
+    const source = templates.get(row.sourceId);
+    if (source?.organizationId !== '1' || source.key !== row.key) {
+      throw new Error('The template lineage snapshot is malformed. Reload settings before saving.');
+    }
+  }
   for (const scope of [configured, libraryOverride]) {
     if (!scope) continue;
     const owner = scope === configured ? '1' : String(property(data, 'orgId'));
     for (const [id, raw] of validateTemplates(property(scope, 'templates'), 'configured template', owner)) {
       const row = templates.get(id);
-      if (!row || row.identity !== raw.identity || row.sourceId !== raw.sourceId || row.name !== raw.name ||
+      if (!row || row.organizationId !== raw.organizationId || row.key !== raw.key || row.sourceId !== raw.sourceId || row.name !== raw.name ||
           row.custom !== raw.custom || row.version !== raw.version) {
         throw new Error('The stored template snapshot is malformed. Reload settings before saving.');
       }
@@ -688,17 +715,13 @@ export function validateEditorSnapshot(data, system) {
   }
   if (active.size) throw new Error('The stored custom-field snapshot is incomplete. Reload settings before saving.');
 
-  const effectiveFormatCodes = new Set();
+  const effectiveRules = new Map();
   for (const format of property(effective, 'formats')) {
     const code = clean(property(format, 'code'));
     if (!isRecord(format) || !code || !isRecord(property(format, 'customFields'))) {
       throw new Error('The effective format snapshot is incomplete. Reload settings before saving.');
     }
-    effectiveFormatCodes.add(code);
-    validateCustomRuleMap(property(format, 'customFields'), `Format ${code} customFields`);
-    if (Object.keys(property(format, 'customFields')).some(key => !fields.has(key))) {
-      throw new Error('The custom-field snapshot is incomplete for an effective format rule. Reload settings before saving.');
-    }
+    effectiveRules.set(code, new Map(Object.entries(property(format, 'customFields'))));
   }
   const ruleCodes = new Set();
   for (const rule of property(stored, 'formatRules')) {
@@ -706,15 +729,30 @@ export function validateEditorSnapshot(data, system) {
     if (!isRecord(rule) || !code || ruleCodes.has(code)) {
       throw new Error('The stored format-rule snapshot is malformed. Reload settings before saving.');
     }
-    if (!system && !effectiveFormatCodes.has(code)) {
+    const projected = effectiveRules.get(code);
+    if (!projected) {
       throw new Error('The effective format snapshot is incomplete. Reload settings before saving.');
     }
     ruleCodes.add(code);
     const customFields = property(rule, 'customFields');
     validateCustomRuleMap(customFields, `Format ${code} customFields`);
-    if (Object.keys(customFields).some(key => !fields.has(key))) {
-      throw new Error('A stored format rule refers to a missing custom field. Reload settings before saving.');
+    for (const [key, storedRule] of Object.entries(customFields)) {
+      const field = fields.get(key);
+      if (!field) throw new Error('A stored format rule refers to a missing custom field. Reload settings before saving.');
+      if (!field.enabled) continue;
+      // Patron configuration omits disabled definitions and cannot require
+      // a selection when none of the stored options are enabled.
+      const mode = property(storedRule, 'mode');
+      const expected = mode === 'required' && field.type === 'select' && !field.enabledOptions.size ? 'optional' : mode;
+      const current = projected.get(key);
+      if (property(current, 'mode') !== expected || customRuleLabel(current) !== customRuleLabel(storedRule)) {
+        throw new Error('The effective custom-field rule snapshot is malformed. Reload settings before saving.');
+      }
+      projected.delete(key);
     }
+  }
+  if ([...effectiveRules.values()].some(rules => rules.size)) {
+    throw new Error('The stored custom-field rule snapshot is incomplete. Reload settings before saving.');
   }
 
   const codeSnapshots = [
@@ -1865,7 +1903,7 @@ export function createSettingsDomainEditors({ root, onChange = () => {}, onRetry
           element('div', { className: 'settings-rule-custom-fields' }, customFieldKeys.map(key => {
             const fieldValue = customFieldsByKey.get(key);
             const fieldLabel = fieldValue?.label || `Retired field (${key})`;
-            const current = value.customFields[key] || { mode: 'hidden', labelOverride: null };
+            const current = Object.hasOwn(value.customFields, key) ? value.customFields[key] : { mode: 'hidden', labelOverride: null };
             return element('div', { className: 'settings-custom-rule-row', 'data-custom-rule-key': key }, [
               element('strong', { className: 'settings-custom-rule-name', text: fieldLabel }),
               element('span', { className: 'settings-custom-rule-status' }),
@@ -1929,20 +1967,24 @@ export function createSettingsDomainEditors({ root, onChange = () => {}, onRetry
 
   function readRules() {
     return [...(dom.rules?.querySelectorAll('[data-domain-row]') || [])].map(row => {
-      const result = { code: row.dataset.ruleCode, customFields: {} };
+      const result = { code: row.dataset.ruleCode };
       for (const control of row.querySelectorAll('[data-rule-property]')) result[control.dataset.ruleProperty] = control.value;
       for (const group of row.querySelectorAll('[data-format-field]')) {
         const name = group.dataset.formatField;
         const label = row.querySelector(`[data-format-label="${name}"]`)?.value || '';
         result[name] = { mode: group.value, label };
       }
-      for (const group of row.querySelectorAll('[data-custom-rule-key]')) {
+      const groups = row.querySelectorAll('[data-custom-rule-key]');
+      result.customFields = Object.fromEntries([...groups].map(group => {
         const key = group.dataset.customRuleKey;
-        result.customFields[key] = {
+        const label = group.querySelector('[data-custom-rule-property="labelOverride"]')?.value;
+        const saved = customRuleLabel(state.models.savedCustomFieldRules.get(result.code)?.[key]);
+        // Text inputs strip line breaks. Keep the stored label on unrelated edits.
+        return [key, {
           mode: group.querySelector('[data-custom-rule-property="mode"]')?.value || 'hidden',
-          labelOverride: clean(group.querySelector('[data-custom-rule-property="labelOverride"]')?.value)
-        };
-      }
+          labelOverride: saved !== null && label === saved.replace(/[\r\n]/g, '') ? saved : clean(label)
+        }];
+      }));
       return result;
     });
   }
@@ -2782,13 +2824,11 @@ export function createSettingsDomainEditors({ root, onChange = () => {}, onRetry
       property(item, 'customFields') || {}
     ]).filter(([code]) => code));
     const rules = effectiveFormats.map(format => {
-      const persistedCustomFields = storedRulesByCode.get(format.code) || {};
-      const customFields = { ...format.customFields, ...persistedCustomFields };
       return normalizeRule({
         code: format.code,
         messageBehavior: format.messageBehavior,
         message: format.message,
-        customFields,
+        customFields: storedRulesByCode.get(format.code) || {},
         ...format.fields
       }, format);
     });

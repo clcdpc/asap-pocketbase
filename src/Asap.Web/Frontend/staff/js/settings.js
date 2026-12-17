@@ -1,4 +1,4 @@
-import { authorizedJson, isAbortError } from './http.js';
+import { authorizedJson, HttpError, isAbortError } from './http.js';
 import { createLatestLoad } from '../../shared/latest-load.js';
 import { createDraftScope } from './draft-scope.js';
 import { createSettingsDomainEditors, isPickerOptionVisible, positionSettingsPicker, scrollPickerOption, validateEditorSnapshot } from './settings-domains.js';
@@ -987,6 +987,52 @@ export function createSettingsController({
     notice.clearNavigation = announce(`Showing ${destination.label} in ${settingsPanelLabels.get(destination.panel)}. ${destination.recovery ? `${destination.recovery} ` : ''}Unsaved changes are preserved.`);
   }
 
+  // Staff middleware can refuse any action. Other rejections belong to the
+  // endpoint that produced them (AdministrationEndpoints / StaffLifecycleEndpoints).
+  function rejectedSettingsWrite(slot, path, method, error) {
+    if (!(error instanceof HttpError) || error.outcomeUnknown) return false;
+    const { status, response } = error;
+    const code = response?.code;
+    if (status === 401) return code === 'staff_session_invalid';
+    if (status === 403) return code === 'staff_scope_forbidden';
+    if (status === 400 && code === 'antiforgery_failed') return true;
+    if (slot === 'administration-staff-mutation') {
+      // Create has no target version. Deactivation cannot edit an identity.
+      const create = path.endsWith('/users');
+      if (status === 400) {
+        if (code === 'invalid_role_scope') return !create && method !== 'PUT';
+        return code === 'organization_not_library' || method !== 'DELETE' && code === 'invalid_staff_user' ||
+          (create ? code === 'staff_session_invalid' : code === 'invalid_version');
+      }
+      if (status === 404) return code === 'organization_not_found' || !create && code === 'not_found';
+      return status === 409 && (code === 'staff_invariant_busy' ||
+        !create && ['stale_version', 'active_super_admin_required'].includes(code) ||
+        method !== 'DELETE' && ['organization_inactive', 'identity_already_exists'].includes(code));
+    }
+    if (status === 400 && code === 'settings_invalid' && slot !== 'administration-settings-participation') return true;
+    if (slot === 'administration-settings-organization-sync') {
+      return status === 400 && ['polaris_organizations_empty', 'polaris_organizations_invalid'].includes(code);
+    }
+    if (status === 404 && code === 'organization_not_found' || status === 409 && code === 'stale_version') return true;
+    if (method === 'DELETE') {
+      return status === 404 && code === 'format_not_found' ||
+        status === 409 && ['format_referenced', 'system_format_durable', 'format_version_required'].includes(code);
+    }
+    if (slot === 'administration-settings-participation') {
+      return status === 400 && code === 'organization_not_library' && path.endsWith('/activate') ||
+        status === 409 && code === 'organization_version_required';
+    }
+    if (status === 409 && ['settings_version_required', 'invalid_settings_version'].includes(code)) return true;
+    if (slot === 'administration-settings-reset') return false;
+    if (status === 400 && code === 'organization_invalid') return true;
+    if (slot === 'administration-settings-logo') return status === 400 && code === 'logo_invalid';
+    if (slot !== 'administration-settings-save') return false;
+    return status === 409 && code === 'template_referenced' ||
+      status === 400 && ['settings_payload_invalid', 'settings_library_only', 'settings_system_only',
+        'polaris_context_retired', 'polaris_settings_system_only', 'polaris_host_invalid', 'polaris_identity_invalid',
+        'postmark_token_system_only', 'postmark_token_intent_conflict', 'patron_codes_invalid', 'patron_code_unknown'].includes(code);
+  }
+
   function beginSettingsMutation(slot, consumes, preserves = []) {
     if (disposed || !state.staff || !state.visible || !root.isConnected || state.pendingMutation || state.awaitingReload || readOwns()) return null;
     const declaration = { consumes, preserves };
@@ -1017,8 +1063,8 @@ export function createSettingsController({
             throw new Error('Settings changed before the request could be sent. Review the current values.');
           }
           operation.outcome = 'dispatched';
-        }, onAccessRejected() {
-          if (operation.outcome === 'dispatched') operation.outcome = 'rejected';
+        }, onDispatchFailure(error) {
+          if (rejectedSettingsWrite(slot, path, options.method, error)) operation.outcome = 'rejected';
         } });
       } };
     holdSettingsMutation(operation);
@@ -1040,29 +1086,21 @@ export function createSettingsController({
     }
   }
 
-  function recordFailure(operation, error, message, report = notify) {
+  function recordFailure(operation, message, report = notify) {
     if (operation.outcome === 'committed') return;
-    if (operation.outcome === 'dispatched') {
-      operation.outcome = isUnconfirmedMutationFailure(error) ? 'uncertain' : 'rejected';
-    }
+    // A dispatched request without a recognized refusal or a valid receipt
+    // remains uncertain, including a malformed success response.
+    if (operation.outcome === 'dispatched') operation.outcome = 'uncertain';
     if (operation.confirmed || operation.retirementReason && operation.outcome === 'rejected') {
       reportInterrupted(operation);
-      return;
+    } else if (operation.outcome === 'uncertain') {
+      onUnconfirmed(message, operation.owner, operation);
     }
-    if (operation.outcome !== 'uncertain') return;
-    onUnconfirmed(message, operation.owner, operation);
-    if (isSettingsOperationCurrent(operation)) { state.unconfirmedMutation = operation; markUnconfirmedMutation(message, report); }
-  }
-
-  function isUnconfirmedMutationFailure(error) {
-    return !error?.beforeDispatch && (error?.outcomeUnknown === true || !error?.status ||
-      error.status === 408 || error.status >= 500 || isAbortError(error));
-  }
-
-  function markUnconfirmedMutation(message, report = notify) {
+    if (operation.outcome !== 'uncertain' || !isSettingsOperationCurrent(operation)) return;
+    state.unconfirmedMutation = operation;
     state.outcomeUncertain = true;
     state.awaitingReload = true;
-    notifyReview(message, 'error', report);
+    if (!operation.confirmed) notifyReview(message, 'error', report);
   }
 
   function notifyReview(message, kind, report = notify) {
@@ -1454,6 +1492,7 @@ export function createSettingsController({
   }
 
   function uncertainDeparture(action) {
+    if (state.unconfirmedMutation?.confirmed) return `${state.unconfirmedMutation.confirmed} Reload settings to verify the uncertain format deletion before ${action}.`;
     return state.unconfirmedMutation?.slot === 'administration-staff-mutation'
       ? `The uncertain staff change must be verified before ${action}.`
       : `Reload current settings to verify the uncertain change before ${action}.`;
@@ -1712,7 +1751,9 @@ export function createSettingsController({
     const canDiscard = dirty && !state.loading && !state.pendingMutation && !state.awaitingReload;
     const canRetryDiscard = recoveryFeedback?.action === 'discard' && canDiscard;
     const guidance = state.outcomeUncertain
-      ? 'The request may have committed. Reload current settings before retrying.'
+      ? state.unconfirmedMutation?.confirmed
+        ? uncertainDeparture('editing again')
+        : 'The request may have committed. Reload current settings before retrying.'
       : conflicted
       ? canDiscard ? 'Copy any edits you need to keep, then discard changes and reload current settings before saving again.'
         : 'Reload current settings before saving again.'
@@ -3107,7 +3148,8 @@ export function createSettingsController({
         state.organizationsReady = false;
         const detail = error.message || 'Settings could not be loaded.';
         const clear = (state.outcomeUncertain
-          ? notifyReview('Settings change outcome is still uncertain. Current values could not be reloaded. ' + detail, 'error', report)
+          ? notifyReview((review?.confirmed ? `${review.confirmed} The format deletion outcome is still uncertain. `
+            : 'Settings change outcome is still uncertain. ') + 'Current values could not be reloaded. ' + detail, 'error', report)
           : report(detail, 'error')) ?? recoveryFeedback?.clear;
         if (sameScope && (action === 'discard' || recoveryFeedback?.message || state.conflict || state.awaitingReload || isSystem() || isDirty())) {
           recoveryFeedback = { action, message: detail, clear };
@@ -3300,8 +3342,8 @@ export function createSettingsController({
       }
       return response;
     } catch (error) {
-      const failureMessage = staffMutationFailure(error, options.method);
-      recordFailure(mutation, error, failureMessage);
+      const failureMessage = staffMutationFailure(error, options.method, mutation.outcome);
+      recordFailure(mutation, failureMessage);
       if (!isSettingsOperationCurrent(mutation)) return null;
       if (mutation.outcome === 'committed') {
         mutation.verificationFailure = 'Current staff session and roster could not be refreshed.';
@@ -3359,7 +3401,7 @@ export function createSettingsController({
     }
   }
 
-  function staffMutationFailure(error, method) {
+  function staffMutationFailure(error, method, outcome) {
     const action = method === 'DELETE' ? 'Staff deactivation' : method === 'PUT' ? 'Staff save' : 'Staff access change';
     const status = Number.isInteger(error.status) && error.status >= 100 && error.status <= 599 ? ` (HTTP ${error.status})` : '';
     const reference = error.correlationId ? ` Reference: ${error.correlationId}.` : '';
@@ -3374,12 +3416,12 @@ export function createSettingsController({
       organization_not_library: 'The selected organization is not a library.',
       invalid_version: 'Refresh roster to obtain the current staff version.'
     };
-    if (error.beforeDispatch) return `${action} was not sent${status}. ${error.message || 'Session verification failed.'}${reference}`;
-    const detail = details[error.response?.code] || error.response?.message ||
-      (error.status === 405 ? 'The server or hosting layer rejected this request method.' : 'The server did not confirm this staff change.');
-    return isUnconfirmedMutationFailure(error)
-      ? `${action} outcome is uncertain${status}. ${detail}${reference}`
-      : `${action} failed${status}. ${detail}${reference}`;
+    if (outcome === 'preparing') return `${action} was not sent${status}. ${error.message || 'Session verification failed.'}${reference}`;
+    if (outcome === 'dispatched') {
+      return `${action} outcome is uncertain${status}. Reload settings to review saved staff access.${reference}`;
+    }
+    const detail = details[error.response?.code] || error.response?.message || 'The server did not confirm this staff change.';
+    return `${action} failed${status}. ${detail}${reference}`;
   }
 
   async function createStaffUser() {
@@ -3856,13 +3898,12 @@ export function createSettingsController({
         refreshed ? 'success' : 'error');
       }
     } catch (error) {
-      recordFailure(mutation, error, 'Settings change outcome is uncertain. Reload current values before retrying.', notifyFooterOutcome);
+      recordFailure(mutation, 'Settings change outcome is uncertain. Reload current values before retrying.', notifyFooterOutcome);
       if (!isSettingsOperationCurrent(mutation)) return;
       if (committed) {
-        const detail = mutation.outcome === 'uncertain' ? ' The format deletion outcome is uncertain.' : '';
-        notifyFooterOutcome(totalFormatDeletes > 0
-          ? `${committedMessage()} A follow-up action failed.${detail} Reload before editing again.`
-          : 'Settings saved, but a follow-up action failed. Reload before editing again.', 'error');
+        notifyReview(totalFormatDeletes > 0
+          ? `${committedMessage()} Format deletion ${interruptionDetail(mutation)} Reload before editing again.`
+          : 'Settings saved, but a follow-up action failed. Reload before editing again.', 'error', notifyFooterOutcome);
         return;
       }
       if (mutation.outcome === 'uncertain') {
@@ -3921,7 +3962,7 @@ export function createSettingsController({
         'Inherited overrides reset, but current values could not be refreshed. Reload before editing.',
       refreshed ? 'success' : 'error');
     } catch (error) {
-      recordFailure(mutation, error, 'Override reset outcome is uncertain. Reload current values before retrying.', notifyFooterOutcome);
+      recordFailure(mutation, 'Override reset outcome is uncertain. Reload current values before retrying.', notifyFooterOutcome);
       if (!isSettingsOperationCurrent(mutation)) return;
       if (committed) {
         notifyFooterOutcome('Inherited overrides reset, but current values could not be refreshed. Reload before editing.', 'error');
@@ -3995,7 +4036,7 @@ export function createSettingsController({
         : 'Image change saved, but effective branding could not be refreshed. Reload before editing.';
       notifyMutationOutcome(dom.brandingStatus.textContent, refreshed ? 'success' : 'error');
     } catch (error) {
-      recordFailure(mutation, error, 'Settings change outcome is uncertain. Reload current values before retrying.');
+      recordFailure(mutation, 'Settings change outcome is uncertain. Reload current values before retrying.');
       if (!isSettingsOperationCurrent(mutation)) return;
       if (committed) {
         dom.brandingStatus.textContent = 'Image change saved, but effective branding could not be refreshed. Reload before editing.';
@@ -4004,7 +4045,7 @@ export function createSettingsController({
       }
       if (mutation.outcome === 'uncertain') {
         dom.brandingStatus.textContent = 'Image change outcome is uncertain. Reload effective branding before retrying.';
-        markUnconfirmedMutation(dom.brandingStatus.textContent);
+        notifyReview(dom.brandingStatus.textContent, 'error');
         return;
       }
       if (error.status !== 401 && !isAbortError(error)) {
@@ -4086,7 +4127,7 @@ export function createSettingsController({
       if (isSettingsOperationCurrent(mutation)) setPolarisFeedback(dom.syncResult, refreshed
         ? summary : `${summary} Current values could not be refreshed. Reload before editing.`, refreshed ? 'success' : 'error');
     } catch (error) {
-      recordFailure(mutation, error, 'Organization synchronization outcome is uncertain. Reload current values before retrying.',
+      recordFailure(mutation, 'Organization synchronization outcome is uncertain. Reload current values before retrying.',
         (message, kind) => setPolarisFeedback(dom.syncResult, message, kind));
       if (isSettingsOperationCurrent(mutation) && error.status !== 401 && !isAbortError(error)) {
         if (mutation.outcome === 'committed') {
@@ -4145,7 +4186,7 @@ export function createSettingsController({
         : `${committedMessage} Current values could not be refreshed.`,
       refreshed ? 'success' : 'error');
     } catch (error) {
-      recordFailure(mutation, error, 'Settings change outcome is uncertain. Reload current values before retrying.');
+      recordFailure(mutation, 'Settings change outcome is uncertain. Reload current values before retrying.');
       if (!isSettingsOperationCurrent(mutation) || mutation.outcome === 'uncertain') return;
       if (error.status === 409) {
         await load({ silent: true, owner: mutation });
@@ -4342,11 +4383,16 @@ export function createSettingsController({
     renderStaffUsers();
   }
 
+  function interruptionDetail(operation) {
+    return operation.outcome === 'preparing' ? 'was not sent.'
+      : operation.outcome === 'rejected' ? 'was rejected.'
+      : 'outcome is uncertain.';
+  }
+
   function reportInterrupted(operation) {
     const action = operation.confirmed ? 'Format deletion' : 'Settings change';
-    const detail = operation.outcome === 'preparing' ? 'was not sent.'
-      : operation.outcome === 'rejected' ? 'was rejected.'
-      : 'outcome is uncertain. Sign in again and check saved values before retrying.';
+    const detail = interruptionDetail(operation) + (['dispatched', 'uncertain'].includes(operation.outcome)
+      ? ' Sign in again and check saved values before retrying.' : '');
     const message = [operation.confirmed, action, detail, operation.retirementReason].filter(Boolean).join(' ');
     onInterrupted(message, operation.owner, operation);
   }

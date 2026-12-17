@@ -120,7 +120,7 @@ async function polarisFixture(journey, initialAccepted = {}) {
     assert.equal(key.placeholder, ''); assert.equal(password.placeholder, '');
     change('#polaris-api-key', 'replacement-key'); change('#polaris-admin-pass', 'replacement-password');
     assert.equal(get('#polaris-api-key-status').textContent, 'No API key saved.', 'typing does not imply persistence');
-    setSave(async () => response(400, { message: 'Replacement rejected.' }));
+    setSave(async () => response(400, { code: 'settings_invalid', message: 'Replacement rejected.' }));
     await submit();
     assert.equal(key.value, 'replacement-key'); assert.equal(password.value, 'replacement-password');
     assert.equal(get('#polaris-api-key-status').textContent, 'No API key saved.', 'rejection retains accepted missing state');
@@ -168,7 +168,7 @@ async function polarisFixture(journey, initialAccepted = {}) {
       change('#polaris-api-key', 'replacement-key'); change('#polaris-admin-pass', 'replacement-password');
       setSave(async () => {
         if (outcome === 'uncertain') return response(200, { code: 'saved', data: { orgId: 'system' } });
-        if (outcome === 'rejected') return response(400, { message: 'Replacement rejected.' });
+        if (outcome === 'rejected') return response(400, { code: 'settings_invalid', message: 'Replacement rejected.' });
         accept({ hasApiKey: true, hasAdminPassword: true }); failLoad(true);
         return response(200, { code: 'saved', data: { orgId: 'system', version: 'replacement-saved' } });
       });
@@ -222,7 +222,7 @@ async function polarisFixture(journey, initialAccepted = {}) {
     setSave(async body => {
       assert.equal(body.email.postmarkToken, 'replacement-postmark-token');
       assert.equal(Object.hasOwn(body.email, 'clearPostmarkToken'), false);
-      return response(400, { message: 'Postmark replacement rejected.' });
+      return response(400, { code: 'settings_invalid', message: 'Postmark replacement rejected.' });
     });
     await submit();
     assert.equal(posts.at(-1).email.postmarkToken, 'replacement-postmark-token');
@@ -237,7 +237,7 @@ async function polarisFixture(journey, initialAccepted = {}) {
     setSave(async body => {
       assert.equal(body.email.clearPostmarkToken, true);
       assert.equal(Object.hasOwn(body.email, 'postmarkToken'), false);
-      return response(400, { message: 'Postmark removal rejected.' });
+      return response(400, { code: 'settings_invalid', message: 'Postmark removal rejected.' });
     });
     await submit();
     assert.equal(posts.at(-1).email.clearPostmarkToken, true);
@@ -348,7 +348,7 @@ async function polarisFixture(journey, initialAccepted = {}) {
     assert.equal(get('#organizations-sync-result').textContent, '');
     assert.equal(get('#polaris-test-result').textContent, 'Polaris is unavailable.');
     assert.equal(get('#polaris-test-result').classList.contains('error'), true);
-    setSync(async () => response(400, { message: 'Synchronization rejected.' }));
+    setSync(async () => response(400, { code: 'polaris_organizations_invalid', message: 'Synchronization rejected.' }));
     get('#btn-sync-organizations').click(); await until(() => !controller.hasPendingMutation());
     assert.equal(get('#polaris-test-result').textContent, '');
     assert.equal(get('#organizations-sync-result').textContent, 'Synchronization rejected.');

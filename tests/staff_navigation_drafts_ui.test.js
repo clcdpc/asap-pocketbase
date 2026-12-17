@@ -337,7 +337,7 @@ for (const result of ['success', 'failed refresh', 'uncertain', 'rejected', 'pen
         assert.equal(form.getAttribute('aria-busy'), 'true');
       }
       const rejected = result === 'rejected', uncertain = result === 'uncertain';
-      save.resolve(uncertain || rejected ? response(uncertain ? 503 : 400, { message: 'Save failed' })
+      save.resolve(uncertain || rejected ? response(uncertain ? 503 : 400, { code: rejected ? 'settings_invalid' : undefined, message: 'Save failed' })
         : response(200, { code: 'saved', data: { orgId: 'system', version: 'ack' } }));
       await until(() => !form.hasAttribute('aria-busy'), 'Save settled');
       if (result !== 'pending') await release();
@@ -378,7 +378,7 @@ for (const action of ['reset', 'logo', 'sync', 'participation', 'blocked sync'])
       let signal;
       ui.setApi(({ pathname, init }) => {
         if (pathname.endsWith('/settings')) { signal = init.signal; return pending.promise; }
-        if (init.method === 'POST') return response(400, { message: 'Rejected change' });
+        if (init.method === 'POST') return response(400, { code: 'antiforgery_failed', message: 'Rejected change' });
       });
       ui.allowDiscard();
       selectSettingsScope(ui, '3');
@@ -451,7 +451,7 @@ test('Settings ownership rechecks a completed history target before committing r
     let started = false;
     ui.setApi(({ pathname, init }) => {
       if (!pathname.endsWith('/settings')) return;
-      if (init.method === 'POST') return response(400, { message: 'Rejected change' });
+      if (init.method === 'POST') return response(400, { code: 'settings_invalid', message: 'Rejected change' });
       started = true;
       return pending.promise;
     });
@@ -490,7 +490,7 @@ for (const change of ['role', 'library', 'all']) {
         if (!pathname.endsWith('/users')) return;
         if (init.method !== 'POST') return response(200, { users: [] });
         writes.push(JSON.parse(init.body));
-        return response(400, { code: 'identity_already_exists' });
+        return response(409, { code: 'identity_already_exists' });
       });
       ui.get('#settings-nav-staff').click();
       await until(() => !ui.get('#staff-refresh').disabled, 'Roster ready');
@@ -819,7 +819,7 @@ for (const action of ['Reload', 'row Cancel']) {
         if (pathname.endsWith('/users')) return response(200, { users: [rosterAccount('v' + ++reads), rosterAccount('v1', '31')] });
         if (pathname.endsWith('/users/30')) {
           versions.push(JSON.parse(init.body).version);
-          return response(versions.length === 1 ? 409 : 400, { code: versions.length === 1 ? 'stale_version' : 'staff_scope_forbidden' });
+          return response(versions.length === 1 ? 409 : 400, { code: versions.length === 1 ? 'stale_version' : 'invalid_staff_user' });
         }
       });
       const status = ui.get('#staff-access-status'), reload = ui.get('#settings-refresh');
@@ -998,7 +998,7 @@ for (const source of ['inactive', 'missing', 'system']) {
         ? { role: 'super_admin', organizationId: 1 } : { organizationId: 3 }) };
       ui.setApi(({ pathname }) => {
         if (pathname.endsWith('/users')) return response(200, { users: [account] });
-        if (pathname.endsWith('/users/30')) return response(400, { message: 'Metadata attempted' });
+        if (pathname.endsWith('/users/30')) return response(400, { code: 'invalid_staff_user', message: 'Metadata attempted' });
       });
       ui.get('#settings-nav-staff').click();
       await until(() => ui.get(staffRow('30')), 'Roster ready');
@@ -1038,7 +1038,7 @@ for (const owner of ['row', 'add', 'settings']) {
       const original = rosterAccount('v1');
       let reads = 0;
       ui.setApi(({ pathname, init }) => {
-        if (init.method !== 'GET') return response(400, { message: 'Explicit retry' });
+        if (init.method !== 'GET') return response(400, { code: owner === 'settings' ? 'settings_invalid' : 'invalid_staff_user', message: 'Explicit retry' });
         if (pathname.endsWith('/users') && !reads++) return response(200, { users: [original] });
         if (pathname.endsWith(owner === 'settings' ? '/settings' : '/users')) {
           started.resolve();
@@ -1085,7 +1085,7 @@ for (const change of ['identical explicit', 'clean peer', 'absence and return'])
       ui.setApi(({ pathname }) => {
         if (pathname.endsWith('/users')) return ++reads === 2 ? gate.promise :
           response(200, { users: [reads === 1 ? original : rosterAccount('v2')] });
-        if (pathname.includes('/users/')) return response(400, {});
+        if (pathname.includes('/users/')) return response(400, { code: 'invalid_staff_user' });
       });
       ui.get('#settings-nav-staff').click();
       await until(() => ui.get(staffRow('30')), 'Initial account');
@@ -1169,7 +1169,87 @@ function libraryDefinitions(data) {
   data.effective.customFields[1].options.pop();
 }
 
-for (const domain of ['formats', 'fields', 'origins']) {
+function libraryTemplates(stored, sourceTemplateId = '901', custom = false) {
+  const first = { ...rejectionTemplate, id: '901', templateKey: 'rejection:first', displayName: 'First' };
+  stored.configuredSystem.templates = [first, { ...first, id: '902', templateKey: 'rejection:second', displayName: 'Second' }];
+  const override = { ...first, id: '903', version: 'override-v1', organizationId: '2', sourceTemplateId,
+    displayName: 'Library First', subject: 'Library First subject', body: null };
+  stored.libraryOverride.templates = [override];
+  if (custom) stored.libraryOverride.templates.push({ ...override, id: '904', version: 'custom-v1', isCustom: true,
+    sourceTemplateId: null, subject: 'Owned subject', body: 'Owned body' });
+  stored.templates = structuredClone([...stored.configuredSystem.templates, ...stored.libraryOverride.templates]);
+}
+
+function libraryRules(stored, effective, code = 'good') {
+  const branch = { id: '10', key: 'branch', type: 'text', label: 'Branch', enabled: true, options: [] };
+  stored.customFields = [branch];
+  effective.customFields = [{ ...branch }];
+  const rule = { mode: 'required', labelOverride: 'Preferred branch' };
+  stored.formatRules = [{ code, customFields: { branch: rule } }];
+  effective.formats[0].customFields = { branch: { ...rule } };
+}
+
+test('Settings exploration consistency deliberate rule edit preserves stored and inherited requirements', () => {
+  const data = settingsSnapshot('2');
+  libraryDefinitions(data);
+  const { stored, effective } = data;
+  stored.customFields[1].options[0].enabled = false;
+  effective.customFields[1].options = [];
+  const extra = { ...stored.customFields[0], id: '12', key: '__proto__', label: 'Branch', sortOrder: 40 };
+  stored.customFields.push(extra);
+  effective.customFields.push({ ...extra });
+  const branch = { mode: 'required', labelOverride: 'Preferred\nbranch' };
+  stored.formatRules = [{ code: 'good', customFields: {
+    lost: { mode: 'required', labelOverride: 'Choose' }, old: { mode: 'optional', labelOverride: 'History' }, ['__proto__']: branch
+  } }];
+  Object.assign(stored.formats[0], { ownerOrganizationId: '1', overridden: true, authorMode: 'required', authorLabel: '  ' });
+  stored.configuredSystem.formats = [{ ...stored.libraryOverride.formats[0], ownerOrganizationId: '1', kind: 'system',
+    version: 'system-version', authorMode: 'optional', authorLabel: 'Creator' }];
+  stored.libraryOverride.formats[0] = { kind: 'systemOverride', id: '8', materialFormatId: '7', ownerOrganizationId: '1',
+    code: null, version: 'f7', authorMode: 'required', authorLabel: '  ' };
+  Object.assign(effective.formats[0], { ownerOrganizationId: '1', overridden: true,
+    author: { mode: 'required', label: 'Author' }, customFields: { lost: { mode: 'optional', labelOverride: 'Choose' }, ['__proto__']: branch } });
+  return fixture('?stage=settings&settingsScope=2#settings-patron', async ui => {
+    assert.equal(ui.get('#settings-version').value, 'settings-v1');
+    ui.edit('[data-rule-code="lost"] [data-custom-rule-key="good"] select', 'optional');
+    available(ui.get('#settings-save')).click();
+    await until(() => staffWrites(ui).length && !ui.get('#settings-form').hasAttribute('aria-busy'), 'Rule edit');
+    const hidden = { mode: 'hidden', labelOverride: null };
+    assert.deepEqual(submittedChanges(ui), [['POST', '/api/asap/staff/settings', {
+      orgId: '2', version: 'settings-v1', workflow: {}, patron: {}, email: {}, formatRules: [
+        { code: 'good', pinOverrides: true, customFields: { good: hidden, lost: { mode: 'required', labelOverride: 'Choose' },
+          old: { mode: 'optional', labelOverride: 'History' }, ['__proto__']: branch } },
+        { code: 'lost', customFields: { good: { mode: 'optional', labelOverride: null }, lost: hidden, old: hidden, ['__proto__']: hidden } }
+      ]
+    }]]);
+  }, { api: ({ pathname, init }) => pathname.endsWith('/settings')
+    ? init.method === 'POST' ? response(400, { code: 'settings_invalid' }) : response(200, data) : undefined });
+});
+
+test('Settings exploration consistency same-key custom and override use distinct targets', () => {
+  const data = settingsSnapshot('2');
+  libraryTemplates(data.stored, '901', true);
+  return fixture('?stage=settings&settingsScope=2#settings-templates', async ui => {
+    assert.equal(ui.get('#settings-version').value, 'settings-v1');
+    const inherited = '[data-template-id="903"]';
+    const custom = '[data-template-id="904"]';
+    assert.equal(ui.get(inherited).dataset.templateVersion, 'override-v1');
+    assert.equal(ui.get(custom).dataset.templateVersion, 'custom-v1');
+    ui.get(inherited + ' [data-template-item-status] .settings-use-system').click();
+    ui.edit(custom + ' .template-subject', 'Updated owned subject');
+    available(ui.get('#settings-save')).click();
+    await until(() => staffWrites(ui).length && !ui.get('#settings-form').hasAttribute('aria-busy'), 'Mixed template Save');
+    assert.deepEqual(submittedChanges(ui), [['POST', '/api/asap/staff/settings', {
+      orgId: '2', version: 'settings-v1', workflow: {}, patron: {}, email: {}, templates: [
+        { templateKey: 'rejection:first', sourceTemplateId: '901', reset: true },
+        { templateKey: 'rejection:first', isCustom: true, subject: 'Updated owned subject' }
+      ]
+    }]]);
+  }, { api: ({ pathname, init }) => pathname.endsWith('/settings')
+    ? init.method === 'POST' ? response(400, { code: 'settings_invalid' }) : response(200, data) : undefined });
+});
+
+for (const domain of ['formats', 'fields', 'origins', 'lineage', 'rules']) {
   test('Settings exploration consistency ' + domain, () => {
     const scope = domain === 'origins' ? 'system' : '2';
     return fixture('?stage=settings&settingsScope=' + scope + '#settings-patron', async ui => {
@@ -1177,19 +1257,60 @@ for (const domain of ['formats', 'fields', 'origins']) {
       let corrupt, reads = 0;
       ui.setApi(({ pathname, init }) => {
         if (init.method === 'POST') return domain === 'formats'
-          ? response(200, { code: 'saved', data: { orgId: scope, version: 'v3' } }) : response(400, {});
+          ? response(200, { code: 'saved', data: { orgId: scope, version: 'v3' } }) : response(400, { code: 'settings_invalid' });
         if (init.method === 'DELETE') return response(403, { code: 'staff_scope_forbidden' });
         if (!pathname.endsWith('/settings')) return;
         reads++;
         const data = settingsSnapshot(scope);
         data.version = 'settings-v2';
         if (scope === '2') libraryDefinitions(data);
+        if (domain === 'lineage') libraryTemplates(data.stored);
+        if (domain === 'rules') libraryRules(data.stored, data.effective);
         data.stored.origins = [...origins];
         data.stored.systemSettings.patronEmbedAllowedOrigins = [...origins];
         corrupt?.(data.stored, data.effective);
         return response(200, data);
       });
       const invalid = {
+        lineage: [
+          stored => libraryTemplates(stored, '902'),
+          stored => libraryTemplates(stored, '903'),
+          stored => libraryTemplates(stored, '999'),
+          stored => {
+            for (const rows of [stored.templates, stored.configuredSystem.templates]) {
+              rows[1].templateKey = 'Rejection:First';
+            }
+          },
+          stored => {
+            libraryTemplates(stored, '901', true);
+            for (const rows of [stored.templates, stored.libraryOverride.templates]) {
+              rows.push({ ...rows.at(-1), id: '905', templateKey: 'Rejection:First' });
+            }
+          },
+          stored => {
+            for (const list of [stored.templates, stored.configuredSystem.templates, stored.libraryOverride.templates]) {
+              for (const row of list) row.templateKey = row.id === '901' ? 'suggestion_submitted' : 'rejected';
+            }
+          },
+          stored => {
+            for (const list of [stored.templates, stored.libraryOverride.templates]) {
+              list.find(row => row.id === '903').isCustom = true;
+            }
+          }
+        ],
+        rules: [
+          stored => { stored.formatRules[0].code = 'lost'; },
+          stored => { stored.formatRules[0].customFields.branch.mode = 'optional'; },
+          (_, effective) => { effective.formats[0].customFields.branch.labelOverride = null; },
+          (stored, effective) => {
+            stored.formatRules[0].customFields.branch = { mode: 'required', label: 'Other branch' };
+            effective.formats[0].customFields.branch.labelOverride = null;
+          },
+          stored => { stored.formatRules = []; },
+          (_, effective) => { effective.formats[0].customFields = {}; },
+          (_, effective) => { effective.formats[1].title = { mode: 'optional', label: 'Title' }; },
+          stored => { stored.formats[1].titleLabel = 'Different'; }
+        ],
         formats: [
           (_, effective) => Object.assign(effective.formats[1], { id: '7', version: 'f7' }),
           (_, effective) => { [effective.formats[0].code, effective.formats[1].code] = ['lost', 'good']; },
@@ -1231,7 +1352,19 @@ for (const domain of ['formats', 'fields', 'origins']) {
       await discard();
       assert.equal(ui.get('#settings-version').value, 'settings-v2');
       const expected = { orgId: scope, version: 'settings-v2', workflow: {}, patron: {}, email: {} };
-      if (domain === 'formats') {
+      if (domain === 'lineage') {
+        const subject = '[data-template-id="903"] .template-subject';
+        assert.equal(ui.get(subject).value, 'Library First subject');
+        ui.edit(subject, 'Updated subject');
+        expected.templates = [{ templateKey: 'rejection:first', sourceTemplateId: '901', subject: 'Updated subject' }];
+      } else if (domain === 'rules') {
+        ui.edit('[data-rule-code="lost"] [data-format-label="title"]', 'Another title');
+        expected.formatRules = [
+          { code: 'good', customFields: { branch: { mode: 'required', labelOverride: 'Preferred branch' } } },
+          { code: 'lost', title: { mode: 'required', label: 'Another title' },
+            customFields: { branch: { mode: 'hidden', labelOverride: null } } }
+        ];
+      } else if (domain === 'formats') {
         const row = ui.get('[data-format-code="lost"]');
         assert.equal(row.querySelector('[data-material-field="label"]').value, 'Lost');
         available(row.querySelector('[data-row-action="delete"]')).click();
@@ -1417,6 +1550,11 @@ for (const outcome of ['committed', 'uncertain', 'staff uncertain']) {
           libraryDefinitions(next);
           next.stored.customFields.splice(1, 1);
         }
+        if (reads === 4) libraryTemplates(next.stored, '902');
+        if (reads === 5) {
+          libraryDefinitions(next);
+          libraryRules(next.stored, next.effective, 'lost');
+        }
         return response(200, next);
       });
       if (staff) {
@@ -1432,11 +1570,11 @@ for (const outcome of ['committed', 'uncertain', 'staff uncertain']) {
         { orgId: '2', version: 'settings-v1', workflow: {}, patron: { loginNote: 'My edit' }, email: {} }]];
       assert.equal(reads, committed ? 1 : 0);
       ui.allowDiscard();
-      for (let attempt = 1; attempt <= 4; attempt++) {
+      for (let attempt = 1; attempt <= 6; attempt++) {
         if (!committed || attempt !== 1) available(ui.get('#settings-refresh')).click();
         await until(() => reads === attempt && !ui.get('#settings-refresh').disabled, 'Verification ' + attempt);
         assert.deepEqual(submittedChanges(ui), expected);
-        if (attempt === 4) break;
+        if (attempt === 6) break;
         assert.equal(form.inert, true);
         assert.equal(ui.get('#settings-version').value, 'settings-v1');
         assert.equal(ui.get(field).value, 'My edit');
@@ -1596,7 +1734,7 @@ for (const refusal of [null, 401, 403]) for (const action of ['Save changes', 'A
           attempts.push([init.method, pathname, JSON.parse(init.body)]);
           if (refusal === 401) return response(401, { code: 'staff_session_invalid' });
           if (refusal === 403) return response(403, { code: 'staff_scope_forbidden', accessAllowed: false });
-          return response(400, { message: 'Deliberate retry' });
+          return response(400, { code: settings ? 'settings_invalid' : init.method === 'DELETE' ? 'invalid_version' : 'invalid_staff_user', message: 'Deliberate retry' });
         }
       });
       available(trigger).click();
@@ -1674,7 +1812,53 @@ for (const staff of [false, true]) {
     }, { staff: { tenantId: 'outcomes', authenticationEmail: 'admin@example.org' } }));
 }
 
-for (const result of ['wire identity code', 'refused', 'late rejection', 'late forbidden', 'late success', 'late unavailable']) {
+for (const staff of [false, true]) {
+  test('Settings exploration outcome unknown client errors require review ' + (staff ? 'account' : 'configuration'), () =>
+    fixture('?stage=settings&settingsScope=2#settings-patron', async ui => {
+      const account = rosterAccount('v1');
+      let reply, reads = 0, rosters = 0;
+      ui.setApi(({ pathname, init }) => {
+        if (init.method !== 'GET') return reply;
+        if (pathname.endsWith('/users')) { rosters++; return response(200, { users: [account] }); }
+        if (pathname.endsWith('/settings')) return response(200, { ...settingsSnapshot('2'), version: 'settings-v' + ++reads });
+      });
+      if (staff) {
+        ui.get('#settings-nav-staff').click();
+        await until(() => ui.get(staffRow('30')), 'Roster ready');
+      }
+      const expected = [];
+      const form = ui.get('#settings-form');
+      ui.allowDiscard();
+      for (const [status, code] of [[400, 'staff_session_changed'], [409], [422, 'staff_session_changed'],
+        [429, 'temporary_error'], [400, staff ? 'staff_session_invalid' : 'invalid_staff_user'], [422, 'stale_version'], [405]]) {
+        if (staff && !actionable(ui.get(staffName('30')))) ui.get('.settings-staff-summary').click();
+        const save = staff ? staffRowButton('30', 'Save changes') : ui.get('#settings-save');
+        const field = staff ? staffName('30') : '#patron-login-note';
+        const version = ui.get('#settings-version').value;
+        const before = [reads, rosters];
+        reply = response(status, code ? { code } : {});
+        ui.edit(field, 'Keep draft');
+        expected.push(staff ? staffPut(account, 'Keep draft') : ['POST', '/api/asap/staff/settings',
+          { orgId: '2', version, workflow: {}, patron: { loginNote: 'Keep draft' }, email: {} }]);
+        available(save).click();
+        await until(() => staffWrites(ui).length === expected.length && !form.hasAttribute('aria-busy'), 'Write settled');
+        save.click();
+        await settle();
+        assert.deepEqual(submittedChanges(ui), expected, 'No retry on ' + status);
+        assert.deepEqual([reads, rosters], before);
+        assert.equal(ui.get(field).value, 'Keep draft');
+        assert.equal(ui.get('#settings-version').value, version);
+        assert.match(ui.get('#settings-save-title').textContent, /uncertain/i);
+        assert.equal(actionable(save), false);
+        available(ui.get('#settings-refresh')).click();
+        await until(() => reads > before[0] && !form.inert, 'Explicit review');
+        assert.deepEqual(submittedChanges(ui), expected);
+      }
+    }, { staff: { tenantId: 'matrix', authenticationEmail: 'admin@example.org' } }));
+}
+
+for (const result of ['wire identity code', 'refused', 'late rejection', 'late forbidden', 'late success', 'late unavailable',
+  'late unknown conflict', 'late unknown validation']) {
   test('Settings exploration outcome earlier library receipt and ' + result, () =>
     fixture('?stage=settings&settingsScope=2#settings-patron', async ui => {
       const readiness = Promise.withResolvers(), pending = Promise.withResolvers();
@@ -1715,7 +1899,10 @@ for (const result of ['wire identity code', 'refused', 'late rejection', 'late f
         const before = message();
         pending.resolve(result === 'late success' ? response(200, { code: 'saved', data: { orgId: '3', version: 'v4' } })
           : result === 'late forbidden' ? response(403, { code: 'staff_scope_forbidden' })
-          : response(result === 'late rejection' ? 409 : 503, {}));
+          : result === 'late rejection' ? response(409, { code: 'stale_version' })
+          : result === 'late unknown conflict' ? response(409, {})
+          : result === 'late unknown validation' ? response(422, { code: 'staff_session_changed' })
+          : response(503, {}));
         await until(() => message() !== before, 'Current attempt settled');
       }
       const current = message().split(/library 2/i)[0];
@@ -1730,6 +1917,120 @@ for (const result of ['wire identity code', 'refused', 'late rejection', 'late f
         ['POST', '/api/asap/staff/settings', { orgId: '3', version: 'settings-v3', workflow: {}, patron: { loginNote: 'Second intent' }, email: {} }]
       ]);
     }, { staff: { tenantId: 'receipts', authenticationEmail: 'admin@example.org' } }));
+}
+
+for (const result of ['unsent', 'rejected', 'unknown', 'malformed', 'late success', 'late unknown', 'late refusal']) {
+  test('Settings exploration chained deletion ' + result, () =>
+    fixture('?stage=settings&settingsScope=2#settings-patron', async ui => {
+      const data = settingsSnapshot('2');
+      data.version = 'settings-v2';
+      libraryDefinitions(data);
+      for (const [id, code, version] of [['9007199254740993', 'large', 'f+/='], ['10', 'last', 'f10']]) {
+        const format = { ...data.stored.formats[1], id, code, label: code, version };
+        data.stored.formats.push(format);
+        data.stored.libraryOverride.formats.push({ ...format, kind: 'custom' });
+        data.effective.formats.push({ ...format });
+      }
+      const pending = Promise.withResolvers(), readiness = Promise.withResolvers();
+      const late = result.startsWith('late');
+      const confirmed = late || result === 'unknown' ? 1 : 0;
+      const reads = [];
+      let writes = 0, checking = false;
+      ui.setApi(({ pathname, init, parsed }) => {
+        if (late && pathname.endsWith('/email-readiness')) { checking = true; return readiness.promise; }
+        if (pathname.endsWith('/session') && result === 'unsent' && writes === 1) return response(503, {});
+        if (init.method === 'DELETE') {
+          writes++;
+          if (confirmed && writes === 2) return response(200, { code: 'format_deleted', data: { formatId: '8' } });
+          return pending.promise;
+        }
+        if (!pathname.endsWith('/settings')) return;
+        if (init.method === 'POST') {
+          writes++;
+          return response(200, { code: 'saved', data: { orgId: '2', version: 'v3' } });
+        }
+        reads.push(parsed.searchParams.get('orgId'));
+        if (reads.length === 1) return response(200, data);
+        if (reads.length === 2) return response(503, { message: 'Reload unavailable' });
+        const next = { ...settingsSnapshot('2'), version: 'v4' };
+        if (reads.length === 3) delete next.stored.formatRules;
+        return response(200, next);
+      });
+      const form = ui.get('#settings-form'), save = ui.get('#settings-save');
+      const refresh = () => available(ui.get('#settings-refresh')).click();
+      const requests = () => staffWrites(ui).map(({ url, init }) => [init.method, url, init.body && JSON.parse(init.body)]);
+      const expected = [
+        ['POST', '/api/asap/staff/settings', { orgId: '2', version: 'settings-v2', workflow: {}, email: {}, patron: {},
+          formats: [{ id: '7', code: 'good', version: 'f7', ownerOrganizationId: 2 }] }],
+        ['DELETE', '/api/asap/staff/settings/formats/8?version=f8', undefined],
+        ['DELETE', '/api/asap/staff/settings/formats/9007199254740993?version=f%2B%2F%3D', undefined]
+      ].slice(0, result === 'unsent' ? 1 : 2 + confirmed);
+      refresh();
+      await until(() => ui.get('[data-format-code="last"]') && (!late || checking), 'Formats ready');
+      for (const code of ['lost', 'large', 'last']) available(ui.get(`[data-format-code="${code}"] [data-row-action="delete"]`)).click();
+      available(save).click();
+      await until(() => writes === expected.length, 'Expected dispatches');
+      assert.deepEqual(requests(), expected);
+      if (late) {
+        readiness.resolve(response(401, { code: 'staff_session_invalid' }));
+        await until(() => ui.get('#workspace').hidden, 'Independent retirement');
+        const message = () => ui.get('#signed-out-message').textContent;
+        assert.match(message(), /Settings saved.*1 of 3.*uncertain/i);
+        pending.resolve(result === 'late success' ? response(200, { code: 'format_deleted', data: { formatId: '9007199254740993' } })
+          : result === 'late refusal' ? response(409, { code: 'format_referenced' }) : response(409, {}));
+        await settle();
+        assert.match(message(), result === 'late success' ? /Settings saved.*2 of 3/i
+          : result === 'late refusal' ? /Settings saved.*1 of 3.*rejected/i : /Settings saved.*1 of 3.*uncertain/i);
+        assert.deepEqual(requests(), expected);
+        return;
+      }
+      pending.resolve(result === 'rejected' ? response(409, { code: 'format_referenced' })
+        : result === 'malformed' ? response(200, { code: 'format_deleted', data: { formatId: '7' } }) : response(403, {}));
+      await until(() => !form.hasAttribute('aria-busy'), 'Chain settled');
+      const message = () => ui.get('#settings-message').textContent;
+      assert.match(message(), new RegExp('Settings saved.*' + confirmed + ' of 3'));
+      assert.equal(form.inert, true);
+      assert.deepEqual(requests(), expected);
+      if (result === 'unsent' || result === 'rejected') {
+        assert.doesNotMatch(message(), /uncertain/i);
+        assert.match(message(), result === 'unsent' ? /not sent/i : /rejected/i);
+        ui.get('[data-view="queue"]').click();
+        await until(() => ui.get('#settings-view').hidden, 'Confirmed Save can depart');
+        return;
+      }
+      assert.match(message(), /deletion.*uncertain/i);
+      for (const attempt of [2, 3]) {
+        refresh();
+        await until(() => reads.length === attempt && !ui.get('#settings-refresh').disabled, 'Failed review');
+        const failure = message();
+        if (confirmed) {
+          selectSettingsScope(ui, '3');
+          await settle();
+          assert.equal(ui.get('#settings-scope').value, '2');
+          assert.equal(reads.length, attempt, 'Scope change must not start a replacement read');
+        }
+        assert.match(failure, new RegExp('Settings saved.*' + confirmed + ' of 3.*uncertain', 'i'));
+        assert.equal(form.inert, true);
+        assert.equal(ui.get('#settings-version').value, 'settings-v2');
+        assert.equal(actionable(save), false);
+        assert.equal(protectedUnload(ui), true);
+        save.click();
+        ui.get('[data-view="queue"]').click();
+        ui.get('#sign-out').click();
+        await settle();
+        assert.equal(ui.get('#settings-scope').value, '2');
+        assert.equal(ui.get('#settings-view').hidden, false);
+        assert.equal(reads.length, attempt);
+        assert.deepEqual(requests(), expected);
+      }
+      refresh();
+      await until(() => ui.get('#settings-version').value === 'v4' && !form.inert, 'Explicit recovery');
+      assert.deepEqual(reads, ['2', '2', '2', '2']);
+      assert.deepEqual(requests(), expected);
+      assert.equal(protectedUnload(ui), false);
+      ui.get('[data-view="queue"]').click();
+      await until(() => ui.get('#settings-view').hidden, 'Reviewed deletion can depart');
+    }, { staff: { tenantId: 'chain', authenticationEmail: 'admin@example.org' } }));
 }
 
 test('Settings exploration outcome interrupted format deletion retains the Save receipt', () =>
@@ -1795,7 +2096,7 @@ for (const [active, change] of [[true, 'version'], [false, 'version'], [true, 'a
       let reads = 0;
       ui.setApi(({ pathname }) => {
         if (pathname.endsWith('/users')) return ++reads === 1 ? response(200, { users: [original] }) : gate.promise;
-        if (pathname.includes('/users/')) return response(400, {});
+        if (pathname.includes('/users/')) return response(400, { code: 'invalid_staff_user' });
       });
       ui.get('#settings-nav-staff').click();
       await until(() => ui.get(staffRow('30')), 'Initial account');
@@ -1832,7 +2133,7 @@ test('Settings exploration competing Add and existing staff editors require a ch
   fixture('?stage=settings&settingsScope=system', async ui => {
     const account = rosterAccount('v1');
     ui.setApi(({ pathname, init }) => {
-      if (init.method === 'PUT') return response(400, {});
+      if (init.method === 'PUT') return response(400, { code: 'invalid_staff_user' });
       if (pathname.endsWith('/users')) return response(200, { users: [account] });
     });
     ui.get('#settings-nav-staff').click();
@@ -2059,7 +2360,7 @@ for (const [index, sequence] of lifecycle.readCases(lifecycleSeed).entries()) {
       const list = version => response(200, { users: [rosterAccount(version), rosterAccount(version, '31')] });
       let reads = 0, loads = 0, catalogs = 0, signal;
       ui.setApi(({ pathname, init }) => {
-        if (pathname.endsWith('/users/30')) return response(400, { message: 'Explicit Save' });
+        if (pathname.endsWith('/users/30')) return response(400, { code: 'invalid_staff_user', message: 'Explicit Save' });
         if (pathname.endsWith('/users') && ++reads === 1) return list('v1');
         signal = init.signal;
         if (pathname.endsWith('/users')) return roster.promise;
@@ -2160,11 +2461,11 @@ for (const { boundary, outcome, failedRead, retained, verification, verifiedVers
       let initial = true, loads = 0;
       ui.setApi(({ pathname, init }) => {
         if (pathname.endsWith('/settings')) {
-          if (init.method === 'POST') return response(400, { message: 'Settings attempted' });
+          if (init.method === 'POST') return response(400, { code: 'settings_invalid', message: 'Settings attempted' });
           loads++;
           return response(200, latest);
         }
-        if (pathname.endsWith('/users/30')) return staffWrites(ui).length === 1 ? write.promise : response(400, {});
+        if (pathname.endsWith('/users/30')) return staffWrites(ui).length === 1 ? write.promise : response(400, { code: 'invalid_staff_user' });
         if (!pathname.endsWith('/users')) return;
         if (initial) { initial = false; return list(account); }
         const pending = Promise.withResolvers();
@@ -2235,7 +2536,7 @@ for (const { boundary, outcome, failedRead, retained, verification, verifiedVers
       assert.equal(loads, 1, 'Reload waits for the pending write');
       write.resolve(outcome === 'committed' ? response(200, { user: saved,
         cleanup: { rulesDeactivated: 0, openTitleClaimsCleared: 0, openAdditionalCopyClaimsCleared: 0 } })
-        : response(outcome === 'uncertain' ? 503 : 400, { message: 'Save failed' }));
+        : response(outcome === 'uncertain' ? 503 : 400, { code: outcome === 'uncertain' ? undefined : 'invalid_staff_user', message: 'Save failed' }));
       await until(() => reads.length === 2 || !form.hasAttribute('aria-busy'), 'Save outcome');
       check(retained, verification.length > 0, failedRead, ['v1']);
       for (const [index, result] of verification.entries()) {
@@ -2301,7 +2602,7 @@ for (const { editor, first, correction, rejection } of lifecycle.feedbackCases()
       const users = ['30', '31'].map(id => ({ ...rosterAccount('v1', id), displayName: 'Robin' }));
       ui.setApi(({ pathname }) => {
         if (pathname.endsWith('/users')) return response(200, { users });
-        if (pathname.endsWith('/users/30')) return response(400, { code: 'identity_already_exists' });
+        if (pathname.endsWith('/users/30')) return response(409, { code: 'identity_already_exists' });
       });
       ui.get('#settings-nav-staff').click();
       await until(() => ui.get(staffRow('31')), 'Two same-name accounts');
@@ -2421,7 +2722,7 @@ for (const { change, late, scope, version } of lifecycle.contextCases()) {
       const old = Promise.withResolvers();
       let loads = 0, signal;
       ui.setApi(({ pathname, init }) => {
-        if (pathname.endsWith('/users/30')) return response(400, { message: 'Save attempted' });
+        if (pathname.endsWith('/users/30')) return response(400, { code: 'invalid_staff_user', message: 'Save attempted' });
         if (!pathname.endsWith('/users')) return;
         if (++loads !== 2) return response(200, { users: [rosterAccount('v' + loads)] });
         signal = init.signal;
@@ -2490,7 +2791,7 @@ for (const { outcome, version, review, conflict } of lifecycle.reviewCases()) {
           saved = { ...saved, version: loads === 1 ? 'v2' : 'v3', displayName: JSON.parse(init.body).displayName };
           return response(200, { user: saved, cleanup: { rulesDeactivated: 0, openTitleClaimsCleared: 0, openAdditionalCopyClaimsCleared: 0 } });
         }
-        if (pathname.endsWith('/users/30')) return response(400, { message: 'Save attempted' });
+        if (pathname.endsWith('/users/30')) return response(400, { code: 'invalid_staff_user', message: 'Save attempted' });
       });
       const form = ui.get('#settings-form'), reload = ui.get('#settings-refresh');
       const save = id => staffRowButton(id, 'Save changes');
@@ -2668,7 +2969,7 @@ test('Staff Access acceptance rechecks independent retained drafts when missing 
         peer = { ...peer, displayName: JSON.parse(init.body).displayName, version: 'v' + (reads + 1) };
         return response(200, { user: peer, cleanup: { rulesDeactivated: 0, openTitleClaimsCleared: 0, openAdditionalCopyClaimsCleared: 0 } });
       }
-      if (init.method === 'PUT') return response(400, { code: 'identity_already_exists' });
+      if (init.method === 'PUT') return response(409, { code: 'identity_already_exists' });
     });
     ui.get('#settings-nav-staff').click();
     await until(() => ui.get(staffRow('33')), 'Library roster loaded');
@@ -2927,7 +3228,7 @@ test('Staff Access feedback releases pending roster controls when a rejected Cre
     let signal;
     ui.setApi(({ pathname, init }) => {
       if (!pathname.endsWith('/users')) return;
-      if (init.method === 'POST') return response(400, { code: 'identity_already_exists' });
+      if (init.method === 'POST') return response(400, { code: 'invalid_staff_user', message: 'The staff access values are invalid.' });
       signal = init.signal;
       return late.promise;
     });
@@ -2937,11 +3238,11 @@ test('Staff Access feedback releases pending roster controls when a rejected Cre
     ui.edit('#staff-add-email', 'rejected@example.org');
     ui.get('#staff-add-submit').click();
     const status = ui.get('#staff-access-status');
-    await until(() => /already exists/.test(status.textContent), 'Create rejected');
+    await until(() => /staff access values are invalid/.test(status.textContent), 'Create rejected');
     assert.equal(signal.aborted, true);
     late.resolve(response(503, { message: 'Obsolete read failure' }));
     await settle();
-    assert.match(status.textContent, /already exists/);
+    assert.match(status.textContent, /staff access values are invalid/);
     assert.equal(ui.get('#staff-refresh').disabled, false);
     ui.get('#staff-add-cancel').click();
     assert.equal(status.textContent, '');
@@ -3036,7 +3337,7 @@ for (const scope of ['system', '2']) {
         if (!pathname.endsWith('/users')) return;
         if (init.method !== 'POST') return response(200, { users: [rosterAccount('v1')] });
         writes.push(JSON.parse(init.body));
-        return response(400, { code: 'identity_already_exists' });
+        return response(409, { code: 'identity_already_exists' });
       });
       ui.get('#settings-nav-staff').click();
       await until(() => ui.get('.settings-staff-row'), 'Existing account in inactive library');
@@ -3290,7 +3591,7 @@ test('Staff Access acceptance keeps a rejected identity through another row Save
     ui.setApi(({ pathname }) => {
       if (pathname.endsWith('/users')) return response(200, { users });
       if (pathname.endsWith('/users/30')) return response(409, { code: 'identity_already_exists' });
-      if (pathname.endsWith('/users/31')) return response(400, { message: 'Invalid staff access values' });
+      if (pathname.endsWith('/users/31')) return response(400, { code: 'invalid_staff_user', message: 'Invalid staff access values' });
     });
     ui.get('#settings-nav-staff').click();
     await until(() => ui.get(staffRow('31')), 'Both accounts ready');
@@ -3347,7 +3648,7 @@ for (const action of ['change identity', 'retry', 'Cancel']) {
         submit.click();
         await until(() => writes === 2, 'Retry pending');
         assert.doesNotMatch(ui.get('#settings-staff').textContent, /already exists/);
-        retry.resolve(response(400, { message: 'Invalid staff access values' }));
+        retry.resolve(response(400, { code: 'invalid_staff_user', message: 'Invalid staff access values' }));
         await until(() => !form.inert, 'Retry rejected');
         assert.match(visibleStaffNotices(ui), /Invalid staff access values/);
       }
@@ -3431,7 +3732,7 @@ for (const outcome of ['successful', 'uncertain']) for (const [account, invalidI
         if (url === '/api/asap/staff/users?orgId=2') {
           return response(200, { users: ++reads === 1 ? users : roster });
         }
-        if (url === '/api/asap/staff/users/30') return response(400, { code: 'identity_already_exists' });
+        if (url === '/api/asap/staff/users/30') return response(409, { code: 'identity_already_exists' });
         if (url === '/api/asap/staff/users/31') {
           if (outcome === 'uncertain') return response(503, { message: 'Response lost' });
           return response(200, { user: saved, cleanup: { rulesDeactivated: 0, openTitleClaimsCleared: 0, openAdditionalCopyClaimsCleared: 0 } });
@@ -4965,7 +5266,7 @@ for (const outcome of ['cancel', 'reject', 'commit', 'remove creator']) {
             resets++;
             return outcome === 'commit'
               ? response(200, { code: 'reset', data: { orgId: '2', version: 'reset-v2' } })
-              : response(400, { message: 'Reset rejected' });
+              : response(400, { code: 'settings_invalid', message: 'Reset rejected' });
           }
           if (pathname.endsWith('/settings')) return response(503, { message: 'Refresh unavailable' });
         });
@@ -5132,7 +5433,7 @@ test('Settings lifecycle requires cancellation before a logo mutation can replac
     await until(() => signal.aborted && ui.get('#settings-form').inert, 'Logo mutation owns the form');
     assert.doesNotMatch(detail.textContent, /Discarding/);
     read.resolve(response(200, settingsSnapshot('system')));
-    write.resolve(response(400, { message: 'Logo change rejected' }));
+    write.resolve(response(400, { code: 'logo_invalid', message: 'Logo change rejected' }));
     await until(() => !ui.get('#settings-form').inert, 'Mutation settled');
     assert.doesNotMatch(detail.textContent, /Discarding/);
     assert.doesNotMatch(detail.textContent, /organization list is unavailable/i, 'Cancellation preserves the accepted catalog');
@@ -5343,7 +5644,7 @@ for (const failure of ['local validation', 'native validation', 'server rejectio
       if (!pathname.endsWith('/settings')) return;
       if (init.method !== 'POST') return response(200, snapshot);
       writes++;
-      return response(400, { message: rejection });
+      return response(400, { code: 'settings_invalid', message: rejection });
     } });
   });
 }
@@ -5400,7 +5701,7 @@ for (const transition of ['restored Days', 'unchanged restored Days', 'automatic
       assert.deepEqual(feedback().map(text => text.includes(rejection)), [false, false, false]);
       assert.equal(save.disabled, false);
     }, { api: ({ pathname, init }) => pathname.endsWith('/settings')
-      ? init.method === 'POST' ? response(400, { message: rejection }) : response(200, snapshot) : undefined });
+      ? init.method === 'POST' ? response(400, { code: 'settings_invalid', message: rejection }) : response(200, snapshot) : undefined });
   });
 }
 
@@ -5412,7 +5713,7 @@ for (const clear of [true, false]) {
       const note = ui.get('#patron-login-note');
       const feedback = () => ['#settings-message', '#settings-save-detail', '#app-status'].map(selector => ui.get(selector).textContent);
       ui.setApi(({ pathname, init }) => pathname.endsWith('/settings') && init.method === 'POST'
-        ? response(400, { message: rejection }) : undefined);
+        ? response(400, { code: 'settings_invalid', message: rejection }) : undefined);
       ui.edit('#patron-suggestion-form-note', 'Rejected draft');
       save.click();
       await until(() => feedback().every(text => text === rejection) && !save.disabled, 'Rejected editable draft');
@@ -5437,7 +5738,7 @@ test('Settings feedback ownership retires a server rejection on revert before an
     const note = '#patron-login-note';
     const saved = ui.get(note).value;
     ui.setApi(({ pathname, init }) => pathname.endsWith('/settings') && init.method === 'POST'
-      ? response(400, { message: rejection }) : undefined);
+      ? response(400, { code: 'settings_invalid', message: rejection }) : undefined);
     ui.edit(note, 'Rejected login note');
     save.focus();
     save.click();
@@ -5677,7 +5978,7 @@ for (const [operation, selector, message] of [
         ui.setApi(({ pathname, init, parsed }) => {
           if (pathname.endsWith('/settings/reset')) return response(200, { code: 'reset', data: { orgId: '2', version: 'reset-v2' } });
           if (!pathname.endsWith('/settings')) return;
-          if (init.method === 'POST') return response(400, { message });
+          if (init.method === 'POST') return response(400, { code: 'settings_invalid', message });
           if (parsed.searchParams.get('orgId') === 'system') {
             targetRead = Promise.withResolvers();
             return targetRead.promise;
