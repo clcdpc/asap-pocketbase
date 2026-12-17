@@ -3263,7 +3263,7 @@ async function verifyAutomaticDecisions(page, prove, scan) {
   const reject = route => {
     const request = route.request();
     writes.push([request.method(), request.url(), request.postDataJSON()]);
-    return route.fulfill({ status: 400, json: { code: 'invalid_staff_user', message: 'Synthetic refusal' } });
+    return route.fulfill({ status: 400, json: { code: 'invalid_version' } });
   };
   await page.route(endpoint + '/*', reject);
   await page.locator('.settings-staff-summary').press('Enter');
@@ -3298,7 +3298,7 @@ async function verifyAutomaticDecisions(page, prove, scan) {
     }
     await page.keyboard.press('Tab');
     await Promise.all([page.waitForResponse(endpoint + '/20'), page.keyboard.press('Enter')]);
-    await page.locator('#staff-access-status').filter({ hasText: /Synthetic refusal/ }).waitFor();
+    await page.locator('#staff-access-status').filter({ hasText: /Refresh roster to obtain the current staff version/ }).waitFor();
     await page.locator('#settings-form:not([inert])').waitFor();
   }
   await page.unroute(endpoint + '/*', reject);
