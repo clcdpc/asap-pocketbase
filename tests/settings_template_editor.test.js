@@ -231,9 +231,11 @@ const { JSDOM } = require('jsdom');
     assertInheritedActions();
     assert.strictEqual(editors.collect().values.templates.find(item => item.sourceTemplateId === systemTemplate.id).overridden, false);
 
-    const overriddenData = { ...data, stored: { ...data.stored, templates: storedTemplates.map(item =>
+    const overriddenTemplates = storedTemplates.map(item =>
       item.id === '21' ? { ...item, displayName: 'Library rejection', subject: 'Library subject',
-        body: 'Library body', enabled: false } : item) } };
+        body: 'Library body', enabled: false } : item);
+    const overriddenData = { ...data, stored: { ...data.stored, templates: overriddenTemplates,
+      libraryOverride: { ...data.stored.libraryOverride, templates: overriddenTemplates.slice(1) } } };
     for (const property of ['subject', 'body', 'displayName', 'enabled']) {
       editors.populate(overriddenData, false);
       let current = document.querySelector('#email-templates-editor [data-template-kind="lineage"]');
