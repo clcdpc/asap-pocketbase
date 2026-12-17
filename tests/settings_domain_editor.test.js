@@ -119,6 +119,43 @@ const axe = require('axe-core');
     editors.populate(replacement, false);
     document.querySelector('[data-field-key="pickup_location"] [data-custom-field="label"]').value = 'Renamed';
     assert.deepEqual(editors.collect().values.fields[0], disabled);
+    const publicationData = structuredClone(data);
+    publicationData.stored.libraryOverride.publicationOptions.values = [
+      { id: 'print', label: 'Printed\r\nbook', enabled: true },
+      { id: 'old', label: '\uFEFFDisabled\nlabel', enabled: false }
+    ];
+    publicationData.stored.configuredSystem.publicationOptions.values[0] = { id: 'print', label: 'Printed\nbook', enabled: true };
+    const printRow = () => root.querySelector('#publication-options-editor [data-option-id="print"]');
+    const editPrint = value => {
+      const input = printRow().querySelector('[data-publication-field="label"]');
+      input.value = value;
+      input.dispatchEvent(new window.Event('input', { bubbles: true }));
+    };
+    for (const action of ['none', 'move', 'add', 'delete', 'use system']) {
+      editors.populate(publicationData, false);
+      const system = action === 'use system';
+      if (system) {
+        root.querySelector('#publication-options-inherit-field .settings-use-system').click();
+        await Promise.resolve();
+        assert.equal(editors.collect().values.publicationUseSystem, true);
+      }
+      editPrint('Interim');
+      if (action === 'move' || system) printRow().querySelector('[data-row-action="down"]').click();
+      if (action === 'add') root.querySelector('#add-publication-option').click();
+      if (action === 'delete') root.querySelector('[data-option-id="old"] [data-row-action="delete"]').click();
+      const print = () => editors.collect().values.publication.find(item => item.id === 'print');
+      assert.equal(print().label, 'Interim');
+      editPrint('Printedbook');
+      assert.deepEqual(print(), { id: 'print', label: system ? 'Printed\nbook' : 'Printed\r\nbook',
+        enabled: true, sortOrder: action === 'move' || system ? 20 : 10 }, action);
+      const rows = editors.collect().values.publication;
+      assert.equal(rows.length, action === 'add' ? 3 : action === 'delete' ? 1 : 2);
+      if (!system && action !== 'delete') {
+        assert.equal(rows.find(item => item.id === 'old').label, '\uFEFFDisabled\nlabel');
+      }
+      editPrint('Replacement');
+      assert.equal(print().label, 'Replacement');
+    }
     editors.populate(data, false);
 
     const rule = document.querySelector('#format-rules-editor [data-rule-code="book"]');

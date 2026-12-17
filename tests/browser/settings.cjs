@@ -546,6 +546,25 @@ async function verifyAcceptedFieldText(page, args, save, ready) {
   const renamed = await saveRules(library, { [owned]: { author: { label: 'Creator' } } });
   assert.deepEqual(raw(renamed, owned).authorLabel, 'Creator');
 
+  const pinned = 'Pinned\r\ncreator';
+  const override = data => data.stored.libraryOverride.formats.find(row => row.materialFormatId === inheritedId);
+  await seed(library, { formatRules: [{ code: inherited, pinOverrides: true, author: { label: pinned }, customFields: {} }] });
+  await enter(library);
+  const accepted = await read(library);
+  assert.equal(override(accepted).authorLabel, pinned);
+  const author = (await rule(inherited)).locator('[data-format-label="author"]');
+  assert.equal(await author.inputValue(), 'Pinnedcreator');
+  await author.fill('Interim');
+  await author.fill('Pinnedcreator');
+  await (await rule(owned)).locator('[data-format-label="identifier"]').fill('Changed identifier');
+  const reverted = await saveRules(library, {
+    [inherited]: { author: { label: pinned } }, [owned]: { identifier: { label: 'Changed identifier' } }
+  });
+  assert.notEqual(reverted.version, accepted.version);
+  assert.equal(override(reverted).authorLabel, pinned);
+  assert.equal(reverted.effective.formats.find(row => row.code === inherited).author.label, pinned);
+  assert.equal(raw(reverted, owned).identifierLabel, 'Changed identifier');
+
   assert.deepEqual(renamed.stored.customFields, []);
   assert.equal(renamed.stored.libraryOverride.publicationOptions.exists, false);
   const publicationOptions = [
@@ -575,6 +594,21 @@ async function verifyAcceptedFieldText(page, args, save, ready) {
     const after = await read(library);
     assert.deepEqual(after.stored.libraryOverride.publicationOptions.values, publicationOptions);
     assert.deepEqual(after.stored.customFields.map(({ version, ...field }) => field), fields);
+
+    const print = page.locator('#publication-options-editor [data-option-id="print"]');
+    const input = print.locator('[data-publication-field="label"]');
+    assert.equal(await input.inputValue(), 'Printedbook');
+    await input.fill('Interim');
+    await print.locator('[data-row-action="down"]').click();
+    await input.fill('Printedbook');
+    const reordered = [
+      { ...publicationOptions[1], sortOrder: 10 }, { ...publicationOptions[0], sortOrder: 20 }, publicationOptions[2]
+    ];
+    assert.deepEqual(await save(), { orgId: library, version: after.version, workflow: {},
+      patron: { publicationOptions: reordered }, email: {} });
+    const fresh = await read(library);
+    assert.notEqual(fresh.version, after.version);
+    assert.deepEqual(fresh.stored.libraryOverride.publicationOptions.values, reordered);
   } finally {
     await seed(library, { patron: { publicationOptions: null }, customFields: [] });
   }

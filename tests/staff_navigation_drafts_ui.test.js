@@ -1226,6 +1226,13 @@ test('Settings exploration consistency deliberate rule edit preserves stored and
     ? init.method === 'POST' ? response(400, { code: 'settings_invalid' }) : response(200, data) : undefined });
 });
 
+const withoutLibraryA = defaultOrganizations.filter(row => row.id !== 2);
+function incompleteLibraryReview() {
+  const data = settingsSnapshot('2', withoutLibraryA);
+  data.organization = settingsSnapshot('2').organization;
+  return data;
+}
+
 test('Settings projection rejects contradictory library identity on entry', () =>
   fixture('?stage=settings&settingsScope=2#settings-patron', async ui => {
     assert.equal(ui.get('#settings-version').value, '');
@@ -1233,6 +1240,16 @@ test('Settings projection rejects contradictory library identity on entry', () =
     assert.deepEqual(staffWrites(ui), []);
   }, { api: ({ pathname }) => pathname.endsWith('/settings')
     ? response(200, { ...settingsSnapshot('2'), organization: settingsSnapshot('3').organization }) : undefined }));
+
+test('Settings projection rejects a missing library on entry', () =>
+  fixture('?stage=settings&settingsScope=2#settings-patron', async ui => {
+    assert.equal(ui.get('#settings-version').value, '');
+    assert.equal(ui.get('#settings-form').hidden, true);
+    submitForm(ui, ui.get('#settings-form'));
+    await settle();
+    assert.deepEqual(staffWrites(ui), []);
+  }, { organizations: withoutLibraryA, api: ({ pathname }) => pathname.endsWith('/settings')
+    ? response(200, incompleteLibraryReview()) : undefined }));
 
 for (const prepared of [false, true]) {
   test('Settings projection retains ' + (prepared ? 'scope draft' : 'Profile') + ' on wrong library', () =>
@@ -1247,65 +1264,135 @@ for (const prepared of [false, true]) {
       let reads = 0;
       ui.setApi(({ pathname }) => {
         if (!pathname.endsWith('/settings')) return;
-        const data = settingsSnapshot('2');
+        const data = ++reads === 2 ? incompleteLibraryReview() : settingsSnapshot('2');
         data.version = 'review2';
-        if (++reads === 1) data.organization = settingsSnapshot('3').organization;
+        if (reads === 1) data.organization = settingsSnapshot('3').organization;
         return response(200, data);
       });
       const enter = () => prepared ? selectSettingsScope(ui, '2') : ui.get('[data-view="settings"]').click();
-      enter();
-      await until(() => reads === 1, 'Read attempted');
-      await settle();
-      assert.equal(ui.get('#settings-version').value, 'settings-v1');
-      if (prepared) {
-        assert.equal(ui.get('#settings-scope').value, 'system');
-        assert.equal(ui.get('#patron-login-note').value, 'Keep me');
-      } else assert.equal(ui.get('#profile-view').hidden, false);
+      for (const [index, rows] of [defaultOrganizations, withoutLibraryA].entries()) {
+        ui.setOrganizations(rows);
+        enter();
+        await until(() => reads === index + 1, 'Read attempted');
+        await settle();
+        assert.equal(ui.get('#settings-version').value, 'settings-v1');
+        if (prepared) {
+          assert.equal(ui.get('#settings-scope').value, 'system');
+          assert.equal(ui.get('#patron-login-note').value, 'Keep me');
+        } else assert.equal(ui.get('#profile-view').hidden, false);
+      }
+      ui.setOrganizations(defaultOrganizations);
       enter();
       await until(() => ui.get('#settings-version').value === 'review2', 'Matching scope accepted');
-      if (prepared) assert.equal(ui.confirms.length, 2);
+      if (prepared) assert.equal(ui.confirms.length, 3);
       assert.deepEqual(staffWrites(ui), []);
     }));
 }
 
-test('Settings projection protects uncertain Save until Reset consent matches the reviewed library', () =>
+for (const role of ['super_admin', 'admin']) {
+  test('Settings projection retains uncertain Save through incomplete library review for ' + role, () =>
+    fixture('?stage=settings&settingsScope=2#settings-patron', async ui => {
+      let reads = 0;
+      ui.setApi(({ pathname, init }) => {
+        if (init.method === 'POST') return response(503, {});
+        if (!pathname.endsWith('/settings')) return;
+        return response(200, { ...(++reads <= 2 ? incompleteLibraryReview() : settingsSnapshot('2')), version: 'review2' });
+      });
+      const save = (version, loginNote) => ['POST', '/api/asap/staff/settings',
+        { orgId: '2', version, workflow: {}, patron: { loginNote }, email: {} }];
+      ui.edit('#patron-login-note', 'My draft');
+      available(ui.get('#settings-save')).click();
+      await until(() => /uncertain/i.test(ui.get('#settings-save-title').textContent), 'Uncertain Save');
+      ui.allowDiscard();
+      const wrongKind = defaultOrganizations.map(row => row.id === 2 ? { ...row, organizationCodeId: 3 } : row);
+      for (const [index, rows] of [withoutLibraryA, defaultOrganizations, withoutLibraryA, wrongKind].entries()) {
+        ui.setOrganizations(rows);
+        available(ui.get('#settings-refresh')).click();
+        await until(() => reads === index + 1 && !ui.get('#settings-refresh').disabled, 'Incomplete review');
+        assert.equal(ui.get('#settings-version').value, 'settings-v1');
+        assert.equal(ui.get('#settings-scope').value, '2');
+        assert.equal(ui.get('#patron-login-note').value, 'My draft');
+        assert.equal(ui.get('#settings-form').inert, true);
+        assert.match(ui.get('#settings-save-title').textContent, /uncertain/i);
+        submitForm(ui, ui.get('#settings-form'));
+        await settle();
+        assert.deepEqual(submittedChanges(ui), [save('settings-v1', 'My draft')]);
+      }
+      ui.setOrganizations(role === 'admin' ? [defaultOrganizations[1]] : defaultOrganizations);
+      available(ui.get('#settings-refresh')).click();
+      await until(() => !ui.get('#settings-form').inert, 'Complete library review');
+      ui.edit('#patron-login-note', 'New intent');
+      available(ui.get('#settings-save')).click();
+      await until(() => staffWrites(ui).length === 2, 'Reviewed Save');
+      assert.deepEqual(submittedChanges(ui), [save('settings-v1', 'My draft'), save('review2', 'New intent')]);
+    }, { role, staff: { organizationId: role === 'admin' ? 2 : 1 } }));
+}
+
+test('Settings projection rejects Save when the selector no longer matches accepted library', () =>
   fixture('?stage=settings&settingsScope=2#settings-patron', async ui => {
-    let reads = 0;
+    ui.edit('#patron-login-note', 'New intent');
+    for (const value of ['', 'system', '3']) {
+      ui.get('#settings-scope').value = value;
+      submitForm(ui, ui.get('#settings-form'));
+      await settle();
+      assert.deepEqual(submittedChanges(ui), []);
+    }
+    ui.get('#settings-scope').value = '2';
     ui.setApi(({ pathname, init }) => {
+      if (pathname.endsWith('/session')) ui.get('#settings-scope').value = '';
       if (init.method === 'POST') return response(503, {});
-      if (!pathname.endsWith('/settings')) return;
-      const data = settingsSnapshot('2');
-      data.version = 'review2';
-      if (++reads === 1) data.organization = settingsSnapshot('3').organization;
-      else data.organization.name = 'Library A renamed';
-      return response(200, data);
     });
-    ui.edit('#patron-login-note', 'My draft');
     available(ui.get('#settings-save')).click();
-    await until(() => /uncertain/i.test(ui.get('#settings-save-title').textContent), 'Uncertain Save');
-    ui.allowDiscard();
-    available(ui.get('#settings-refresh')).click();
-    await until(() => reads === 1 && !ui.get('#settings-refresh').disabled, 'Wrong organization');
-    assert.equal(ui.get('#settings-version').value, 'settings-v1');
-    assert.equal(ui.get('#settings-form').inert, true);
-    assert.equal(ui.get('#patron-login-note').value, 'My draft');
-    assert.equal(ui.get('#settings-reset-trigger').disabled, true);
-    available(ui.get('#settings-refresh')).click();
-    await until(() => !ui.get('#settings-form').inert, 'Matching organization');
-    assert.equal(ui.get('#settings-scope').value, '2');
-    assert.equal(ui.get('#settings-save-scope').textContent, 'Library A renamed');
-    let consent;
-    require('./helpers/confirmation.cjs').answerConfirmations(ui.dom.window, (_, dialog) => {
-      consent = dialog.textContent;
-      return true;
-    });
-    ui.get('#settings-reset-trigger').click();
-    ui.get('#settings-reset').click();
-    await until(() => staffWrites(ui).length === 2, 'Reset dispatched');
-    assert.match(consent, /Reset all inherited overrides for Library A renamed\?/);
-    assert.equal(staffWrites(ui)[1].url, '/api/asap/staff/settings/reset?organizationId=2');
-    assert.deepEqual(submittedChanges(ui)[1], ['POST', '/api/asap/staff/settings/reset', { version: 'review2' }]);
-  }));
+    await until(() => !ui.get('#settings-scope').value && !ui.get('#settings-form').inert, 'Scope lost during preparation');
+    assert.deepEqual(submittedChanges(ui), []);
+    ui.setApi(({ init }) => init.method === 'POST' ? response(503, {}) : undefined);
+    ui.get('#settings-scope').value = '2';
+    available(ui.get('#settings-save')).click();
+    await until(() => staffWrites(ui).length === 1, 'Accepted Save');
+    assert.deepEqual(submittedChanges(ui), [['POST', '/api/asap/staff/settings',
+      { orgId: '2', version: 'settings-v1', workflow: {}, patron: { loginNote: 'New intent' }, email: {} }]]);
+  }, { staff: { tenantId: 'preparation', authenticationEmail: 'admin@example.org' } }));
+
+for (const [name, target] of [['Library A renamed', 'Library A renamed'], ['   ', 'Library 2']]) {
+  test('Settings projection protects uncertain Save until Reset consent matches ' + target, () =>
+    fixture('?stage=settings&settingsScope=2#settings-patron', async ui => {
+      let reads = 0;
+      ui.setApi(({ pathname, init }) => {
+        if (init.method === 'POST') return response(503, {});
+        if (!pathname.endsWith('/settings')) return;
+        const data = settingsSnapshot('2');
+        data.version = 'review2';
+        if (++reads === 1) data.organization = settingsSnapshot('3').organization;
+        else data.organization.name = name;
+        return response(200, data);
+      });
+      ui.edit('#patron-login-note', 'My draft');
+      available(ui.get('#settings-save')).click();
+      await until(() => /uncertain/i.test(ui.get('#settings-save-title').textContent), 'Uncertain Save');
+      ui.allowDiscard();
+      available(ui.get('#settings-refresh')).click();
+      await until(() => reads === 1 && !ui.get('#settings-refresh').disabled, 'Wrong organization');
+      assert.equal(ui.get('#settings-version').value, 'settings-v1');
+      assert.equal(ui.get('#settings-form').inert, true);
+      assert.equal(ui.get('#patron-login-note').value, 'My draft');
+      assert.equal(ui.get('#settings-reset-trigger').disabled, true);
+      available(ui.get('#settings-refresh')).click();
+      await until(() => !ui.get('#settings-form').inert, 'Matching organization');
+      assert.equal(ui.get('#settings-scope').value, '2');
+      let consent;
+      require('./helpers/confirmation.cjs').answerConfirmations(ui.dom.window, (_, dialog) => {
+        consent = dialog.textContent;
+        return true;
+      });
+      ui.get('#settings-reset-trigger').click();
+      ui.get('#settings-reset').click();
+      await until(() => staffWrites(ui).length === 2, 'Reset dispatched');
+      assert.ok(consent.includes('Reset all inherited overrides for ' + target + '?'));
+      assert.equal(ui.get('#settings-save-scope').textContent, target);
+      assert.equal(staffWrites(ui)[1].url, '/api/asap/staff/settings/reset?organizationId=2');
+      assert.deepEqual(submittedChanges(ui)[1], ['POST', '/api/asap/staff/settings/reset', { version: 'review2' }]);
+    }));
+}
 
 for (const custom of [false, true]) {
   test('Settings projection rejects conflicting template content for ' + (custom ? 'custom' : 'override'), () => {
@@ -1795,6 +1882,7 @@ for (const outcome of ['committed', 'uncertain', 'staff uncertain']) {
         }
         if (reads === 4) libraryTemplates(next.stored, '902');
         if (reads === 6) next.organization = settingsSnapshot('3').organization;
+        if (reads === 7) next.stored.systemSettings.libraryOrgIds = [3];
         if (reads === 5) {
           libraryDefinitions(next);
           libraryRules(next.stored, next.effective, 'lost');
@@ -1814,11 +1902,11 @@ for (const outcome of ['committed', 'uncertain', 'staff uncertain']) {
         { orgId: '2', version: 'settings-v1', workflow: {}, patron: { loginNote: 'My edit' }, email: {} }]];
       assert.equal(reads, committed ? 1 : 0);
       ui.allowDiscard();
-      for (let attempt = 1; attempt <= 7; attempt++) {
+      for (let attempt = 1; attempt <= 8; attempt++) {
         if (!committed || attempt !== 1) available(ui.get('#settings-refresh')).click();
         await until(() => reads === attempt && !ui.get('#settings-refresh').disabled, 'Verification ' + attempt);
         assert.deepEqual(submittedChanges(ui), expected);
-        if (attempt === 7) break;
+        if (attempt === 8) break;
         assert.equal(form.inert, true);
         assert.equal(ui.get('#settings-version').value, 'settings-v1');
         assert.equal(ui.get(field).value, 'My edit');

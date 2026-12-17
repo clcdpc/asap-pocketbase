@@ -66,7 +66,7 @@ function settingsData(librarySetsExist = false) {
     version: 'library-2-version',
     organization: { id: 2, name: 'Library Two', abbreviation: 'TWO', active: true },
     stored: {
-      systemSettings: {},
+      systemSettings: { enabledLibraryOrgIds: [2], libraryOrgIds: [2] },
       polaris: {},
       configuredSystem: {
         workflow: { ...systemTimeoutValues, suggestionLimitMessage: systemSuggestionLimitMessage,

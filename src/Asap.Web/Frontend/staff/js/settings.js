@@ -1041,8 +1041,16 @@ export function createSettingsController({
         'postmark_token_system_only', 'postmark_token_intent_conflict', 'patron_codes_invalid', 'patron_code_unknown'].includes(code);
   }
 
+  function selectedScopeMatchesSettings() {
+    return dom.scope.value === state.scope && String(state.data?.orgId) === state.scope;
+  }
+
   function beginSettingsMutation(slot, consumes, preserves = []) {
     if (disposed || !state.staff || !state.visible || !root.isConnected || state.pendingMutation || state.awaitingReload || readOwns()) return null;
+    if (!selectedScopeMatchesSettings()) {
+      notify('The selected scope does not match the loaded settings. Reload settings before saving.', 'warning');
+      return null;
+    }
     const declaration = { consumes, preserves };
     const admission = drafts.admit(declaration);
     if (!admission.allowed) {
@@ -1066,7 +1074,7 @@ export function createSettingsController({
         // The receipt keeps confirmed steps while each request owns its outcome.
         operation.outcome = 'preparing';
         return authorizedJson(path, { ...options, beforeDispatch() {
-          if (state.pendingMutation !== operation || !operation.isCurrent() ||
+          if (state.pendingMutation !== operation || !operation.isCurrent() || !selectedScopeMatchesSettings() ||
               !drafts.admit(declaration).allowed) {
             throw new Error('Settings changed before the request could be sent. Review the current values.');
           }
@@ -2947,7 +2955,8 @@ export function createSettingsController({
     syncCommonAuthorsOptions(commonAuthorsOptionsHadFocus);
     patronPlaceholders.refresh();
     suggestionLimitPlaceholders.refresh();
-    dom.saveScope.textContent = isSystem() ? 'System level' : data.organization?.name || scopedStaffLabel();
+    dom.saveScope.textContent = isSystem() ? 'System level' :
+      isNonemptyString(data.organization.name) ? data.organization.name : `Library ${state.scope}`;
     dom.libraryScope.textContent = dom.saveScope.textContent;
     dom.libraryScope.hidden = isSystem() || state.staff?.role === 'super_admin';
     dom.clearLogo.textContent = isSystem() ? 'Clear system image' : 'Clear image (use inherited image)';
@@ -3652,7 +3661,6 @@ export function createSettingsController({
   }
 
   function collectPayload() {
-    state.scope = dom.scope.value;
     const payload = { orgId: state.scope, version: state.data.version };
     const workflow = collectScoped('workflow', WORKFLOW_FIELDS);
     const patron = collectScoped('patron', PATRON_FIELDS);

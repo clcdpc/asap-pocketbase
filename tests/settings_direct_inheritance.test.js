@@ -43,6 +43,27 @@ fixture(async ({ load }) => {
     const material = () => root.querySelector('[data-format-code="book"]');
     const rule = () => root.querySelector('[data-rule-code="book"]');
     const template = () => root.querySelector('[data-template-source-id="40"]');
+    const pinned = structuredClone(data);
+    pinned.stored.libraryOverride.formats[0].authorLabel = 'Pinned\r\ncreator';
+    pinned.effective.formats[0].author = { mode: 'optional', label: 'Pinned\r\ncreator' };
+    editors.populate(pinned, false);
+    const author = rule().querySelector('[data-format-label="author"]');
+    assert.equal(author.value, 'Pinnedcreator');
+    assert.equal(editors.collect().changed, false);
+    edit(author, 'Interim');
+    edit(author, 'Pinnedcreator');
+    edit(root.querySelector('[data-rule-code="custom"] [data-format-label="identifier"]'), 'Catalog number');
+    const bookRule = () => editors.collect().writes.rules.find(item => item.code === 'book');
+    assert.deepEqual(bookRule(), { code: 'book', pinOverrides: true, author: { label: 'Pinned\r\ncreator' },
+      customFields: effectiveFormat.customFields });
+    edit(author, 'Replacement');
+    assert.deepEqual(bookRule().author, { label: 'Replacement' });
+    rule().querySelector('[data-rule-inheritance="author.label"] .settings-use-system').click();
+    assert.deepEqual(bookRule().author, { label: null });
+    edit(author, 'Temporary');
+    edit(author, 'Author');
+    assert.deepEqual(bookRule().author, { label: 'Author' });
+    assert.equal(bookRule().pinOverrides, true);
     editors.populate(data, false);
     assert.equal(editors.collect().changed, false);
     const accepted = editors.snapshot();

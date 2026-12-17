@@ -1080,6 +1080,8 @@ export function createSettingsDomainEditors({ root, onChange = () => {}, onRetry
             disposed || state.data !== owner || readSnapshot() !== stamp) return;
         groupIntents.set(name, 'reset');
         const values = setValues(name, true);
+        // The System set may reuse IDs from the library with different raw labels.
+        if (name === 'publication') state.models.publication = values;
         renderDomain(name, name === 'creators' ? values.map(value => ({ value })) : values);
         refreshGroupStatus(name);
         onChange({ resetLabel: label });
@@ -1425,14 +1427,14 @@ export function createSettingsDomainEditors({ root, onChange = () => {}, onRetry
 
   function renderPublication(values) {
     if (!dom.publication) return;
+    const savedLabels = new Map(state.models.publication.map(option => [option.id, option.label]));
     dom.publication.replaceChildren();
     if (values.length === 0) dom.publication.append(element('p', { className: 'settings-empty', text: 'No publication options configured.' }));
     for (const [index, value] of values.entries()) {
       const label = element('input', { type: 'text', value: value.label, 'data-publication-field': 'label', 'data-domain-editable': 'true' });
       const enabled = element('input', { type: 'checkbox', checked: value.enabled, 'data-publication-field': 'enabled', 'data-domain-editable': 'true' });
-      // Reset can replace a library option with a System option of the same ID.
       const row = element('div', { className: 'settings-editor-row settings-option-row', 'data-domain-row': 'true',
-        'data-option-id': value.id, 'data-option-label': value.label }, [
+        'data-option-id': value.id, 'data-option-label': savedLabels.get(value.id) }, [
         field('Label', label),
         element('label', { className: 'settings-domain-check' }, [enabled, element('span', { text: 'Enabled' })]),
         actions(index, values.length, (from, offset) => reorder('publication', from, offset), from => remove('publication', from), 'publication option', '')
@@ -2941,7 +2943,14 @@ export function createSettingsDomainEditors({ root, onChange = () => {}, onRetry
       for (const [key, action] of Object.entries(intent.fields)) {
         const [group, propertyName] = key.split('.');
         const currentValue = propertyName ? value[group]?.[propertyName] : value[group];
-        const desired = action === 'reset' ? null : currentValue;
+        let desired = action === 'reset' ? null : currentValue;
+        if (action === 'pin' && propertyName === 'label') {
+          const accepted = baseline.rules.find(rule => rule.code === value.code);
+          if (currentValue === accepted?.[group].label) {
+            // Preserve explicit pin intent, including a return to the single-line display.
+            desired = property(rawFormat(value.code), group + 'Label') ?? systemFormat(value.code).fields[group].label;
+          }
+        }
         if (propertyName) { result[group] ||= {}; result[group][propertyName] = desired; }
         else result[group] = desired;
       }
