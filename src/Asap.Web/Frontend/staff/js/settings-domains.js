@@ -143,10 +143,10 @@ function normalizeOption(value, index) {
     const label = clean(value) || `Option ${index + 1}`;
     return { id: label.toLowerCase().replace(/[^a-z0-9]+/g, '_').replace(/^_|_$/g, '') || `option_${index + 1}`, label, enabled: true, sortOrder: (index + 1) * 10 };
   }
-  const label = clean(property(value, 'label') ?? property(value, 'value') ?? property(value, 'name')) || `Option ${index + 1}`;
+  const label = property(value, 'label') ?? property(value, 'value') ?? property(value, 'name');
   return {
     id: stringId(property(value, 'id') ?? property(value, 'key')) || `option_${index + 1}`,
-    label,
+    label: label || `Option ${index + 1}`,
     enabled: bool(property(value, 'enabled'), true),
     sortOrder: numeric(property(value, 'sortOrder'), (index + 1) * 10)
   };
@@ -217,7 +217,7 @@ function normalizeCustomFields(values) {
     id: stringId(property(value, 'id')),
     key: clean(property(value, 'key') ?? property(value, 'fieldKey')) || `field_${index + 1}`,
     type: clean(property(value, 'type') ?? property(value, 'fieldType')) || 'text',
-    label: clean(property(value, 'label')) || `Field ${index + 1}`,
+    label: property(value, 'label') || `Field ${index + 1}`,
     helpText: property(value, 'helpText') ?? null,
     enabled: bool(property(value, 'enabled'), true),
     sortOrder: numeric(property(value, 'sortOrder'), (index + 1) * 10),
@@ -1430,7 +1430,9 @@ export function createSettingsDomainEditors({ root, onChange = () => {}, onRetry
     for (const [index, value] of values.entries()) {
       const label = element('input', { type: 'text', value: value.label, 'data-publication-field': 'label', 'data-domain-editable': 'true' });
       const enabled = element('input', { type: 'checkbox', checked: value.enabled, 'data-publication-field': 'enabled', 'data-domain-editable': 'true' });
-      const row = element('div', { className: 'settings-editor-row settings-option-row', 'data-domain-row': 'true', 'data-option-id': value.id }, [
+      // Reset can replace a library option with a System option of the same ID.
+      const row = element('div', { className: 'settings-editor-row settings-option-row', 'data-domain-row': 'true',
+        'data-option-id': value.id, 'data-option-label': value.label }, [
         field('Label', label),
         element('label', { className: 'settings-domain-check' }, [enabled, element('span', { text: 'Enabled' })]),
         actions(index, values.length, (from, offset) => reorder('publication', from, offset), from => remove('publication', from), 'publication option', '')
@@ -1464,7 +1466,7 @@ export function createSettingsDomainEditors({ root, onChange = () => {}, onRetry
   function readPublication() {
     return [...(dom.publication?.querySelectorAll('[data-domain-row]') || [])].map((row, index) => ({
       id: stringId(row.dataset.optionId),
-      label: clean(row.querySelector('[data-publication-field="label"]')?.value),
+      label: replacementText(row.querySelector('[data-publication-field="label"]')?.value, row.dataset.optionLabel),
       enabled: Boolean(row.querySelector('[data-publication-field="enabled"]')?.checked),
       sortOrder: (index + 1) * 10
     }));

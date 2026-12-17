@@ -547,8 +547,14 @@ async function verifyAcceptedFieldText(page, args, save, ready) {
   assert.deepEqual(raw(renamed, owned).authorLabel, 'Creator');
 
   assert.deepEqual(renamed.stored.customFields, []);
+  assert.equal(renamed.stored.libraryOverride.publicationOptions.exists, false);
+  const publicationOptions = [
+    { id: 'print', label: 'Printed\r\nbook', enabled: true, sortOrder: 10 },
+    { id: 'old', label: 'Disabled\nlabel', enabled: false, sortOrder: 20 },
+    { id: 'video', label: 'Video', enabled: true, sortOrder: 30 }
+  ];
   try {
-    await seed(library, { customFields: [
+    await seed(library, { patron: { publicationOptions }, customFields: [
       { key: 'creator', type: 'text', label: 'Other\ncreator', helpText: 'Second\r\nline', enabled: true, sortOrder: 10 },
       { key: 'rename', type: 'text', label: 'Rename', enabled: true, sortOrder: 20 },
       { key: 'old', type: 'text', label: 'Retired\nfield', enabled: false, sortOrder: 30 },
@@ -560,13 +566,17 @@ async function verifyAcceptedFieldText(page, args, save, ready) {
     const before = await read(library);
     await enter(library);
     await page.locator('.settings-custom-field-row[data-field-key="rename"] [data-custom-field="label"]').fill('Renamed');
+    await page.locator('#publication-options-editor [data-option-id="video"] [data-publication-field="label"]').fill('Disc');
+    publicationOptions[2].label = 'Disc';
     const fields = before.stored.customFields.map(({ version, ...field }) =>
       field.key === 'rename' ? { ...field, label: 'Renamed' } : field);
-    assert.deepEqual(await save(), { orgId: library, version: before.version, workflow: {}, patron: {}, email: {}, customFields: fields });
+    assert.deepEqual(await save(), { orgId: library, version: before.version, workflow: {},
+      patron: { publicationOptions }, email: {}, customFields: fields });
     const after = await read(library);
+    assert.deepEqual(after.stored.libraryOverride.publicationOptions.values, publicationOptions);
     assert.deepEqual(after.stored.customFields.map(({ version, ...field }) => field), fields);
   } finally {
-    await seed(library, { customFields: [] });
+    await seed(library, { patron: { publicationOptions: null }, customFields: [] });
   }
 }
 
@@ -2821,8 +2831,14 @@ async function runLibraryParticipation(page, axeSource, args, report, ready, pos
     await page.setViewportSize({ width: 1280, height: 900 });
     report.organizationReferenceCatalogPreserved = true;
 
-    const failSync = route => route.fulfill({ status: 502, contentType: 'application/json',
-      body: JSON.stringify({ code: 'polaris_unavailable', message: 'Deterministic organization provider unavailable.' }) });
+    const refused = 'Deterministic organization provider unavailable.';
+    await page.route('**/api/asap/staff/organizations/sync', route =>
+      route.fulfill({ status: 502, json: { code: 'polaris_unavailable', message: refused } }), { times: 1 });
+    await page.locator('#btn-sync-organizations').click();
+    await page.locator('#organizations-sync-result').filter({ hasText: refused }).waitFor();
+    assert.deepEqual(await visibleCatalog(), initial);
+    assert.equal(await page.locator('#btn-sync-organizations').isEnabled(), true);
+    const failSync = route => route.fulfill({ status: 502, json: { message: 'Bad gateway' } });
     await page.route('**/api/asap/staff/organizations/sync', failSync);
     await page.locator('#btn-sync-organizations').click();
     await page.locator('#organizations-sync-result').filter({ hasText: /outcome is uncertain/ }).waitFor();
