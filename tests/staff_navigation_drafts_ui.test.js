@@ -5564,6 +5564,59 @@ test('Settings feedback keeps an incomplete Creator row at form level', () => {
   }, { api: ({ pathname }) => pathname.endsWith('/settings') ? response(200, snapshot) : undefined });
 });
 
+test('Settings keeps the blank Creator correction with its row through equivalent moves', () => {
+  const snapshot = settingsSnapshot('2');
+  snapshot.stored.configuredSystem.workflow.commonAuthorsEnabled = true;
+  setSavedCreators(snapshot, ['First', 'Second']);
+  return fixture('?stage=settings&settingsScope=2#settings-workflow', async ui => {
+    const first = '#common-creators-editor [data-domain-row]:first-child ';
+    const last = '#common-creators-editor [data-domain-row]:last-child ';
+    const error = 'Remove or complete blank creator rows before saving.';
+    const detail = ui.get('#settings-save-detail');
+    const check = (owner, other) => {
+      const input = ui.get(owner + 'input');
+      assert.equal(input.getAttribute('aria-describedby'), 'common-authors-label settings-draft-error');
+      assert.equal(input.nextElementSibling, ui.get('#settings-draft-error'));
+      assert.equal(input.nextElementSibling.textContent, error);
+      assert.equal(ui.get(other + 'input').hasAttribute('aria-describedby'), false);
+      assert.equal(detail.textContent, error);
+    };
+    ui.edit(first + 'input', '');
+    ui.edit(last + 'input', '');
+    ui.get(first + 'input').setAttribute('aria-describedby', 'common-authors-label');
+    ui.get('#settings-save').click();
+    check(first, last);
+    ui.get(first + '[data-row-action="down"]').click();
+    check(last, first);
+    ui.edit('#common-authors-label', 'Unrelated label');
+    ui.get('#add-common-creator').click();
+    ui.get(last + '[data-row-action="delete"]').click();
+    check(last, first);
+    ui.get(last + '[data-row-action="up"]').click();
+    check(first, last);
+    ui.edit(first + 'input', '   ');
+    check(first, last);
+    ui.edit(first + 'input', 'Corrected');
+    assert.equal(ui.get(first + 'input').getAttribute('aria-describedby'), 'common-authors-label');
+    assert.equal(ui.get('#settings-draft-error'), null);
+    ui.get('#settings-save').click();
+    assert.equal(ui.get(last + 'input').getAttribute('aria-describedby'), 'settings-draft-error');
+    assert.equal(staffWrites(ui).length, 0);
+    ui.get(last + '[data-row-action="delete"]').click();
+    assert.equal(ui.get('#settings-draft-error'), null);
+    assert.equal(detail.textContent, '');
+    ui.edit(first + 'input', '');
+    ui.get('#settings-save').click();
+    assert.equal(detail.textContent, error);
+    ui.allowDiscard();
+    ui.get('#settings-discard').click();
+    await until(() => ui.get('.settings-save-bar').hidden, 'Accepted discard');
+    assert.equal(ui.get(first + 'input').value, 'First');
+    assert.equal(ui.get('#settings-draft-error'), null);
+    assert.equal(staffWrites(ui).length, 0);
+  }, { api: ({ pathname }) => pathname.endsWith('/settings') ? response(200, snapshot) : undefined });
+});
+
 for (const outcome of ['cancel', 'reject', 'commit', 'remove creator']) {
   test('Settings lifecycle of a Creator correction on ' + outcome, () => {
     const snapshot = settingsSnapshot('2');

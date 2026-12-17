@@ -912,6 +912,60 @@ async function runLibraryOverrideMetadataEditor(page, args, report, saveSettings
   report.libraryOverrideMetadataRoundTrip = true;
 }
 
+async function verifyProviderRefreshFocus(page, staffId, id) {
+  // Mount the shipped controller alone to drive its background load. All reads
+  // still use the authenticated SQL fixture, including the saved Provider ID.
+  await page.route('**/staff/app.js*', route => route.fulfill({ contentType: 'text/javascript', body: '' }), { times: 1 });
+  await page.reload();
+  await page.evaluate(async staffId => {
+    document.getElementById('workspace').hidden = false;
+    document.getElementById('queue-view').hidden = true;
+    const root = document.getElementById('settings-view');
+    root.hidden = false;
+    const { createSettingsController } = await import('/staff/js/settings.js');
+    const settings = window.focusSettings = createSettingsController({ root,
+      tab: document.getElementById('settings-view-tab'), announce() {} });
+    settings.bind();
+    settings.setStaff({ id: staffId, role: 'super_admin', organizationId: 1 });
+    await settings.activate('workflow');
+  }, staffId);
+  const row = page.locator(`[data-provider-id="${id}"]`);
+  const label = row.getByLabel('Label', { exact: true });
+  const down = row.locator('[data-row-action="down"]');
+  const viewport = page.viewportSize();
+  for (const action of ['url', 'delete', 'boundary', 'new focus']) {
+    if (action === 'delete') await page.setViewportSize({ width: 390, height: 844 });
+    await row.locator('[data-row-action="up"]').press('Enter');
+    assert.equal(await down.isEnabled(), true);
+    const target = action === 'boundary' ? down : action === 'delete' ? row.locator('[data-row-action="delete"]')
+      : row.locator('input[type="url"]');
+    await target.focus();
+    const original = await target.elementHandle();
+    const newer = page.locator('#common-authors-enabled');
+    const request = '**/api/asap/staff/settings?orgId=system';
+    const release = Promise.withResolvers();
+    await page.route(request, async route => {
+      await release.promise;
+      await route.continue();
+    }, { times: 1 });
+    const started = page.waitForRequest(request);
+    const read = page.evaluate(() => window.focusSettings.load({ silent: true }));
+    try {
+      await started;
+      assert.equal(await original.evaluate(node => node === document.activeElement), true);
+      if (action === 'new focus') await newer.focus();
+    } finally { release.resolve(); }
+    assert.equal(await read, true);
+    assert.equal(await original.evaluate(node => node.isConnected), false);
+    assert.equal(await down.isDisabled(), true);
+    assert.equal(await page.locator('.settings-save-bar').isHidden(), true);
+    const proof = await focusProof(action === 'new focus' ? newer : action === 'boundary' ? label : target);
+    assert.ok(proof.active && proof.focusVisible && proof.unobscured && proof.contained && proof.fullVertical,
+      action + ' on Provider ' + id + ': ' + JSON.stringify(proof));
+  }
+  await page.setViewportSize(viewport);
+}
+
 async function runPatronTextRefinements(page, axeSource, args, report, saveSettings, ready, read, reload, switchScope) {
   const library = args.scopeId;
   if (args.mode !== 'campaign2-library-admin') {
@@ -934,6 +988,9 @@ async function runPatronTextRefinements(page, axeSource, args, report, saveSetti
     for (const [id, original] of originalKeys) assert.equal(saved.stored.configuredSystem.providers.find(item => item.id === id).key, original);
     const savedRow = page.locator(`#external-search-provider-editor [data-provider-id="${provider.id}"]`);
     try {
+      await verifyProviderRefreshFocus(page, args.identity.staffId, provider.id);
+      await reload('system');
+      await page.locator('#settings-nav-workflow').click();
       await savedRow.getByLabel('Label', { exact: true }).fill(`UI refinements provider ${args.formatCode} edited`);
       await savedRow.getByLabel('Enabled', { exact: true }).uncheck();
       const expectedOrder = saved.stored.configuredSystem.providers.map(item => item.id);
