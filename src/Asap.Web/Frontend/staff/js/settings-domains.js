@@ -1203,7 +1203,8 @@ export function createSettingsDomainEditors({ root, onChange = () => {}, onRetry
     const container = row?.parentElement;
     if (!container || ![dom.creators, dom.publication, dom.providers].includes(container)) return null;
     const provider = container === dom.providers;
-    const controlSelector = '[data-domain-editable], button[data-row-action]' + (provider ? ', button.settings-use-system' : '');
+    const controlSelector = '[data-domain-editable], button[data-row-action]' +
+      (provider ? ', button.settings-use-system, .settings-system-comparison > summary' : '');
     if (!focus.matches(controlSelector)) return null;
 
     const creator = container === dom.creators;
@@ -1211,7 +1212,7 @@ export function createSettingsDomainEditors({ root, onChange = () => {}, onRetry
     const identityOf = creator ? item => item.querySelector(primary)?.dataset.savedCreator
       : item => provider ? item.dataset.providerId : item.dataset.optionId;
     const controlKey = control => control.dataset.rowAction || control.dataset.publicationField || control.dataset.providerField ||
-      control.closest('[data-settings-reset-key]')?.dataset.settingsResetKey || 'creator';
+      (provider ? `${control.localName}:${control.closest('[data-settings-reset-key]')?.dataset.settingsResetKey}` : 'creator');
     const identity = identityOf(row);
     const savedIdentities = creator ? state.models.creators :
       (provider ? state.models.providers : state.models.publication).map(item => stringId(item.id));

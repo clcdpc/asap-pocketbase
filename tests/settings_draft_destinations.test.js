@@ -204,8 +204,18 @@ fixture(async ({ load, get }) => {
     await refresh([provider, other], 'new focus');
     await refresh([provider, other], 'failed');
     await refresh([other], 'removed');
-    data.stored.configuredSystem.providers = data.stored.providers = data.effective.externalSearchProviders = [provider];
+    data.stored.configuredSystem.providers = [{ ...provider, urlTemplate: 'https://catalog.example.org/' + 'long/'.repeat(18) }];
+    data.stored.libraryOverride.providers = [{ kind: 'libraryOverride', id: provider.id, key: null,
+      urlTemplate: provider.urlTemplate, label: null, isEnabled: null, version: 'override-v1' }];
+    data.stored.providers = data.effective.externalSearchProviders = [{ ...provider, overridden: true }];
     assert.equal(await controller.load(), true);
+    for (const selector of ['summary', 'button.settings-use-system']) {
+      const target = '[data-provider-id="20"] [data-provider-status="urlTemplate"] ' + selector;
+      get(target).focus();
+      assert.equal(await controller.load({ silent: true }), true);
+      assert.ok(document.activeElement === get(target), 'Restore the distinct URL override ' + selector);
+    }
+    data.stored.libraryOverride.providers = [];
     await refresh([provider], 'new actor');
     assert.equal(mutations.length, 0);
   } finally { controller.dispose(); }
