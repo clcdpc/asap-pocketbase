@@ -15,7 +15,7 @@ serialization or removal of unnecessary concurrency. Obtain approval before
 changing established user-visible behavior. Do not preserve complexity merely
 because it already exists. Fix defect families at their common cause; inspect
 shared callers, equivalent paths and passing boundaries. Keep the approved
-scope stable and correct substantive in-scope defects and introduced regressions.
+scope stable; apply the review and closure rules below.
 
 Read the directly relevant current source and contract before editing. Preserve
 existing user changes. Use `rg`/`rg --files` for discovery, `apply_patch` for
@@ -107,6 +107,12 @@ continuations must not acquire additional consent implicitly. Do not silently
 discard, redirect, rebase or replay user changes. Keep feedback applicable and
 recovery instructions consistent with available actions.
 
+Validate the identities, scope and editable values actually consumed by later
+operations, including agreement between projections of the same authoritative
+record. Preserve accepted raw values independently of display normalization,
+draft redraws and reversion. Replacement payloads must retain unchanged data
+unless the user intentionally changes or resets it.
+
 ## Frontend DOM and accessibility
 
 Prefer DOM construction APIs: `document.createElement`, `textContent`, safe
@@ -161,7 +167,9 @@ targets or versions, unintended writes, unauthorized draft consumption, false
 outcomes and premature recovery release. When approved behavior changes,
 replace obsolete expectations while preserving independent safety properties.
 Never weaken assertions merely to pass. Prefer stronger assertions and meaningful
-transition coverage over larger test counts.
+transition coverage over larger test counts. Controlled response fixtures must
+match the producer contract unless explicitly testing invalid evidence. Verify
+actual persistence when the defect concerns unintended stored changes.
 
 Full CI uses three concurrent standard GitHub-hosted Ubuntu 24.04 jobs after trust/current-head
 preflight: frontend/CI safety/package, non-browser .NET/SQL, and browser/SQL.
@@ -196,31 +204,42 @@ retain their separate launcher/runtime/browser/TLS prerequisites and invocation.
 
 ## Independent review and closure
 
-Scale review to behavioral risk. For substantial stateful, asynchronous,
-authorization-sensitive or recovery changes, obtain independent review before
-completion. Inspect affected mechanisms, shared callers, equivalent failures
-and passing boundaries rather than only replaying regression tests. For
-comprehensive closure audits, use distinct source/ownership, adversarial
-workflow, integrity and test-adequacy perspectives. Reconcile discoveries,
-investigate related paths and material coverage gaps, and report one consolidated
-disposition. Review the exact final candidate after the last substantive
-production change. Disclose unavailable independent-review capabilities.
+Agree on the acceptance contract before implementation; record explicitly
+approved scope changes. Scale independent review to behavioral risk, especially
+stateful, asynchronous, authorization-sensitive and recovery changes. Inspect
+affected mechanisms, shared callers, equivalent failures and passing controls.
+For comprehensive exploratory audits, use distinct source/ownership,
+adversarial workflow, integrity and test-adequacy perspectives. Reconcile
+findings into one disposition and disclose unavailable review capabilities.
 
-Judge the approved behavioral contract. Distinguish introduced regressions,
-unresolved requirements, substantive in-scope baseline defects, unrelated
-baseline defects and verification limitations. Functional approval needs
-affirmative evidence for material requirements and no confirmed substantive
-blockers, not proof of every conceivable interaction. Keep discovery bounded;
-do not expand the contract merely because another baseline defect is found.
+Follow-up reviews default to focused closure verification of agreed
+corrections and directly affected contracts. Carry forward established evidence
+unless changed inputs or assumptions invalidate it. Repeat broader exploration
+only when specifically requested or justified by material new evidence. Verify
+the exact final candidate after the last substantive production change.
 
-Separate functional approval from final qualification. Unless the task specifies
-otherwise, complete focused functional verification before expensive manual final
-qualification; preserve normal hosted validation and all required gates. Reuse
-valid evidence under repository policy and renew verification where changed
-inputs or assumptions invalidate it. Report exact candidate identities, actual
-results, outstanding requirements and material limitations. For implementation
-tasks requiring publication, verify the remote candidate matches the completed
-work before declaring it ready for review.
+Distinguish failures of approved requirements, introduced or worsened
+regressions, newly discovered pre-existing defects, and improvement or coverage
+opportunities. Correct substantive failures of the approved contract and
+introduced or worsened regressions. Report new baseline defects separately with
+impact and baseline evidence; their discovery alone does not expand scope or
+block closure. Escalate material integrity, authorization or operational safety
+concerns for an explicit scope decision. Do not equate proximity to changed
+code with inclusion in the approved contract.
+
+Separate functional approval from final qualification. Unless instructed
+otherwise, finish focused functional verification before expensive manual
+qualification; preserve normal hosted validation and all required gates.
+Documentation-only and fixture-only corrections do not automatically reopen
+functional approval. Reconcile changed application, test and tooling inputs;
+rerun only invalidated qualification under existing policy. Report exact
+candidate identities, actual results, carried-forward evidence and limitations.
+Verify the remote head before declaring published work ready.
+
+Once the approved requirements pass, substantive introduced or worsened
+regressions are resolved and required qualification is valid, declare readiness
+and stop. Do not require further implementation or review solely to increase
+coverage, discover more baseline defects or re-establish unaffected conclusions.
 
 ## Deployment boundaries
 

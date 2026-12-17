@@ -166,6 +166,20 @@ if ($latest) { Invoke-Item $latest.FullName }
 The table distinguishes PASS, FAIL, BLOCKED (started but incomplete) and NOT RUN
 (never started). Mixed FAIL/BLOCKED outcomes preserve both and return exit 2.
 
+### Targeted reruns and evidence
+
+Retain the original failure receipt. Diagnose whether the failure belongs to
+application behavior, the fixture/tooling or the environment. Correct an
+inconsistent fixture to match its intended producer contract; do not weaken
+assertions or skip required scenarios. Rerun only affected suites using the
+immutable application revision and clean tooling. Carry forward earlier passing
+receipts only after checking the applicable application and tooling inputs,
+scenario requirements, runtime safeguards and cleanup remain valid. Report
+each receipt's actual application SHA, tooling identity/digest, run ID and
+result; carried-forward results are not fresh executions. A fixture-only
+correction need not reopen functional review. Normal hosted qualification
+and required gates still apply.
+
 The two smoke tests exercise authorized SQL-backed fixture review and a real UI
 closure with one POST and a changed rowversion in the disposable database.
 The feature suite retains all twenty original scenarios and adds an approved
