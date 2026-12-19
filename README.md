@@ -10,7 +10,7 @@ See the [documentation index](docs/README.md), [architecture](ARCHITECTURE.md), 
 
 - .NET SDK 10.0.405 or the compatible SDK selected by `global.json`.
 - SQL Server 2022 for development and real-SQL tests.
-- Node.js 24 for frontend tests; installed Chromium for browser suites.
+- Node.js 24.15.0 or later in the 24.x series for frontend tests. Browser suites also require installed Chromium.
 - Python 3 on Linux for owned test subprocess cleanup (hosted CI supplies it).
 - An Entra test identity/configuration for local authenticated journeys.
 

@@ -3,7 +3,9 @@ const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
 const { pathToFileURL } = require('node:url');
-const { JSDOM } = require('jsdom');
+// jsdom 31 avoids repeated named lookups for form.elements.length. Keep it local
+// until other fixtures can focus controls without hidden ancestors (#612).
+const { JSDOM } = require('jsdom-navigation');
 const { emailHistoryPage, titleQueuePage } = require('./helpers/staff-controller.cjs');
 const postedCommand = call => call.init.method === 'POST' && !call.url.endsWith('/title-requests/queue');
 
