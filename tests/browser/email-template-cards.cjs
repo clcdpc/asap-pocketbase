@@ -102,6 +102,8 @@ async function verifyEmailTemplateCards({ page, scan, report }) {
   await page.locator('#settings-nav-templates').click();
   const cards = page.locator('.settings-template-card');
   const count = await cards.count();
+  const version = await page.locator('#settings-version').inputValue();
+  assert.ok(version);
   assert.ok(count >= 5);
   assert.equal(await cards.locator('[data-template-toggle][aria-expanded="false"]').count(), count);
   const mutations = [];
@@ -290,6 +292,32 @@ async function verifyEmailTemplateCards({ page, scan, report }) {
     }
     await page.emulateMedia({ forcedColors: 'none' });
     if (library) {
+      const staff = page.locator('[data-template-key="staff_title_assignment"]');
+      const staffBody = staff.locator('[data-template-field="body"]');
+      const correction = staff.locator('.settings-template-error');
+      const inheritance = staff.locator('[data-template-status="body"]');
+      await staff.locator('[data-template-toggle]').press('Enter');
+      const inherited = await staffBody.inputValue();
+      assert.match(inherited, /{{recipientName}}/);
+      await staffBody.fill('Unsupported {{name}}');
+      await page.locator('#settings-save').click();
+      assert.match(await correction.innerText(), /unsupported placeholder {{name}}/);
+      assert.equal(await staffBody.getAttribute('aria-invalid'), 'true');
+      assert.equal(await staffBody.getAttribute('aria-describedby'), await correction.getAttribute('id'));
+      assert.equal(await page.locator('#settings-message').textContent(), await correction.textContent());
+      assert.equal(await page.locator('#app-status').textContent(), await correction.textContent());
+      await inheritance.locator('.settings-use-system').press('Enter');
+      assert.equal(await staffBody.inputValue(), inherited);
+      assert.equal(await staffBody.evaluate(node => node === document.activeElement), true);
+      assert.equal(await staffBody.getAttribute('aria-invalid'), null);
+      assert.equal(await staffBody.getAttribute('aria-describedby'), null);
+      assert.equal(await correction.textContent(), '');
+      assert.match(await inheritance.innerText(), /Using system value.*Unsaved/);
+      assert.match(await page.locator('#settings-message').textContent(), /pending.*Save settings/);
+      assert.equal(await page.locator('#app-status').textContent(), await page.locator('#settings-message').textContent());
+      assert.equal(await page.locator('#settings-save-title').innerText(), 'Unsaved changes');
+      assert.deepEqual(mutations, []);
+
       await card.locator('[data-template-status="subject"] .settings-use-system').click();
       assert.equal(await subject.isDisabled(), false); assert.equal(await trigger.isDisabled(), false);
       assert.doesNotMatch(await card.locator('.settings-template-preview-subject').textContent(), / extra/);
@@ -368,6 +396,8 @@ async function verifyEmailTemplateCards({ page, scan, report }) {
     if (await page.locator('#settings-discard').isVisible()) {
       await decideConfirmation(page, () => page.locator('#settings-discard').click(), dialog => dialog.accept());
       await page.locator('#settings-discard').waitFor({ state: 'hidden' });
+      assert.equal(await page.locator('#settings-version').inputValue(), version, 'Discard reloads the unchanged SQL-backed version.');
+      assert.equal(await page.locator('.settings-save-bar').isVisible(), false);
     }
   } finally {
     page.off('request', trackMutation);

@@ -2619,26 +2619,30 @@ export function createSettingsDomainEditors({ root, onChange = () => {}, onRetry
     if (readPublication().some(option => !option.id || !option.label)) {
       throw new Error('Publication options require stable IDs and labels. Delete a row to remove it.');
     }
-    const templateKeys = new Set(state.system ? BUILTIN_TEMPLATE_KEYS : []);
+    const reservedKeys = new Set(state.system ? BUILTIN_TEMPLATE_KEYS : []);
     for (const template of state.models.templates) {
-      if (template.id && (state.system || template.isCustom)) templateKeys.add(template.templateKey.toLowerCase());
+      if (template.id && (state.system || template.isCustom)) reservedKeys.add(template.templateKey.toLowerCase());
     }
+    const templateKey = row => clean(row.dataset.templateKey)?.toLowerCase();
+    const draftKeys = new Set();
     for (const row of dom.templates.querySelectorAll('[data-domain-row]')) {
       requireControls(row, ['input.template-display-name', 'input.template-subject', 'textarea.template-body', 'input[type="checkbox"].template-enabled']);
-      const control = row.querySelector('.template-display-name');
-      const key = clean(row.dataset.templateKey)?.toLowerCase();
-      if (!key) {
-        const message = 'The email-template identity is unavailable. Reload settings before saving.';
-        onInvalidTemplate(control, message);
+      const identityError = keys => {
+        const key = templateKey(row);
+        if (!key) return 'The email-template identity is unavailable. Reload settings before saving.';
+        if (!row.dataset.templateId && (reservedKeys.has(key) || keys.has(key))) {
+          return 'The email-template identity is already used in this settings scope. Reload settings before saving.';
+        }
+      };
+      const message = identityError(draftKeys);
+      if (message) {
+        onInvalidTemplate(row.querySelector('.template-display-name'), message, () => {
+          const others = [...dom.templates.querySelectorAll('[data-template-id=""]')].filter(other => other !== row);
+          return identityError(new Set(others.map(templateKey)));
+        });
         throw new Error(message);
       }
-      if (row.dataset.templateId) continue;
-      if (templateKeys.has(key)) {
-        const message = 'The email-template identity is already used in this settings scope. Reload settings before saving.';
-        onInvalidTemplate(control, message);
-        throw new Error(message);
-      }
-      templateKeys.add(key);
+      if (!row.dataset.templateId) draftKeys.add(templateKey(row));
     }
     const fields = readFields();
     const keys = new Set();

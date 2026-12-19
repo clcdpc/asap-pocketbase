@@ -204,6 +204,7 @@ export function createEmailTemplatePlaceholders({ root, panel, listen, captureCo
   }
 
   function refreshCard(card) {
+    refreshCardError(card);
     const target = identity(card.owner);
     card.titleText.textContent = target.name;
     card.ownership.textContent = captureContext()?.scope === 'system' ? ' · System template'
@@ -477,6 +478,29 @@ export function createEmailTemplatePlaceholders({ root, panel, listen, captureCo
     card.error.textContent = '';
     card.invalidControl = null;
     card.validationContext = null;
+    card.recheck = null;
+  }
+
+  function refreshCardError(card) {
+    // Edits and inheritance resets both refresh the card. Only revisit the
+    // rule that owns the current correction, without revealing or refocusing it.
+    if (!card.recheck || !isContextCurrent(card.validationContext)) return;
+    const message = card.recheck();
+    if (!message) return clearCardError(card);
+    if (message === card.error.textContent) return;
+    card.error.textContent = message;
+    if (validationNotice?.control === card.invalidControl) validationNotice.clear.update?.(message);
+  }
+
+  function contentError(owner, control, allowed) {
+    if (!control.value.trim()) {
+      const label = control.dataset.templateField === 'body' ? 'Body' : 'Subject';
+      return `${identity(owner).name}: ${label} is required.`;
+    }
+    if (!allowed) return;
+    for (const [, key] of control.value.matchAll(/{{(\w+)}}/g)) {
+      if (!allowed.has(key)) return `${identity(owner).name}: unsupported placeholder {{${key}}}.`;
+    }
   }
 
   function clearValidation() {
@@ -499,8 +523,8 @@ export function createEmailTemplatePlaceholders({ root, panel, listen, captureCo
         if (inheritance && inheritance.parentElement !== field) field.append(inheritance);
       }
       if (reset) {
-        setExpanded(card, false);
         clearCardError(card);
+        setExpanded(card, false);
         for (const entry of card.entries) entry.scrollBeforeBlur = null;
       }
       refreshCard(card);
@@ -508,7 +532,7 @@ export function createEmailTemplatePlaceholders({ root, panel, listen, captureCo
     refreshNameQualifiers();
   }
 
-  function showError(control, message = control.validationMessage) {
+  function showError(control, message, recheck) {
     const owner = control.closest('fieldset.settings-template, .settings-template-row');
     if (!owner) return;
     onReveal();
@@ -517,6 +541,7 @@ export function createEmailTemplatePlaceholders({ root, panel, listen, captureCo
     clearCardError(card);
     card.invalidControl = control;
     card.validationContext = captureContext();
+    card.recheck = recheck;
     card.error.textContent = message;
     control.setAttribute('aria-invalid', 'true');
     const described = new Set((control.getAttribute('aria-describedby') || '').split(/\s+/).filter(Boolean));
@@ -531,7 +556,6 @@ export function createEmailTemplatePlaceholders({ root, panel, listen, captureCo
     if (!owner) return;
     if (opened) clear();
     const card = ensureCard(owner);
-    if (card.invalidControl === event.target) clearCardError(card);
     refreshCard(card);
     if (event.target.matches('.template-display-name, [data-template-field="subject"]')) refreshNameQualifiers();
     if (!restoringEditorFocus && event.target.matches('input[type="text"]')) {
@@ -561,7 +585,9 @@ export function createEmailTemplatePlaceholders({ root, panel, listen, captureCo
   // invalid does not bubble; capture it before native validation tries to focus a hidden editor.
   listen(panel, 'invalid', event => {
     if (!event.target.closest('fieldset.settings-template, .settings-template-row')) return;
-    event.preventDefault(); showError(event.target);
+    event.preventDefault();
+    const control = event.target;
+    showError(control, control.validationMessage, () => control.validationMessage);
   }, true);
   listen(view, 'scroll', event => {
     const saved = opened;
@@ -608,21 +634,15 @@ export function createEmailTemplatePlaceholders({ root, panel, listen, captureCo
           .find(candidate => identity(candidate).key === operation.templateKey &&
             (Boolean(operation.isCustom) === (candidate.dataset.templateKind === 'custom')));
         if (!owner) continue;
+        const allowed = staffTemplate
+          ? new Set(supportedPlaceholderKeys(operation.templateKey, 'builtin', [...staffDefinitions.values()])) : null;
         for (const role of ['subject', 'body']) {
           const control = owner.querySelector(`[data-template-field="${role}"]`);
-          if (!control.value.trim()) {
-            const message = `${identity(owner).name}: ${role === 'body' ? 'Body' : 'Subject'} is required.`;
-            showError(control, message);
+          const recheck = () => contentError(owner, control, allowed);
+          const message = recheck();
+          if (message) {
+            showError(control, message, recheck);
             throw new Error(message);
-          }
-          if (staffTemplate) {
-            const allowed = new Set(supportedPlaceholderKeys(operation.templateKey, 'builtin', [...staffDefinitions.values()]));
-            const unsupported = [...control.value.matchAll(/{{(\w+)}}/g)].find(match => !allowed.has(match[1]));
-            if (unsupported) {
-              const message = `${identity(owner).name}: unsupported placeholder {{${unsupported[1]}}}.`;
-              showError(control, message);
-              throw new Error(message);
-            }
           }
         }
       }
