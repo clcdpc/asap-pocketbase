@@ -301,6 +301,13 @@ async function flush() {
     invalid.querySelector('.template-body').value = 'Complete body';
     invalid.querySelector('.template-body').dispatchEvent(new dom.window.Event('input', { bubbles: true }));
     assert.match(settingsMessage.textContent, /Subject is required/, 'Editing another field does not clear the invalid Subject notice.');
+    const invalidSubject = invalid.querySelector('.template-subject');
+    invalidSubject.value = '   ';
+    invalidSubject.dispatchEvent(new dom.window.Event('input', { bubbles: true }));
+    assert.equal(invalidSubject.getAttribute('aria-invalid'), 'true');
+    assert.match(settingsMessage.textContent, /Subject is required/);
+    assert.equal(invalid.querySelector('[role="alert"]').textContent, settingsMessage.textContent);
+    assert.equal(appStatus.textContent, settingsMessage.textContent);
     document.getElementById('add-email-template').click();
     const otherInvalid = [...document.querySelectorAll('#email-templates-editor [data-template-id=""]')].at(-1);
     const otherSubject = otherInvalid.querySelector('.template-subject');
@@ -309,7 +316,6 @@ async function flush() {
     otherSubject.required = false;
     const otherError = otherInvalid.querySelector('[role="alert"]').textContent;
     assert.ok(otherError);
-    const invalidSubject = invalid.querySelector('.template-subject');
     invalidSubject.value = 'Draft {{title}}';
     invalidSubject.dispatchEvent(new dom.window.Event('input', { bubbles: true }));
     assert.strictEqual(invalidSubject.hasAttribute('aria-invalid'), false);
@@ -319,6 +325,15 @@ async function flush() {
     assert.strictEqual(otherSubject.getAttribute('aria-invalid'), 'true');
     assert.strictEqual(otherInvalid.querySelector('[role="alert"]').textContent, otherError,
       'Correcting one card preserves another card’s untouched local error.');
+    otherSubject.setCustomValidity('Use a different subject.');
+    otherSubject.reportValidity();
+    otherSubject.value = 'Nonblank';
+    otherSubject.dispatchEvent(new dom.window.Event('input', { bubbles: true }));
+    assert.equal(otherSubject.getAttribute('aria-invalid'), 'true');
+    assert.equal(otherInvalid.querySelector('[role="alert"]').textContent, 'Use a different subject.');
+    otherSubject.setCustomValidity('');
+    otherSubject.dispatchEvent(new dom.window.Event('input', { bubbles: true }));
+    assert.equal(otherSubject.hasAttribute('aria-invalid'), false);
 
     invalidSubject.value = '';
     invalidSubject.dispatchEvent(new dom.window.Event('input', { bubbles: true }));
@@ -341,6 +356,15 @@ async function flush() {
     assert.equal(document.querySelector('#email-templates-editor [data-template-id=""]'), null);
     assert.equal(controller.isDirty(), false, 'Discarding the invalid unsaved row restores the accepted form.');
     document.getElementById('add-email-template').click();
+    const firstDraft = document.querySelector('#email-templates-editor [data-template-id=""]');
+    document.getElementById('add-email-template').click();
+    const secondDraft = firstDraft.nextElementSibling;
+    secondDraft.dataset.templateKey = firstDraft.dataset.templateKey;
+    document.getElementById('settings-save').click();
+    assert.match(settingsMessage.textContent, /already used/);
+    firstDraft.querySelector('[aria-label="Delete"]').click();
+    assert.equal(secondDraft.querySelector('.template-display-name').hasAttribute('aria-invalid'), false);
+    assert.equal(settingsMessage.textContent, '', 'A deleted draft no longer occupies its template key.');
     document.getElementById('settings-form').dispatchEvent(new dom.window.Event('submit', { bubbles: true, cancelable: true }));
     await flush();
     assert.match(settingsMessage.textContent, /Subject is required/);
@@ -543,7 +567,7 @@ async function flush() {
       ['rejection:raw_B', 'rejection:raw_A'], 'The saved rank reconstructs the order on accepted GET population.');
     assert.deepStrictEqual(additionalTemplates.map(item => item.body), [template.body, template.body]);
 
-    for (const duplicateKey of ['REJECTION:RAW_A', 'suggestion_submitted']) {
+    for (const duplicateKey of ['REJECTION:RAW_A', 'suggestion_submitted', '']) {
       const acceptedSender = fromName;
       const acceptedTemplates = JSON.stringify(additionalTemplates);
       document.getElementById('add-email-template').click();
@@ -564,7 +588,12 @@ async function flush() {
       assert.strictEqual(document.getElementById('settings-templates').hidden, false);
       assert.strictEqual(document.activeElement, key);
       assert.strictEqual(key.getAttribute('aria-invalid'), 'true');
-      assert.match(duplicate.querySelector('[role="alert"]').textContent, /already used/);
+      const issue = duplicateKey ? /already used/ : /identity is unavailable/;
+      assert.match(duplicate.querySelector('[role="alert"]').textContent, issue);
+      key.value = 'Renaming does not change the hidden identity';
+      key.dispatchEvent(new dom.window.Event('input', { bubbles: true }));
+      assert.strictEqual(key.getAttribute('aria-invalid'), 'true');
+      assert.match(settingsMessage.textContent, issue);
       assert.strictEqual(fromName, acceptedSender);
       assert.strictEqual(JSON.stringify(additionalTemplates), acceptedTemplates);
       assert.strictEqual(senderDraft.value, 'Must not save duplicate sender', 'Validation preserves the unsaved sibling draft.');

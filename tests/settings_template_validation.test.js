@@ -1,0 +1,158 @@
+const assert = require('node:assert/strict');
+const { fixture, organizationCatalog } = require('./helpers/staff-controller.cjs');
+
+fixture(async ({ load, get }) => {
+  const library = { id: 2, name: 'Library', active: true };
+  const empty = { exists: false, values: [] };
+  const fields = { workflow: {}, patron: {}, email: {}, publicationOptions: empty,
+    commonCreators: empty, allowedPatronCodeIds: empty, providers: [], formats: [] };
+  const templateKey = 'staff_weekly_summary';
+  const source = { id: '17', organizationId: '1', templateKey, isCustom: false, enabled: true,
+    subject: 'Summary {{submissionCount}}', body: '  {{submissionItems}}\r\n  ', version: 'source' };
+  const override = { ...source, id: '18', sourceTemplateId: '17', organizationId: '2',
+    subject: 'Library subject', body: 'Library body', version: 'override' };
+  const settings = () => ({
+    orgId: '2', version: 'v1', organization: library, autoClaimStaff: [],
+    stored: { systemSettings: { enabledLibraryOrgIds: [2], libraryOrgIds: [2] }, polaris: {},
+      configuredSystem: { ...fields, templates: [source] }, libraryOverride: { ...fields, templates: [override] },
+      templates: [source, override], providers: [], formats: [], customFields: [], formatRules: [], autoClaimRules: [], origins: [] },
+    effective: { formats: [], customFields: [], externalSearchProviders: [] },
+    staffTemplateDefinitions: [{ templateKey, displayName: 'Weekly action summary', placeholders: [
+      { key: 'submissionCount', example: '0' }, { key: 'submissionItems', example: '' }
+    ] }]
+  });
+  const response = (body, status = 200) => ({ ok: status === 200, status, json: async () => body });
+  const writes = [];
+  let read = () => response(structuredClone(settings()));
+  global.fetch = async (url, options = {}) => {
+    if (url.endsWith('/session')) return response({ authenticated: true, antiforgeryToken: 'token' });
+    if (url.includes('/settings?orgId=2')) return read();
+    if (url.endsWith('/organizations')) return response({ data: organizationCatalog([library]) });
+    if (url.includes('/polaris/')) return response({ data: [] });
+    if (url.endsWith('/settings') && options.method === 'POST') {
+      writes.push(JSON.parse(options.body));
+      return response({ code: 'settings_invalid' }, 400);
+    }
+    throw new Error('Unexpected request ' + url);
+  };
+  const { announce } = (await load('shell')).createStaffShell({ root: document });
+  const controller = (await load('settings')).createSettingsController({
+    root: get('#settings-view'), tab: get('#settings-view-tab'), announce
+  });
+  controller.bind();
+  controller.setStaff({ id: '20', tenantId: 'tenant', objectId: 'actor', role: 'admin', organizationId: 2 });
+  await controller.activate('templates');
+  assert.equal(controller.isReady(), true, get('#settings-message').textContent);
+  const card = get('[data-template-key="staff_weekly_summary"]');
+  const body = get('#email-staff-weekly-summary-body');
+  const subject = get('#email-staff-weekly-summary-subject');
+  const help = card.querySelector('.field-help[id]');
+  const error = card.querySelector('.settings-template-error');
+  const footer = get('.settings-save-bar');
+  const message = get('#settings-message'), status = get('#app-status');
+  const edit = (field, value) => {
+    field.value = value;
+    field.dispatchEvent(new Event('input', { bubbles: true }));
+  };
+  const save = () => get('#settings-save').click();
+  const reset = role => card.querySelector('[data-template-status="' + role + '"] .settings-use-system').click();
+  const invalid = (field, pattern) => {
+    assert.equal(field.getAttribute('aria-invalid'), 'true');
+    assert.equal(field.getAttribute('aria-describedby'), help.id + ' ' + error.id);
+    assert.match(error.textContent, pattern);
+  };
+  const corrected = field => {
+    assert.equal(field.hasAttribute('aria-invalid'), false);
+    assert.equal(field.getAttribute('aria-describedby'), help.id);
+    assert.equal(error.textContent, '');
+  };
+  for (const field of [subject, body]) field.setAttribute('aria-describedby', help.id);
+  assert.equal(footer.hidden, true);
+  edit(body, '{{name}}');
+  save();
+  invalid(body, /unsupported placeholder {{name}}/);
+  edit(subject, 'Other draft');
+  invalid(body, /{{name}}/);
+  reset('body');
+  assert.equal(body.value, '  {{submissionItems}}\n  ');
+  corrected(body);
+  assert.equal(subject.value, 'Other draft');
+  assert.match(message.textContent, /pending.*Save settings/);
+  assert.equal(status.textContent, message.textContent);
+  assert.equal(footer.hidden, false);
+  assert.equal(get('#settings-save').disabled, false);
+  assert.deepEqual(writes, []);
+
+  edit(subject, ' ');
+  save();
+  invalid(subject, /Subject is required/);
+  edit(subject, '{{bad}}');
+  invalid(subject, /unsupported placeholder {{bad}}/);
+  assert.equal(message.textContent, error.textContent);
+  assert.equal(status.textContent, error.textContent);
+  announce('New shell feedback');
+  edit(subject, '{{another}}');
+  invalid(subject, /{{another}}/);
+  assert.equal(message.textContent, error.textContent);
+  assert.equal(status.textContent, 'New shell feedback');
+  edit(subject, source.subject);
+  corrected(subject);
+  assert.equal(message.textContent, '');
+  assert.equal(status.textContent, 'New shell feedback');
+  assert.deepEqual(writes, []);
+  save();
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(writes.length, 1);
+  assert.deepEqual(writes[0].templates, [{ templateKey, sourceTemplateId: '17', subject: source.subject, body: null }]);
+
+  // An invalid System value must still be checked even though the sparse reset sends null.
+  source.body = '{{unknown}}';
+  assert.equal(await controller.load(), true);
+  assert.equal(footer.hidden, true);
+  edit(body, '');
+  save();
+  invalid(body, /Body is required/);
+  reset('body');
+  invalid(body, /unsupported placeholder {{unknown}}/);
+  assert.match(message.textContent, /pending.*Save settings/);
+  save();
+  invalid(body, /{{unknown}}/);
+  assert.equal(message.textContent, error.textContent);
+  assert.equal(writes.length, 1);
+
+  const delayed = Promise.withResolvers();
+  read = () => delayed.promise;
+  const canceled = controller.load({ action: 'reload' });
+  invalid(body, /{{unknown}}/);
+  get('#settings-cancel-loading').click();
+  edit(body, '{{retained}}');
+  delayed.resolve(response(settings()));
+  assert.equal(await canceled, false);
+  invalid(body, /{{retained}}/);
+  assert.match(message.textContent, /canceled/);
+  read = () => response({}, 503);
+  assert.equal(await controller.load({ action: 'reload' }), false);
+  invalid(body, /{{retained}}/);
+  const failure = message.textContent, recovery = get('#settings-save-detail').textContent;
+  assert.match(recovery, /Try Reload again/);
+  edit(body, 'Corrected');
+  corrected(body);
+  assert.ok(failure);
+  assert.equal(message.textContent, failure);
+  assert.equal(status.textContent, failure);
+  assert.equal(get('#settings-save-detail').textContent, recovery);
+
+  edit(body, ' ');
+  save();
+  invalid(body, /Body is required/);
+  read = () => response(settings());
+  assert.equal(await controller.load({ action: 'reload' }), true);
+  assert.equal(body.value, 'Library body');
+  corrected(body);
+  assert.equal(footer.hidden, true);
+  assert.equal(message.textContent, '');
+  assert.equal(status.textContent, '');
+  assert.equal(writes.length, 1);
+  controller.dispose();
+  console.log('Template corrections follow staff content, inherited resets, current notices and accepted reads');
+}).catch(error => { console.error(error); process.exitCode = 1; });
