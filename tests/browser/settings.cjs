@@ -1580,8 +1580,17 @@ async function runCampaign2Editor(page, axeSource, args, report, saveSettings, r
     await checkCorrection(weeklySubject, subjectHelp, 'naïve');
     await weeklySubject.fill('{{nai\u0308ve}}');
     await checkCorrection(weeklySubject, subjectHelp, 'nai\u0308ve');
-    await weeklySubject.fill(originalSubject);
+    if (scope === 'system') {
+      await weeklySubject.fill(originalSubject);
+    } else {
+      // Retyping the inherited value would deliberately pin it in the library.
+      await weekly.locator('[data-template-status="subject"] .settings-use-system').press('Enter');
+    }
+    assert.equal(await weeklySubject.inputValue(), originalSubject);
+    assert.equal(await weeklySubject.getAttribute('aria-invalid'), null);
     assert.equal(await weeklySubject.getAttribute('aria-describedby'), subjectHelp);
+    assert.equal(await correction.textContent(), '');
+    assert.deepEqual(posts, []);
 
     await weeklyBody.fill('{{wrong}}');
     await save.click();
