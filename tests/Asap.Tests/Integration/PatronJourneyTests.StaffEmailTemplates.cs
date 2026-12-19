@@ -153,6 +153,12 @@ public sealed partial class PatronJourneyTests
             await AssertInvalidStaffTemplateAsync(new
             {
                 templateKey = StaffEmailTemplateCatalog.TitleAssignment,
+                sourceTemplateId = templateId,
+                body = "Résumé {{recipientName}} {{naïve}}"
+            }, "unsupported placeholder {{naïve}}");
+            await AssertInvalidStaffTemplateAsync(new
+            {
+                templateKey = StaffEmailTemplateCatalog.TitleAssignment,
                 libraryCustom = true,
                 subject = "Custom staff subject",
                 body = "Custom staff body"

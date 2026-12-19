@@ -1540,6 +1540,128 @@ async function runCampaign2Editor(page, axeSource, args, report, saveSettings, r
     assert.equal(await page.locator('[data-setting-key="postmarkToken"] .settings-override-toggle').count(), 0);
   };
 
+  await page.locator('#settings-nav-templates').click();
+  const scope = await page.locator('#settings-scope').inputValue();
+  const beforeUnicode = await read(scope);
+  const weeklyKey = 'staff_weekly_summary';
+  const weeklySource = beforeUnicode.stored.configuredSystem.templates.find(item => item.templateKey === weeklyKey);
+  const lineage = { templateKey: weeklyKey, sourceTemplateId: weeklySource.id };
+  const readOverride = async () => (await read(library)).stored.libraryOverride.templates.find(item => item.sourceTemplateId === weeklySource.id);
+  const validBody = 'Résumé — 東京 {{submissionCount}} {{x-y}} {{𐐀}}';
+  const weekly = page.locator(`[data-template-key="${weeklyKey}"]`);
+  await weekly.locator('[data-template-toggle]').press('Enter');
+  const weeklyBody = weekly.locator('[data-template-field="body"]');
+  const weeklySubject = weekly.locator('[data-template-field="subject"]');
+  const correction = weekly.locator('.settings-template-error');
+  const errorId = await correction.getAttribute('id');
+  const save = page.locator('#settings-save');
+  const posts = [];
+  const recordPost = request => {
+    if (request.method() === 'POST' && new URL(request.url()).pathname === '/api/asap/staff/settings') {
+      posts.push(request.postDataJSON());
+    }
+  };
+  const checkCorrection = async (field, help, key) => {
+    const expected = `Weekly action summary: unsupported placeholder {{${key}}}.`;
+    assert.equal(await correction.textContent(), expected);
+    assert.equal(await field.getAttribute('aria-invalid'), 'true');
+    assert.equal(await field.getAttribute('aria-describedby'), [help, errorId].filter(Boolean).join(' '));
+    assert.equal(await page.locator('#settings-message').textContent(), expected);
+    assert.equal(await page.locator('#app-status').textContent(), expected);
+    assert.deepEqual(posts, []);
+  };
+  page.on('request', recordPost);
+  try {
+    const subjectHelp = await weeklySubject.getAttribute('aria-describedby');
+    const bodyHelp = await weeklyBody.getAttribute('aria-describedby');
+    const picker = weekly.locator('.template-placeholder-trigger').first();
+    const helpId = await picker.getAttribute('aria-describedby');
+    assert.ok(helpId);
+    assert.match(await page.locator(`#${helpId}`).textContent(), /{{recipientName}}/);
+    const originalSubject = await weeklySubject.inputValue();
+    assert.equal(weeklySource.subject, scope === 'system' ? 'Weekly {{wr\nong}}' : 'Weekly {{na\r\nïve}}');
+    assert.equal(originalSubject, scope === 'system' ? 'Weekly {{wrong}}' : 'Weekly {{naïve}}');
+    await weeklySubject.fill('{{naïve}}');
+    await save.click();
+    await checkCorrection(weeklySubject, subjectHelp, 'naïve');
+    await weeklySubject.fill('{{nai\u0308ve}}');
+    await checkCorrection(weeklySubject, subjectHelp, 'nai\u0308ve');
+    if (scope === 'system') {
+      await weeklySubject.fill(originalSubject);
+    } else {
+      // Retyping the inherited value would deliberately pin it in the library.
+      await weekly.locator('[data-template-status="subject"] .settings-use-system').press('Enter');
+    }
+    assert.equal(await weeklySubject.inputValue(), originalSubject);
+    assert.equal(await weeklySubject.getAttribute('aria-invalid'), null);
+    assert.equal(await weeklySubject.getAttribute('aria-describedby'), subjectHelp);
+    assert.equal(await correction.textContent(), '');
+    assert.deepEqual(posts, []);
+
+    await weeklyBody.fill('{{wrong}}');
+    await save.click();
+    await checkCorrection(weeklyBody, bodyHelp, 'wrong');
+    await weeklyBody.fill('{{東京}}');
+    await checkCorrection(weeklyBody, bodyHelp, '東京');
+    await save.click();
+    await checkCorrection(weeklyBody, bodyHelp, '東京');
+    assert.deepEqual(await read(scope), beforeUnicode, 'Blocked saves preserve the accepted Settings state.');
+
+    await weeklyBody.fill(validBody);
+    assert.equal(await weeklyBody.getAttribute('aria-invalid'), null);
+    assert.equal(await weeklyBody.getAttribute('aria-describedby'), bodyHelp);
+    assert.equal(await picker.getAttribute('aria-describedby'), helpId);
+    assert.equal(await correction.textContent(), '');
+    assert.equal(await page.locator('#settings-message').textContent(), '');
+    assert.equal(await page.locator('#app-status').textContent(), '');
+    assert.deepEqual(posts, [], 'Corrections alone never dispatch a Save.');
+    if (scope === 'system') {
+      await decideConfirmation(page, () => page.locator('#settings-discard').click(), dialog => dialog.accept());
+      await page.locator('#settings-discard').waitFor({ state: 'hidden' });
+      assert.deepEqual(posts, []);
+      await openCard(weeklyBody);
+      assert.equal(await weeklySubject.inputValue(), originalSubject);
+      await weeklyBody.fill(validBody);
+      assert.deepEqual((await saveSettings()).templates, [{ templateKey: weeklyKey, body: validBody }]);
+      assert.equal(posts.length, 1);
+    } else {
+      const payload = await saveSettings();
+      assert.equal(posts.length, 1);
+      assert.deepEqual(payload.templates, [{ ...lineage, body: validBody }]);
+      const saved = await readOverride();
+      assert.equal(saved.body, validBody);
+      assert.equal(saved.subject, null);
+
+      await openCard(weeklySubject);
+      const pinned = 'Library {{submissionCount}}';
+      await weeklySubject.fill(pinned);
+      assert.deepEqual((await saveSettings()).templates, [{ ...lineage, subject: pinned }]);
+      assert.equal((await readOverride()).subject, pinned);
+      await openCard(weeklySubject);
+      assert.equal(await weeklySubject.inputValue(), pinned);
+      await weeklySubject.fill(originalSubject);
+      await save.click();
+      assert.match(await correction.textContent(), /unsupported placeholder {{naïve}}/);
+      assert.equal(posts.length, 2, 'Retyping the displayed System text proposes an invalid pin.');
+      await weekly.locator('[data-template-status="subject"] .settings-use-system').press('Enter');
+      assert.equal(await weeklySubject.inputValue(), originalSubject);
+      assert.equal(await weeklySubject.getAttribute('aria-invalid'), null);
+      assert.equal(await weeklySubject.getAttribute('aria-describedby'), subjectHelp);
+      assert.equal(await correction.textContent(), '');
+      assert.match(await page.locator('#settings-message').textContent(), /pending.*Save settings/);
+      assert.equal(posts.length, 2);
+      assert.deepEqual((await saveSettings()).templates, [{ ...lineage, subject: null }]);
+      assert.equal((await readOverride()).subject, null);
+      assert.equal(posts.length, 3);
+    }
+    const current = (await read(scope)).stored.configuredSystem.templates.find(item => item.id === weeklySource.id);
+    assert.equal(current.subject, weeklySource.subject);
+    assert.equal(current.body, scope === 'system' ? validBody : weeklySource.body);
+  } finally {
+    page.off('request', recordPost);
+  }
+  report.unicodeTemplateValidation = true;
+
   if (args.mode === 'campaign2-library-admin') {
     await assertLibraryContext();
     assert.equal(await page.locator('[data-settings-system-shortcut]:visible').count(), 0);
@@ -1786,6 +1908,16 @@ async function runCampaign2Editor(page, axeSource, args, report, saveSettings, r
     }
     await assertLibraryContext();
     await page.locator('#settings-nav-templates').click();
+    // Editing back to the inherited display pins Body while retaining the raw library Subject.
+    await openCard(weeklyBody);
+    assert.equal(await weeklySubject.inputValue(), 'Library {{naïve}}');
+    assert.equal(await weeklyBody.inputValue(), validBody);
+    await weeklyBody.fill('Temporary edit');
+    await weeklyBody.fill(validBody);
+    assert.deepEqual((await saveSettings()).templates, [{ ...lineage, body: validBody }]);
+    const retained = await readOverride();
+    assert.equal(retained.subject, 'Library {{na\r\nïve}}');
+    assert.equal(retained.body, validBody);
     await verifyTemplateSummary(page, page.locator(`[data-template-key="${createdKey}"]`), 'Campaign 2 added template · Inherited template');
     const inherited = await row(createdKey);
     assert.equal(await inherited.locator('.template-subject').isDisabled(), false);

@@ -664,6 +664,7 @@ export function createSettingsController({
 
   const placeholders = createEmailTemplatePlaceholders({
     root, panel: root.querySelector('#settings-templates'), listen,
+    staffTemplateValue: (key, role, value) => builtinTemplateField(key, role, value).effective,
     renderEmail: (body, signal) => authorizedJson('/api/asap/staff/settings/email-preview', { method: 'POST', body, signal }),
     onReveal: () => activatePanel('templates'),
     onValidationError: (control, message) => {
@@ -2267,22 +2268,20 @@ export function createSettingsController({
 
   function setTemplates(data) {
     const rows = templateEffectiveRows(data, organizationId());
-    const raw = templateRows(data);
-    const systemRows = raw.filter(row => Number(row.organizationId) === 1);
-    const libraryRows = raw.filter(row => Number(row.organizationId) === organizationId());
+    const systemRows = templateRows(data).filter(row => Number(row.organizationId) === 1);
     state.baselineTemplates.clear();
     for (const [key, prefix, subjectId, bodyId] of TEMPLATE_FIELDS) {
       const effective = findTemplate(rows, key) || {};
+      const inherited = findTemplate(systemRows, key) || {};
       writeControl(document.getElementById(subjectId), property(effective, 'subject'));
       writeControl(document.getElementById(bodyId), property(effective, 'body'));
       state.baselineTemplates.set(key, {
-        // Native controls normalize line endings. Detect edits against what
-        // staff actually see, so untouched raw SQL text is never rewritten.
-        subject: document.getElementById(subjectId).value || null,
-        body: document.getElementById(bodyId).value || null
+        // Native controls normalize line endings. Keep the raw values separate
+        // from the displayed baseline used to detect System edits.
+        effective, inherited,
+        display: { subject: document.getElementById(subjectId).value, body: document.getElementById(bodyId).value }
       });
       const fieldset = root.querySelector(`[data-template-key="${key}"]`);
-      const inherited = findTemplate(systemRows, key) || {};
       fieldset.dataset.templateInheritedSubject = inherited.subject || '';
       fieldset.dataset.templateInheritedBody = inherited.body || '';
       document.getElementById(subjectId).disabled = false;
@@ -2301,7 +2300,7 @@ export function createSettingsController({
     const fieldset = control.closest('[data-template-key]');
     const comparisonOpen = fieldset.querySelector(`[data-template-status="${role}"] .settings-system-comparison`)?.open;
     fieldset.querySelector(`[data-template-status="${role}"]`)?.remove();
-    const source = templateRows(state.data).find(row => Number(row.organizationId) === 1 && row.templateKey === key);
+    const source = state.baselineTemplates.get(key).inherited;
     const accepted = templateRows(state.data).find(row => Number(row.organizationId) === organizationId() && !row.isCustom &&
       String(row.sourceTemplateId) === String(source?.id));
     const intent = state.templateIntents.get(`${key}.${role}`);
@@ -3590,39 +3589,33 @@ export function createSettingsController({
     return result;
   }
 
+  function builtinTemplateField(key, role, value) {
+    const baseline = state.baselineTemplates.get(key);
+    const intent = state.templateIntents.get(`${key}.${role}`);
+    if (isSystem() ? value !== baseline.display[role] : intent === 'pin') {
+      return { effective: value, write: value };
+    }
+    if (intent === 'reset' && baseline.effective.overridden) {
+      return { effective: baseline.inherited[role] ?? '', write: null };
+    }
+    return { effective: baseline.effective[role] ?? '' };
+  }
+
   function collectTemplates(domainData) {
     const rows = [];
     const append = (row, editor) => {
       placeholders.validate([row], isSystem(), editor);
       rows.push(row);
     };
-    const raw = templateRows(state.data);
-    const systemRows = raw.filter(row => Number(row.organizationId) === 1);
-    const libraryRows = raw.filter(row => Number(row.organizationId) === organizationId());
     for (const [key, prefix, subjectId, bodyId] of TEMPLATE_FIELDS) {
-      const subject = document.getElementById(subjectId).value;
-      const body = document.getElementById(bodyId).value;
-      const systemRow = findTemplate(systemRows, key);
-      const baseline = state.baselineTemplates.get(key) || {};
-      const fieldset = root.querySelector(`[data-template-key="${key}"]`);
-      if (isSystem()) {
-        const row = { templateKey: key };
-        if (subject !== (baseline.subject ?? '')) row.subject = subject;
-        if (body !== (baseline.body ?? '')) row.body = body;
-        if (Object.keys(row).length > 1) append(row, fieldset);
-        continue;
+      const row = { templateKey: key };
+      for (const [role, id] of [['subject', subjectId], ['body', bodyId]]) {
+        const { write } = builtinTemplateField(key, role, document.getElementById(id).value);
+        if (write !== undefined) row[role] = write;
       }
-      const libraryRow = libraryRows.find(row =>
-        String(row.sourceTemplateId || '') === String(systemRow?.id || '') && !row.isCustom);
-      const row = {
-        templateKey: key,
-        sourceTemplateId: String(systemRow?.id || libraryRow?.sourceTemplateId || '')
-      };
-      for (const [role, value] of [['subject', subject], ['body', body]]) {
-        const intent = state.templateIntents.get(`${key}.${role}`);
-        if (intent === 'pin' || libraryRow && intent === 'reset') row[role] = intent === 'reset' ? null : value;
-      }
-      if (Object.keys(row).length > 2) append(row, fieldset);
+      if (Object.keys(row).length === 1) continue;
+      if (!isSystem()) row.sourceTemplateId = stringValue(state.baselineTemplates.get(key).inherited.id);
+      append(row, root.querySelector(`[data-template-key="${key}"]`));
     }
     if (domainData?.domainsChanged?.templates) {
       for (const item of domainData.templates) {
