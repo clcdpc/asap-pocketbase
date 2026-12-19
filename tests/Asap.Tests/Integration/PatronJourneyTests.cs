@@ -405,6 +405,26 @@ public sealed partial class PatronJourneyTests : PolarisProtocolTestSupport
     {
         factory!.UseKestrel(options => options.Listen(System.Net.IPAddress.Loopback, 0));
         using var client = factory.CreateClient();
+        await SeedAdmissionAsync();
+        try
+        {
+            await RunPatronBrowserJourneyAsync(client);
+            await using var db = await factory.Services.GetRequiredService<IDbContextFactory<AsapDbContext>>().CreateDbContextAsync();
+            var accepted = await db.TitleRequests.SingleAsync(x => x.Barcode == LocalCard || x.Barcode == OutsideCard);
+            Assert.AreEqual(LocalCard, accepted.Barcode);
+            Assert.AreEqual(Home, accepted.LibraryOrganizationId);
+            Assert.AreEqual(Receiving, accepted.PatronOrganizationId);
+            Assert.IsFalse(await db.PatronSessions.AnyAsync(x => x.Barcode == OutsideCard && x.ExperienceOrganizationId == Receiving));
+            Assert.IsFalse(await db.EmailOutbox.AnyAsync(x => x.OrganizationId == Receiving));
+        }
+        finally
+        {
+            await CleanupAdmissionAsync();
+        }
+    }
+
+    private async Task RunPatronBrowserJourneyAsync(HttpClient client)
+    {
         var baseAddress = client.BaseAddress
             ?? throw new InvalidOperationException("The Kestrel test host did not expose a base address.");
         var repositoryRoot = Path.GetDirectoryName(TestArtifactPaths.FindRepositoryFile("Asap.sln"))!;
@@ -434,7 +454,7 @@ public sealed partial class PatronJourneyTests : PolarisProtocolTestSupport
         using (var report = JsonDocument.Parse(
                    await File.ReadAllTextAsync(Path.Combine(artifactDirectory, "browser-results.json"))))
         {
-            Assert.HasCount(14, report.RootElement.GetProperty("majorStates").EnumerateArray().ToArray());
+            Assert.HasCount(16, report.RootElement.GetProperty("majorStates").EnumerateArray().ToArray());
             Assert.HasCount(3, report.RootElement.GetProperty("authRaces").EnumerateArray().ToArray());
         }
 

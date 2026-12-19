@@ -1,4 +1,4 @@
-import { defaultPublicationOptions, fieldKeys, formatKeys, setAdditionalFieldDefinitions, getRememberedLibraryOrgId, rememberLibraryOrgId } from './state.js';
+import { defaultPublicationOptions, fieldKeys, formatKeys, setAdditionalFieldDefinitions, selectedLibraryOrgId, rememberLibraryOrgId } from './state.js';
 import { loadPatronConfig } from './api.js';
 import { normalizeFormatRules } from './form-rules.js';
 
@@ -82,13 +82,8 @@ export function captureUiConfigVersion() {
 }
 
 export function getConfigUrl() {
-  const params = new URLSearchParams(window.location.search);
-  let orgId = params.get('libraryOrgId');
-  if (orgId) {
-    rememberLibraryOrgId(orgId);
-  } else {
-    orgId = getRememberedLibraryOrgId();
-  }
+  const orgId = selectedLibraryOrgId();
+  if (orgId) rememberLibraryOrgId(orgId);
 
   let url = '/api/asap/config?t=' + Date.now();
   if (orgId) {

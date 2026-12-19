@@ -746,16 +746,22 @@ async function verifyPolarisSettings(page, width, scope, scan, report) {
                 const state = `audit-${scope}-${config.name}-${panel}`;
                 assert.equal(await page.locator('.settings-save-bar').isHidden(), true, state);
                 if (panel === 'workflow') {
-                  const login = page.getByRole('checkbox', { name: 'Let eligible patrons use cards from other libraries', exact: true });
+                  const label = 'Accept purchase suggestions from other libraries’ patrons';
+                  const login = page.getByRole('checkbox', { name: label + (scope === 'system' ? ' by default' : ''), exact: true });
                   assert.equal(await login.isVisible(), true);
-                  const checkHelp = async () => assert.equal(await page.locator('#cross-library-login-help').innerText(),
-                    await login.isChecked() ? 'Requests follow this library’s rules.' : 'Requests follow the rules of the patron’s home library.');
+                  const checkHelp = async () => {
+                    const help = await page.locator('#cross-library-login-help').innerText();
+                    assert.match(help, /When enabled, .*consortium/);
+                    assert.match(help, /home library does not participate in ASAP/);
+                    assert.match(help, /When disabled, .*only/);
+                    assert.match(help, scope === 'system' ? /Each library can override/ : /This library handles/);
+                  };
                   await checkHelp();
                   if (config.name === 'desktop') {
                     await login.setChecked(!await login.isChecked());
                     await checkHelp();
                     if (scope !== 'system') {
-                      await page.getByRole('button', { name: 'Use system value for Let eligible patrons use cards from other libraries', exact: true }).click();
+                      await page.getByRole('button', { name: 'Use system value for ' + label, exact: true }).click();
                       await checkHelp();
                     }
                     await discardSpacingDraft();

@@ -16,10 +16,7 @@ public sealed partial class PatronJourneyTests
             await provider.GetPatronIdAsync(barcode, organizationId, CancellationToken.None);
         Assert.IsTrue(verifiedNativePatronId is > 0,
             $"The fixture provider must declare a verified positive native patron ID for {barcode} in library {organizationId}.");
-        var issued = await factory!.Services.GetRequiredService<PatronSessionService>()
-            .IssueAsync(barcode, verifiedNativePatronId!.Value, organizationId, organizationId, organizationId,
-                CancellationToken.None);
-        Assert.IsNotNull(issued, "The test patron session requires an active native library.");
+        var issued = await IssueNativePatronSessionAsync(factory.Services, barcode, verifiedNativePatronId!.Value, organizationId);
         return issued.Context;
     }
 

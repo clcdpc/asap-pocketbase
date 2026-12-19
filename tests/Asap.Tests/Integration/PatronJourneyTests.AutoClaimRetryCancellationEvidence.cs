@@ -18,6 +18,7 @@ public sealed partial class PatronJourneyTests
         RunAutoClaimRetryCancellationCaseAsync("public", "uncanceled_fifth");
 
     [TestMethod]
+    [DataRow("public", "identity_changed")]
     [DataRow("public", "canceled_first")]
     [DataRow("public", "canceled_fifth")]
     [DataRow("direct_staff", "canceled_first")]
@@ -37,21 +38,9 @@ public sealed partial class PatronJourneyTests
         var provider = factory!.Services.GetRequiredService<DeterministicTestingPatronProvider>();
         var barcode = $"autoclaim-retry-{Guid.NewGuid():N}";
         var title = $"Auto-claim retry cancellation {entryPath} {boundary} {Guid.NewGuid():N}";
-        provider.AddPatron(
-            new PatronSnapshot(
-                870_000_000,
-                barcode,
-                "autoclaim@example.org",
-                "Auto",
-                "Claim",
-                1,
-                "Adult",
-                101,
-                2,
-                "Test Library",
-                101),
-            [new PickupBranch(101, "Main Library")],
-            2);
+        var originalPatron = new PatronSnapshot(870_000_000, barcode, "autoclaim@example.org",
+            "Auto", "Claim", 1, "Adult", 101, 2, "Test Library", 101);
+        provider.AddPatron(originalPatron, [new PickupBranch(101, "Main Library")], 2);
 
         AutoClaimRetryFixture? fixture = null;
         PatronSessionContext? session = null;
@@ -74,6 +63,11 @@ public sealed partial class PatronJourneyTests
                 fixture.SecondStaffId,
                 cancellation,
                 boundary);
+            if (boundary == "identity_changed")
+            {
+                observer.AfterFirstRollback = () => provider.AddPatron(
+                    originalPatron with { PatronId = 870_000_001 }, [new PickupBranch(101, "Main Library")], 2);
+            }
 
             var suggestionService = factory.Services.GetRequiredService<PatronSuggestionService>();
             var staffInput = new StaffSuggestionInput(
@@ -112,6 +106,17 @@ public sealed partial class PatronJourneyTests
             }
 
             Assert.IsNull(observer.Failure, observer.Failure?.ToString() ?? "The SQL diagnostic observer failed.");
+            if (boundary == "identity_changed")
+            {
+                await AssertAutoClaimRetryHasNoAcceptedMutationAsync(title, mutationBaseline);
+                Assert.AreEqual(2, observer.CandidateQueryCount);
+                Assert.AreEqual(1, observer.RuleUpdateCount);
+                Assert.AreEqual(1, observer.ApplyQueryCount);
+                Assert.AreEqual(1, observer.ClosedApplyConnectionCount);
+                Assert.IsFalse(cancellation.IsCancellationRequested);
+                Assert.AreEqual(401, (observedOutcome as PatronFlowException)?.StatusCode);
+                return;
+            }
             var expectedAttempts = boundary == "canceled_first" ? 1 : 5;
             Assert.AreEqual(expectedAttempts, observer.CandidateQueryCount);
             Assert.AreEqual(expectedAttempts, observer.ApplyQueryCount);
@@ -381,6 +386,7 @@ public sealed partial class PatronJourneyTests
         }
 
         public int CandidateQueryCount => Volatile.Read(ref candidateQueryCount);
+        public Action? AfterFirstRollback { get; set; }
         public int ApplyQueryCount => Volatile.Read(ref applyQueryCount);
         public int RuleUpdateCount => Volatile.Read(ref ruleUpdateCount);
         public int ClosedApplyConnectionCount => Volatile.Read(ref closedApplyConnectionCount);
@@ -462,8 +468,10 @@ public sealed partial class PatronJourneyTests
                     return;
                 }
 
-                Interlocked.Increment(ref candidateQueryCount);
-                FlipActiveRuleStaff();
+                if (Interlocked.Increment(ref candidateQueryCount) == 1 || AfterFirstRollback is null)
+                {
+                    FlipActiveRuleStaff();
+                }
                 return;
             }
 
@@ -481,7 +489,7 @@ public sealed partial class PatronJourneyTests
             var applyNumber = Interlocked.Increment(ref applyQueryCount);
             var cancelAt = boundary switch
             {
-                "canceled_first" => 1,
+                "canceled_first" or "identity_changed" => 1,
                 "canceled_fifth" => 5,
                 _ => 0
             };
@@ -500,7 +508,14 @@ public sealed partial class PatronJourneyTests
                     {
                         try
                         {
-                            cancellation.Cancel();
+                            if (AfterFirstRollback is { } afterRollback)
+                            {
+                                afterRollback();
+                            }
+                            else
+                            {
+                                cancellation.Cancel();
+                            }
                         }
                         catch (Exception exception)
                         {

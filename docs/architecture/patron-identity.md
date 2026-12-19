@@ -55,14 +55,25 @@ alias. Existing request history is not rewritten when aliases rotate. Pickup and
 hold operations retain their original journal identity and may recover through a
 verified former alias without repeating an uncertain provider write.
 
-Public submission rechecks the current patron ID, current home library, saved
-experience library, and current `AllowAnyRegisteredCardLogin` policy both when a
-pickup write intent is acquired and when a request is accepted. A request is
-allowed when the current home library is the effective library, or when the
-saved experience library is the effective library and its current
-`AllowAnyRegisteredCardLogin` setting permits cross-library use. The current
-policy and organization rows are locked in the SQL transaction; provider calls
-remain outside SQL transactions.
+The public page's `libraryOrgId` selects the receiving library. Generic entry
+uses the verified home library. A remembered preference cannot select a library
+for a generic visit. A restored session must match the page, and a legacy
+session that routed an explicit selection elsewhere requires a new login.
+
+The receiving library must participate. It accepts local cards and, when its
+effective `AllowAnyRegisteredCardLogin` setting is on, eligible cards from other
+recognized consortium libraries. The home library may be inactive in ASAP.
+An unknown home library still fails verification. A library override, including
+false, takes precedence over the system default until reset.
+
+Public sign-in, restoration, submission preparation, pickup intent and final
+acceptance check the current identity, home, destination and receiving policy.
+The receiving library owns eligibility, formats, limits, assignment and mail.
+The creation event records the actual home and registration separately. Polaris
+pickup and requesting organizations retain their native meanings. Staff-assisted
+submission has its own participation rules. SQL transactions protect current
+settings, session and organization rows at write time. Provider calls remain
+outside SQL transactions.
 
 Schema upgrades preserve null native IDs for historical sessions and requests.
 They do not infer an identity from a barcode. Unbound legacy sessions fail

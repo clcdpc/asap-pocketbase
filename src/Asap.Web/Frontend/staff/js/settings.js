@@ -375,6 +375,7 @@ export function createSettingsController({
     copyStatus: root.querySelector('#patron-copy-status'),
     copyStatusText: root.querySelector('#patron-copy-status > span'),
     crossLibraryLogin: root.querySelector('#allow-any-registered-card-login'),
+    crossLibraryLabel: root.querySelector('#cross-library-login-label'),
     crossLibraryHelp: root.querySelector('#cross-library-login-help'),
     crossLibraryUrl: root.querySelector('#cross-library-public-url'),
     saveScope: root.querySelector('#settings-save-scope'),
@@ -476,9 +477,11 @@ export function createSettingsController({
   }
 
   function renderCrossLibraryHelp() {
-    dom.crossLibraryHelp.textContent = dom.crossLibraryLogin.checked
-      ? 'Requests follow this library’s rules.'
-      : 'Requests follow the rules of the patron’s home library.';
+    dom.crossLibraryLabel.textContent = 'Accept purchase suggestions from other libraries’ patrons' +
+      (isSystem() ? ' by default' : '');
+    dom.crossLibraryHelp.textContent = isSystem()
+      ? 'Each library can override this default. When enabled, participating libraries accept suggestions from eligible patrons across the consortium, even if their home library does not participate in ASAP. Each receiving library applies its own rules. When disabled, each library accepts suggestions only from its own patrons.'
+      : 'When enabled, eligible patrons with a card from any library in the consortium can submit here, even if their home library does not participate in ASAP. This library handles the requests under its usual rules. When disabled, only patrons whose home library is this library can submit here.';
   }
 
   function renderPublicLinks(data) {
@@ -1793,7 +1796,6 @@ export function createSettingsController({
   function draftChanged(event) {
     const target = event?.target;
     if (target === dom.staffShowInactive || isPickerSearch(target)) return;
-    if (target === dom.crossLibraryLogin) renderCrossLibraryHelp();
     if (commonAuthorsReveal) syncCommonAuthorsOptions();
     drafts.touch(target);
     if (event?.resetLabel) drafts.touch();
