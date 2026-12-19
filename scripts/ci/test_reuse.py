@@ -34,14 +34,14 @@ def results(selection):
 
 
 class Fixture:
-    def __init__(self):
+    def __init__(self, extra_entries=()):
         self.now = datetime(2026, 10, 29, 12, tzinfo=timezone.utc)
         self.config = fp.configuration()
         self.workflow_bytes = (fp.ROOT / self.config["workflow"]).read_bytes()
         self.workflow_sha = hashlib.sha1(b"blob " + str(len(self.workflow_bytes)).encode()
                                          + b"\0" + self.workflow_bytes).hexdigest()
         self.entries = [["src/production.cs", "100644", "blob", "c" * 40],
-                        [self.config["workflow"], "100644", "blob", self.workflow_sha]]
+                        [self.config["workflow"], "100644", "blob", self.workflow_sha], *extra_entries]
         self.contract = fp.full_ci_execution_contract(self.workflow_bytes.decode("utf-8"))
         self.current = {"commit": "a" * 40, "tree": "b" * 40,
                         "full_ci_execution_contract": self.contract, "suites": {}}
@@ -459,7 +459,8 @@ class DependencyTests(unittest.TestCase):
     def test_frontend_only_contract_edits_preserve_native_sources_but_still_run_frontend(self):
         config = fp.configuration()
         for path in (".github/workflows/issue-triage.yml", "tests/issue_triage_workflow.test.js",
-                     "tests/settings_domain_editor.test.js", "scripts/ci/reviewed-test-categories.json"):
+                     "tests/settings_domain_editor.test.js", "tests/helpers/patron-session-fixture.js",
+                     "scripts/ci/reviewed-test-categories.json"):
             for suite in fp.SUITES:
                 before = fp.source_fingerprint([[path, "100644", "blob", "a"]], suite, config)
                 after = fp.source_fingerprint([[path, "100644", "blob", "b"]], suite, config)
@@ -469,6 +470,11 @@ class DependencyTests(unittest.TestCase):
         config = fp.configuration()
         names = {path.name for path in (fp.ROOT / "tests").glob("*.test.js")
                  if not {"dotnet", "browser"}.intersection(fp.source_suites("tests/" + path.name, config))}
+        for path in (fp.ROOT / "tests/helpers").rglob("*"):
+            if path.suffix not in (".js", ".cjs"):
+                continue
+            if not {"dotnet", "browser"}.intersection(fp.source_suites(path.relative_to(fp.ROOT).as_posix(), config)):
+                names.add(path.relative_to(fp.ROOT / "tests").as_posix())
         names.add("run_all.js")
         consumers = [*(fp.ROOT / "tests/Asap.Tests").rglob("*.cs"),
                      *(fp.ROOT / "tests/browser").rglob("*.cjs"),
@@ -513,7 +519,7 @@ class DependencyTests(unittest.TestCase):
 
     def test_ci_policy_and_selection_changes_invalidate_evidence(self):
         config = fp.configuration()
-        for path in (".github/workflows/dotnet.yml", "scripts/ci/selection.py",
+        for path in (".github/workflows/dotnet.yml", "scripts/ci/selection.py", "scripts/ci/test-reuse.json",
                      "scripts/ci/reuse.py", "scripts/ci/fingerprints.py", "tests/Asap.Tests/TestCategories.cs"):
             for suite in fp.SUITES:
                 with self.subTest(path=path, suite=suite):
@@ -604,6 +610,31 @@ class DependencyTests(unittest.TestCase):
         self.assertFalse(fixture.lookup()["dotnet"]["reuse"])
 
 class ProvenanceTests(unittest.TestCase):
+    def test_shared_staff_fixture_change_invalidates_frontend_and_browser_evidence(self):
+        path = "tests/helpers/staff-controller.cjs"
+        original = Fixture([[path, "100644", "blob", "1" * 40]])
+        candidate = Fixture([[path, "100644", "blob", "2" * 40]])
+        self.assertEqual(original.contract, candidate.contract)
+        self.assertTrue(all(decision["reuse"] for decision in original.lookup().values()))
+        self.assertTrue(all(decision["reuse"] for decision in candidate.lookup().values()))
+        original_suites = original.current["suites"]
+        original.current = {**candidate.current, "commit": "3" * 40, "tree": "4" * 40}
+        decisions = original.lookup()
+        for suite in fp.SUITES:
+            changed = suite in ("browser", "frontend")
+            with self.subTest(suite=suite, check="source fingerprint"):
+                self.assertEqual(original_suites[suite]["source"] != candidate.current["suites"][suite]["source"], changed)
+            with self.subTest(suite=suite, check="lookup"):
+                self.assertEqual(decisions[suite]["reuse"], not changed)
+
+        # A matching artifact key and manifest cannot override the origin tree.
+        candidate.entries = original.entries
+        for suite in ("browser", "frontend"):
+            with self.subTest(suite=suite, check="origin revalidation"):
+                with self.assertRaisesRegex(reuse.EvidenceError, "Test source or execution contract changed"):
+                    candidate.validate(suite)
+        self.assertEqual(candidate.validate("dotnet")["artifact_id"], candidate.artifacts["dotnet"]["id"])
+
     def test_literal_commit_from_trusted_pr_is_reusable_without_synthetic_parent_assumptions(self):
         fixture = Fixture()
         fixture.run["event"] = "pull_request"
