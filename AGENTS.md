@@ -212,29 +212,95 @@ For comprehensive exploratory audits, use distinct source/ownership,
 adversarial workflow, integrity and test-adequacy perspectives. Reconcile
 findings into one disposition and disclose unavailable review capabilities.
 
-Follow-up reviews default to focused closure verification of agreed
-corrections and directly affected contracts. Carry forward established evidence
-unless changed inputs or assumptions invalidate it. Repeat broader exploration
-only when specifically requested or justified by material new evidence. Verify
-the exact final candidate after the last substantive production change.
-
 Distinguish failures of approved requirements, introduced or worsened
 regressions, newly discovered pre-existing defects, and improvement or coverage
-opportunities. Correct substantive failures of the approved contract and
-introduced or worsened regressions. Report new baseline defects separately with
-impact and baseline evidence; their discovery alone does not expand scope or
-block closure. Escalate material integrity, authorization or operational safety
-concerns for an explicit scope decision. Do not equate proximity to changed
-code with inclusion in the approved contract.
+opportunities. Require correction of substantive failures of the approved contract
+and introduced or worsened regressions, even if earlier reviews missed them.
+Report pre-existing defects separately with impact and baseline evidence.
+Discovery alone does not expand scope or block closure. Escalate material
+integrity, authorization or operational safety concerns for an explicit scope
+decision. Proximity to changed code alone does not establish scope.
 
-Separate functional approval from final qualification. Unless instructed
-otherwise, finish focused functional verification before expensive manual
-qualification; preserve normal hosted validation and all required gates.
-Documentation-only and fixture-only corrections do not automatically reopen
-functional approval. Reconcile changed application, test and tooling inputs;
-rerun only invalidated qualification under existing policy. Report exact
-candidate identities, actual results, carried-forward evidence and limitations.
-Verify the remote head before declaring published work ready.
+### PR closure audit procedure
+
+Treat “Perform a closure audit of PR N”, “closure review” and “merge-readiness
+review” as the same request. A PR number is enough to start. Apply this
+procedure on every audit, including follow-ups. Ask for clarification only
+when an unresolved decision materially affects the verdict.
+
+Keep the review read-only unless explicitly authorized otherwise. Preserve
+the user's checkout and use an isolated worktree when needed. Keep temporary
+probes and evidence outside the repository. Do not edit tracked files, commit,
+push, publish GitHub feedback, close issues, merge or deploy.
+
+#### Establish the candidate and scope
+
+- Fetch the published PR head and current target branch. Record both SHAs,
+  the merge base, the tested merge and relevant tree identities. Recheck the
+  remote head and target before declaring readiness. If either moves, reconcile
+  the changes and evidence against the new candidate.
+- Read the PR, linked issues, approved decisions, discussion and earlier
+  findings. Build a PR-specific acceptance matrix from the approved contract.
+  Check implementation claims against the source and evidence.
+
+#### Review the complete PR on every pass
+
+- Inspect every file in the full current PR diff against its integration base.
+  Reassess every approved criterion and look for missed defects, including
+  in code unchanged since the last review. On follow-ups, also verify each
+  correction, interactions between fixes and previously passing behavior.
+  Keep the approved scope stable. Earlier approval never exempts a behavior
+  from review.
+- Use the Superpowers skills `requesting-code-review` and
+  `verification-before-completion` when available, and `systematic-debugging`
+  for suspected defects. When subagents are available, obtain at least one
+  independent review in a fresh context. Have the reviewer assess the full
+  contract independently before comparing prior findings. Reconcile disagreements
+  using evidence and disclose unavailable review capabilities.
+- Trace shared callers, state ownership and failure paths. Check architectural
+  guidance, test adequacy, weakened assertions and fixture fidelity. Design
+  risk-based adversarial checks for meaningful transitions, equivalent paths
+  and prohibited outcomes. Reproduce material findings independently and
+  compare with the base to establish attribution.
+
+#### Verify qualification selectively
+
+Separate functional approval from final qualification. Verify the exact
+candidate after the last substantive production change. Finish functional
+verification before expensive manual qualification unless instructed otherwise.
+Preserve normal hosted validation and all required gates.
+
+- Verify the hosted run, candidate identities, worker results, evidence reuse,
+  package validation and final gate. Investigate failures, skips, cancellations
+  and timeouts for their effect on readiness.
+- Select applicable disposable suites from the affected behavior and repository
+  guidance. Check receipts against the application SHA, tooling, scenarios,
+  safeguards and cleanup described in `dev/review/README.md`.
+- Carry forward valid evidence. Run missing required checks and repeat checks
+  only when changed inputs or assumptions invalidate evidence, a credible new
+  concern warrants verification, or policy requires it. Documentation or
+  fixture changes alone do not require repeating unaffected tests or revoking
+  functional approval. Distinguish fresh results, inspected prior evidence
+  and unverified claims. Never grant readiness with a required gate unverified.
+
+#### Report one verdict
+
+Report candidate identities, the acceptance matrix with evidence, independent
+review conclusions, qualification results, blockers, separate non-blocking
+findings and limitations. Use these verdicts.
+
+- Functional approval — GRANTED / WITHHELD
+- Hosted qualification — PASS / FAIL / UNVERIFIED
+- Disposable qualification — PASS / FAIL / NOT REQUIRED / UNVERIFIED
+- Merge readiness — READY / NOT READY
+
+For each substantive finding include the source location, expected and actual
+behavior, reproduction evidence, baseline comparison, impact, root cause and
+smallest credible correction. Consolidate related findings. When fixes are
+required, provide one follow-up Codex task in a single fenced `text` block.
+Direct the implementer to commit and push to the existing PR branch, preserve
+approved scope and leave the PR unmerged. Do not create a replacement branch
+or PR.
 
 Once the approved requirements pass, substantive introduced or worsened
 regressions are resolved and required qualification is valid, declare readiness
