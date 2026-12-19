@@ -143,7 +143,7 @@ export function exampleTemplateText(text, templateKey, usage, advertised = PLACE
   return String(text ?? '').replace(/{{(\w+)}}/g, (token, key) => supported.has(key) ? examples.get(key) : token);
 }
 
-export function createEmailTemplatePlaceholders({ root, panel, listen, captureContext, isContextCurrent, isActive, renderEmail,
+export function createEmailTemplatePlaceholders({ root, panel, listen, captureContext, isContextCurrent, isActive, renderEmail, staffTemplateValue,
   onReveal = () => {}, onValidationError = () => {} }) {
   const document = root.ownerDocument;
   const view = document.defaultView;
@@ -560,12 +560,14 @@ export function createEmailTemplatePlaceholders({ root, panel, listen, captureCo
   }
 
   function contentError(owner, control, allowed) {
-    if (!control.value.trim()) {
-      const label = control.dataset.templateField === 'body' ? 'Body' : 'Subject';
+    const role = control.dataset.templateField;
+    const value = allowed ? staffTemplateValue(owner.dataset.templateKey, role, control.value) : control.value;
+    if (!value.trim()) {
+      const label = role === 'body' ? 'Body' : 'Subject';
       return `${identity(owner).name}: ${label} is required.`;
     }
     if (!allowed) return;
-    for (const [, key] of control.value.matchAll(staffPlaceholderPattern)) {
+    for (const [, key] of value.matchAll(staffPlaceholderPattern)) {
       if (!allowed.has(key)) return `${identity(owner).name}: unsupported placeholder {{${key}}}.`;
     }
   }

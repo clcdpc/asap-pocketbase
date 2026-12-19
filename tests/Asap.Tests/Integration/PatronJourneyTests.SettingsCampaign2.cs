@@ -19,9 +19,14 @@ public sealed partial class PatronJourneyTests
         AddTestingStaffHeaders(client, superAdmin.Id, superAdmin.EntraTenantId, superAdmin.AuthenticationEmail);
         var libraryId = await ReserveSettingsCourseLibraryIdAsync();
         var originalFormat = await ReadSystemFormatEvidenceAsync("book");
-        var originalIdentity = 0L;
-        object originalSuccessMessage = DBNull.Value;
-        object originalSubmissionBody = DBNull.Value;
+        long originalIdentity;
+        object originalSuccessMessage;
+        object originalSubmissionBody;
+        string originalWeeklySubject;
+        string originalWeeklyBody;
+        var rawWeeklySubject = libraryAdmin ? "Weekly {{na\r\nïve}}" : "Weekly {{wr\nong}}";
+        const string rawLibrarySubject = "Library {{na\r\nïve}}";
+        const string weeklyBody = "Résumé — 東京 {{submissionCount}} {{x-y}} {{𐐀}}";
         const string rawSubmissionBody = "  Campaign submission line one\r\nCampaign submission line two  ";
         const string rawCustomBody = "  Raw line one\r\nRaw line two {{name}} & é  ";
         var auditBefore = await ReadAuditHighWatermarkAsync();
@@ -33,23 +38,33 @@ public sealed partial class PatronJourneyTests
             SELECT COUNT(*) FROM [asap].[EmailTemplate] WHERE [OrganizationId] = 1
               AND [TemplateKey] IN (N'rejection:template_1', N'rejection:template_2', N'rejection:template_3');
             """), "The isolated fixture must not replace an existing named-template witness.");
+        await using (var connection = new SqlConnection(databaseConnectionString))
+        {
+            await connection.OpenAsync(TestContext.CancellationToken);
+            await using var command = connection.CreateCommand();
+            command.CommandText = "SELECT CONVERT(bigint, IDENT_CURRENT(N'[asap].[EmailTemplate]'));";
+            originalIdentity = (long)(await command.ExecuteScalarAsync(TestContext.CancellationToken))!;
+            command.CommandText = "SELECT [SuccessMessage] FROM [asap].[PatronSettings] WHERE [OrganizationId] = 1;";
+            originalSuccessMessage = (await command.ExecuteScalarAsync(TestContext.CancellationToken))!;
+            command.CommandText = "SELECT [BodyTemplate] FROM [asap].[EmailTemplate] WHERE [OrganizationId] = 1 AND [TemplateKey] = N'suggestion_submitted';";
+            originalSubmissionBody = (await command.ExecuteScalarAsync(TestContext.CancellationToken))!;
+            command.CommandText = "SELECT [SubjectTemplate], [BodyTemplate] FROM [asap].[EmailTemplate] WHERE [OrganizationId] = 1 AND [TemplateKey] = N'staff_weekly_summary';";
+            await using var weekly = await command.ExecuteReaderAsync(TestContext.CancellationToken);
+            Assert.IsTrue(await weekly.ReadAsync(TestContext.CancellationToken));
+            originalWeeklySubject = weekly.GetString(0);
+            originalWeeklyBody = weekly.GetString(1);
+        }
         try
         {
-            await using (var connection = new SqlConnection(databaseConnectionString))
-            {
-                await connection.OpenAsync();
-                await using var command = connection.CreateCommand();
-                command.CommandText = "SELECT CONVERT(bigint, IDENT_CURRENT(N'[asap].[EmailTemplate]'));";
-                originalIdentity = (long)(await command.ExecuteScalarAsync())!;
-                command.CommandText = "SELECT [SuccessMessage] FROM [asap].[PatronSettings] WHERE [OrganizationId] = 1;";
-                originalSuccessMessage = (await command.ExecuteScalarAsync())!;
-                command.CommandText = "SELECT [BodyTemplate] FROM [asap].[EmailTemplate] WHERE [OrganizationId] = 1 AND [TemplateKey] = N'suggestion_submitted';";
-                originalSubmissionBody = (await command.ExecuteScalarAsync())!;
-            }
             await ExecuteNonQueryAsync("""
                 INSERT INTO [asap].[Organization]
                     ([Id], [DisplayName], [Abbreviation], [OrganizationCodeId], [ParentOrganizationId], [IsActive])
                 VALUES (@org, N'Campaign 2 library', N'C2', 2, 1, 1);
+                INSERT INTO [asap].[EmailTemplate]
+                    ([OrganizationId], [TemplateKey], [SourceTemplateId], [SubjectTemplate], [IsHidden], [IsCustom], [SortOrder])
+                SELECT @org, [TemplateKey], [Id], @librarySubject, 0, 0, [SortOrder]
+                FROM [asap].[EmailTemplate]
+                WHERE @libraryAdmin = 0 AND [OrganizationId] = 1 AND [TemplateKey] = N'staff_weekly_summary';
                 SET IDENTITY_INSERT [asap].[EmailTemplate] ON;
                 INSERT INTO [asap].[EmailTemplate]
                     ([Id], [OrganizationId], [TemplateKey], [DisplayName], [SubjectTemplate], [BodyTemplate], [IsHidden], [IsCustom], [SortOrder])
@@ -58,7 +73,10 @@ public sealed partial class PatronJourneyTests
                 SET IDENTITY_INSERT [asap].[EmailTemplate] OFF;
                 UPDATE [asap].[EmailTemplate] SET [BodyTemplate] = @submissionBody
                 WHERE [OrganizationId] = 1 AND [TemplateKey] = N'suggestion_submitted';
-                """, ("@org", libraryId), ("@submissionBody", rawSubmissionBody));
+                UPDATE [asap].[EmailTemplate] SET [SubjectTemplate] = @weeklySubject
+                WHERE [OrganizationId] = 1 AND [TemplateKey] = N'staff_weekly_summary';
+                """, ("@org", libraryId), ("@submissionBody", rawSubmissionBody), ("@weeklySubject", rawWeeklySubject),
+                ("@libraryAdmin", libraryAdmin), ("@librarySubject", rawLibrarySubject));
             if (libraryAdmin)
             {
                 await using var connection = new SqlConnection(databaseConnectionString);
@@ -126,6 +144,17 @@ public sealed partial class PatronJourneyTests
             Assert.AreEqual(outboxBefore, await ReadCountAsync("SELECT COUNT(*) FROM [asap].[EmailOutbox];"));
             Assert.AreEqual(1, await ReadCountWithParameterAsync("""
                 SELECT COUNT(*) FROM [asap].[EmailTemplate] WHERE [OrganizationId] = 1
+                  AND [TemplateKey] = N'staff_weekly_summary' AND [SubjectTemplate] = @subject AND [BodyTemplate] = @body;
+                """, ("@subject", rawWeeklySubject), ("@body", libraryAdmin ? originalWeeklyBody : weeklyBody)),
+                "Saving the weekly body must preserve the raw System subject.");
+            Assert.AreEqual(1, await ReadCountWithParameterAsync("""
+                SELECT COUNT(*) FROM [asap].[EmailTemplate] WHERE [OrganizationId] = @org
+                  AND [TemplateKey] = N'staff_weekly_summary' AND [BodyTemplate] = @body
+                  AND [SubjectTemplate] IS NOT DISTINCT FROM @subject;
+                """, ("@org", libraryId), ("@body", weeklyBody), ("@subject", libraryAdmin ? DBNull.Value : rawLibrarySubject)),
+                "The library keeps the explicit Body pin and either inherits Subject or retains its raw override.");
+            Assert.AreEqual(1, await ReadCountWithParameterAsync("""
+                SELECT COUNT(*) FROM [asap].[EmailTemplate] WHERE [OrganizationId] = 1
                   AND [TemplateKey] = N'suggestion_submitted' AND [BodyTemplate] = @body;
                 """, ("@body", rawSubmissionBody)), "Unrelated template changes preserve raw built-in CRLF/whitespace text.");
             Assert.AreEqual(1, await ReadCountWithParameterAsync("""
@@ -170,6 +199,8 @@ public sealed partial class PatronJourneyTests
                 UPDATE [asap].[PatronSettings] SET [SuccessMessage] = @success WHERE [OrganizationId] = 1;
                 UPDATE [asap].[EmailTemplate] SET [BodyTemplate] = @submissionBody
                 WHERE [OrganizationId] = 1 AND [TemplateKey] = N'suggestion_submitted';
+                UPDATE [asap].[EmailTemplate] SET [SubjectTemplate] = @weeklySubject, [BodyTemplate] = @weeklyBody
+                WHERE [OrganizationId] = 1 AND [TemplateKey] = N'staff_weekly_summary';
                 DELETE FROM [asap].[WorkflowSettings] WHERE [OrganizationId] = @org;
                 DELETE FROM [asap].[Organization] WHERE [Id] = @org;
                 UPDATE [asap].[MaterialFormat] SET [MessageBehavior] = @behavior, [Message] = @message
@@ -178,6 +209,7 @@ public sealed partial class PatronJourneyTests
                 ("@behavior", (object?)originalFormat.MessageBehavior ?? DBNull.Value),
                 ("@message", (object?)originalFormat.Message ?? DBNull.Value),
                 ("@success", originalSuccessMessage), ("@submissionBody", originalSubmissionBody),
+                ("@weeklySubject", originalWeeklySubject), ("@weeklyBody", originalWeeklyBody),
                 ("@providerLabel", $"UI refinements provider {suffix}%"));
             if (originalIdentity > 0)
             {

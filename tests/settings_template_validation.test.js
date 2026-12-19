@@ -26,7 +26,7 @@ fixture(async ({ load, get }) => {
   let read = () => response(structuredClone(settings()));
   global.fetch = async (url, options = {}) => {
     if (url.endsWith('/session')) return response({ authenticated: true, antiforgeryToken: 'token' });
-    if (url.includes('/settings?orgId=2')) return read();
+    if (url.includes('/settings?orgId=2') || url.includes('/settings?orgId=system')) return read();
     if (url.endsWith('/organizations')) return response({ data: organizationCatalog([library]) });
     if (url.includes('/polaris/')) return response({ data: [] });
     if (url.endsWith('/settings') && options.method === 'POST') {
@@ -241,6 +241,103 @@ fixture(async ({ load, get }) => {
   assert.equal(message.textContent, '');
   assert.equal(status.textContent, '');
   assert.equal(writes.length, 1);
+
+  const saveTemplate = async expected => {
+    const before = writes.length;
+    save();
+    await new Promise(resolve => setImmediate(resolve));
+    assert.equal(writes.length, before + 1, error.textContent || message.textContent);
+    assert.deepEqual(writes.at(-1).templates, [expected]);
+  };
+  const lineage = { templateKey, sourceTemplateId: '17' };
+  const draft = 'Résumé {{submissionCount}} {{x-y}}';
+  read = () => response(structuredClone(settings()));
+  source.body = 'First\r\n{{submissionItems}}';
+  for (const [raw, display] of [['{{na\r\nïve}}', '{{naïve}}'], ['{{wr\rong}}', '{{wrong}}']]) {
+    source.subject = raw;
+    override.subject = 'Library';
+    assert.equal(await controller.load(), true);
+    const before = writes.length;
+    edit(subject, '{{bad}}');
+    save();
+    invalid(subject, /{{bad}}/);
+    reset('subject');
+    assert.equal(subject.value, display);
+    corrected(subject);
+    assert.match(message.textContent, /pending.*Save settings/);
+    assert.equal(status.textContent, message.textContent);
+    assert.equal(writes.length, before);
+    await saveTemplate({ ...lineage, subject: null });
+
+    // The rejected request leaves the reset staged. Retyping the same display now pins it.
+    edit(subject, 'Manual correction');
+    edit(subject, display);
+    save();
+    invalid(subject, /unsupported placeholder/);
+    assert.ok(error.textContent.includes(display));
+    assert.equal(writes.length, before + 1);
+    edit(subject, draft);
+    corrected(subject);
+    await saveTemplate({ ...lineage, subject: draft });
+  }
+
+  for (const [system, local, display] of [
+    ['System', '{{wr\nong}}', '{{wrong}}'],
+    ['System', '{{na\r\nïve}}', '{{naïve}}'],
+    ['{{na\r\nïve}}', null, '{{naïve}}']
+  ]) {
+    source.subject = system;
+    override.subject = local;
+    assert.equal(await controller.load(), true);
+    assert.equal(subject.value, display);
+    edit(body, draft);
+    await saveTemplate({ ...lineage, body: draft });
+  }
+
+  // A replacement can have identical display text but a genuinely unsupported raw key.
+  source.subject = '{{naïve}}';
+  assert.equal(await controller.load(), true);
+  const before = writes.length;
+  edit(body, draft);
+  save();
+  invalid(subject, /{{naïve}}/);
+  assert.equal(writes.length, before);
+  source.subject = 'Summary {{submissionCount}}';
+  override.body = null;
+  assert.equal(await controller.load(), true);
+  corrected(subject);
+  assert.equal(body.value, 'First\n{{submissionItems}}');
+  edit(subject, 'Manual correction');
+  edit(subject, source.subject);
+  await saveTemplate({ ...lineage, subject: source.subject });
+
+  controller.setStaff({ id: '21', tenantId: 'tenant', objectId: 'super', role: 'super_admin', organizationId: 1 });
+  read = () => {
+    const data = settings();
+    data.orgId = 'system';
+    data.organization = null;
+    data.stored.libraryOverride = null;
+    data.stored.systemSettings.patronEmbedAllowedOrigins = [];
+    data.stored.templates = [source];
+    return response(structuredClone(data));
+  };
+  for (const [raw, display] of [['{{na\r\nïve}}', '{{naïve}}'], ['{{wr\nong}}', '{{wrong}}']]) {
+    source.subject = raw;
+    assert.equal(await controller.load(), true);
+    assert.equal(subject.value, display);
+    edit(body, draft);
+    edit(subject, '{{bad}}');
+    save();
+    invalid(subject, /{{bad}}/);
+    edit(subject, display);
+    corrected(subject);
+    assert.equal(message.textContent, '');
+    assert.equal(status.textContent, '');
+    await saveTemplate({ templateKey, body: draft });
+    assert.equal(controller.discardDraft(), true);
+    edit(subject, draft);
+    await saveTemplate({ templateKey, subject: draft });
+  }
   controller.dispose();
   console.log('Template corrections follow staff content, inherited resets, current notices and accepted reads');
 }).catch(error => { console.error(error); process.exitCode = 1; });
