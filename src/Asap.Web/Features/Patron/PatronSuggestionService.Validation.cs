@@ -252,33 +252,6 @@ public sealed partial class PatronSuggestionService
         return snapshot.Count == 0 ? null : JsonSerializer.Serialize(snapshot);
     }
 
-    private static void EnforcePatronCodeEligibility(
-        EffectivePatronConfiguration configuration,
-        PatronSnapshot patron,
-        bool staffCreated = false)
-    {
-        if (!configuration.PatronCodeEligibilityEnabled ||
-            configuration.AllowedPatronCodeIds.Count == 0 ||
-            !patron.PatronCodeId.HasValue ||
-            configuration.AllowedPatronCodeIds.Contains(patron.PatronCodeId.Value))
-        {
-            return;
-        }
-
-        if (staffCreated)
-        {
-            throw new PatronFlowException(
-                403,
-                StaffSuggestionService.PatronCodeEligibilityMessage,
-                new { code = "patron_ineligible", message = StaffSuggestionService.PatronCodeEligibilityMessage });
-        }
-
-        throw new PatronFlowException(
-            403,
-            configuration.PatronCodeEligibilityMessage,
-            new { code = "patron_ineligible", message = configuration.PatronCodeEligibilityMessage });
-    }
-
     private static void EnforceStaffPatronEligibility(
         EffectivePatronConfiguration configuration,
         PatronSnapshot patron)
@@ -293,7 +266,13 @@ public sealed partial class PatronSuggestionService
                 new { code = "patron_library_forbidden" });
         }
 
-        EnforcePatronCodeEligibility(configuration, patron, staffCreated: true);
+        if (!configuration.AllowsPatronCode(patron.PatronCodeId))
+        {
+            throw new PatronFlowException(
+                403,
+                StaffSuggestionService.PatronCodeEligibilityMessage,
+                new { code = "patron_ineligible", message = StaffSuggestionService.PatronCodeEligibilityMessage });
+        }
     }
 
     private static string? Missing(

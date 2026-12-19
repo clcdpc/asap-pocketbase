@@ -3,6 +3,8 @@ using System.Security.Cryptography;
 using Microsoft.AspNetCore.WebUtilities;
 using Microsoft.Data.SqlClient;
 using Asap.Web.Infrastructure.Configuration;
+using Asap.Web.Infrastructure.Data;
+using Microsoft.EntityFrameworkCore;
 
 namespace Asap.Web.Features.Patron;
 
@@ -15,20 +17,19 @@ public sealed record PatronSessionContext(
     int EffectiveOrganizationId,
     DateTime ExpiresUtc);
 
-public sealed record IssuedPatronSession(string Token, PatronSessionContext Context);
+public sealed record IssuedPatronSession(
+    string Token, PatronSessionContext Context, EffectivePatronConfiguration Configuration);
 
-public sealed class PatronSessionService(ExternalConfiguration configuration)
+public sealed class PatronSessionService(ExternalConfiguration configuration, PatronConfigurationService configurations)
 {
     private readonly string connectionString = configuration.ConnectionStrings.AsapDatabase!;
 
-    public async Task<IssuedPatronSession?> IssueAsync(
-        string barcode,
-        int nativePatronId,
-        int? homeOrganizationId,
-        int? experienceOrganizationId,
-        int effectiveOrganizationId,
-        CancellationToken cancellationToken)
+    public async Task<IssuedPatronSession> IssueAsync(
+        PatronSnapshot patron, int? experienceOrganizationId, CancellationToken cancellationToken)
     {
+        var barcode = patron.Barcode;
+        var nativePatronId = patron.PatronId;
+        var homeOrganizationId = patron.HomeLibraryOrganizationId;
         if (string.IsNullOrWhiteSpace(barcode) || barcode.Length > 50 || nativePatronId <= 0)
         {
             throw new ArgumentException("A patron session requires a verified positive native patron ID and current barcode.");
@@ -41,22 +42,16 @@ public sealed class PatronSessionService(ExternalConfiguration configuration)
         await using var connection = new SqlConnection(connectionString);
         await connection.OpenAsync(cancellationToken);
         await using var transaction = (SqlTransaction)await connection.BeginTransactionAsync(
-            IsolationLevel.ReadCommitted,
+            IsolationLevel.Serializable,
             cancellationToken);
 
-        await using (var organizationCommand = new SqlCommand(
-            "SELECT CONVERT(bit, CASE WHEN [Id] > 1 AND [OrganizationCodeId] = 2 AND [IsActive] = 1 THEN 1 ELSE 0 END) FROM [asap].[Organization] WITH (UPDLOCK, HOLDLOCK) WHERE [Id] = @organizationId;",
-            connection,
-            transaction))
-        {
-            organizationCommand.Parameters.Add("@organizationId", SqlDbType.Int).Value = effectiveOrganizationId;
-            var active = await organizationCommand.ExecuteScalarAsync(cancellationToken);
-            if (active is not true)
-            {
-                await transaction.RollbackAsync(cancellationToken);
-                return null;
-            }
-        }
+        await using var context = new AsapDbContext(
+            new DbContextOptionsBuilder<AsapDbContext>().UseSqlServer(connection).Options);
+        await context.Database.UseTransactionAsync(transaction, cancellationToken);
+        // Pickup discovery can take time. Bind issuance to the policy still in force now.
+        var effective = await configurations.RequirePublicAdmissionAsync(
+            context, patron, experienceOrganizationId, null, cancellationToken);
+        var effectiveOrganizationId = effective.OrganizationId;
 
         long id;
         DateTime expiresUtc;
@@ -95,7 +90,7 @@ public sealed class PatronSessionService(ExternalConfiguration configuration)
                 homeOrganizationId,
                 experienceOrganizationId,
                 effectiveOrganizationId,
-                expiresUtc));
+                expiresUtc), effective);
     }
 
     public async Task<PatronSessionContext?> AuthenticateAsync(

@@ -80,43 +80,14 @@ public static class PatronEndpoints
                 statusCode: StatusCodes.Status500InternalServerError);
         }
 
-        var home = await configurations.GetAsync(patron.HomeLibraryOrganizationId, cancellationToken);
-        if (home is null)
+        EffectivePatronConfiguration effective;
+        try
         {
-            return Results.Json(
-                new { message = "Your library could not be determined from Polaris." },
-                statusCode: StatusCodes.Status403Forbidden);
+            effective = await configurations.RequirePublicAdmissionAsync(patron, input.LibraryOrgId, null, cancellationToken);
         }
-
-        EffectivePatronConfiguration? experience = null;
-        if (input.LibraryOrgId.HasValue)
+        catch (PatronFlowException exception)
         {
-            experience = await configurations.GetAsync(input.LibraryOrgId.Value, cancellationToken);
-            if (experience is null || !experience.IsActive)
-            {
-                return Results.Json(
-                    new { message = ParticipationMessage(experience, experience?.OrganizationName) },
-                    statusCode: StatusCodes.Status403Forbidden);
-            }
-        }
-
-        var crossLibrary = experience?.AllowAnyRegisteredCardLogin == true;
-        var effective = crossLibrary ? experience! : home;
-        if (!effective.IsActive)
-        {
-            return Results.Json(
-                new { message = ParticipationMessage(effective, effective.OrganizationName) },
-                statusCode: StatusCodes.Status403Forbidden);
-        }
-
-        if (effective.PatronCodeEligibilityEnabled &&
-            effective.AllowedPatronCodeIds.Count > 0 &&
-            patron.PatronCodeId.HasValue &&
-            !effective.AllowedPatronCodeIds.Contains(patron.PatronCodeId.Value))
-        {
-            return Results.Json(
-                new { message = effective.PatronCodeEligibilityMessage },
-                statusCode: StatusCodes.Status403Forbidden);
+            return Rejected(exception);
         }
 
         IReadOnlyList<PickupBranch> branches;
@@ -140,49 +111,31 @@ public static class PatronEndpoints
             warning = "Choose a preferred pickup location before submitting.";
         }
 
-        var issued = await sessions.IssueAsync(
-            patron.Barcode,
-            patron.PatronId,
-            patron.HomeLibraryOrganizationId,
-            input.LibraryOrgId,
-            effective.OrganizationId,
-            cancellationToken);
-        if (issued is null)
+        try
         {
-            return Results.Json(
-                new { message = ParticipationMessage(effective, effective.OrganizationName) },
-                statusCode: StatusCodes.Status403Forbidden);
+            var issued = await sessions.IssueAsync(patron, input.LibraryOrgId, cancellationToken);
+            return Results.Json(BuildSessionPayload(
+                issued.Token, patron, branches, selected, warning, input.LibraryOrgId, issued.Configuration));
         }
-
-        return Results.Json(BuildSessionPayload(
-            issued.Token,
-            patron,
-            branches,
-            selected,
-            warning,
-            input.LibraryOrgId,
-            experience?.OrganizationName,
-            effective,
-            crossLibrary));
+        catch (PatronFlowException exception)
+        {
+            return Rejected(exception);
+        }
     }
 
     private static async Task<IResult> RestoreSessionAsync(
         HttpRequest request,
+        int? libraryOrgId,
+        bool? generic,
         PatronSessionService sessions,
         PatronConfigurationService configurations,
         IPatronProvider patronProvider,
         CancellationToken cancellationToken)
     {
         var session = await AuthenticateAsync(request, sessions, cancellationToken);
-        if (session is null)
-        {
-            return Unauthorized();
-        }
-
-        var configuration = await configurations.GetAsync(
-            session.EffectiveOrganizationId,
-            cancellationToken);
-        if (configuration is null)
+        if (session is null ||
+            generic == true && session.ExperienceOrganizationId.HasValue ||
+            libraryOrgId.HasValue && session.ExperienceOrganizationId != libraryOrgId)
         {
             return Unauthorized();
         }
@@ -190,11 +143,8 @@ public static class PatronEndpoints
         try
         {
             var patron = await patronProvider.RefreshAsync(session.Barcode, session.EffectiveOrganizationId, cancellationToken);
-            if (patron.PatronId != session.NativePatronId ||
-                !patron.KnownBarcodeAliases.Contains(session.Barcode, StringComparer.OrdinalIgnoreCase))
-            {
-                return Unauthorized();
-            }
+            var configuration = await configurations.RequirePublicAdmissionAsync(
+                patron, session.ExperienceOrganizationId, session, cancellationToken);
             var branches = await patronProvider.GetPickupBranchesAsync(patron, session.EffectiveOrganizationId, cancellationToken);
             var selected = branches.Any(item => item.Id == patron.PreferredPickupBranchId)
                 ? patron.PreferredPickupBranchId
@@ -206,9 +156,11 @@ public static class PatronEndpoints
                 selected,
                 selected.HasValue ? string.Empty : "Choose a preferred pickup location before submitting.",
                 session.ExperienceOrganizationId,
-                experienceName: null,
-                configuration,
-                patron.HomeLibraryOrganizationId != session.EffectiveOrganizationId));
+                configuration));
+        }
+        catch (PatronFlowException exception)
+        {
+            return Rejected(exception);
         }
         catch (Exception exception) when (exception is PolarisOperationalException ||
             exception is OperationCanceledException && !cancellationToken.IsCancellationRequested)
@@ -253,11 +205,12 @@ public static class PatronEndpoints
         }
         catch (PatronFlowException exception)
         {
-            return Results.Json(
-                exception.Response ?? new { message = exception.Message },
-                statusCode: exception.StatusCode);
+            return Rejected(exception);
         }
     }
+
+    private static IResult Rejected(PatronFlowException exception) =>
+        Results.Json(exception.Response ?? new { message = exception.Message }, statusCode: exception.StatusCode);
 
     private static object BuildSessionPayload(
         string? token,
@@ -266,9 +219,7 @@ public static class PatronEndpoints
         int? selected,
         string warning,
         int? experienceId,
-        string? experienceName,
-        EffectivePatronConfiguration effective,
-        bool crossLibrary) =>
+        EffectivePatronConfiguration effective) =>
         new
         {
             token,
@@ -285,12 +236,12 @@ public static class PatronEndpoints
             selectedPickupBranchId = selected,
             pickupBranchWarning = warning,
             experienceLibraryOrgId = experienceId,
-            experienceLibraryOrgName = experienceName,
+            experienceLibraryOrgName = experienceId.HasValue ? effective.OrganizationName : null,
             patronHomeLibraryOrgId = patron.HomeLibraryOrganizationId,
             patronHomeLibraryOrgName = patron.HomeLibraryOrganizationName,
             effectiveLibraryOrgId = effective.OrganizationId,
             effectiveLibraryOrgName = effective.OrganizationName,
-            crossLibraryLogin = crossLibrary,
+            crossLibraryLogin = patron.HomeLibraryOrganizationId != effective.OrganizationId,
             ui_text = BuildConfigurationPayload(effective)
         };
 
@@ -407,12 +358,6 @@ public static class PatronEndpoints
         Results.Json(
             new { message = "Your session has expired. Please log in again." },
             statusCode: StatusCodes.Status401Unauthorized);
-
-    private static string ParticipationMessage(
-        EffectivePatronConfiguration? configuration,
-        string? organizationName) =>
-        configuration?.SystemNotEnabledMessage ??
-        $"{organizationName ?? "Your library"} does not currently participate in this suggestion service.";
 
     private static string? Clean(string? value) =>
         string.IsNullOrWhiteSpace(value) ? null : value.Trim();

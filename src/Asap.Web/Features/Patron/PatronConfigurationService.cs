@@ -94,7 +94,12 @@ public sealed record EffectivePatronConfiguration(
     EffectiveEmailConfiguration Email,
     EffectiveEmailTemplate? SubmissionTemplate,
     bool HasLogo,
-    string LogoAltText);
+    string LogoAltText)
+{
+    internal bool AllowsPatronCode(int? code) =>
+        !PatronCodeEligibilityEnabled || AllowedPatronCodeIds.Count == 0 ||
+        !code.HasValue || AllowedPatronCodeIds.Contains(code.Value);
+}
 
 // One operation's already-read scalar rows. Administration uses the same rows for
 // configured and effective views while retaining its serializable scope locks.
@@ -106,6 +111,59 @@ internal sealed record PatronConfigurationScalars(
 
 public sealed class PatronConfigurationService(IDbContextFactory<AsapDbContext> contextFactory)
 {
+    internal async Task<EffectivePatronConfiguration> RequirePublicAdmissionAsync(
+        PatronSnapshot patron, int? selectedLibraryId, PatronSessionContext? session,
+        CancellationToken cancellationToken)
+    {
+        await using var context = await contextFactory.CreateDbContextAsync(cancellationToken);
+        return await RequirePublicAdmissionAsync(context, patron, selectedLibraryId, session, cancellationToken);
+    }
+
+    internal async Task<EffectivePatronConfiguration> RequirePublicAdmissionAsync(
+        AsapDbContext context, PatronSnapshot patron, int? selectedLibraryId, PatronSessionContext? session,
+        CancellationToken cancellationToken)
+    {
+        // A generic visit follows the current home. An explicit visit never changes destination,
+        // even for a session issued when the login endpoint could silently route home.
+        var homeId = patron.HomeLibraryOrganizationId;
+        var receivingId = selectedLibraryId ?? homeId;
+        if (patron.PatronId <= 0 || string.IsNullOrWhiteSpace(patron.Barcode) ||
+            session is not null && (patron.PatronId != session.NativePatronId ||
+                !patron.KnownBarcodeAliases.Contains(session.Barcode, StringComparer.OrdinalIgnoreCase) ||
+                session.HomeOrganizationId is null or <= 1 ||
+                session.ExperienceOrganizationId != selectedLibraryId ||
+                session.EffectiveOrganizationId != receivingId))
+        {
+            const string message = "Your session has expired. Please log in again.";
+            throw new PatronFlowException(401, message, new { code = "patron_session_invalid", message });
+        }
+
+        if (homeId <= 1 || !await context.Organizations.AnyAsync(o =>
+                o.Id == homeId && o.OrganizationCodeId == OrganizationAuthority.LibraryOrganizationCodeId, cancellationToken))
+        {
+            throw new PatronFlowException(403, "Your library could not be determined from Polaris.");
+        }
+
+        var receiving = receivingId > 1 ? await GetAsync(context, receivingId, cancellationToken) : null;
+        if (receiving is not { IsActive: true })
+        {
+            throw new PatronFlowException(403, receiving?.SystemNotEnabledMessage ??
+                "Your library does not currently participate in this suggestion service.");
+        }
+        if (homeId != receivingId && !receiving.AllowAnyRegisteredCardLogin)
+        {
+            var message = $"{receiving.OrganizationName} only accepts purchase suggestions from its own patrons. " +
+                "Try another card or use your home library’s suggestion page if available.";
+            throw new PatronFlowException(403, message, new { code = "patron_library_scope_changed", message });
+        }
+        if (!receiving.AllowsPatronCode(patron.PatronCodeId))
+        {
+            throw new PatronFlowException(403, receiving.PatronCodeEligibilityMessage,
+                new { code = "patron_ineligible", message = receiving.PatronCodeEligibilityMessage });
+        }
+        return receiving;
+    }
+
     public async Task<EffectivePatronConfiguration?> GetAsync(
         int organizationId,
         CancellationToken cancellationToken)

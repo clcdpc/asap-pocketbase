@@ -49,17 +49,19 @@ async function exercise(mode) {
       } });
     }
     const requests = [];
-    let restoreStatus = 200;
     global.fetch = async (url, options = {}) => {
       const request = { url: new URL(url), ...options };
       requests.push(request);
       if (request.url.pathname === '/api/asap/config') return response(200, patronUiText('Initial'));
       if (request.url.pathname.endsWith('/session')) {
-        return response(restoreStatus, restoreStatus === 200 ? patronSession('A', null) : { message: 'Expired' });
+        // The stored token belongs to another page, or the current session expired.
+        return response(401, { message: 'Your session has expired. Please log in again.' });
       }
       if (request.url.pathname.endsWith('/login')) {
         const data = JSON.parse(options.body);
-        return response(200, patronSession(data.username, 'token-' + data.username, { effectiveLibraryOrgId: 4 }));
+        return response(200, patronSession(data.username, 'token-' + data.username, data.libraryOrgId
+          ? { effectiveLibraryOrgId: Number(data.libraryOrgId) }
+          : { effectiveLibraryOrgId: 4, experienceLibraryOrgId: null, experienceLibraryOrgName: null }));
       }
       if (request.url.pathname.endsWith('/logout')) return response(204, null);
       throw new Error('Unexpected request: ' + url);
@@ -72,11 +74,15 @@ async function exercise(mode) {
     const api = await load('api');
     assert.equal(state.authToken, mode ? '' : 'token-A', mode + ': startup tolerates denied storage');
     dom.reconfigure({ url: 'https://localhost/patron/' });
-    assert.equal(auth.getPatronExperienceLibraryOrgId(), mode ? '' : '2', 'preference reads tolerate storage denial');
+    assert.equal(new URL(config.getConfigUrl(), window.location.origin).searchParams.has('libraryOrgId'), false,
+      'a remembered library must not turn generic entry into library-specific entry');
     dom.reconfigure({ url: 'https://localhost/patron/?libraryOrgId=3' });
     await bootstrap.initPatronApp();
     assert.equal(requests[0].url.searchParams.get('libraryOrgId'), '3', 'URL scope survives failed preference persistence');
     if (!mode) {
+      assert.equal(state.authToken, '', 'a saved session for library 2 cannot open the form at library 3');
+      assert.equal(document.getElementById('step-form').classList.contains('hidden'), true);
+      persisted.sessionStorage.set('asap_patron_token', 'token-A');
       assert.equal(persisted.localStorage.get('asap_patron_library_org_id'), '3', 'working preferences persist');
       deny = 'write/remove';
     }
@@ -92,15 +98,13 @@ async function exercise(mode) {
       assert.equal(document.getElementById('login-error').classList.contains('hidden'), true);
     }
     await login('B');
+    assert.equal(JSON.parse(requests.at(-1).body).libraryOrgId, '3');
     assert.equal(persisted.sessionStorage.get('asap_patron_token'), 'token-A', 'failed write leaves the old persistent token');
     dom.reconfigure({ url: 'https://localhost/patron/' });
-    assert.equal(auth.getPatronExperienceLibraryOrgId(), '4', 'accepted library wins over older persistence');
-    assert.equal(new URL(config.getConfigUrl(), window.location.origin).searchParams.get('libraryOrgId'), '4');
     document.cookie = 'asap_patron_library_org_id=5';
-    assert.equal(auth.getPatronExperienceLibraryOrgId(), '5', 'auth retains cookie precedence');
-    assert.equal(new URL(config.getConfigUrl(), window.location.origin).searchParams.get('libraryOrgId'), '4',
-      'initial configuration retains its preference-only fallback');
-    await api.restorePatronSession();
+    assert.equal(new URL(config.getConfigUrl(), window.location.origin).searchParams.has('libraryOrgId'), false);
+    await assert.rejects(api.restorePatronSession(), api.SessionExpiredError);
+    assert.equal(requests.at(-1).url.searchParams.get('generic'), 'true');
     assert.equal(requests.at(-1).headers.Authorization, 'Bearer token-B');
     state.setSubmitOutcomeUnknown(true);
     state.setSubmitInProgress(true);
@@ -120,7 +124,8 @@ async function exercise(mode) {
     assertCleared();
     assert.equal(persisted.sessionStorage.get('asap_patron_token'), 'token-A', 'denied removal does not claim persistent clearing');
     await login('C');
-    restoreStatus = 401;
+    assert.equal(Object.hasOwn(JSON.parse(requests.at(-1).body), 'libraryOrgId'), false,
+      'neither the cookie nor the previous login can choose the generic destination');
     await auth.restoreSession();
     assertCleared();
     await login('D');

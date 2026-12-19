@@ -194,6 +194,61 @@ async function runJourney(browser, baseOrigin, artifactRoot, axeSource, report) 
   }
 }
 
+async function runLibraryAdmission(browser, baseOrigin, artifactRoot, axeSource, report) {
+  const { context, traffic } = await createOriginGatedContext(browser, { width: 360, height: 800 }, baseOrigin);
+  const page = await context.newPage();
+  const errors = [];
+  page.on('pageerror', error => errors.push(error.message));
+  const visit = async id => {
+    await page.goto(baseOrigin + '/patron/' + (id ? '?libraryOrgId=' + id : ''), { waitUntil: 'networkidle' });
+    await page.locator('#barcode').waitFor({ state: 'visible' });
+    assert.equal(await page.evaluate(() => sessionStorage.getItem('asap_patron_token')), null);
+  };
+  const login = async (card, expected) => {
+    await page.locator('#barcode').fill(card);
+    await page.locator('#pin').fill('1234');
+    const response = page.waitForResponse(r => r.url().endsWith('/patron/login'));
+    await page.locator('#pin').press('Enter');
+    const result = await response;
+    assert.equal(result.status(), expected ? 200 : 403);
+    if (expected) {
+      assert.equal((await result.json()).effectiveLibraryOrgId, expected);
+      await page.locator('#step-form').waitFor({ state: 'visible' });
+    }
+  };
+  try {
+    await visit(59602);
+    await login('outside-admission', 59602);
+    await visit(59601);
+    await login('outside-admission', null);
+    const error = page.locator('#login-error');
+    await error.waitFor({ state: 'visible' });
+    assert.match(await error.innerText(), /Receiving Library only accepts purchase suggestions from its own patrons/);
+    assert.equal(await error.getAttribute('aria-live'), 'assertive');
+    assert.equal(await page.evaluate(() => document.activeElement.id), 'barcode');
+    assert.equal(await page.locator('#pin').inputValue(), '');
+    assert.equal(await page.evaluate(() => sessionStorage.getItem('asap_patron_token')), null);
+    await scanMajorState(page, axeSource, artifactRoot, report, 'mobile', 'outside-denied');
+    await login('local-admission', 59601);
+    await visit(59602);
+    await login('local-admission', 59602);
+    await page.reload({ waitUntil: 'networkidle' });
+    await page.locator('#step-form').waitFor({ state: 'visible' });
+    await page.locator('#format').selectOption('book');
+    await page.locator('#title').fill('Browser outside request');
+    await page.locator('#author').fill('Consortium Author');
+    await page.locator('#publication').selectOption({ label: 'Coming soon' });
+    await page.locator('#submit-btn').press('Enter');
+    await page.locator('#step-success').waitFor({ state: 'visible' });
+    await scanMajorState(page, axeSource, artifactRoot, report, 'mobile', 'outside-accepted');
+    await visit(null);
+    await login('local-admission', 59601);
+    assertCleanBrowser(traffic, errors, 'library admission');
+  } finally {
+    await context.close();
+  }
+}
+
 function deferred() {
   let resolve;
   const promise = new Promise(done => { resolve = done; });
@@ -235,7 +290,7 @@ async function runSessionRestoreRace(browser, baseOrigin, artifactRoot, report, 
       assert.equal(logout.status(), 204, 'Could not revoke the old race session');
     }
 
-    await page.route('**/api/asap/patron/session', async route => {
+    await page.route('**/api/asap/patron/session?libraryOrgId=2', async route => {
       const response = await route.fetch();
       const restoreStatus = response.status();
       restoreFetched.resolve();
@@ -405,11 +460,12 @@ async function main() {
   const report = { majorStates: [], authRaces: [] };
   try {
     await runJourney(browser, baseOrigin, artifactRoot, axeSource, report);
+    await runLibraryAdmission(browser, baseOrigin, artifactRoot, axeSource, report);
     await runSessionRestoreRace(browser, baseOrigin, artifactRoot, report, false);
     await runSessionRestoreRace(browser, baseOrigin, artifactRoot, report, true);
     await runStartupRace(browser, baseOrigin, artifactRoot, report);
     await writeReport(artifactRoot, report);
-    assert.equal(report.majorStates.length, 14, 'Expected fourteen desktop/mobile journey states');
+    assert.equal(report.majorStates.length, 16, 'Expected sixteen desktop/mobile journey states');
     assert.equal(report.authRaces.length, 3, 'Expected three authentication ordering cases');
   } finally {
     await browser.close();

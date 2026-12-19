@@ -69,6 +69,7 @@ function uiText(prefix, overrides = {}) {
     const configuration = await import(pathToFileURL(path.join(temporary, 'patron', 'js', 'config.js')).href);
 
     // Exercise a new page before bootstrap has loaded any server configuration.
+    dom.reconfigure({ url: 'http://localhost/patron/?libraryOrgId=3' });
     loginResponseOverride = patronSession('F20000000000901', 'fresh-empty-format-token', {
       effectiveLibraryOrgId: 3,
       ui_text: uiText('Fresh No Formats', { availableFormats: [] })
@@ -88,6 +89,7 @@ function uiText(prefix, overrides = {}) {
     await auth.logout();
     loginResponseOverride = null;
 
+    dom.reconfigure({ url: 'http://localhost/patron/?libraryOrgId=2' });
     const initialization = bootstrap.initPatronApp();
     await initialConfigStarted;
 
@@ -119,6 +121,7 @@ function uiText(prefix, overrides = {}) {
       'a partial success update does not replace the authenticated library configuration');
 
     await auth.logout();
+    dom.reconfigure({ url: 'http://localhost/patron/?libraryOrgId=3' });
     loginResponseOverride = patronSession('C20000000000903', 'empty-format-token', {
       effectiveLibraryOrgId: 3,
       ui_text: uiText('No Formats', { availableFormats: [] })

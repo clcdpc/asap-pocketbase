@@ -372,12 +372,13 @@ public sealed partial class PatronJourneyTests
         IServiceProvider services,
         string barcode,
         int nativePatronId,
-        int organizationId)
+        int organizationId,
+        int? homeId = null)
     {
-        var issued = await services.GetRequiredService<PatronSessionService>().IssueAsync(
-            barcode, nativePatronId, organizationId, organizationId, organizationId, CancellationToken.None);
-        Assert.IsNotNull(issued, "The native identity fixture requires an active code-2 library.");
-        return issued;
+        var patron = new PatronSnapshot(nativePatronId, barcode, null, null, null, null, null,
+            homeId ?? organizationId, homeId ?? organizationId, "Session fixture library", null);
+        return await services.GetRequiredService<PatronSessionService>().IssueAsync(
+            patron, organizationId, CancellationToken.None);
     }
 
     private static Task<HttpResponseMessage> PostPatronSuggestionAsync(

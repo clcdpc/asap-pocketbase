@@ -42,26 +42,19 @@ export function setAuthToken(token) {
   }
 }
 
-let rememberedLibraryOrgId;
-export function getRememberedLibraryOrgId() {
-  if (rememberedLibraryOrgId === undefined) {
-    try {
-      rememberedLibraryOrgId = localStorage.getItem('asap_patron_library_org_id') || '';
-    } catch {
-      rememberedLibraryOrgId = '';
-    }
-  }
-  return rememberedLibraryOrgId;
+// Only the page URL chooses a destination. A generic visit starts at the system
+// configuration and resolves the patron's home library after authentication.
+export function selectedLibraryOrgId() {
+  return new URLSearchParams(window.location.search).get('libraryOrgId') || '';
 }
 
 export function rememberLibraryOrgId(orgId) {
   const clean = String(orgId || '').trim();
   if (!clean) return;
-  rememberedLibraryOrgId = clean;
   try {
     localStorage.setItem('asap_patron_library_org_id', clean);
   } catch {
-    // Keep the accepted selection in memory when preferences cannot be saved.
+    // Preference storage is optional.
   }
 }
 
