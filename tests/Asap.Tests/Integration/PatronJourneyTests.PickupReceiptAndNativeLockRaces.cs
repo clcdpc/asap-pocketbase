@@ -33,7 +33,7 @@ public sealed partial class PatronJourneyTests
         {
             provider.AfterRefresh = _ =>
             {
-                if (provider.Reads == 2)
+                if (provider.Writes == 1)
                 {
                     if (failureKind == "identity_changed")
                     {
@@ -124,7 +124,7 @@ public sealed partial class PatronJourneyTests
         {
             provider.AfterRefresh = token =>
             {
-                if (provider.Reads == 2)
+                if (provider.Writes == 1)
                 {
                     cancellation.Cancel();
                     token.ThrowIfCancellationRequested();

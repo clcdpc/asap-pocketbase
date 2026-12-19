@@ -1,4 +1,4 @@
-import { authToken } from './state.js';
+import { authToken, selectedLibraryOrgId } from './state.js';
 import { requestJson } from '../../shared/http.js';
 
 export class SessionExpiredError extends Error {
@@ -103,6 +103,9 @@ function hasValidPatronSession(data, requireToken) {
     typeof data?.barcode === 'string' && data.barcode.trim().length > 0 &&
     Number.isInteger(data?.effectiveLibraryOrgId) && data.effectiveLibraryOrgId > 1 &&
     data.effectiveLibraryOrgId <= 2147483647 &&
+    data.record?.libraryOrgId === data.effectiveLibraryOrgId &&
+    isPositiveInt32(data.patronHomeLibraryOrgId) && data.patronHomeLibraryOrgId > 1 &&
+    (data.experienceLibraryOrgId ?? data.patronHomeLibraryOrgId) === data.effectiveLibraryOrgId &&
     Array.isArray(data?.pickupBranches) &&
     data.pickupBranches.every(branch => branch && typeof branch === 'object' && !Array.isArray(branch) &&
       isPositiveInt32(branch.id) && typeof branch.label === 'string') &&
@@ -114,7 +117,8 @@ export function loginPatron(payload) {
   return request('/api/asap/patron/login', {
     method: 'POST',
     validateResponse: data => {
-      if (!hasValidPatronSession(data, true)) {
+      if (!hasValidPatronSession(data, true) ||
+          data.experienceLibraryOrgId !== (Number(selectedLibraryOrgId()) || null)) {
         throw new Error('Login response is incomplete.');
       }
     },
@@ -135,14 +139,20 @@ export function submitSuggestion(payload) {
   });
 }
 
-export function restorePatronSession() {
-  return request('/api/asap/patron/session', {
+export async function restorePatronSession() {
+  const library = selectedLibraryOrgId();
+  const query = library ? '?libraryOrgId=' + encodeURIComponent(library) : '?generic=true';
+  const result = await request('/api/asap/patron/session' + query, {
     validateResponse: data => {
       if (!hasValidPatronSession(data, false)) {
         throw new Error('Current patron information is incomplete.');
       }
     }
   });
+  if (result.experienceLibraryOrgId !== (Number(selectedLibraryOrgId()) || null)) {
+    throw new SessionExpiredError('Please sign in for this library.');
+  }
+  return result;
 }
 
 export function logoutPatron() {

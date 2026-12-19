@@ -137,8 +137,7 @@ public sealed partial class PatronJourneyTests
     public async Task LegacySessionWithoutNativeIdentityCannotAuthorizeRestoreOrSuggestionSubmission()
     {
         const string barcode = "legacy-unbound-session-identity";
-        var issued = await factory!.Services.GetRequiredService<PatronSessionService>()
-            .IssueAsync(barcode, 739994, 2, 2, 2, CancellationToken.None);
+        var issued = await IssueNativePatronSessionAsync(factory!.Services, barcode, 739994, 2);
         Assert.IsNotNull(issued);
         var contexts = factory.Services.GetRequiredService<IDbContextFactory<AsapDbContext>>();
         int requestCountBefore;
@@ -474,8 +473,8 @@ public sealed partial class PatronJourneyTests
                 INSERT INTO [asap].[WorkflowSettings] ([OrganizationId], [AllowAnyRegisteredCardLogin], [UpdatedUtc])
                 VALUES (@organization, 1, SYSUTCDATETIME());
             """, ("@home", homeOrganizationId), ("@organization", organizationId));
-        var issued = await scoped.Services.GetRequiredService<PatronSessionService>().IssueAsync(
-            provider.Barcode, provider.PatronId, homeOrganizationId, organizationId, organizationId, CancellationToken.None);
+        var issued = await IssueNativePatronSessionAsync(
+            scoped.Services, provider.Barcode, provider.PatronId, organizationId, homeOrganizationId);
         Assert.IsNotNull(issued, "The original cross-library session must be issued while the current policy allows it.");
 
         var mutation = scoped.Services.GetRequiredService<PickupPreferenceMutationService>();

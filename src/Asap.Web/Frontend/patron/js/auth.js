@@ -1,4 +1,4 @@
-import { loginForm, suggestionForm, getRememberedLibraryOrgId, rememberLibraryOrgId } from './state.js';
+import { loginForm, suggestionForm, selectedLibraryOrgId, rememberLibraryOrgId } from './state.js';
 import { loginPatron, logoutPatron, restorePatronSession, SessionExpiredError } from './api.js';
 import { authToken, setAuthToken, setSubmitOutcomeUnknown, submitOutcomeUnknown, submitInProgress, setSubmitInProgress } from './state.js';
 import { applyLoadedUiText, uiConfig } from './config.js';
@@ -26,25 +26,6 @@ export function isCurrentAuthContext(operation, token) {
   return isCurrentAuthOperation(operation) && authToken === token;
 }
 
-export function patronContextCookieValue() {
-  const cookie = document.cookie || '';
-  const prefix = 'asap_patron_library_org_id=';
-  const parts = cookie.split(';').map(part => part.trim());
-  for (const part of parts) {
-    if (part.indexOf(prefix) === 0) return decodeURIComponent(part.slice(prefix.length));
-  }
-  return '';
-}
-
-export function getPatronExperienceLibraryOrgId() {
-  const params = new URLSearchParams(window.location.search);
-  return params.get('libraryOrgId') || patronContextCookieValue() || getRememberedLibraryOrgId();
-}
-
-export function storePatronExperienceLibraryOrgId(orgId) {
-  rememberLibraryOrgId(orgId);
-}
-
 export function setLoginBusy(isBusy) {
   const btn = byId('login-btn');
   if (!btn) return;
@@ -52,12 +33,18 @@ export function setLoginBusy(isBusy) {
   btn.textContent = isBusy ? 'Logging in...' : 'Next';
 }
 
-export function showLoginError(message) {
+export function showLoginError(message, retryCard = false) {
   const errorDiv = byId('login-error');
   if (!errorDiv) return;
-  errorDiv.textContent = message || 'Incorrect Login - Please try again';
   errorDiv.classList.remove('hidden');
-  errorDiv.focus();
+  errorDiv.textContent = message || 'Incorrect Login - Please try again';
+  if (retryCard) {
+    byId('pin').value = '';
+    byId('barcode').focus();
+    byId('barcode').select();
+  } else {
+    errorDiv.focus();
+  }
 }
 
 export function populatePatronIdentity(result, submittedBarcode) {
@@ -127,20 +114,20 @@ function populatePickupSelector(result) {
 export async function handleLoginSubmit(event) {
   event.preventDefault();
   const operation = beginAuthOperation();
+  if (authToken) setAuthToken('');
   setLoginBusy(true);
   setVisible('login-error', false);
 
+  const data = Object.fromEntries(new FormData(loginForm).entries());
   try {
-    const fd = new FormData(loginForm);
-    const data = Object.fromEntries(fd.entries());
-    const orgId = getPatronExperienceLibraryOrgId();
+    const orgId = selectedLibraryOrgId();
     if (orgId) data.libraryOrgId = orgId;
 
     const result = await loginPatron(data);
     if (!isCurrentAuthOperation(operation)) return;
     setAuthToken(result.token);
 
-    storePatronExperienceLibraryOrgId(result.effectiveLibraryOrgId || (result.record && result.record.libraryOrgId));
+    rememberLibraryOrgId(result.effectiveLibraryOrgId);
 
     if (result.ui_text) {
       applyLoadedUiText(result);
@@ -152,7 +139,8 @@ export async function handleLoginSubmit(event) {
   } catch (err) {
     if (!isCurrentAuthOperation(operation)) return;
     setLoginBusy(false);
-    showLoginError(err.message || 'Incorrect Login - Please try again');
+    if (data.username !== byId('barcode').value || data.password !== byId('pin').value) return;
+    showLoginError(err.message, err.response?.code === 'patron_library_scope_changed');
   }
 }
 
@@ -200,9 +188,16 @@ export async function restoreSession(expectedOperation = authOperation) {
     showSuggestionStep();
   } catch (err) {
     if (!isCurrentAuthOperation(operation) || (authToken && authToken !== restoredToken)) return;
-    clearPatronState();
+    if (byId('step-login').classList.contains('hidden')) {
+      clearPatronState();
+    } else {
+      // A background restore must not clear a card already being typed.
+      setAuthToken('');
+      if (byId('barcode').value || byId('pin').value) return;
+    }
     if (err.status !== 401) {
-      showLoginError(err.message || 'Current patron information could not be loaded.');
+      showLoginError(err.message || 'Current patron information could not be loaded.',
+        err.response?.code === 'patron_library_scope_changed');
     }
   }
 }

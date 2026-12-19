@@ -272,49 +272,23 @@ public sealed partial class PatronSuggestionService
         PickupBranch selectedBranch,
         PatronSuggestionInput input,
         ValidatedSuggestion suggestion,
-        EffectivePatronConfiguration configuration,
         AutoClaimCandidate? autoClaimCandidate,
         EmailTransportReadiness emailTransportReadiness,
         CreationActor creationActor,
         PickupMutationReceipt? pickupReceipt,
-        bool enforcePatronLimit,
         bool sendSubmissionEmail,
         CancellationToken cancellationToken)
     {
         var barcode = patron.Barcode;
         var barcodeAliases = patron.KnownBarcodeAliases;
-        if (patron.PatronId <= 0 || session.NativePatronId != patron.PatronId || barcodeAliases.Count == 0 ||
-            !barcodeAliases.Contains(session.Barcode, StringComparer.OrdinalIgnoreCase))
-        {
-            throw new PatronFlowException(401, "Your patron identity is no longer valid.",
-                new { code = "patron_session_invalid" });
-        }
         await using var connection = new SqlConnection(connectionString);
         await connection.OpenAsync(cancellationToken);
         await using var transaction = (SqlTransaction)await connection.BeginTransactionAsync(
             IsolationLevel.Serializable,
             cancellationToken);
 
-        await LockAndValidateOrganizationAsync(
-            connection,
-            transaction,
-            configuration,
-            patron.HomeLibraryOrganizationId,
-            cancellationToken);
-        await EnsureCurrentPatronSessionAsync(connection, transaction, session, cancellationToken);
-        // Settings writes take these same organization locks. Read the complete
-        // current configuration on this transaction before accepting original input.
-        configuration = await LoadCurrentPublicConfigurationAsync(
-            connection, transaction, configuration.OrganizationId, cancellationToken);
-        ValidateCurrentPublicSubmission(input, suggestion, configuration);
-        CurrentPatronSubmissionPolicy? currentPatronPolicy = null;
-        if (enforcePatronLimit)
-        {
-            currentPatronPolicy = await LoadCurrentPatronSubmissionPolicyAsync(
-                connection, transaction, configuration.OrganizationId, patron.PatronCodeId, cancellationToken);
-            EnforcePatronCodeEligibility(currentPatronPolicy, patron);
-            EnforceCurrentPatronScope(session, patron, currentPatronPolicy);
-        }
+        var configuration = await RequireCurrentPublicSubmissionAsync(
+            connection, transaction, session, patron, input, suggestion, cancellationToken);
         var autoClaimTarget = await LockAutoClaimTargetAsync(
             connection,
             transaction,
@@ -327,17 +301,8 @@ public sealed partial class PatronSuggestionService
             configuration.OrganizationId,
             suggestion,
             cancellationToken);
-        if (enforcePatronLimit)
-        {
-            await EnforceLimitAsync(
-                connection,
-                transaction,
-                patron.PatronId,
-                barcodeAliases,
-                configuration.OrganizationId,
-                currentPatronPolicy!,
-                cancellationToken);
-        }
+        await EnforceLimitAsync(connection, transaction, patron.PatronId, barcodeAliases,
+            configuration, cancellationToken);
         await EnforceDuplicateAsync(
             connection,
             transaction,
@@ -465,53 +430,23 @@ public sealed partial class PatronSuggestionService
         return (requestId, email.OutboxId, staffOutboxIds, email.Status, rowVersion);
     }
 
-    private async Task<EffectivePatronConfiguration> LoadCurrentPublicConfigurationAsync(
-        SqlConnection connection, SqlTransaction transaction, int organizationId, CancellationToken cancellationToken)
+    private async Task<EffectivePatronConfiguration> RequireCurrentPublicSubmissionAsync(
+        SqlConnection connection, SqlTransaction transaction, PatronSessionContext session, PatronSnapshot patron,
+        PatronSuggestionInput input, ValidatedSuggestion suggestion, CancellationToken cancellationToken)
     {
+        await LockAndValidateParticipatingLibraryAsync(connection, transaction, session.EffectiveOrganizationId,
+            patron.HomeLibraryOrganizationId, cancellationToken);
+        await EnsureCurrentPatronSessionAsync(connection, transaction, session, cancellationToken);
+
+        // Both callers hold the same organization locks as settings writes. The serializable
+        // transaction keeps the effective settings and eligibility rows stable through commit.
         await using var context = new AsapDbContext(
             new DbContextOptionsBuilder<AsapDbContext>().UseSqlServer(connection).Options);
         await context.Database.UseTransactionAsync(transaction, cancellationToken);
-        return await configurationService.GetAsync(context, organizationId, cancellationToken)
-            ?? throw new PatronFlowException(403, "Your library could not be determined.");
-    }
-
-    private static async Task LockAndValidateOrganizationAsync(
-        SqlConnection connection,
-        SqlTransaction transaction,
-        EffectivePatronConfiguration configuration,
-        int homeOrganizationId,
-        CancellationToken cancellationToken)
-    {
-        foreach (var id in new[]
-                 {
-                     LibraryScope.SystemOrganizationId,
-                     configuration.OrganizationId,
-                     homeOrganizationId
-                 }.Distinct().Order())
-        {
-            await using var command = new SqlCommand(
-                "SELECT [Id], [OrganizationCodeId], [IsActive] FROM [asap].[Organization] WITH (UPDLOCK, HOLDLOCK) WHERE [Id] = @id;",
-                connection,
-                transaction);
-            Add(command, "@id", SqlDbType.Int, id);
-            await using var reader = await command.ExecuteReaderAsync(cancellationToken);
-            if (!await reader.ReadAsync(cancellationToken))
-            {
-                throw new PatronFlowException(403, configuration.SystemNotEnabledMessage);
-            }
-
-            var codeId = reader.IsDBNull(1) ? (int?)null : reader.GetInt32(1);
-            var active = reader.GetBoolean(2);
-            await reader.CloseAsync();
-            if (id == LibraryScope.SystemOrganizationId && !active ||
-                id == configuration.OrganizationId &&
-                (!active || codeId != OrganizationAuthority.LibraryOrganizationCodeId) ||
-                id == homeOrganizationId && codeId != OrganizationAuthority.LibraryOrganizationCodeId)
-            {
-                throw new PatronFlowException(403, configuration.SystemNotEnabledMessage,
-                    new { code = "organization_inactive" });
-            }
-        }
+        var configuration = await configurationService.RequirePublicAdmissionAsync(
+            context, patron, session.ExperienceOrganizationId, session, cancellationToken);
+        ValidateCurrentPublicSubmission(input, suggestion, configuration);
+        return configuration;
     }
 
     private static async Task EnsureCurrentPatronSessionAsync(
@@ -542,26 +477,6 @@ public sealed partial class PatronSuggestionService
         {
             throw new PatronFlowException(401, "Your patron session is no longer valid.",
                 new { code = "patron_session_invalid" });
-        }
-    }
-
-    private static void EnforceCurrentPatronScope(
-        PatronSessionContext session,
-        PatronSnapshot patron,
-        CurrentPatronSubmissionPolicy policy)
-    {
-        if (patron.PatronId != session.NativePatronId || patron.HomeLibraryOrganizationId <= 1)
-        {
-            throw new PatronFlowException(401, "Your patron identity is no longer valid.",
-                new { code = "patron_session_invalid" });
-        }
-
-        if (patron.HomeLibraryOrganizationId != session.EffectiveOrganizationId &&
-            (session.ExperienceOrganizationId != session.EffectiveOrganizationId ||
-             !policy.AllowAnyRegisteredCardLogin))
-        {
-            throw new PatronFlowException(403, "Your current library is not authorized for this suggestion session.",
-                new { code = "patron_library_scope_changed" });
         }
     }
 
@@ -656,103 +571,12 @@ public sealed partial class PatronSuggestionService
         return new PatronFlowException(409, message, new { code = "material_format_changed", message });
     }
 
-    private async Task<CurrentPatronSubmissionPolicy> LoadCurrentPatronSubmissionPolicyAsync(
-        SqlConnection connection,
-        SqlTransaction transaction,
-        int organizationId,
-        int? patronCodeId,
-        CancellationToken cancellationToken)
-    {
-        int suggestionLimit;
-        string suggestionLimitMessage;
-        bool allowAnyRegisteredCardLogin;
-        bool eligibilityEnabled;
-        string eligibilityMessage;
-        int codeOwnerId;
-        await using (var settings = new SqlCommand("""
-            SELECT COALESCE(library.[SuggestionLimit], system.[SuggestionLimit], 5),
-                   COALESCE(NULLIF(LTRIM(RTRIM(library.[SuggestionLimitMessage])), N''),
-                       NULLIF(LTRIM(RTRIM(system.[SuggestionLimitMessage])), N''),
-                       N'Weekly suggestion limit reached. You can try again after {{next_available_date}}.'),
-                   CONVERT(bit, COALESCE(library.[AllowAnyRegisteredCardLogin], system.[AllowAnyRegisteredCardLogin], 0)),
-                   CONVERT(bit, COALESCE(library.[PatronCodeEligibilityEnabled], system.[PatronCodeEligibilityEnabled], 0)),
-                   COALESCE(NULLIF(LTRIM(RTRIM(library.[PatronCodeEligibilityMessage])), N''),
-                       NULLIF(LTRIM(RTRIM(system.[PatronCodeEligibilityMessage])), N''),
-                       N'Your library card is not eligible to use this suggestion service.'),
-                   CASE WHEN @organizationId <> 1 AND EXISTS
-                       (SELECT 1 FROM [asap].[PatronCodeEligibilitySet] AS localSet WITH (UPDLOCK,HOLDLOCK)
-                        WHERE localSet.[OrganizationId] = @organizationId)
-                       THEN @organizationId ELSE 1 END
-            FROM [asap].[WorkflowSettings] AS system WITH (UPDLOCK,HOLDLOCK)
-            LEFT JOIN [asap].[WorkflowSettings] AS library WITH (UPDLOCK,HOLDLOCK)
-              ON library.[OrganizationId] = @organizationId
-            WHERE system.[OrganizationId] = 1;
-            """, connection, transaction))
-        {
-            Add(settings, "@organizationId", SqlDbType.Int, organizationId);
-            await using var reader = await settings.ExecuteReaderAsync(cancellationToken);
-            if (!await reader.ReadAsync(cancellationToken))
-            {
-                throw new PatronFlowException(500, "Patron submission settings are unavailable.");
-            }
-            suggestionLimit = reader.GetInt32(0);
-            suggestionLimitMessage = reader.GetString(1);
-            allowAnyRegisteredCardLogin = reader.GetBoolean(2);
-            eligibilityEnabled = reader.GetBoolean(3);
-            eligibilityMessage = reader.GetString(4);
-            codeOwnerId = reader.GetInt32(5);
-        }
-
-        int allowedCodeCount;
-        bool patronCodeAllowed;
-        await using (var codes = new SqlCommand("""
-            SELECT COUNT_BIG(*),
-                   SUM(CASE WHEN [PatronCodeId] = @patronCodeId THEN CONVERT(bigint, 1) ELSE CONVERT(bigint, 0) END)
-            FROM [asap].[PatronCodeEligibilityMember] WITH (UPDLOCK,HOLDLOCK)
-            WHERE [OrganizationId] = @organizationId;
-            """, connection, transaction))
-        {
-            Add(codes, "@organizationId", SqlDbType.Int, codeOwnerId);
-            Add(codes, "@patronCodeId", SqlDbType.Int, patronCodeId);
-            await using var reader = await codes.ExecuteReaderAsync(cancellationToken);
-            await reader.ReadAsync(cancellationToken);
-            var count = reader.GetInt64(0);
-            var matching = reader.IsDBNull(1) ? 0 : reader.GetInt64(1);
-            allowedCodeCount = checked((int)Math.Min(count, int.MaxValue));
-            patronCodeAllowed = count == 0 || !patronCodeId.HasValue || matching > 0;
-        }
-
-        return new CurrentPatronSubmissionPolicy(
-            suggestionLimit,
-            suggestionLimitMessage,
-            allowAnyRegisteredCardLogin,
-            eligibilityEnabled,
-            eligibilityMessage,
-            allowedCodeCount,
-            patronCodeAllowed);
-    }
-
-    private static void EnforcePatronCodeEligibility(
-        CurrentPatronSubmissionPolicy policy,
-        PatronSnapshot patron)
-    {
-        if (!policy.PatronCodeEligibilityEnabled || policy.AllowedPatronCodeCount == 0 ||
-            !patron.PatronCodeId.HasValue || policy.PatronCodeAllowed)
-        {
-            return;
-        }
-
-        throw new PatronFlowException(403, policy.PatronCodeEligibilityMessage,
-            new { code = "patron_ineligible", message = policy.PatronCodeEligibilityMessage });
-    }
-
     private async Task EnforceLimitAsync(
         SqlConnection connection,
         SqlTransaction transaction,
         int nativePatronId,
         IReadOnlyList<string> barcodeAliases,
-        int organizationId,
-        CurrentPatronSubmissionPolicy policy,
+        EffectivePatronConfiguration policy,
         CancellationToken cancellationToken)
     {
         await using var command = new SqlCommand();
@@ -769,7 +593,7 @@ public sealed partial class PatronSuggestionService
             ORDER BY [CreatedUtc] DESC, [Id] DESC;
             """;
         Add(command, "@limit", SqlDbType.Int, policy.SuggestionLimit);
-        Add(command, "@organizationId", SqlDbType.Int, organizationId);
+        Add(command, "@organizationId", SqlDbType.Int, policy.OrganizationId);
         Add(command, "@nativePatronId", SqlDbType.Int, nativePatronId);
         Add(
             command,

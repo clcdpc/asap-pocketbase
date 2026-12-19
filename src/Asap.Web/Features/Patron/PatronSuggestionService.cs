@@ -92,15 +92,6 @@ internal sealed record CreationActor(
 
 internal sealed record SubmissionEmailResult(long? OutboxId, string Status);
 
-internal sealed record CurrentPatronSubmissionPolicy(
-    int SuggestionLimit,
-    string SuggestionLimitMessage,
-    bool AllowAnyRegisteredCardLogin,
-    bool PatronCodeEligibilityEnabled,
-    string PatronCodeEligibilityMessage,
-    int AllowedPatronCodeCount,
-    bool PatronCodeAllowed);
-
 internal sealed record AutoClaimCandidate(long RuleId, long StaffUserId);
 
 internal sealed record LockedAutoClaimTarget(long StaffUserId, string DisplayName);
@@ -164,33 +155,14 @@ public sealed partial class PatronSuggestionService(
         PatronSuggestionInput input,
         CancellationToken cancellationToken)
     {
-        var configuration = await configurationService.GetAsync(
-            session.EffectiveOrganizationId,
-            cancellationToken)
-            ?? throw new PatronFlowException(403, "Your library could not be determined.");
-        if (!configuration.IsActive)
-        {
-            throw new PatronFlowException(403, configuration.SystemNotEnabledMessage);
-        }
-
-        PatronSnapshot patron;
+        var patron = await RefreshPublicPatronAsync(session, cancellationToken);
+        var configuration = await configurationService.RequirePublicAdmissionAsync(
+            patron, session.ExperienceOrganizationId, session, cancellationToken);
         IReadOnlyList<PickupBranch> pickupBranches;
         try
         {
-            patron = await patronProvider.RefreshAsync(session.Barcode, session.EffectiveOrganizationId, cancellationToken);
-            cancellationToken.ThrowIfCancellationRequested();
-            if (session.NativePatronId <= 0 || patron.PatronId != session.NativePatronId ||
-                !patron.KnownBarcodeAliases.Contains(session.Barcode, StringComparer.OrdinalIgnoreCase))
-            {
-                throw new PatronFlowException(401, "Your patron identity is no longer valid.",
-                    new { code = "patron_session_invalid" });
-            }
             pickupBranches = await patronProvider.GetPickupBranchesAsync(patron, session.EffectiveOrganizationId, cancellationToken);
             cancellationToken.ThrowIfCancellationRequested();
-        }
-        catch (PatronFlowException)
-        {
-            throw;
         }
         catch (Exception exception) when (exception is PolarisOperationalException ||
             exception is OperationCanceledException && !cancellationToken.IsCancellationRequested)
@@ -205,7 +177,6 @@ public sealed partial class PatronSuggestionService(
             throw;
         }
 
-        EnforcePatronCodeEligibility(configuration, patron);
         var selectedBranch = pickupBranches.SingleOrDefault(
             branch => branch.Id == input.PreferredPickupBranchId);
         if (selectedBranch is null)
@@ -232,6 +203,20 @@ public sealed partial class PatronSuggestionService(
         {
             throw;
         }
+        if (patron.PreferredPickupBranchId != selectedBranch.Id)
+        {
+            // Readiness and branch discovery may have taken time. Never dispatch a new
+            // pickup change for a different registration or rebase it on a new preference.
+            var current = await RefreshPublicPatronAsync(session, cancellationToken);
+            await configurationService.RequirePublicAdmissionAsync(
+                current, session.ExperienceOrganizationId, session, cancellationToken);
+            if (current.PatronOrganizationId != patron.PatronOrganizationId ||
+                current.PreferredPickupBranchId != patron.PreferredPickupBranchId)
+            {
+                throw new PatronFlowException(409, "Your pickup information changed. Please sign in again.");
+            }
+            patron = current;
+        }
         var pickupReceipt = await ChangePickupForSuggestionAsync(patron, configuration.OrganizationId,
             selectedBranch, pickupBranches, "patron_suggestion", null,
             (connection, transaction, token) => ValidatePublicPickupIntentAsync(
@@ -244,42 +229,15 @@ public sealed partial class PatronSuggestionService(
         byte[] expectedRowVersion = [];
         try
         {
-            try
-            {
-                // Bind final acceptance to current Polaris identity and home data, then
-                // recheck policy under SQL locks in InsertAsync. If pickup already changed,
-                // failures here must retain that accepted external effect as partial truth.
-                patron = await patronProvider.RefreshAsync(session.Barcode, session.EffectiveOrganizationId, cancellationToken);
-                cancellationToken.ThrowIfCancellationRequested();
-                if (patron.PatronId != session.NativePatronId ||
-                    !patron.KnownBarcodeAliases.Contains(session.Barcode, StringComparer.OrdinalIgnoreCase))
-                {
-                    throw new PatronFlowException(401, "Your patron identity is no longer valid.",
-                        new { code = "patron_session_invalid" });
-                }
-            }
-            catch (PatronFlowException)
-            {
-                throw;
-            }
-            catch (Exception exception) when (exception is PolarisOperationalException ||
-                exception is OperationCanceledException && !cancellationToken.IsCancellationRequested)
-            {
-                throw new PatronFlowException(502,
-                    "Current patron information could not be loaded from Polaris. Please try again.",
-                    new { code = "patron_identity_unavailable" }, exception);
-            }
-            catch (Exception) when (cancellationToken.IsCancellationRequested)
-            {
-                throw;
-            }
-
             for (var attempt = 1; attempt <= 5; attempt++)
             {
                 var autoClaimCandidate = await FindAutoClaimCandidateAsync(
                     configuration.OrganizationId,
                     suggestion.Format.Id,
                     cancellationToken);
+                // Each transaction needs a fresh identity, including retries after a
+                // rolled-back assignment. Never repeat the pickup operation here.
+                patron = await RefreshPublicPatronAsync(session, cancellationToken);
                 try
                 {
                     (requestId, outboxId, staffOutboxIds, notificationStatus, expectedRowVersion) = await InsertAsync(
@@ -288,13 +246,11 @@ public sealed partial class PatronSuggestionService(
                         selectedBranch,
                         input,
                         suggestion,
-                        configuration,
                         autoClaimCandidate,
                         emailTransportReadiness,
                         PatronActor with { PickupPreferenceChanged = pickupReceipt is { ConfirmedByRead: false },
                             PickupPreferenceReconciled = pickupReceipt is { ConfirmedByRead: true } },
                         pickupReceipt,
-                        enforcePatronLimit: true,
                         sendSubmissionEmail: true,
                         cancellationToken);
                     break;
@@ -651,6 +607,24 @@ public sealed partial class PatronSuggestionService(
         }
     }
 
+    private async Task<PatronSnapshot> RefreshPublicPatronAsync(
+        PatronSessionContext session, CancellationToken cancellationToken)
+    {
+        try
+        {
+            var current = await patronProvider.RefreshAsync(session.Barcode, session.EffectiveOrganizationId, cancellationToken);
+            cancellationToken.ThrowIfCancellationRequested();
+            return current;
+        }
+        catch (Exception exception) when (exception is PolarisOperationalException ||
+            exception is OperationCanceledException && !cancellationToken.IsCancellationRequested)
+        {
+            throw new PatronFlowException(502,
+                "Current patron information could not be loaded from Polaris. Please try again.",
+                new { code = "patron_identity_unavailable" }, exception);
+        }
+    }
+
     private async Task ValidatePublicPickupIntentAsync(
         PatronSessionContext session,
         PatronSnapshot patron,
@@ -660,22 +634,12 @@ public sealed partial class PatronSuggestionService(
         SqlTransaction transaction,
         CancellationToken cancellationToken)
     {
-        await LockAndValidateParticipatingLibraryAsync(
-            connection, transaction, session.EffectiveOrganizationId,
-            patron.HomeLibraryOrganizationId, cancellationToken);
-        await EnsureCurrentPatronSessionAsync(connection, transaction, session, cancellationToken);
-        var configuration = await LoadCurrentPublicConfigurationAsync(
-            connection, transaction, session.EffectiveOrganizationId, cancellationToken);
-        ValidateCurrentPublicSubmission(input, capturedSuggestion, configuration);
-        await LockAndValidateFormatAsync(connection, transaction, session.EffectiveOrganizationId,
+        var configuration = await RequireCurrentPublicSubmissionAsync(
+            connection, transaction, session, patron, input, capturedSuggestion, cancellationToken);
+        await LockAndValidateFormatAsync(connection, transaction, configuration.OrganizationId,
             capturedSuggestion, cancellationToken);
-
-        var policy = await LoadCurrentPatronSubmissionPolicyAsync(
-            connection, transaction, session.EffectiveOrganizationId, patron.PatronCodeId, cancellationToken);
-        EnforcePatronCodeEligibility(policy, patron);
-        EnforceCurrentPatronScope(session, patron, policy);
         await EnforceLimitAsync(connection, transaction, patron.PatronId, patron.KnownBarcodeAliases,
-            session.EffectiveOrganizationId, policy, cancellationToken);
+            configuration, cancellationToken);
     }
 
     private async Task ValidateStaffPickupIntentAsync(

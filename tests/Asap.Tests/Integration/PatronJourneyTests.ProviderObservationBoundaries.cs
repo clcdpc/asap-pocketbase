@@ -11,18 +11,25 @@ namespace Asap.Tests.Integration;
 public sealed partial class PatronJourneyTests
 {
     [TestMethod]
-    [DataRow("home", false)]
-    [DataRow("code", false)]
-    [DataRow("native", false)]
-    [DataRow("home", true)]
-    [DataRow("code", true)]
-    [DataRow("native", true)]
-    public async Task ProviderRegistrationChangedDuringReadinessIsRejectedAtFinalAcceptance(
-        string change, bool needsPickupWrite)
+    [DataRow("home", "no-write")]
+    [DataRow("invalid-home", "no-write")]
+    [DataRow("code", "no-write")]
+    [DataRow("native", "no-write")]
+    [DataRow("home", "before-write")]
+    [DataRow("invalid-home", "before-write")]
+    [DataRow("code", "before-write")]
+    [DataRow("native", "before-write")]
+    [DataRow("home", "after-write")]
+    [DataRow("invalid-home", "after-write")]
+    [DataRow("code", "after-write")]
+    [DataRow("native", "after-write")]
+    public async Task ProviderRegistrationChangesStopPublicSubmissionAtTheNextObservation(
+        string change, string boundary)
     {
         // Characterize the current observation boundary, including its non-atomic
         // remote gap. A deterministic provider does not establish deployed PAPI
         // barcode reassignment semantics or conditional-write support.
+        var afterWrite = boundary == "after-write";
         var provider = new PickupJournalProvider(36580);
         var originalPatronId = provider.PatronId;
         var sender = new EmailRecipientAuthorityBarrierSender(true, false, "observation-boundary");
@@ -51,33 +58,52 @@ public sealed partial class PatronJourneyTests
                 session,
                 Suggestion(title) with
                 {
-                    PreferredPickupBranchId = needsPickupWrite ? provider.SecondBranch : provider.FirstBranch
+                    PreferredPickupBranchId = boundary == "no-write" ? provider.FirstBranch : provider.SecondBranch
                 }, CancellationToken.None);
             await sender.ReadinessEntered.Task.WaitAsync(TimeSpan.FromSeconds(10));
             Assert.AreEqual(1, provider.Reads);
-            switch (change)
+            Assert.AreEqual(0, provider.Writes);
+            void ChangeRegistration()
             {
-                case "home":
-                    provider.HomeLibraryOrganizationId = 1;
-                    break;
-                case "code":
-                    provider.PatronCodeId = 999;
-                    break;
-                case "native":
-                    provider.PatronId = originalPatronId + 1;
-                    break;
-                default:
-                    Assert.Fail("Unknown provider observation change.");
-                    break;
+                switch (change)
+                {
+                    case "home":
+                        provider.HomeLibraryOrganizationId = 2;
+                        break;
+                    case "invalid-home":
+                        provider.HomeLibraryOrganizationId = 1;
+                        break;
+                    case "code":
+                        provider.PatronCodeId = 999;
+                        break;
+                    case "native":
+                        provider.PatronId = originalPatronId + 1;
+                        break;
+                    default:
+                        Assert.Fail("Unknown provider observation change.");
+                        break;
+                }
+            }
+            if (afterWrite)
+            {
+                provider.AfterEffect = _ =>
+                {
+                    ChangeRegistration();
+                    return Task.CompletedTask;
+                };
+            }
+            else
+            {
+                ChangeRegistration();
             }
             sender.ReleaseReadiness();
             var failure = await Assert.ThrowsAsync<PatronFlowException>(() => submission);
-            Assert.AreEqual(needsPickupWrite ? 409 : change == "native" ? 401 : 403, failure.StatusCode);
-            Assert.AreEqual(2, provider.Reads, "Final acceptance must use a new provider observation.");
-            Assert.AreEqual(needsPickupWrite ? 1 : 0, provider.Writes);
-            Assert.AreEqual(needsPickupWrite ? 1 : 0,
+            Assert.AreEqual(afterWrite ? 409 : change == "native" ? 401 : 403, failure.StatusCode);
+            Assert.AreEqual(afterWrite ? 3 : 2, provider.Reads);
+            Assert.AreEqual(afterWrite ? 1 : 0, provider.Writes);
+            Assert.AreEqual(afterWrite ? 1 : 0,
                 await PickupJournalCountAsync(provider.Barcode, state: null));
-            if (needsPickupWrite)
+            if (afterWrite)
             {
                 var partial = failure.Response as PatronSuggestionPickupChangedFailure;
                 Assert.IsNotNull(partial);
