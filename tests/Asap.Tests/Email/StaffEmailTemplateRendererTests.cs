@@ -9,6 +9,31 @@ namespace Asap.Tests.Email;
 public sealed class StaffEmailTemplateRendererTests
 {
     [TestMethod]
+    [DataRow("{{submissionCount}}", null)]
+    [DataRow("{{wrong}}", "wrong")]
+    [DataRow("{{SubmissionCount}}", "SubmissionCount")]
+    [DataRow("{{naïve}}", "naïve")]
+    [DataRow("{{nai\u0308ve}}", "nai\u0308ve")]
+    [DataRow("{{東京}}", "東京")]
+    [DataRow("{{_1}}", "_1")]
+    [DataRow("{{١}}", "١")]
+    [DataRow("{{ǅʰ‿}}", "ǅʰ‿")]
+    [DataRow("{{\u0308}}", "\u0308")]
+    [DataRow("{{x-y}} {{ x }} {{x.y}} {{}}", null)]
+    [DataRow("{{का}} {{Ⅳ}} {{²}} {{x\u200Cy\u200D}}", null)]
+    [DataRow("{{𐐀}} {{x𐐀y}} {{𝟘}}", null)]
+    [DataRow("{{\u088F}} {{\u1ACF}}", null)]
+    [DataRow("Bonjour, café 東京 👋 {{submissionCount}} {{submissionItems}}", null)]
+    [DataRow("{{x-y}}{{submissionCount}}{{naïve}}{{wrong}}", "naïve")]
+    [DataRow("{wrong} {{wrong} wrong}} {{", null)]
+    [DataRow("{{{wrong}}}", "wrong")]
+    public void StaffPlaceholderValidationUsesCaseSensitiveDotNetWordTokens(string content, string? unsupported)
+    {
+        Assert.AreEqual(unsupported, StaffEmailTemplateCatalog.FindUnsupportedPlaceholder(
+            StaffEmailTemplateCatalog.WeeklySummary, content));
+    }
+
+    [TestMethod]
     [DataRow(StaffEmailTemplateCatalog.TitleAssignment)]
     [DataRow(StaffEmailTemplateCatalog.NewPatronRequest)]
     public void SuggestionTemplatesRenderOnlyApplicableSearchesBesideTheTitle(string key)
