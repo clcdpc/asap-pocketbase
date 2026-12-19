@@ -1185,12 +1185,10 @@ export function createSettingsDomainEditors({ root, onChange = () => {}, onRetry
     input.scrollIntoView?.({ block: 'nearest', inline: 'nearest' });
   }
 
-  function creatorInputs() {
-    return [...dom.creators.querySelectorAll('input[data-domain-editable]')];
-  }
-
   function readCreatorRows() {
-    return creatorInputs().map(input => ({ value: clean(input.value), savedValue: input.dataset.savedCreator }));
+    // Local moves, additions and deletions rebuild the indexed actions. Keep
+    // each field with its own help and correction, even for identical blanks.
+    return [...dom.creators.querySelectorAll('input[data-domain-editable]')].map(input => ({ field: input.parentElement }));
   }
 
   function availableRowControl(control) {
@@ -1203,16 +1201,21 @@ export function createSettingsDomainEditors({ root, onChange = () => {}, onRetry
     const focus = document.activeElement;
     const row = focus?.closest('[data-domain-row]');
     const container = row?.parentElement;
-    if (!container || (container !== dom.creators && container !== dom.publication)) return null;
-    const controlSelector = '[data-domain-editable], button[data-row-action]';
+    if (!container || ![dom.creators, dom.publication, dom.providers].includes(container)) return null;
+    const provider = container === dom.providers;
+    const controlSelector = '[data-domain-editable], button[data-row-action]' +
+      (provider ? ', button.settings-use-system, .settings-system-comparison > summary' : '');
     if (!focus.matches(controlSelector)) return null;
 
     const creator = container === dom.creators;
-    const primary = creator ? 'input[data-domain-editable]' : '[data-publication-field="label"]';
-    const identityOf = creator ? item => item.querySelector(primary)?.dataset.savedCreator : item => item.dataset.optionId;
-    const controlKey = control => control.dataset.rowAction || control.dataset.publicationField || 'creator';
+    const primary = creator ? 'input[data-domain-editable]' : provider ? '[data-provider-field="label"]' : '[data-publication-field="label"]';
+    const identityOf = creator ? item => item.querySelector(primary)?.dataset.savedCreator
+      : item => provider ? item.dataset.providerId : item.dataset.optionId;
+    const controlKey = control => control.dataset.rowAction || control.dataset.publicationField || control.dataset.providerField ||
+      (provider ? `${control.localName}:${control.closest('[data-settings-reset-key]')?.dataset.settingsResetKey}` : 'creator');
     const identity = identityOf(row);
-    const savedIdentities = creator ? state.models.creators : state.models.publication.map(option => option.id);
+    const savedIdentities = creator ? state.models.creators :
+      (provider ? state.models.providers : state.models.publication).map(item => stringId(item.id));
     // Only a unique identity from the accepted values survives draft edits and reordering.
     const wasSaved = identity && savedIdentities.filter(value => value === identity).length === 1;
     const key = controlKey(focus);
@@ -1244,18 +1247,19 @@ export function createSettingsDomainEditors({ root, onChange = () => {}, onRetry
       refreshGroupStatus('creators');
       return;
     }
-    for (const [index, { value, savedValue }] of values.entries()) {
-      const input = element('input', {
-          type: 'text',
-          value,
-          'data-saved-creator': savedValue,
-          'data-domain-editable': 'true'
-        });
+    for (const [index, item] of values.entries()) {
+      let creatorField = item.field;
+      if (!creatorField) {
+        const input = element('input', { type: 'text', value: item.value,
+          'data-saved-creator': item.savedValue, 'data-domain-editable': 'true' });
+        watchControl(input, () => markGroup('creators'));
+        creatorField = field('Creator', input);
+      }
       const row = element('div', {
         className: type === 'creator' ? 'settings-editor-row settings-creator-row' : 'settings-editor-row',
         'data-domain-row': 'true'
       }, [
-        field('Creator', input),
+        creatorField,
         actions(index, values.length, (from, offset) => {
           if (type === 'creator' && creatorsOptionsHidden()) return;
           const next = from + offset;
@@ -1277,7 +1281,6 @@ export function createSettingsDomainEditors({ root, onChange = () => {}, onRetry
         })
       ]);
       container.append(row);
-      watchControl(input, () => markGroup('creators'));
     }
     setEditorControls('creator', container);
     refreshGroupStatus('creators');
@@ -1480,7 +1483,7 @@ export function createSettingsDomainEditors({ root, onChange = () => {}, onRetry
     if (values.length === 0) dom.providers.append(element('p', { className: 'settings-empty', text: 'No providers configured.' }));
     for (const [index, value] of values.entries()) {
       const id = stringId(value.id);
-      const enabled = element('input', { type: 'checkbox', checked: value.isEnabled, 'data-domain-editable': 'true' });
+      const enabled = element('input', { type: 'checkbox', checked: value.isEnabled, 'data-provider-field': 'isEnabled', 'data-domain-editable': 'true' });
       const row = element('div', {
         className: 'settings-editor-row settings-provider-row',
         'data-domain-row': 'true',
@@ -1488,8 +1491,8 @@ export function createSettingsDomainEditors({ root, onChange = () => {}, onRetry
         'data-provider-key': value.key || '',
         'data-provider-sort-order': numeric(value.sortOrder, (index + 1) * 10)
       }, [
-        field('Label', element('input', { type: 'text', value: value.label || '', 'data-domain-editable': 'true' })),
-        field('URL template', element('input', { type: 'url', value: value.urlTemplate || '', 'data-domain-editable': 'true' })),
+        field('Label', element('input', { type: 'text', value: value.label || '', 'data-provider-field': 'label', 'data-domain-editable': 'true' })),
+        field('URL template', element('input', { type: 'url', value: value.urlTemplate || '', 'data-provider-field': 'urlTemplate', 'data-domain-editable': 'true' })),
         element('label', { className: 'settings-domain-check' }, [enabled, element('span', { text: 'Enabled' })]),
         state.system ? actions(index, values.length, (from, offset) => reorder('providers', from, offset), from => remove('providers', from)) : null
       ]);

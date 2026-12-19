@@ -3740,6 +3740,10 @@ export function createSettingsController({
   function refreshSettingsValidation() {
     const notice = settingsValidationNotice;
     if (!notice) return;
+    if (notice.inlineControl) {
+      if (!notice.inlineControl.isConnected || clean(notice.inlineControl.value)) clearSettingsValidation();
+      return;
+    }
     if (!notice.nativeControl) {
       if (settingsDraftChanged(notice.snapshot, notice.ownership)) clearSettingsValidation();
       return;
@@ -3764,7 +3768,8 @@ export function createSettingsController({
       inlineControl.setAttribute('aria-describedby', [help, correction.id].filter(Boolean).join(' '));
     }
     // Programmatic dependency writes need not emit events or advance the consent revision.
-    const owner = nativeControl ? { nativeControl, section, update: clear.update }
+    const owner = inlineControl ? { inlineControl }
+      : nativeControl ? { nativeControl, section, update: clear.update }
       : { snapshot: snapshotForm(dom.form), ownership: ownershipSnapshot() };
     settingsValidationNotice = { message, ...owner, clear() {
       clear();

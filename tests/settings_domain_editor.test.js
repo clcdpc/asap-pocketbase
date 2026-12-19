@@ -995,6 +995,22 @@ const axe = require('axe-core');
     const providerRows = () => [...root.querySelectorAll('#external-search-provider-editor [data-domain-row]')];
     assert.equal(providerRows().length, 3);
     assert.equal(providerEditors.collect().changed, false, 'Presentation alone leaves provider settings clean.');
+    document.getElementById('workspace').hidden = false;
+    document.getElementById('settings-form').hidden = false;
+    for (const unavailable of ['missing', 'hidden', 'disabled']) {
+      providerEditors.populate(providerData, true);
+      const checkbox = 'input[type="checkbox"]';
+      providerRows()[1].querySelector(checkbox).focus();
+      const resolve = providerEditors.captureSavedRowFocus();
+      assert.ok(resolve, 'Saved Provider controls participate in focus restoration.');
+      providerEditors.populate(providerData, true);
+      const row = providerRows()[1], control = row.querySelector(checkbox);
+      assert.ok(resolve().control === control);
+      if (unavailable === 'missing') control.remove();
+      else control[unavailable] = true;
+      assert.ok(resolve().control === row.querySelector('input[type="text"]'), unavailable + ' falls back within the same Provider.');
+    }
+    providerEditors.populate(providerData, true);
     assert.equal(providerRows()[0].querySelector('[aria-label="Move up"]').disabled, true);
     assert.equal(providerRows().at(-1).querySelector('[aria-label="Move down"]').disabled, true);
     providerRows()[0].querySelector('[aria-label="Move down"]').focus();

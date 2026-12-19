@@ -1843,6 +1843,35 @@ async function verifyShortLocalSaveValidation(page, prove, scan, writes, evidenc
     assert.ok(field, 'Expected accessible textbox ' + name);
     return field.description?.value || '';
   };
+  const rows = page.locator('#common-creators-editor [data-domain-row]');
+  const initialWrites = writes.length;
+  for (let index = 0; index < 2; index++) {
+    await page.locator('#add-common-creator').press('Enter');
+    await creator.fill('');
+  }
+  const previous = rows.nth(-2);
+  await save.press('Enter');
+  assert.equal(await textbox('Creator', -2), error);
+  await previous.locator('[data-row-action="down"]').press('Enter');
+  assert.equal(await creator.getAttribute('aria-describedby'), 'settings-draft-error');
+  assert.equal(await rows.last().locator('#settings-draft-error').isVisible(), true);
+  assert.equal(await textbox('Creator', -1), error);
+  assert.equal(await textbox('Creator', -2), '');
+  await label.fill('Other draft label');
+  await rows.last().locator('[data-row-action="up"]').press('Enter');
+  assert.equal(await textbox('Creator', -2), error);
+  assert.equal(await textbox('Creator', -1), '');
+  assert.equal(await detail.textContent(), error);
+  await scan('short-reordered-creator-validation');
+  await previous.locator('input').fill('Completed creator');
+  assert.equal(await textbox('Creator', -2), '');
+  await save.press('Enter');
+  assert.equal(await textbox('Creator', -1), error);
+  assert.equal(writes.length, initialWrites);
+  await rows.last().locator('[data-row-action="delete"]').press('Enter');
+  assert.equal(await page.locator('#settings-draft-error').count(), 0);
+  assert.equal(await detail.textContent(), '');
+  await page.evaluate(() => window.accessibilitySettings.discardDraft());
   for (const [source, action] of [['textbox', creator], ['other-panel', title], ['same-panel', label], ['footer', save]]) {
     const before = writes.length;
     await creator.fill('');

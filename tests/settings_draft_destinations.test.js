@@ -44,12 +44,13 @@ async function until(predicate) {
 fixture(async ({ load, get }) => {
   get('#workspace').hidden = false; get('#settings-view').hidden = false;
   const mutations = [], announcements = [];
+  let pendingSettings;
   global.fetch = async (url, options = {}) => {
     if (options.method && options.method !== 'GET') {
       mutations.push({ url, method: options.method }); return response(400, { message: 'Unexpected fixture mutation' });
     }
     if (url.endsWith('/session')) return response(200, { authenticated: true, antiforgeryToken: 'test-token' });
-    if (url.includes('/settings?')) return response(200, data);
+    if (url.includes('/settings?')) return pendingSettings?.promise ?? response(200, data);
     if (url.endsWith('/organizations')) return response(200, { data: [
       { id: 1, name: 'System', organizationCodeId: 1, parentOrganizationId: null, isActive: true, version: 'org-1' },
       { id: 2, name: 'Fixture library', organizationCodeId: 2, parentOrganizationId: 1, isActive: true, version: 'org-2' }
@@ -172,5 +173,50 @@ fixture(async ({ load, get }) => {
     assert.equal(controller.isDirty(), false);
     assert.equal(mutations.length, 0);
     console.log(`${matrix.length} Settings domain blocker destinations preserved both drafts and made no mutation.`);
+
+    const url = '[data-provider-id="20"] input[type="url"]';
+    const other = { ...provider, id: '9007199254740993', key: 'other', sortOrder: 10 };
+    const refresh = async (rows, outcome) => {
+      const original = get(url);
+      original.focus();
+      pendingSettings = Promise.withResolvers();
+      const read = controller.load({ silent: true });
+      await until(() => get('#settings-refresh').disabled);
+      assert.ok(document.activeElement === original);
+      if (outcome === 'new focus') get('#common-authors-label').focus();
+      if (outcome === 'new actor') {
+        controller.setStaff({ id: '9', role: 'admin', organizationId: 2 });
+        get('#settings-nav-workflow').focus();
+      }
+      data.stored.configuredSystem.providers = data.stored.providers = data.effective.externalSearchProviders = rows;
+      pendingSettings.resolve(outcome === 'failed' ? response(503, { message: 'Read unavailable' }) : response(200, data));
+      assert.equal(await read, !['failed', 'new actor'].includes(outcome));
+      pendingSettings = null;
+      if (outcome === 'failed') assert.ok(document.activeElement === original);
+      else if (outcome === 'new actor') assert.ok(document.activeElement === get('#settings-nav-workflow'));
+      else {
+        assert.equal(original.isConnected, false);
+        const expected = outcome === 'removed' ? '#settings-refresh' : outcome === 'new focus' ? '#common-authors-label' : url;
+        assert.ok(document.activeElement === get(expected), 'Accepted Provider refresh focuses ' + expected);
+      }
+    };
+    await refresh([other, { ...provider, sortOrder: 20 }], 'reordered');
+    await refresh([provider, other], 'new focus');
+    await refresh([provider, other], 'failed');
+    await refresh([other], 'removed');
+    data.stored.configuredSystem.providers = [{ ...provider, urlTemplate: 'https://catalog.example.org/' + 'long/'.repeat(18) }];
+    data.stored.libraryOverride.providers = [{ kind: 'libraryOverride', id: provider.id, key: null,
+      urlTemplate: provider.urlTemplate, label: null, isEnabled: null, version: 'override-v1' }];
+    data.stored.providers = data.effective.externalSearchProviders = [{ ...provider, overridden: true }];
+    assert.equal(await controller.load(), true);
+    for (const selector of ['summary', 'button.settings-use-system']) {
+      const target = '[data-provider-id="20"] [data-provider-status="urlTemplate"] ' + selector;
+      get(target).focus();
+      assert.equal(await controller.load({ silent: true }), true);
+      assert.ok(document.activeElement === get(target), 'Restore the distinct URL override ' + selector);
+    }
+    data.stored.libraryOverride.providers = [];
+    await refresh([provider], 'new actor');
+    assert.equal(mutations.length, 0);
   } finally { controller.dispose(); }
 }).catch(error => { console.error(error); process.exitCode = 1; });
