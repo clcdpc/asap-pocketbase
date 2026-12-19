@@ -4,9 +4,9 @@
 current Browser category, discovered by the native test runner. SQL-backed
 journeys use the Testing Kestrel fixtures:
 
-- `patron.cjs`: 14 desktop/mobile patron states, including separate eBook and
-  eAudiobook message scans at both viewport sizes, and 3 authentication/session
-  race scenarios.
+- `patron.cjs` covers 16 desktop/mobile patron states, including separate eBook
+  and eAudiobook scans at both viewport sizes, cross-library denial and acceptance
+  on a narrow screen, and 3 authentication/session race scenarios.
 - `staff.cjs`: 83 desktop/mobile staff states covering scope, recovery,
   queue, analytics, assignment, stale mutations, draft guards, route/history
   round trips, repeated Operations actions, keyboard workflows, current-actor

@@ -58,7 +58,7 @@ function aLibraryUiText() {
     let suggestionRequests = 0;
     global.fetch = async (url, options = {}) => {
       const requestUrl = String(url);
-      if (requestUrl.endsWith('/api/asap/patron/session')) {
+      if (requestUrl.endsWith('/api/asap/patron/session?libraryOrgId=2')) {
         return new Promise(resolve => {
           pendingRestore = resolve;
         });
@@ -83,12 +83,49 @@ function aLibraryUiText() {
     const barcode = document.getElementById('barcode');
     const pin = document.getElementById('pin');
 
+    const denial = { code: 'patron_library_scope_changed', message: 'A Library only accepts its own cards.' };
+    const delayed = auth.restoreSession();
+    barcode.value = 'replacement';
+    pin.value = '1234';
+    pin.focus();
+    pendingRestore(response(403, denial));
+    await delayed;
+    assert.equal(state.authToken, '');
+    assert.equal(barcode.value, 'replacement');
+    assert.equal(pin.value, '1234', 'a delayed denial cannot erase a new PIN');
+    assert.equal(document.activeElement, pin, 'a delayed denial cannot take focus from a new login');
+
+    state.setAuthToken('old-destination');
+    const previous = auth.restoreSession();
+    global.fetch = async () => response(403, denial);
+    await auth.handleLoginSubmit({ preventDefault() {} });
+    pendingRestore(response(200, session('old-card', null)));
+    await previous;
+    assert.equal(state.authToken, '', 'denied sign-in retires a pending restore token');
+    assert.equal(sessionStorage.getItem('asap_patron_token'), null);
+    assert.equal(document.activeElement, barcode);
+    assert.equal(pin.value, '');
+    assert.equal(document.getElementById('login-error').textContent, denial.message);
+
+    let denyFirstCard;
+    global.fetch = async () => new Promise(resolve => { denyFirstCard = () => resolve(response(403, denial)); });
+    pin.value = '1111';
+    const firstCard = auth.handleLoginSubmit({ preventDefault() {} });
+    barcode.value = 'different';
+    pin.value = '2222';
+    pin.focus();
+    denyFirstCard();
+    await firstCard;
+    assert.equal(pin.value, '2222');
+    assert.equal(document.activeElement, pin, 'denial for a different card cannot interrupt replacement credentials');
+    assert.equal(document.getElementById('login-btn').disabled, false);
+
     let queuedLoginPayload;
     let queuedRestorePayload;
     global.fetch = async (url, options = {}) => {
       const requestUrl = String(url);
       if (requestUrl.endsWith('/api/asap/patron/login')) return response(200, queuedLoginPayload);
-      if (requestUrl.endsWith('/api/asap/patron/session')) return response(200, queuedRestorePayload);
+      if (requestUrl.endsWith('/api/asap/patron/session?libraryOrgId=2')) return response(200, queuedRestorePayload);
       if (requestUrl.endsWith('/api/asap/patron/logout')) return response(204, null);
       if (requestUrl.endsWith('/api/asap/patron/suggestions')) {
         suggestionRequests++;
@@ -131,7 +168,6 @@ function aLibraryUiText() {
         const expectedUi = uiSnapshot();
 
         const invalidPayload = session('B20000000000922', channel === 'restore' ? null : 'token-B20000000000922', {
-          effectiveLibraryOrgId: 3,
           ui_text: invalidUiText.create()
         });
         if (invalidUiText.name === 'missing ui_text') delete invalidPayload.ui_text;
@@ -155,6 +191,22 @@ function aLibraryUiText() {
         assert.deepStrictEqual(uiSnapshot(), expectedUi,
           `${channel} ${invalidUiText.name} cannot replace A's identity or configuration DOM`);
       }
+    }
+    for (const wrongScope of [
+      { effectiveLibraryOrgId: 3 },
+      { experienceLibraryOrgId: 3 },
+      { record: { email: 'other@example.org', libraryOrgId: 3 } }
+    ]) {
+      queuedLoginPayload = session('other', 'wrong-library', wrongScope);
+      barcode.value = 'other';
+      pin.value = '1234';
+      await auth.handleLoginSubmit({ preventDefault() {} });
+      assert.strictEqual(state.authToken, '', 'a mismatched login cannot replace the selected destination');
+      state.setAuthToken('wrong-library');
+      queuedRestorePayload = session('other', null, wrongScope);
+      await auth.restoreSession();
+      assert.strictEqual(state.authToken, '', 'a mismatched restore cannot open the suggestion form');
+      assert.strictEqual(document.getElementById('step-form').classList.contains('hidden'), true);
     }
     global.fetch = initialFetch;
 
@@ -192,6 +244,7 @@ function aLibraryUiText() {
     assert.deepStrictEqual(Array.from(document.getElementById('publication').options).map(option => option.value), ['', 'A publication']);
     await auth.logout();
 
+    dom.reconfigure({ url: 'http://localhost/patron/?libraryOrgId=3' });
     loginResponseOverride = session('B20000000000912', 'token-B20000000000912', {
       effectiveLibraryOrgId: 3,
       ui_text: patronUiText('B', { availableFormats: [] })
@@ -211,6 +264,7 @@ function aLibraryUiText() {
       'library B with no enabled formats cannot dispatch a suggestion');
     await auth.logout();
     loginResponseOverride = null;
+    dom.reconfigure({ url: 'http://localhost/patron/?libraryOrgId=2' });
     state.setAuthToken('token-A');
 
     const restoreA = auth.restoreSession();
@@ -261,7 +315,7 @@ function aLibraryUiText() {
     let restoreRequestCount = 0;
     global.fetch = async (url, options = {}) => {
       const requestUrl = String(url);
-      if (requestUrl.endsWith('/api/asap/patron/session')) {
+      if (requestUrl.endsWith('/api/asap/patron/session?libraryOrgId=2')) {
         restoreRequestCount++;
         return response(200, session('A20000000000901', null));
       }
@@ -287,7 +341,7 @@ function aLibraryUiText() {
 
     state.setAuthToken('token-invalid-restore');
     global.fetch = async url => {
-      if (String(url).endsWith('/api/asap/patron/session')) return response(200, {});
+      if (String(url).endsWith('/api/asap/patron/session?libraryOrgId=2')) return response(200, {});
       if (String(url).endsWith('/api/asap/patron/logout')) return response(204, null);
       if (String(url).endsWith('/api/asap/patron/login')) {
         return response(200, session('E20000000000905', 'token-E20000000000905', {
@@ -322,7 +376,7 @@ function aLibraryUiText() {
 
     let restorePayload;
     global.fetch = async url => {
-      if (String(url).endsWith('/api/asap/patron/session')) return response(200, restorePayload);
+      if (String(url).endsWith('/api/asap/patron/session?libraryOrgId=2')) return response(200, restorePayload);
       throw new Error('Unexpected request: ' + url);
     };
     for (const [label, selectedPickupBranchId, omitSelected, omitToken] of [
