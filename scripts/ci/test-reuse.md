@@ -125,7 +125,8 @@ The short directory/file ownership policy lives in `source_inputs` in
 test-reuse.json; the first matching rule wins. Directory paths cover descendants
 and filename globs match one directory level. Application/database/build/CI
 inputs, native tests and shared fixtures are common. Browser runtime directories
-belong to Browser; root Node contracts and their helpers belong to Frontend.
+belong to Browser. Root Node contracts and their helpers belong to Frontend,
+with the staff controller fixture shared by Browser and Frontend.
 The test runner, browser entrypoint and both mandatory CI safety contracts remain
 common execution inputs. Native keys use the independently validated projected
 classification rather than another suite's population.
@@ -133,9 +134,10 @@ classification rather than another suite's population.
 Authored frontend JS/CSS belongs to Browser/Frontend. Vendor assets, HTML,
 manifests and unknown file types stay conservative. This ownership follows the
 reviewed Browser classification of every asset/publication/cache and Chromium
-consumer. A consumer guard rejects direct native/browser imports of frontend
-test files or their root runner. New/unclassified roots remain included in every
-suite until deliberately classified; they cannot silently evade qualification.
+consumer. A consumer guard rejects direct native/browser imports of frontend-only
+test files or helpers and imports of the frontend runner. New/unclassified roots
+remain included in every suite until deliberately classified; they cannot silently
+evade qualification.
 
 Narrative `docs/`, root Markdown and declared operator-documentation locations
 are ignored. Required deployment tests exercise actual scripts, generated
