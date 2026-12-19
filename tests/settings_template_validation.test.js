@@ -68,11 +68,99 @@ fixture(async ({ load, get }) => {
   };
   for (const field of [subject, body]) field.setAttribute('aria-describedby', help.id);
   assert.equal(footer.hidden, true);
+  const validationState = field => ({
+    invalid: field.getAttribute('aria-invalid'),
+    description: field.getAttribute('aria-describedby'),
+    inline: error.textContent,
+    notice: message.textContent,
+    status: status.textContent,
+    posts: writes.length
+  });
+  const expectedCorrection = key => {
+    const notice = 'Weekly action summary: unsupported placeholder {{' + key + '}}.';
+    return { invalid: 'true', description: help.id + ' ' + error.id,
+      inline: notice, notice, status: notice, posts: 0 };
+  };
+  const attempts = [];
+  for (const field of [body, subject]) {
+    const original = field.value;
+    edit(field, '{{naïve}}');
+    save();
+    await new Promise(resolve => setImmediate(resolve));
+    const direct = validationState(field);
+    edit(field, '{{wrong}}');
+    save();
+    const ascii = validationState(field);
+    edit(field, '{{naïve}}');
+    const replacement = validationState(field);
+    save();
+    await new Promise(resolve => setImmediate(resolve));
+    attempts.push({ field: field.id, direct, ascii, replacement, retry: validationState(field) });
+    edit(field, original);
+  }
+  assert.deepEqual(attempts, [body, subject].map(field => ({
+    field: field.id, direct: expectedCorrection('naïve'), ascii: expectedCorrection('wrong'),
+    replacement: expectedCorrection('naïve'), retry: expectedCorrection('naïve')
+  })));
+  for (const field of [body, subject]) {
+    const original = field.value;
+    edit(field, '{{naïve}}');
+    save();
+    invalid(field, /{{naïve}}/);
+    edit(field, 'Résumé — 東京 {{submissionCount}} {{submissionItems}}');
+    corrected(field);
+    assert.equal(message.textContent, '');
+    assert.equal(status.textContent, '');
+    assert.deepEqual(writes, []);
+    edit(field, original);
+  }
+
+  // Expectations characterize the .NET staff catalog independently of the browser matcher.
+  const examples = [
+    ['{{submissionCount}}', null],
+    ['{{wrong}}', 'wrong'],
+    ['{{SubmissionCount}}', 'SubmissionCount'],
+    ['{{naïve}}', 'naïve'],
+    ['{{nai\u0308ve}}', 'nai\u0308ve'],
+    ['{{東京}}', '東京'],
+    ['{{_1}}', '_1'],
+    ['{{١}}', '١'],
+    ['{{ǅʰ‿}}', 'ǅʰ‿'],
+    ['{{\u0308}}', '\u0308'],
+    ['{{x-y}} {{ x }} {{x.y}} {{}}', null],
+    ['{{का}} {{Ⅳ}} {{²}} {{x\u200Cy\u200D}}', null],
+    ['{{𐐀}} {{x𐐀y}} {{𝟘}} {{\uD801}}', null],
+    ['{{\u088F}} {{\u1ACF}}', null],
+    ['Bonjour, café 東京 👋 {{submissionCount}} {{submissionItems}}', null],
+    ['{{x-y}}{{submissionCount}}{{naïve}}{{wrong}}', 'naïve'],
+    ['{wrong} {{wrong} wrong}} {{', null],
+    ['{{{wrong}}}', 'wrong']
+  ];
+  for (const [content, unsupported] of examples) {
+    edit(body, '{{wrong}}');
+    save();
+    invalid(body, /{{wrong}}/);
+    edit(body, content);
+    if (unsupported) {
+      assert.deepEqual(validationState(body), expectedCorrection(unsupported), content);
+    } else {
+      corrected(body);
+      assert.equal(message.textContent, '', content);
+      assert.equal(status.textContent, '', content);
+    }
+    assert.deepEqual(writes, [], content);
+  }
+  edit(body, override.body);
+
   edit(body, '{{name}}');
   save();
   invalid(body, /unsupported placeholder {{name}}/);
+  edit(body, '{{naïve}}');
+  invalid(body, /unsupported placeholder {{naïve}}/);
   edit(subject, 'Other draft');
-  invalid(body, /{{name}}/);
+  invalid(body, /{{naïve}}/);
+  assert.equal(message.textContent, error.textContent);
+  assert.equal(status.textContent, error.textContent);
   reset('body');
   assert.equal(body.value, '  {{submissionItems}}\n  ');
   corrected(body);
@@ -125,14 +213,14 @@ fixture(async ({ load, get }) => {
   const canceled = controller.load({ action: 'reload' });
   invalid(body, /{{unknown}}/);
   get('#settings-cancel-loading').click();
-  edit(body, '{{retained}}');
+  edit(body, '{{retenu‿é}}');
   delayed.resolve(response(settings()));
   assert.equal(await canceled, false);
-  invalid(body, /{{retained}}/);
+  invalid(body, /{{retenu‿é}}/);
   assert.match(message.textContent, /canceled/);
   read = () => response({}, 503);
   assert.equal(await controller.load({ action: 'reload' }), false);
-  invalid(body, /{{retained}}/);
+  invalid(body, /{{retenu‿é}}/);
   const failure = message.textContent, recovery = get('#settings-save-detail').textContent;
   assert.match(recovery, /Try Reload again/);
   edit(body, 'Corrected');

@@ -1540,6 +1540,94 @@ async function runCampaign2Editor(page, axeSource, args, report, saveSettings, r
     assert.equal(await page.locator('[data-setting-key="postmarkToken"] .settings-override-toggle').count(), 0);
   };
 
+  await page.locator('#settings-nav-templates').click();
+  const scope = await page.locator('#settings-scope').inputValue();
+  const beforeUnicode = await read(scope);
+  const weeklyKey = 'staff_weekly_summary';
+  const weekly = page.locator(`[data-template-key="${weeklyKey}"]`);
+  await weekly.locator('[data-template-toggle]').press('Enter');
+  const weeklyBody = weekly.locator('[data-template-field="body"]');
+  const weeklySubject = weekly.locator('[data-template-field="subject"]');
+  const correction = weekly.locator('.settings-template-error');
+  const errorId = await correction.getAttribute('id');
+  const save = page.locator('#settings-save');
+  const posts = [];
+  const recordPost = request => {
+    if (request.method() === 'POST' && new URL(request.url()).pathname === '/api/asap/staff/settings') {
+      posts.push(request.postDataJSON());
+    }
+  };
+  const checkCorrection = async (field, help, key) => {
+    const expected = `Weekly action summary: unsupported placeholder {{${key}}}.`;
+    assert.equal(await correction.textContent(), expected);
+    assert.equal(await field.getAttribute('aria-invalid'), 'true');
+    assert.equal(await field.getAttribute('aria-describedby'), [help, errorId].filter(Boolean).join(' '));
+    assert.equal(await page.locator('#settings-message').textContent(), expected);
+    assert.equal(await page.locator('#app-status').textContent(), expected);
+    assert.deepEqual(posts, []);
+  };
+  page.on('request', recordPost);
+  try {
+    const subjectHelp = await weeklySubject.getAttribute('aria-describedby');
+    const bodyHelp = await weeklyBody.getAttribute('aria-describedby');
+    const picker = weekly.locator('.template-placeholder-trigger').first();
+    const helpId = await picker.getAttribute('aria-describedby');
+    assert.ok(helpId);
+    assert.match(await page.locator(`#${helpId}`).textContent(), /{{recipientName}}/);
+    const originalSubject = await weeklySubject.inputValue();
+    await weeklySubject.fill('{{naïve}}');
+    await save.click();
+    await checkCorrection(weeklySubject, subjectHelp, 'naïve');
+    await weeklySubject.fill('{{nai\u0308ve}}');
+    await checkCorrection(weeklySubject, subjectHelp, 'nai\u0308ve');
+    if (scope === 'system') {
+      await weeklySubject.fill(originalSubject);
+    } else {
+      // Retyping the inherited value would deliberately pin it in the library.
+      await weekly.locator('[data-template-status="subject"] .settings-use-system').press('Enter');
+    }
+    assert.equal(await weeklySubject.inputValue(), originalSubject);
+    assert.equal(await weeklySubject.getAttribute('aria-invalid'), null);
+    assert.equal(await weeklySubject.getAttribute('aria-describedby'), subjectHelp);
+    assert.equal(await correction.textContent(), '');
+    assert.deepEqual(posts, []);
+
+    await weeklyBody.fill('{{wrong}}');
+    await save.click();
+    await checkCorrection(weeklyBody, bodyHelp, 'wrong');
+    await weeklyBody.fill('{{東京}}');
+    await checkCorrection(weeklyBody, bodyHelp, '東京');
+    await save.click();
+    await checkCorrection(weeklyBody, bodyHelp, '東京');
+    assert.deepEqual(await read(scope), beforeUnicode, 'Blocked saves preserve the accepted Settings state.');
+
+    const validBody = 'Résumé — 東京 {{submissionCount}} {{x-y}} {{𐐀}}';
+    await weeklyBody.fill(validBody);
+    assert.equal(await weeklyBody.getAttribute('aria-invalid'), null);
+    assert.equal(await weeklyBody.getAttribute('aria-describedby'), bodyHelp);
+    assert.equal(await picker.getAttribute('aria-describedby'), helpId);
+    assert.equal(await correction.textContent(), '');
+    assert.equal(await page.locator('#settings-message').textContent(), '');
+    assert.equal(await page.locator('#app-status').textContent(), '');
+    assert.deepEqual(posts, [], 'Corrections alone never dispatch a Save.');
+    if (scope === 'system') {
+      await decideConfirmation(page, () => page.locator('#settings-discard').click(), dialog => dialog.accept());
+      await page.locator('#settings-discard').waitFor({ state: 'hidden' });
+      assert.deepEqual(posts, []);
+    } else {
+      const source = beforeUnicode.stored.configuredSystem.templates.find(item => item.templateKey === weeklyKey);
+      const payload = await saveSettings();
+      assert.equal(posts.length, 1);
+      assert.deepEqual(payload.templates, [{ templateKey: weeklyKey, sourceTemplateId: source.id, body: validBody }]);
+      const saved = (await read(scope)).stored.libraryOverride.templates.find(item => item.templateKey === weeklyKey);
+      assert.equal(saved.body, validBody);
+      assert.equal(saved.subject, null);
+    }
+  } finally {
+    page.off('request', recordPost);
+  }
+  report.unicodeTemplateValidation = true;
+
   if (args.mode === 'campaign2-library-admin') {
     await assertLibraryContext();
     assert.equal(await page.locator('[data-settings-system-shortcut]:visible').count(), 0);
