@@ -230,12 +230,14 @@ export function createEmailHistory({ root, sessionIdentity, currentEntry = () =>
     if (filters.search) searches.set(entry, { scope: filters.scope, search: filters.search });
     else searches.delete(entry);
   }
+  function savedSearch() {
+    const saved = entry?.isRetained() && sessionIdentity.isCurrent(owner) && searches.get(entry);
+    return saved?.scope === filters.scope ? saved.search : '';
+  }
   function acceptPush() {
-    const next = currentEntry();
-    // A new Operations entry keeps the visible filters, unless their owner
-    // was itself on the forward branch that this navigation just discarded.
-    if (entry && !entry.isRetained()) filters.search = dom.search.value = '';
-    entry = next;
+    // A section push adopts the mounted query, including any read in progress.
+    // It can displace the previous entry without retiring the visible view.
+    entry = currentEntry();
     rememberSearch();
   }
   function setStaff(staff) {
@@ -251,8 +253,7 @@ export function createEmailHistory({ root, sessionIdentity, currentEntry = () =>
     if (sessionIdentity.preferences()?.role !== 'super_admin' || !validScope(filters.scope)) filters.scope = defaults().scope;
     if (restore) {
       entry = currentEntry();
-      const saved = sessionIdentity.isCurrent(owner) && searches.get(entry);
-      filters.search = saved?.scope === filters.scope ? saved.search : '';
+      filters.search = savedSearch();
     } else rememberSearch();
     if (!statuses.includes(filters.status)) filters.status = '';
     if (!types.some(type => type.value === filters.type)) filters.type = '';
@@ -474,7 +475,15 @@ export function createEmailHistory({ root, sessionIdentity, currentEntry = () =>
     setBlocked(value) { if (blocked !== value) { blocked = value; render(); } },
     setStaff, acceptPush,
     activate() { active = true; entry ??= currentEntry(); },
-    deactivate() { active = false; window.clearTimeout(searchTimer); clearProjection(); },
+    deactivate() {
+      active = false; window.clearTimeout(searchTimer); clearProjection();
+      filters.search = dom.search.value = '';
+    },
+    resume() {
+      // Only a retained entry can supply a search after leaving Operations.
+      filters.search = dom.search.value = savedSearch();
+      acceptPush();
+    },
     invalidate: clearProjection,
     dispose() { disposed = true; active = false; setStaff(null); events.abort(); }
   };

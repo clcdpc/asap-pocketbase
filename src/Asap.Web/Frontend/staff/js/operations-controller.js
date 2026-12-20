@@ -1132,7 +1132,11 @@ export function createOperationsController({ root, sessionIdentity, announce, on
     },
     deactivate() { active = false; audit.deactivate(); emailHistory.deactivate(); emailTest.invalidate(); testSnapshot = null; clearOperations(); reads.begin('operations').abort(); },
     invalidate() { audit.invalidate(); emailTest.invalidate(); testSnapshot = null; clearOperations(); reads.begin('operations').abort(); },
-    refreshOnEntry() { emailHistory.acceptPush(); return loadOperations(); },
+    refreshOnEntry({ previous } = {}) {
+      // Reselecting Operations refreshes the accepted view without pushing an entry.
+      if (previous !== 'operations') emailHistory.resume();
+      return loadOperations();
+    },
     refresh: loadOperations, run: runOperation,
     inspectDeparture,
     signedOut() { active = false; setStaff(null); },

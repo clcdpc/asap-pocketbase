@@ -105,7 +105,7 @@ export function createWorkflowApp() {
         currentScope: () => settings.currentScope(), currentPanel: () => settings.currentPanel() },
       operations: { activate: () => operations.activate(router.requested().stage === 'operations' ? router.requested().operations : undefined), deactivate: () => operations.deactivate(),
         currentRoute: () => operations.currentRoute(),
-        refresh: options => operations.refresh(options), refreshOnEntry: () => operations.refreshOnEntry() },
+        refresh: options => operations.refresh(options), refreshOnEntry: options => operations.refreshOnEntry(options) },
       profile: { activate: () => profile.activate(), deactivate: () => profile.deactivate() },
       analytics: { activate: () => analytics.activate(), deactivate: () => analytics.deactivate(),
         refresh: () => analytics.refresh(), refreshOnEntry: () => analytics.refresh() },

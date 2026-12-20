@@ -130,11 +130,11 @@ async function main() {
     return { promise, release };
   }
 
-  async function holdGet(page, pathname) {
+  async function holdRead(page, pathname, method = 'GET') {
     const arrived = createGate(), held = createGate(), done = createGate();
     const match = url => url.origin === origin && url.pathname === pathname;
     await page.route(match, async route => {
-      assert.equal(route.request().method(), 'GET');
+      assert.equal(route.request().method(), method);
       const response = await route.fetch();
       assert.equal(response.status(), 200);
       arrived.release();
@@ -620,14 +620,14 @@ async function main() {
     const focusedReference = () => adminPage.evaluate(() => document.activeElement.dataset.emailReference || null);
     const afterQueue = {};
     for (const gesture of ['Enter', 'Escape', 'move', 'opening']) {
-      const queue = await holdGet(adminPage, '/api/asap/staff/workflow/queues');
+      const queue = await holdRead(adminPage, '/api/asap/staff/workflow/queues');
       await readAfter(adminPage, () => adminPage.locator('#refresh-operations').click());
       await queue.reached();
       assert.equal(await adminPage.locator('#refresh-operations').isDisabled(), true);
       await opener.press('Enter');
       await panel.getByText('Email details loaded.').waitFor();
       assert.equal(await adminPage.evaluate(() => document.activeElement.id), 'email-detail-close');
-      const transfer = gesture === 'opening' ? await holdGet(adminPage, titlePath) : null;
+      const transfer = gesture === 'opening' ? await holdRead(adminPage, titlePath) : null;
       if (transfer) {
         await panel.getByRole('link').press('Enter');
         await transfer.reached();
@@ -672,7 +672,7 @@ async function main() {
     // ownership. Page two is valid for both nonempty terms, so a stale page
     // cannot be hidden by the server's page clamp.
     for (const mode of ['control', 'search', 'sort', 'empty']) {
-      const pending = await holdGet(adminPage, titlePath);
+      const pending = await holdRead(adminPage, titlePath);
       await adminPage.goForward({ waitUntil: 'commit' });
       await pending.reached();
       const target = adminPage.url(), marker = await adminPage.evaluate(() => history.state.asapStaff);
@@ -771,6 +771,61 @@ async function main() {
     await assertPageState(adminPage, fromWorkflow.data, 2);
     assert.deepEqual(fromWorkflow.data.items.map(item => item.id), original.items.map(item => item.id));
     report.races.privateSearchAndReturn = true;
+
+    // A section push while Back is preparing the request replaces the browser
+    // entry, but the visible search still owns its results and any pending read.
+    const operation = byAddress.data.items.find(item => item.canRetry).id;
+    for (const term of [operation, address]) {
+      await adminPage.locator('[data-email-reference]').first().press('Enter');
+      await panel.getByRole('link', { name: `Open request #${expected.requestId}` }).click();
+      await adminPage.locator('#request-dialog[open]').waitFor();
+      await adminPage.locator('#request-' + expected.requestId + '-activity-tab').click();
+      await readAfter(adminPage, () => adminPage.getByRole('button',
+        { name: 'Open email operation ' + operation, exact: true }).first().click(),
+        url => url.searchParams.get('reference') === operation);
+      const all = await readAfter(adminPage, () => adminPage.locator('#email-reference-clear').click());
+      assert.equal(all.data.count, 528);
+      const pending = term === address ? await holdRead(adminPage, '/api/asap/staff/email-operations/search', 'POST') : null;
+      let filtered;
+      if (pending) {
+        await input.fill(term);
+        await pending.reached();
+      } else filtered = await readAfter(adminPage, () => input.fill(term));
+      const back = await holdRead(adminPage, titlePath);
+      await adminPage.goBack({ waitUntil: 'commit' });
+      await back.reached();
+      assert.equal(new URL(adminPage.url()).searchParams.get('request'), expected.requestId);
+      if (pending) await adminPage.locator('#operations-workflow-tab').click();
+      await adminPage.locator('#operations-email-tab').click();
+      const pushed = await input.inputValue();
+      await back.release();
+      if (pending) {
+        assert.equal(await adminPage.locator('#email-operations-table').getAttribute('aria-busy'), 'true');
+        assert.match(await adminPage.locator('#email-history-status').textContent(), /Loading email history/);
+        assert.equal(await adminPage.locator('[data-email-reference], [data-email-retry-id]').count(), 0);
+        filtered = await readAfter(adminPage, () => pending.release());
+      }
+      await adminPage.waitForLoadState('networkidle');
+      assert.equal(pushed, term);
+      assert.equal(await input.inputValue(), term);
+      assert.deepEqual(filtered.response.request().postDataJSON(), { search: term });
+      assert.equal(filtered.data.count, pending ? 28 : 1);
+      await assertPageState(adminPage, filtered.data, 1);
+      assert.equal(await adminPage.locator('#email-history-status').textContent(), '');
+      assert.equal(await adminPage.locator('#request-dialog[open]').count(), 0);
+      assert.equal(new URL(adminPage.url()).searchParams.get('opSection'), 'email');
+      assert.doesNotMatch(await adminPage.evaluate(() => JSON.stringify([location.href, history.state, sessionStorage, localStorage])),
+        /history\.reader|emailSearch/);
+      assert.deepEqual(await adminPage.locator('[data-email-reference]').allTextContents(),
+        pending ? byAddress.data.items.map(item => item.id) : [operation]);
+      assert.ok(await adminPage.locator(`[data-email-retry-id="${operation}"]`).isEnabled());
+      await adminPage.locator(`[data-email-reference="${operation}"]`).press('Enter');
+      await panel.getByText('Email details loaded.').waitFor();
+      assert.equal(await panel.locator('#email-detail-title').textContent(), 'Email ' + operation);
+      await adminPage.keyboard.press('Escape');
+      assert.equal(await focusedReference(), operation);
+    }
+    report.races.supersededBack = true;
 
     const extension = path.join(__dirname, 'native-zoom-extension');
     const zoomContext = await chromium.launchPersistentContext(path.join(artifacts, 'native-zoom-profile'), {
