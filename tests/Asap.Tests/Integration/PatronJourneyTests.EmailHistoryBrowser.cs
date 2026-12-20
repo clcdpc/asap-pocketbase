@@ -23,8 +23,8 @@ public sealed partial class PatronJourneyTests
         {
             var original = (await ReadEmailHistoryAsync(EmailHistoryLibrary))
                 .Where(item => item.Status == "failed" && item.LastErrorCode == "mail_not_configured")
-                .OrderByDescending(item => item.CreatedUtc).ThenByDescending(item => item.Id).Take(3).ToArray();
-            Assert.HasCount(3, original);
+                .OrderByDescending(item => item.CreatedUtc).ThenByDescending(item => item.Id).Take(5).ToArray();
+            Assert.HasCount(5, original);
             var ids = original.Select(item => item.Id).ToArray();
             var root = Path.GetDirectoryName(TestArtifactPaths.FindRepositoryFile("Asap.sln"))!;
             var configuredArtifacts = Environment.GetEnvironmentVariable("ASAP_EMAIL_RETRY_BROWSER_ARTIFACTS");
@@ -43,12 +43,17 @@ public sealed partial class PatronJourneyTests
             Assert.AreEqual(0, report.RootElement.GetProperty("externalRequests").GetInt32());
             Assert.AreEqual(0, report.RootElement.GetProperty("pageErrors").GetArrayLength());
             Assert.AreEqual(0, report.RootElement.GetProperty("violations").GetArrayLength());
-            Assert.AreEqual(3, report.RootElement.GetProperty("writes").GetArrayLength());
-            Assert.AreEqual(3, report.RootElement.GetProperty("scenarios").GetArrayLength());
+            Assert.AreEqual(ids.Length, report.RootElement.GetProperty("writes").GetArrayLength());
+            var scenarios = report.RootElement.GetProperty("scenarios");
+            Assert.AreEqual(ids.Length, scenarios.GetArrayLength());
             var current = (await ReadEmailHistoryAsync(EmailHistoryLibrary)).Where(item => ids.Contains(item.Id)).ToArray();
+            Assert.HasCount(ids.Length, current);
             foreach (var row in current)
             {
                 var before = original.Single(item => item.Id == row.Id);
+                var scenario = scenarios.EnumerateArray().Single(item =>
+                    item.GetProperty("id").GetString() == row.Id.ToString(CultureInfo.InvariantCulture));
+                Assert.AreEqual(Convert.ToBase64String(before.RowVersion), scenario.GetProperty("version").GetString());
                 Assert.AreEqual("pending", row.Status);
                 Assert.IsNull(row.LastErrorCode);
                 Assert.AreEqual(before.AttemptCount, row.AttemptCount);

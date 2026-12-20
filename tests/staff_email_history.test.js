@@ -126,10 +126,16 @@ const pageOf25 = url => page(url, Array.from({ length: 25 }, (_, i) =>
           deliveryMode: 'postmark', state: 'ready', configurationVersion: 'A'.repeat(64) } };
         throw new Error('Unexpected request');
       } });
+    let preparing, detail;
+    const presented = [];
     const navigation = createNavigationController({ router, sessionIdentity: identity,
       getFeatures: () => [{ key: 'operations', inspectDeparture: controller.inspectDeparture }],
       announce() {}, present() {}, closeTransient() {}, onContextChanged() {}, onInvalidate: controller.invalidate,
-      views: { profile: {}, operations: {
+      views: { profile: {}, queue: {
+        prepareDetail(id) { preparing.resolve(id); return detail.promise; },
+        prepare: async () => ({ scope: '2', isCurrent: () => true, accept() {} }),
+        presentDetail: target => presented.push(target.request.id)
+      }, operations: {
         activate: () => controller.activate(router.requested().stage === 'operations' ? router.requested().operations : undefined),
         deactivate: controller.deactivate, currentRoute: controller.currentRoute,
         refresh: controller.refresh, refreshOnEntry: controller.refreshOnEntry
@@ -139,14 +145,15 @@ const pageOf25 = url => page(url, Array.from({ length: 25 }, (_, i) =>
     history.replaceState(null, '', '/staff/?stage=operations&opSection=email&emailScope=2');
     let traversed;
     const activate = async () => assert.equal(await navigation.navigateFromUrl(), true);
-    router.start(() => traversed(activate()));
+    router.start(() => traversed(navigation.navigateFromUrl()));
     controller.setStaff(identity.accept(admin)); await activate();
+    const traverse = delta => new Promise((resolve, reject) => {
+      const timeout = setTimeout(() => reject(new Error('Operations history traversal did not occur')), 3000);
+      traversed = activation => { clearTimeout(timeout); resolve(activation); };
+      history.go(delta);
+    });
     const visit = async delta => {
-      await new Promise((resolve, reject) => {
-        const timeout = setTimeout(() => reject(new Error('Operations history traversal did not occur')), 3000);
-        traversed = activation => { clearTimeout(timeout); resolve(activation); };
-        history.go(delta);
-      });
+      assert.equal(await traverse(delta), true);
       assert.doesNotMatch(JSON.stringify([dom.window.location.href, history.state, dom.window.sessionStorage,
         dom.window.localStorage, controller.currentRoute()]), /alpha|beta|emailSearch/);
       return [input.value, reads.at(-1).term,
@@ -159,6 +166,50 @@ const pageOf25 = url => page(url, Array.from({ length: 25 }, (_, i) =>
     const workflow = () => get('#operations-workflow-tab').click();
     const email = () => get('#operations-email-tab').click();
 
+    // The browser moves before the title read settles. A replacement belongs
+    // to the mounted Email entry. A new tab push supersedes the traversal.
+    for (const outcome of ['rejected', 'back', 'workflow']) {
+      type(first); await controller.refresh();
+      router.pushRequest('11', 'suggestion', { scope: '2' }); router.remember();
+      assert.deepEqual(await visit(-1), [first, first, ['31']]);
+      preparing = Promise.withResolvers(); detail = Promise.withResolvers();
+      const forward = traverse(1);
+      assert.equal(await Promise.race([preparing.promise, forward]), '11');
+      const waiting = dom.window.location.href, marker = history.state.asapStaff;
+      assert.ok(marker.detailOrigin);
+      type(second);
+      const sort = get('#email-sort');
+      sort.value = 'oldest'; sort.dispatchEvent(new dom.window.Event('change')); await settle();
+      assert.equal(get('[data-email-reference]').dataset.emailReference, '29');
+      assert.equal(dom.window.location.href, waiting);
+      assert.deepEqual(history.state.asapStaff, marker);
+      assert.doesNotMatch(JSON.stringify([router.snapshot(), history.state, dom.window.sessionStorage,
+        dom.window.localStorage]), /alpha|beta|emailSearch/);
+      const restored = outcome === 'rejected' ? new Promise((resolve, reject) => {
+        const timeout = setTimeout(() => reject(new Error('Rejected traversal did not return to Email')), 3000);
+        dom.window.addEventListener('popstate', () => { clearTimeout(timeout); resolve(); }, { once: true });
+      }) : null;
+      if (outcome === 'back') assert.deepEqual(await visit(-1), [second, second, ['29']]);
+      if (outcome === 'workflow') workflow();
+      detail.resolve(outcome === 'rejected' ? null : {
+        request: { id: '11', status: 'suggestion', libraryOrgId: 2 }, isCurrent: () => true
+      });
+      assert.equal(await forward, false);
+      await restored;
+      assert.equal(router.busy(), false);
+      assert.deepEqual(presented, [], 'A superseded or rejected request cannot open');
+      if (outcome === 'workflow') {
+        assert.equal(router.requested().operations.section, 'workflow');
+        assert.deepEqual(await visit(-2), [second, second, ['29']]);
+      }
+      assert.equal(router.requested().operations.section, 'email');
+      assert.equal(router.requested().operations.email.sort, 'oldest');
+      assert.equal(router.snapshot().href, dom.window.location.href);
+      assert.equal(input.value, second);
+      assert.deepEqual(reads.at(-1), { scope: '2', term: second });
+      assert.equal(get('[data-email-reference]').dataset.emailReference, '29');
+      sort.value = 'newest'; sort.dispatchEvent(new dom.window.Event('change')); await settle();
+    }
     type('31'); await controller.refresh();
     workflow();
     const fromWorkflow = await visit(-1);

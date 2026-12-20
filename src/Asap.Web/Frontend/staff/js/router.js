@@ -71,9 +71,9 @@ export function createRouter() {
   // Private view state can use an entry as a weak key. A replacement keeps
   // that identity. A push after Back retires every displaced forward entry.
   const entries = [];
+  const pendingOperations = new WeakMap();
   let entrySession = null;
-  function currentEntry() {
-    const marker = window.history.state?.asapStaff;
+  function entryFor(marker) {
     if (!marker) return null;
     if (entrySession !== marker.session) {
       entries.length = 0;
@@ -86,6 +86,7 @@ export function createRouter() {
     }
     return entries[index];
   }
+  function currentEntry() { return entryFor(window.history.state?.asapStaff); }
 
   function initializeStaffHistory() {
     if (!window.history.state?.asapStaff) {
@@ -185,6 +186,10 @@ export function createRouter() {
   }
 
   function remember() { accepted = Object.freeze(staffHistorySnapshot()); }
+  function atEntry(snapshot) {
+    const current = window.history.state?.asapStaff, prior = snapshot.state?.asapStaff;
+    return current?.session === prior?.session && current?.index === prior?.index;
+  }
   function replaceAcceptedQueue(stage, context) {
     const source = accepted || staffHistorySnapshot();
     const route = parseStaffRoute(source.href);
@@ -193,9 +198,8 @@ export function createRouter() {
       : replaceStageUrl(source.href, stage, context), source.href);
     url.searchParams.set('stage', stage);
     applyQueueContext(url, stage, context);
-    const current = window.history.state?.asapStaff, prior = source.state?.asapStaff;
-    if (current?.session === prior?.session && current?.index === prior?.index) {
-      writeHistory(historyPath(url), true, prior?.detailOrigin); remember();
+    if (atEntry(source)) {
+      writeHistory(historyPath(url), true, source.state?.asapStaff?.detailOrigin); remember();
     } else {
       // A traversal is still validating against this source. Update its accepted
       // entry, then let rejection restore that entry without rewriting the target.
@@ -221,11 +225,26 @@ export function createRouter() {
     pushSettingsPanel: pushSettingsPanelParameter, pushSettingsScope: pushSettingsScopeParameter,
     pushSettingsRoute: pushSettingsRouteParameter,
     pushOperationsRoute(context, { replace = false } = {}) {
-      writeHistory(replaceStageUrl(window.location.href, 'operations', { operations: context }), replace); remember();
+      const source = replace ? accepted : null;
+      const path = replaceStageUrl(source?.href ?? window.location.href, 'operations', { operations: context });
+      if (source?.state?.asapStaff && !atEntry(source)) {
+        // The mounted view still owns its edits while a traversal validates.
+        // Leave the target and its detail origin intact. The source may next
+        // be reached by rejection, Back or closing the accepted request.
+        pendingOperations.set(entryFor(source.state.asapStaff), path);
+        accepted = Object.freeze({ ...source, href: new URL(path, source.href).href });
+        return;
+      }
+      writeHistory(path, replace); remember();
     },
     start(onTraversal) {
       initializeStaffHistory(); remember();
       window.addEventListener('popstate', () => {
+        const entry = currentEntry(), path = pendingOperations.get(entry);
+        if (path) {
+          window.history.replaceState(window.history.state, '', path);
+          pendingOperations.delete(entry);
+        }
         if (restoring) {
           const current = window.history.state?.asapStaff;
           const target = accepted?.state?.asapStaff;

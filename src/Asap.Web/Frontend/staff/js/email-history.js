@@ -186,8 +186,20 @@ export function createEmailHistory({ root, sessionIdentity, currentEntry = () =>
       : [{ value: own, label: libraries.find(item => String(item.id) === own)?.name || 'My library' }], filters.scope);
     dom.scope.disabled = sessionIdentity.preferences()?.role !== 'super_admin';
   }
+  function focusedReference() {
+    if (!active || !isVisible() || !sessionIdentity.isCurrent(owner)) return null;
+    const focused = document.activeElement;
+    if (selected && dom.detail.contains(focused)) return selected.id;
+    const id = dom.results.contains(focused) && focused.dataset.emailReference;
+    return canonicalId(id) ? id : null;
+  }
+  function focusReference(id) {
+    (dom.results.querySelector(`[data-email-reference="${id}"]`) || dom.results).focus();
+  }
   function clearProjection(message = 'Email history has not been loaded for this context.') {
+    const reference = focusedReference();
     closeDetail(false);
+    if (reference) dom.results.focus();
     revision++;
     onInvalidate();
     reads.begin('history').abort(); projection = null; failure = null; invalidFilters = false;
@@ -196,6 +208,7 @@ export function createEmailHistory({ root, sessionIdentity, currentEntry = () =>
     dom['history-status'].textContent = ''; dom['history-status'].classList.remove('error');
     dom.prev.disabled = true; dom.next.disabled = true;
     scopeChoices(); choices(dom.type, [{ value: '', label: 'All types' }, ...types], filters.type);
+    return reference;
   }
   function sync() {
     for (const field of fields.filter(field => field !== 'scope')) dom[field].value = filters[field];
@@ -257,7 +270,7 @@ export function createEmailHistory({ root, sessionIdentity, currentEntry = () =>
     dom['detail-content'].replaceChildren();
     dom['detail-status'].textContent = '';
     if (restore && active && isVisible() && sessionIdentity.isCurrent(owner)) {
-      (dom.results.querySelector(`[data-email-reference="${id}"]`) || dom.results).focus();
+      focusReference(id);
     }
   }
   async function openDetail(listed, rendered) {
@@ -342,10 +355,14 @@ export function createEmailHistory({ root, sessionIdentity, currentEntry = () =>
       body.append(tr);
     }
     if (!data.items.length) body.append(element('tr', {}, element('td', { colspan: '6', text: 'No email operations match these filters.' })));
+    // A queue or lock update must still reconcile every action. Only hand
+    // off focus from the anchor that this redraw is about to remove.
+    const reference = !selected && focusedReference();
     table.append(head, body); dom.results.replaceChildren(table);
+    if (reference) focusReference(reference);
   }
   async function retryWithFocus(listed, button) {
-    const capturedOwner = owner, captured = queryKey();
+    const capturedOwner = owner, captured = queryKey(), capturedEntry = entry;
     const restore = document.activeElement === button;
     let focusMoved = false;
     const moved = () => { focusMoved = true; };
@@ -357,7 +374,7 @@ export function createEmailHistory({ root, sessionIdentity, currentEntry = () =>
     } finally {
       document.removeEventListener('focusin', moved);
       if (restore && !focusMoved && !disposed && active && isVisible() && sessionIdentity.isCurrent(capturedOwner) &&
-          captured === queryKey() && document.activeElement === dom.results) {
+          capturedEntry === entry && captured === queryKey() && document.activeElement === dom.results) {
         const retry = [...dom.results.querySelectorAll('[data-email-retry-id]')]
           .find(control => control.dataset.emailRetryId === listed.id && !control.disabled);
         if (retry) retry.focus();
@@ -372,8 +389,10 @@ export function createEmailHistory({ root, sessionIdentity, currentEntry = () =>
     const pager = [dom.prev, dom.next].includes(focusedPager) && document.activeElement === focusedPager ? focusedPager : null;
     let focusMoved = false;
     const moved = () => { focusMoved = true; };
-    if (pager) { dom.results.focus(); document.addEventListener('focusin', moved); }
-    clearProjection('Loading email history…');
+    if (pager) dom.results.focus();
+    const capturedEntry = entry, previousQuery = projection?.query;
+    const reference = clearProjection('Loading email history…');
+    if (pager || reference) document.addEventListener('focusin', moved, { signal: events.signal });
     const load = reads.begin('history'), capturedOwner = owner, captured = queryKey();
     const current = () => load.isCurrent() && !disposed && active && sessionIdentity.isCurrent(capturedOwner) && captured === queryKey();
     dom['history-status'].textContent = 'Loading email history…'; dom.results.setAttribute('aria-busy', 'true');
@@ -417,8 +436,10 @@ export function createEmailHistory({ root, sessionIdentity, currentEntry = () =>
       document.removeEventListener('focusin', moved);
       // Accepted page clamping changes the route, while the same load still owns focus.
       if (load.isCurrent()) dom.results.removeAttribute('aria-busy');
-      if (pager && !focusMoved && load.isCurrent() && active && isVisible() && sessionIdentity.isCurrent(capturedOwner) && document.activeElement === dom.results) {
-        if (!pager.disabled) pager.focus();
+      if ((pager || reference) && !focusMoved && load.isCurrent() && active && isVisible() &&
+          sessionIdentity.isCurrent(capturedOwner) && capturedEntry === entry && document.activeElement === dom.results) {
+        if (pager && !pager.disabled) pager.focus();
+        else if (reference && !failure && previousQuery === captured && captured === projection?.query) focusReference(reference);
         else dom.results.scrollIntoView?.({ block: 'start', inline: 'nearest' });
       }
       reads.finish('history', load.token);

@@ -130,6 +130,28 @@ async function main() {
     return { promise, release };
   }
 
+  async function holdGet(page, pathname) {
+    const arrived = createGate(), held = createGate(), done = createGate();
+    const match = url => url.origin === origin && url.pathname === pathname;
+    await page.route(match, async route => {
+      assert.equal(route.request().method(), 'GET');
+      const response = await route.fetch();
+      assert.equal(response.status(), 200);
+      arrived.release();
+      await held.promise;
+      try { await route.fulfill({ response }); }
+      finally { done.release(); }
+    });
+    return {
+      reached: () => waitForGate(arrived.promise, pathname),
+      async release() {
+        held.release();
+        await waitForGate(done.promise, pathname);
+        await page.unroute(match);
+      }
+    };
+  }
+
   async function readAfter(page, action, predicate = () => true, expectedStatus = 200) {
     const responsePromise = page.waitForResponse(response => listResponse(response) && predicate(new URL(response.url()), searchTerm(response.request())));
     await action();
@@ -593,6 +615,45 @@ async function main() {
     await panel.waitFor({ state: 'hidden' });
     assert.ok(await opener.evaluate(node => node === document.activeElement));
     await assertPageState(adminPage, retained, 2);
+    const titlePath = `/api/asap/staff/title-requests/${expected.requestId}`;
+    const input = adminPage.locator('#email-search');
+    const focusedReference = () => adminPage.evaluate(() => document.activeElement.dataset.emailReference || null);
+    const afterQueue = {};
+    for (const gesture of ['Enter', 'Escape', 'move', 'opening']) {
+      const queue = await holdGet(adminPage, '/api/asap/staff/workflow/queues');
+      await readAfter(adminPage, () => adminPage.locator('#refresh-operations').click());
+      await queue.reached();
+      assert.equal(await adminPage.locator('#refresh-operations').isDisabled(), true);
+      await opener.press('Enter');
+      await panel.getByText('Email details loaded.').waitFor();
+      assert.equal(await adminPage.evaluate(() => document.activeElement.id), 'email-detail-close');
+      const transfer = gesture === 'opening' ? await holdGet(adminPage, titlePath) : null;
+      if (transfer) {
+        await panel.getByRole('link').press('Enter');
+        await transfer.reached();
+      } else {
+        await adminPage.keyboard.press(gesture === 'Enter' ? 'Enter' : 'Escape');
+        await panel.waitFor({ state: 'hidden' });
+        assert.equal(await focusedReference(), retained.items[0].id);
+        if (gesture === 'move') await input.focus();
+      }
+      await queue.release();
+      await adminPage.locator('#refresh-operations:not([disabled])').waitFor();
+      assert.equal(await opener.count(), 1);
+      if (transfer) {
+        assert.ok(await panel.getByRole('link').evaluate(node =>
+          node === document.activeElement && node.getAttribute('aria-disabled') === 'true'));
+        const cancelled = adminPage.waitForEvent('requestfailed', request => new URL(request.url()).pathname === titlePath);
+        await adminPage.keyboard.press('Escape');
+        await panel.waitFor({ state: 'hidden' });
+        await transfer.release();
+        await cancelled;
+        assert.equal(await adminPage.locator('#request-dialog[open]').count(), 0);
+        assert.equal(new URL(adminPage.url()).searchParams.has('request'), false);
+      }
+      afterQueue[gesture] = await focusedReference() || await adminPage.evaluate(() => document.activeElement.id);
+    }
+    report.races.afterQueue = afterQueue;
     for (const returnAction of ['close', 'back']) {
       await opener.press('Enter');
       await panel.getByRole('link', { name: `Open request #${expected.requestId}` }).click();
@@ -607,6 +668,54 @@ async function main() {
       assert.equal(await adminPage.locator('#email-status').inputValue(), 'failed');
       assert.doesNotMatch(adminPage.url(), /history\.reader|emailSearch/);
     }
+    // Forward changes the browser position before the visible search loses
+    // ownership. Page two is valid for both nonempty terms, so a stale page
+    // cannot be hidden by the server's page clamp.
+    for (const mode of ['control', 'search', 'sort', 'empty']) {
+      const pending = await holdGet(adminPage, titlePath);
+      await adminPage.goForward({ waitUntil: 'commit' });
+      await pending.reached();
+      const target = adminPage.url(), marker = await adminPage.evaluate(() => history.state.asapStaff);
+      assert.equal(new URL(target).searchParams.get('request'), expected.requestId);
+      assert.ok(marker.detailOrigin);
+      assert.ok(await input.isEditable());
+      let source = retained, term = address, sort = 'newest';
+      if (mode !== 'control') {
+        term = mode === 'empty' ? 'private-recipient@example.org' : mode === 'sort' ? address : `#${expected.requestId}`;
+        source = (await readAfter(adminPage, () => input.fill(term), (_, search) => search === term)).data;
+        if (mode === 'sort' || mode === 'empty') {
+          sort = mode === 'sort' ? 'oldest' : 'newest';
+          source = (await readAfter(adminPage, () => adminPage.locator('#email-sort').selectOption(sort))).data;
+        }
+        assert.equal(source.page, 1);
+      }
+      assert.equal(source.count, mode === 'empty' ? 0 : 28);
+      assert.equal(adminPage.url(), target);
+      assert.deepEqual(await adminPage.evaluate(() => history.state.asapStaff), marker);
+      await pending.release();
+      await adminPage.locator('#request-dialog[open]').waitFor();
+      assert.equal(new URL(adminPage.url()).searchParams.get('request'), expected.requestId);
+      assert.deepEqual(await adminPage.evaluate(() => history.state.asapStaff.detailOrigin), marker.detailOrigin);
+      const returned = await readAfter(adminPage, () => mode === 'sort' ? adminPage.goBack() : adminPage.locator('#close-request').click());
+      assert.equal(searchTerm(returned.response.request()), term);
+      assert.equal(returned.query.get('page'), String(source.page));
+      assert.equal(returned.query.get('sort'), sort);
+      assert.equal(returned.query.get('status'), 'failed');
+      assert.equal(returned.data.count, source.count);
+      assert.equal(returned.data.page, source.page);
+      assert.deepEqual(returned.data.items.map(item => item.id), source.items.map(item => item.id));
+      assert.deepEqual(await adminPage.locator('[data-email-reference]').allTextContents(), source.items.map(item => item.id));
+      assert.equal(await input.inputValue(), term);
+      assert.equal(await adminPage.locator('#email-sort').inputValue(), sort);
+      assert.equal(await adminPage.locator('#email-status').inputValue(), 'failed');
+      assert.doesNotMatch(await adminPage.evaluate(() => JSON.stringify([location.href, history.state, sessionStorage, localStorage])),
+        /private-recipient|history\.reader|emailSearch/);
+    }
+    report.races.pendingForward = true;
+    await readAfter(adminPage, () => input.fill(address));
+    await nextPage(adminPage, 2);
+    const focused = retained.items[0].id;
+    assert.deepEqual(afterQueue, { Enter: focused, Escape: focused, move: 'email-search', opening: focused });
     const hidden = await readAfter(adminPage, () => adminPage.locator('#email-search').fill('private-recipient@example.org'),
       (_, search) => search === 'private-recipient@example.org');
     assert.equal(hidden.data.count, 0, 'The super-admin and unverified historical recipients are restricted.');
