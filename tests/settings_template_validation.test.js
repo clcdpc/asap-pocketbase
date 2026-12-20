@@ -465,6 +465,78 @@ fixture(async ({ load, get }) => {
   edit(subject, source.subject);
   await saveTemplate({ ...lineage, subject: source.subject });
 
+  const verifyStaffContent = async (target, acceptedRows) => {
+    for (const [field, role, label, sibling] of [[subject, 'subject', 'Subject', body], [body, 'body', 'Body', subject]]) {
+      const notice = 'Weekly action summary: ' + label + ' is required.';
+      const required = posts => assert.deepEqual(validationState(field), {
+        invalid: 'true', description: help.id + ' ' + error.id, inline: notice, notice, status: notice, posts
+      });
+      for (const [blank, content] of [['\u0085', '\uFEFF'], ['\u00A0', 'A'], [' \t\u0085\u2007\u2029', ' \u0085\uFEFF\u00A0 ']]) {
+        assert.equal(await controller.load(), true);
+        const before = writes.length;
+        edit(field, blank);
+        save();
+        await new Promise(resolve => setImmediate(resolve));
+        required(before);
+        edit(field, '{{unknown}}');
+        invalid(field, /unsupported placeholder {{unknown}}/);
+        edit(field, blank);
+        required(before);
+        edit(field, content);
+        corrected(field);
+        assert.equal(message.textContent, '');
+        assert.equal(status.textContent, '');
+        assert.equal(writes.length, before);
+        await saveTemplate({ ...target, [role]: content });
+      }
+
+      // A sparse sibling edit validates the retained or inherited raw value. Native
+      // Subject strips line breaks and Body displays CRLF as LF.
+      for (const accepted of acceptedRows) {
+        const original = accepted[role];
+        for (const value of ['\u0085', '\uFEFF']) {
+          accepted[role] = '\r\n' + value;
+          assert.equal(await controller.load(), true);
+          assert.equal(field.value, (role === 'body' ? '\n' : '') + value);
+          edit(sibling, draft);
+          if (value === '\u0085') {
+            const before = writes.length;
+            save();
+            await new Promise(resolve => setImmediate(resolve));
+            required(before);
+          } else {
+            await saveTemplate({ ...target, [sibling.dataset.templateField]: draft });
+          }
+        }
+        accepted[role] = original;
+      }
+    }
+  };
+  await verifyStaffContent(lineage, [override, source]);
+
+  // A reset rechecks the inherited content even though the operation writes null.
+  for (const [raw, blank] of [['\r\n\u0085', true], ['\r\n\uFEFF', false]]) {
+    source.subject = raw;
+    override.subject = 'Local';
+    assert.equal(await controller.load(), true);
+    const prior = writes.length;
+    edit(subject, '{{wrong}}');
+    save();
+    invalid(subject, /{{wrong}}/);
+    reset('subject');
+    assert.equal(writes.length, prior);
+    if (blank) {
+      invalid(subject, /Subject is required/);
+      save();
+      await new Promise(resolve => setImmediate(resolve));
+      assert.equal(writes.length, prior);
+      assert.equal(message.textContent, error.textContent);
+    } else {
+      corrected(subject);
+      await saveTemplate({ ...lineage, subject: null });
+    }
+  }
+
   controller.setStaff({ id: '21', tenantId: 'tenant', objectId: 'super', role: 'super_admin', organizationId: 1 });
   read = () => {
     const data = settings();
@@ -494,6 +566,19 @@ fixture(async ({ load, get }) => {
     edit(subject, draft);
     await saveTemplate({ templateKey, subject: draft });
   }
+  await verifyStaffContent({ templateKey }, [source]);
+
+  // The staff rule does not change patron template validation.
+  assert.equal(await controller.load(), true);
+  const patron = get('#email-submit-subject');
+  const prior = writes.length;
+  edit(patron, '\uFEFF');
+  edit(get('#email-submit-body'), 'Patron body');
+  save();
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(patron.getAttribute('aria-invalid'), 'true');
+  assert.match(message.textContent, /Subject is required/);
+  assert.equal(writes.length, prior);
   controller.dispose();
   console.log('Template corrections follow staff content, inherited resets, current notices and accepted reads');
 }).catch(error => { console.error(error); process.exitCode = 1; });
