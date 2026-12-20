@@ -324,7 +324,7 @@ async function verifyPolarisSettings(page, width, scope, scan, report) {
         page.on('request', request => {
           const url = new URL(request.url());
           if (request.method() === 'POST' && url.pathname === '/api/asap/staff/settings') staffSettingsPosts.push(url.pathname);
-          if (!isReadRequest(request) && url.pathname.startsWith('/api/asap/staff/')) apiWrites.push(url.pathname);
+          if (!isReadRequest(request, new URL(baseURL).origin) && url.pathname.startsWith('/api/asap/staff/')) apiWrites.push(url.pathname);
         });
         const quietFeedback = async () => {
           await page.waitForFunction(() => document.querySelector('#app-status').textContent === '');

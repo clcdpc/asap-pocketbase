@@ -46,7 +46,7 @@ public sealed partial class PatronJourneyTests
         var libraryTemplate = await StaffEmailTemplateCatalog.LoadEffectiveAsync(context, 2, key, CancellationToken.None);
         await transaction.RollbackAsync();
 
-        const string staffUrl = "https://staff.example.org/staff/";
+        const string staffUrl = "https://trusted.example.org/staff/";
         const string requestId = "9007199254740993", taskId = "9007199254740994";
         var task = key is StaffEmailTemplateCatalog.AdditionalCopyAssignment or StaffEmailTemplateCatalog.AdditionalCopyReminder;
         var stage = key == StaffEmailTemplateCatalog.PurchaseReminder ? "outstanding_purchase" : "suggestion";
@@ -56,17 +56,16 @@ public sealed partial class PatronJourneyTests
             Assert.AreEqual(Body(wording), template.Body);
             var delivery = weekly
                 ? StaffEmailTemplateRenderer.RenderWeekly(template, new StaffEmailWeeklyValues(
-                    2, staffUrl, "Casey Staff", "Library Two", new DateTime(2026, 11, 5), new DateTime(2026, 11, 12),
-                    1, [new(requestId, 2, "Example title", null, null, false, "suggestion")],
-                    0, [], 1, [new(taskId, 2, "Example copy", null, "123456", true, "additional_copies")],
-                    new(1, 0, 12), new(0, 1, 0)))
+                    orgId == "system" ? 1 : 2, staffUrl, "Casey Staff", "Library Two", new DateTime(2026, 11, 5), new DateTime(2026, 11, 12),
+                    0, [], 1, [new("9007199254740995", 2, "Example purchase", null, null, false, "outstanding_purchase")],
+                    0, [], new(0, 0, null), new(0, 0, null)))
                 : StaffEmailTemplateRenderer.RenderRequest(template, new StaffEmailRequestValues(
                     2, staffUrl, "Casey Staff", "Morgan Staff", "Casey Staff", "Library Two", requestId,
                     task ? taskId : null, stage, task ? "123456" : null, "Example title", null, "Print"));
-            var url = weekly ? staffUrl + "?stage=submitted&scope=2"
+            var url = weekly ? staffUrl + "?stage=submitted&scope=" + orgId
                 : task ? staffUrl + "?request=9007199254740994&stage=additional_copies&scope=2"
                 : staffUrl + "?request=9007199254740993&stage=" + stage + "&scope=2";
-            var detail = weekly ? "Orders: 0. Suggestions: 1/1/0/12. Tasks: 1/0/1/0" : "Media: Print";
+            var detail = weekly ? "Orders: 1. Suggestions: 0/0/0/. Tasks: 0/0/0/" : "Media: Print";
             Assert.AreEqual("Notice for Casey Staff", delivery.Subject);
             Assert.AreEqual($"{detail}\n{wording}: {url}", delivery.BodyText);
             Assert.AreEqual($"{detail}<br><a href=\"{url.Replace("&", "&amp;")}\">{wording.Replace("&", "&amp;")}</a>", delivery.BodyHtml);

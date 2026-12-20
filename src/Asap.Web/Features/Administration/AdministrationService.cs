@@ -51,25 +51,6 @@ public sealed partial class AdministrationService(
         IEnumerable<EffectiveExternalSearchProvider> providers, string? author) =>
         StaffSearchProvider.Resolve(providers, StaffEmailTemplateCatalog.ExampleTitle, StaffEmailTemplateCatalog.ExampleIdentifier, author);
 
-    internal async Task<(IReadOnlyList<StaffResearchLink> Links, AdministrationResult? Failure)> PreviewResearchLinksAsync(
-        CurrentStaff actor, LibraryScope scope, string? author, CancellationToken cancellationToken)
-    {
-        if (!TryResolveScope(actor, scope, out var organizationId, out var failure))
-        {
-            return ([], failure);
-        }
-        await using var context = await contextFactory.CreateDbContextAsync(cancellationToken);
-        await using var transaction = await context.Database.BeginTransactionAsync(System.Data.IsolationLevel.Serializable, cancellationToken);
-        if (organizationId != LibraryScope.SystemOrganizationId && !await context.Organizations.AnyAsync(
-                item => item.Id == organizationId && item.OrganizationCodeId == OrganizationAuthority.LibraryOrganizationCodeId, cancellationToken))
-        {
-            return ([], new AdministrationResult("organization_not_found"));
-        }
-        var providers = await PatronConfigurationService.LoadExternalSearchProvidersAsync(context, [organizationId], cancellationToken);
-        await transaction.CommitAsync(cancellationToken);
-        return (ExampleResearchLinks(providers[organizationId], author), null);
-    }
-
     public async Task<AdministrationResult> GetSettingsAsync(
         CurrentStaff actor,
         LibraryScope requestedScope,

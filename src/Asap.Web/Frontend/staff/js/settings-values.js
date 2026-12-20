@@ -13,6 +13,11 @@ export function property(value, key) {
   return source[pascal];
 }
 
+// Patron delivery inherits a field when .NET IsNullOrWhiteSpace is true.
+export function hasTemplateText(value) {
+  return typeof value === 'string' && /\P{White_Space}/u.test(value);
+}
+
 export function meaningful(value) {
   return value !== null && value !== undefined &&
     (typeof value !== 'string' || value.trim() !== '');

@@ -4,6 +4,7 @@ const fs = require('node:fs/promises');
 const path = require('node:path');
 const { chromium } = require('playwright');
 const { decideConfirmation, rejectNativeDialogs } = require('./confirmation.cjs');
+const { isEmailPreview } = require('../acceptance/helpers/staff-queue.cjs');
 const { openPatronCodeConfiguration, pickerGeometry } = require('../acceptance/helpers/workflow-settings.cjs');
 
 const sourceText = 'Prefix selected suffix';
@@ -3378,6 +3379,14 @@ async function runSourceComponents(artifacts) {
         const url = new URL(route.request().url());
         if (!['http://asap.test', 'https://asap.test'].includes(url.origin)) { external.push(url.href); return route.abort(); }
         if (url.pathname === '/api/asap/staff/session') return route.fulfill({ json: { authenticated: true, antiforgeryToken: 'fixture-token' } });
+        if (route.request().method() === 'POST' && isEmailPreview(route.request(), new URL(page.url()).origin)) {
+          // This source-only fixture inserts only the title token into otherwise literal drafts.
+          const { subject, body } = route.request().postDataJSON();
+          const bodyText = body.replaceAll('{{title}}', 'Example title');
+          const bodyHtml = bodyText.replaceAll('&', '&amp;').replaceAll('<', '&lt;').replaceAll('>', '&gt;')
+            .replaceAll('é', '&#xE9;').replaceAll('\n', '<br>');
+          return route.fulfill({ json: { subject: subject.replaceAll('{{title}}', 'Example title').trim(), bodyText, bodyHtml } });
+        }
         if (url.pathname === '/api/asap/staff/settings') {
           if (route.request().method() !== 'GET') {
             const body = route.request().postDataJSON();
@@ -4143,6 +4152,10 @@ async function runSourceComponents(artifacts) {
       await page.keyboard.press('Control+Shift+Z');
       assert.deepEqual(await body.evaluate(node => [node.value, node.selectionStart, node.selectionEnd]), typedBody);
       assert.equal(await footer.isVisible(), true);
+      const receiptCard = page.locator('[data-template-key="suggestion_submitted"]');
+      await receiptCard.locator('.settings-template-delivered-html').waitFor();
+      assert.equal(await receiptCard.locator('.settings-template-delivered-text').textContent(), typedBody[0]);
+      assert.equal(await body.evaluate(node => node === document.activeElement), true);
       await scan('first-dirty-body');
       await page.evaluate(() => window.accessibilitySettings.discardDraft());
       await page.locator('[data-template-key="suggestion_submitted"] [data-template-toggle]').press('Enter');

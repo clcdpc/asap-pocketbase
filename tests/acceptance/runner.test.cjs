@@ -322,6 +322,37 @@ async function dispatchProbe(t, { readOnly = false, writes = false, path: pathna
   return { dispatched, aborted, checks, metadata, report, directory };
 }
 
+test('only the exact local email-preview POST is a read throughout disposable runs', async t => {
+  const { isReadRequest, isEmailPreview } = require('./helpers/staff-queue.cjs');
+  const origin = 'https://fixture.test';
+  const path = '/api/asap/staff/settings/email-preview';
+  const preview = { url: () => origin + path, method: () => 'POST' };
+  assert.equal(isEmailPreview(preview, origin), true);
+  assert.equal(isEmailPreview(preview), false);
+  assert.equal(isReadRequest(preview), false);
+  assert.equal(isReadRequest(preview, origin), true);
+  assert.equal(isReadRequest(preview, origin + ':3000'), false);
+  for (const readOnly of [false, true]) {
+    const result = await dispatchProbe(t, { readOnly, path });
+    assert.equal(result.dispatched, 1);
+    assert.equal(result.aborted, 0);
+    assert.equal(result.checks, 1);
+    assert.deepEqual(result.metadata, []);
+    assert.equal(result.report.scenarios[0].status, 'PASS');
+  }
+  for (const [method, route] of [['PUT', path], ['PATCH', path], ['DELETE', path], ['POST', path + '/'],
+    ['POST', path + '-save'], ['POST', path + '?save=true'], ['POST', 'https://other.test' + path],
+    ['POST', '/api/asap/staff/settings'], ['POST', '/api/asap/staff/settings/reset']]) {
+    const request = { url: () => new URL(route, origin).href, method: () => method };
+    assert.equal(isEmailPreview(request, origin), false);
+    assert.equal(isReadRequest(request, origin), false);
+    const result = await dispatchProbe(t, { readOnly: true, method, path: route });
+    assert.equal(result.dispatched, 0);
+    assert.equal(result.aborted, 1);
+    assert.equal(result.report.scenarios[0].status, 'FAIL');
+  }
+});
+
 test('normal disposable runs permit Settings, Staff, other records and every mutation method without grants', async t => {
   for (const [method, pathname] of [['POST', '/api/asap/staff/settings'], ['PUT', '/api/asap/staff/users/999'],
     ['PATCH', '/api/asap/staff/users/27'], ['DELETE', '/api/asap/staff/users/27'],
