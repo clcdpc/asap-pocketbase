@@ -541,6 +541,7 @@ async function verifyPolarisSettings(page, width, scope, scan, report) {
 
           if (!await enabled.isChecked()) await enabled.check();
           await page.locator('#common-authors-options:not([hidden])').waitFor();
+          assert.equal(await page.locator('#common-creators-help').isVisible(), true);
         };
         const measureActions = async selector => page.locator(`${selector} > button`).evaluateAll(buttons => {
           const bounds = buttons.map(button => button.getBoundingClientRect());
@@ -586,6 +587,7 @@ async function verifyPolarisSettings(page, width, scope, scan, report) {
         };
         const auditPickerVariants = async state => {
           await openPatronCodeConfiguration(page);
+          assert.equal(await page.locator('#patron-codes-help').isVisible(), true);
           while (await page.locator('#patron-codes-editor button').count()) await page.locator('#patron-codes-editor button').first().click();
           await page.locator('#patron-code-eligibility-enabled').check();
           assert.equal(await page.locator('#patron-code-warning').isVisible(), true);
@@ -607,6 +609,14 @@ async function verifyPolarisSettings(page, width, scope, scan, report) {
           await discardSpacingDraft();
         };
         const measureSettingsHeader = async scope => {
+          const picker = page.getByRole('combobox', { name: 'Settings scope', exact: true });
+          const help = page.locator('#settings-scope-help');
+          assert.equal(await help.isVisible(), true, 'The current scope has persistent guidance.');
+          assert.equal(await help.innerText(), scope === 'system'
+            ? 'Configure shared settings and defaults for participating libraries. Individual libraries can customize supported settings.'
+            : 'Configure settings for this library. Changes override system defaults where supported. Library-specific items are managed separately.');
+          const box = await picker.boundingBox();
+          assert.ok((await help.boundingBox()).y >= box.y + box.height, 'Scope guidance follows the dropdown.');
           const message = page.locator('#settings-message');
           const originalMessage = await message.evaluate(node => ({ text: node.textContent, className: node.className }));
           try {
@@ -747,6 +757,7 @@ async function verifyPolarisSettings(page, width, scope, scan, report) {
                 const state = `audit-${scope}-${config.name}-${panel}`;
                 assert.equal(await page.locator('.settings-save-bar').isHidden(), true, state);
                 if (panel === 'workflow') {
+                  assert.equal(await page.locator('#providers-scope-help').isVisible(), true);
                   const label = 'Accept purchase suggestions from other libraries’ patrons';
                   const login = page.getByRole('checkbox', { name: label + (scope === 'system' ? ' by default' : ''), exact: true });
                   assert.equal(await login.isVisible(), true);
@@ -771,6 +782,7 @@ async function verifyPolarisSettings(page, width, scope, scan, report) {
                   assert.equal(await page.getByRole('checkbox', { name: 'Let patrons decline automatic holds', exact: true }).isVisible(), true);
                 }
                 if (panel === 'smtp') {
+                  assert.equal(await page.locator('#sender-scope-help').isVisible(), true);
                   const testEmail = page.locator('#settings-smtp > .settings-panel-heading');
                   assert.equal(await testEmail.getByText('Test emails use saved email settings.', { exact: true }).isVisible(), true);
                   assert.equal(await testEmail.getByRole('button', { name: 'Send test email', exact: true }).isVisible(), true);
@@ -803,6 +815,7 @@ async function verifyPolarisSettings(page, width, scope, scan, report) {
                   }
                 }
                 if (panel === 'staff') {
+                  assert.equal(await page.locator('#staff-roster-help').isVisible(), true);
                   const summary = page.locator('.settings-staff-summary').first();
                   if (await summary.count()) {
                     await summary.click(); await auditSpacing(`${state}-expanded`); await summary.click();
@@ -815,6 +828,14 @@ async function verifyPolarisSettings(page, width, scope, scan, report) {
                   await page.locator('#staff-add-cancel').click();
                 }
                 if (panel === 'patron') {
+                  const checkPatronHelp = async () => {
+                    for (const id of ['publication-options-help', 'material-formats-help', 'custom-fields-help', 'auto-claim-rules-help']) {
+                      assert.equal(await page.locator('#' + id).isVisible(), true, state + '/' + id);
+                    }
+                  };
+                  await checkPatronHelp();
+                  assert.equal(await page.locator('#material-formats-editor [data-material-field="label"]').first().isEditable(), true);
+                  assert.equal(await page.locator('#additional-fields-editor [data-domain-row], #format-claim-rules-editor [data-domain-row]').count(), 0);
                   if (['desktop', '390'].includes(config.name)) {
                     await verifyCollectionBorders(page, artifacts, state, scope === 'system');
                   }
@@ -854,12 +875,25 @@ async function verifyPolarisSettings(page, width, scope, scan, report) {
                   }
                   const rule = page.locator('#format-rules-editor [data-rule-toggle]').first();
                   await materialFormatsLayout(page);
-                  if (await rule.count()) { await rule.click(); await auditSpacing(`${state}-format-expanded`); await rule.click(); }
+                  if (await rule.count()) {
+                    await rule.click();
+                    const customRules = page.getByRole('group', { name: 'Custom field rules', exact: true });
+                    assert.match(await customRules.innerText(), scope === 'system'
+                      ? /Each library sets its own custom field requirements/
+                      : /Add a field under Custom fields/);
+                    await auditSpacing(`${state}-format-expanded`);
+                    await rule.click();
+                  }
                   if (scope !== 'system' && ['desktop', '390', 'css-200'].includes(config.name)) {
                     assert.equal(await page.locator('#add-publication-option').isEnabled(), true);
                     for (const button of ['#add-publication-option', '#add-material-format', '#add-custom-field', '#add-auto-claim-rule']) {
                       await page.locator(button).click();
                     }
+                    await checkPatronHelp();
+                    assert.equal(await page.locator('#additional-fields-editor [data-domain-row]').count(), 1);
+                    assert.equal(await page.locator('#format-claim-rules-editor [data-domain-row]').count(), 1);
+                    assert.equal(await page.locator('#format-rules-editor').getByText(/Add a field under Custom fields/).count(), 0);
+                    assert.equal(await page.locator('[data-custom-rule-property="mode"]').first().inputValue(), 'hidden');
                     const addRule = page.locator('#add-format-rule');
                     assert.equal(await addRule.isEnabled(), true, 'A new format makes Add rule available.');
                     await addRule.focus();
@@ -905,10 +939,24 @@ async function verifyPolarisSettings(page, width, scope, scan, report) {
                   }
                 }
                 if (panel === 'templates') {
+                  const checkRejectionHelp = async rows => {
+                    assert.equal(await page.locator('#email-templates-editor [data-domain-row]').count(), rows);
+                    const section = page.locator('#email-templates-editor').locator('..');
+                    assert.equal(await section.getByText('Additional rejection templates', { exact: true }).isVisible(), true);
+                    const paragraphs = section.locator(':scope > p:visible');
+                    assert.deepEqual((await paragraphs.allInnerTexts()).slice(0, 2), [
+                      'Create additional email templates for common rejection reasons. Staff can select these when rejecting a suggestion, and administrators can use them for automatic rejections.',
+                      'Templates added at System level are available across libraries. Templates added for a library are available only to that library.'
+                    ]);
+                    assert.match(await section.innerText(), /Insert placeholder.*descriptions and examples/);
+                    assert.equal(await page.locator('[data-template-key="rejected"] [data-template-toggle]').isVisible(), true);
+                  };
+                  await checkRejectionHelp(0);
                   const template = page.locator('#settings-template-editor [data-template-toggle]').first();
                   await template.click(); await auditSpacing(`${state}-expanded`); await template.click();
                   if (['desktop', '390', 'css-200'].includes(config.name)) {
                     await page.locator('#add-email-template').click();
+                    await checkRejectionHelp(1);
                     await auditSpacing(`${state}-additional-added`);
                     await discardSpacingDraft();
                   }

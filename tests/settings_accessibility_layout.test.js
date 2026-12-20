@@ -59,6 +59,8 @@ const { JSDOM } = require('jsdom');
     assert.strictEqual(document.getElementById('settings-message').parentElement, toolbar);
     assert.strictEqual(document.querySelector('#settings-scope-field > span').textContent, 'Settings scope');
     assert.strictEqual(document.getElementById('settings-scope').getAttribute('aria-label'), 'Settings scope');
+    assert.equal(document.getElementById('settings-scope').getAttribute('aria-describedby'), 'settings-scope-help');
+    assert.equal(header.nextElementSibling.id, 'settings-scope-help');
     assert.strictEqual(document.getElementById('settings-message').getAttribute('role'), 'status');
     assert.strictEqual(document.getElementById('settings-message').getAttribute('aria-live'), 'polite');
     const settingsSource = fs.readFileSync(path.join(frontendRoot, 'staff', 'js', 'settings.js'), 'utf8');
@@ -387,6 +389,8 @@ const { JSDOM } = require('jsdom');
       assert.match(toggle.getAttribute('aria-label'), /^Collapse Shared format label/);
       assert.deepStrictEqual([...panel.querySelectorAll('legend')].map(node => node.textContent),
         ['Message behavior', 'Field requirements', 'Custom field rules']);
+      assert.match(panel.querySelector('.settings-rule-custom-fields').closest('fieldset').textContent,
+        /Each library sets its own custom field requirements/);
       for (const control of panel.querySelectorAll('input,select,textarea')) {
         assert.ok(control.closest('label'), control.outerHTML);
       }

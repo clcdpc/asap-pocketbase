@@ -478,6 +478,39 @@ export function createSettingsController({
     logoPreviewGeneration += 1;
   }
 
+  function renderScopeHelp() {
+    const system = isSystem();
+    root.querySelector('#custom-fields-help').textContent = system
+      ? 'Custom fields are managed individually by each library. Select a library from the Settings scope dropdown to add or edit custom fields.'
+      : 'Add questions to this library’s suggestion form. New fields are hidden by default. Under Format rules, choose Optional or Required for each material format where you want the question to appear.';
+    root.querySelector('#material-formats-help').textContent = system
+      ? 'Set the default labels, visibility and order of existing formats here. To add a custom format, select a library from the Settings scope dropdown.'
+      : 'Customize the formats shown on this library’s suggestion form or add a format just for this library. Use Format rules to choose which fields patrons see for each format.';
+    root.querySelector('#auto-claim-rules-help').textContent = system
+      ? 'Each library manages its own auto-claim rules. Select a library from the Settings scope dropdown to add or edit rules.'
+      : 'Choose a material format and a staff member to automatically assign new requests for that format to them. You can set one rule per format.';
+    root.querySelector('#providers-scope-help').textContent = system
+      ? 'Add, remove and reorder search providers here. Each library can change a provider’s label, search URL and whether it’s enabled.'
+      : 'Change the label, search URL and enabled status of each provider for this library. Providers are added, removed and reordered at System level.';
+    root.querySelector('#publication-options-help').textContent = system
+      ? 'Each library can use the system list or maintain its own. A custom list replaces the entire system list for that library.'
+      : 'Use the system list or customize publication options for this library. A custom list replaces the entire system list.';
+    root.querySelector('#common-creators-help').textContent = system
+      ? 'Each library can use the system list or customize it. A library’s custom list replaces the entire system list for that library.'
+      : 'Use the system list or customize the list of creators for this library. A custom list replaces the entire system list.';
+    root.querySelector('#patron-codes-help').textContent = system
+      ? 'Each library can replace the system selection of allowed patron codes. Include every code you want to allow by default.'
+      : 'Choosing allowed patron codes for this library replaces the system selection. Include every code you want to allow.';
+    root.querySelector('#staff-roster-help').textContent = (system
+      ? 'Selecting a library filters the roster.'
+      : 'The roster is filtered to this library.') +
+      ' Changes apply directly to staff accounts. Resetting library settings does not reset staff accounts.';
+    root.querySelector('#sender-scope-help').textContent = (system
+      ? 'Each library can customize its sender name and email address.'
+      : 'Customize the sender name and email address for this library.') +
+      ' All libraries share the system’s Postmark connection.';
+  }
+
   function renderCrossLibraryHelp() {
     dom.crossLibraryLabel.textContent = 'Accept purchase suggestions from other libraries’ patrons' +
       (isSystem() ? ' by default' : '');
@@ -2928,6 +2961,7 @@ export function createSettingsController({
     setPolarisFields(polaris);
     for (const [key, id, kind] of WORKFLOW_FIELDS) writeControl(document.getElementById(id), property(workflow, key));
     dom.patronCodeConfiguration.open = dom.patronCodeEnabled.checked || keepPatronCodeOpen;
+    renderScopeHelp();
     renderCrossLibraryHelp();
     renderPromotionToms(data.promotionToms, systemWorkflow.excludedPromotionToms);
     setScopedFields(patron, PATRON_FIELDS);
@@ -4350,6 +4384,11 @@ export function createSettingsController({
       : 'system';
     state.scope = dom.scope.value;
     dom.scopeField.hidden = state.staff?.role !== 'super_admin';
+    const help = root.querySelector('#settings-scope-help');
+    const description = isSystem()
+      ? 'Configure shared settings and defaults for participating libraries. Individual libraries can customize supported settings.'
+      : 'Configure settings for this library. Changes override system defaults where supported. Library-specific items are managed separately.';
+    if (help.textContent !== description) help.textContent = description;
     updateScopeOptionLabels();
   }
 

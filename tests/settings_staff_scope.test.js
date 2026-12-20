@@ -458,6 +458,9 @@ async function flush() {
 
     assert.strictEqual(document.getElementById('settings-scope').value, '2');
     assert.strictEqual(document.getElementById('settings-scope-field').hidden, true);
+    assert.match(document.getElementById('settings-scope-help')?.textContent || '', /Configure settings for this library/);
+    assert.match(document.getElementById('staff-roster-help').textContent, /filtered to this library/);
+    assert.match(document.getElementById('providers-scope-help').textContent, /at System level/);
     const currentAddressButton = document.getElementById('use-current-staff-url');
     assert.strictEqual(currentAddressButton.closest('fieldset').hidden, true);
     assert.strictEqual(currentAddressButton.matches(':disabled'), true, 'The system-only fieldset disables the suggestion action in Library context.');

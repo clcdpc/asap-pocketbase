@@ -527,7 +527,8 @@ td.gridjs-td, th.gridjs-th { min-width: 0; padding: 11px 12px; overflow-wrap: an
 .analytics-row > * { min-width: 0; overflow-wrap: anywhere; }
 .analytics-row strong { text-align: right; }
 
-.settings-header { display: grid; grid-template-columns: max-content minmax(0, 1fr); align-items: start; gap: 4px 20px; margin-bottom: 12px; }
+.settings-header { display: grid; grid-template-columns: max-content minmax(0, 1fr); align-items: start; gap: 4px 20px; }
+#settings-scope-help { margin: 8px 0 12px; text-align: end; }
 .settings-heading { min-width: 0; }
 .settings-heading h1 { margin: 0; font-size: 1.65rem; }
 .settings-toolbar { display: flex; align-items: center; justify-content: flex-end; flex-wrap: wrap; gap: 8px; min-width: 0; }
@@ -598,6 +599,8 @@ td.gridjs-td, th.gridjs-th { min-width: 0; padding: 11px 12px; overflow-wrap: an
 }
 .settings-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 14px; }
 .settings-domain-block { display: grid; gap: 10px; min-width: 0; }
+.settings-domain-block > .field-help, .settings-rule-section > .field-help { margin: 0; }
+#providers-scope-help, #sender-scope-help, #staff-roster-help { margin: 0 0 10px; }
 /* The outer Settings grid already supplies its own 14px section gap. */
 .settings-fieldset > .settings-domain-block + .settings-domain-block,
 .settings-template-list + .settings-domain-block { margin-top: 16px; }
@@ -1255,6 +1258,7 @@ dialog::backdrop { background: rgba(20, 31, 39, .58); }
   .edit-form, .resolution-form { grid-template-columns: 1fr; }
   .edit-form .wide, .resolution-form .wide { grid-column: 1; }
   .settings-header { grid-template-columns: minmax(0, 1fr); gap: 8px; }
+  #settings-scope-help { text-align: start; }
   .settings-toolbar { justify-content: flex-start; }
   .settings-toolbar .compact-field { display: grid; flex: 1 1 240px; gap: 4px; }
   .settings-toolbar select { width: 100%; }
