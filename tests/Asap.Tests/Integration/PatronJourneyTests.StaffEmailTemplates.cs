@@ -12,6 +12,70 @@ namespace Asap.Tests.Integration;
 public sealed partial class PatronJourneyTests
 {
     [TestMethod]
+    [DataRow(StaffEmailTemplateCatalog.TitleAssignment, "Review this suggestion")]
+    [DataRow(StaffEmailTemplateCatalog.NewPatronRequest, "Review suggestion in ASAP")]
+    [DataRow(StaffEmailTemplateCatalog.PurchaseReminder, "Open purchase in ASAP")]
+    [DataRow(StaffEmailTemplateCatalog.AdditionalCopyReminder, "Open task in ASAP")]
+    [DataRow(StaffEmailTemplateCatalog.AdditionalCopyAssignment, "Open task in ASAP")]
+    [DataRow(StaffEmailTemplateCatalog.WeeklySummary, "View suggestions")]
+    public async Task StaffEmailPreviewsMatchDeliveryRenderingForSystemAndLibraryLabels(string key, string label)
+    {
+        var actor = await ReadConfiguredSuperAdminAsync();
+        using var client = factory!.CreateClient();
+        AddTestingStaffHeaders(client, actor.Id, actor.EntraTenantId, actor.AuthenticationEmail);
+        client.DefaultRequestHeaders.Add("X-ASAP-Antiforgery", await ReadAntiforgeryTokenAsync(client));
+
+        var weekly = key == StaffEmailTemplateCatalog.WeeklySummary;
+        string Body(string wording) => weekly
+            ? "Orders: {{purchaseCount}}\n" + wording + ": {{submissionQueueUrl}}"
+            : "Written by: {{author}}\nMedia: {{format}}\n" + wording + ": {{requestUrl}}";
+        var libraryLabel = "Library & staff: " + label;
+        await using var context = await factory.Services.GetRequiredService<IDbContextFactory<AsapDbContext>>().CreateDbContextAsync();
+        await using var transaction = await context.Database.BeginTransactionAsync();
+        var system = await context.EmailTemplates.SingleAsync(item => item.OrganizationId == 1 && item.TemplateKey == key);
+        system.SubjectTemplate = "Notice for {{recipientName}}";
+        system.BodyTemplate = Body(label);
+        context.EmailTemplates.Add(new EmailTemplate
+        {
+            OrganizationId = 2, SourceTemplateId = system.Id, TemplateKey = key, BodyTemplate = Body(libraryLabel)
+        });
+        await context.SaveChangesAsync();
+        var systemTemplate = await StaffEmailTemplateCatalog.LoadEffectiveAsync(context, 1, key, CancellationToken.None);
+        var libraryTemplate = await StaffEmailTemplateCatalog.LoadEffectiveAsync(context, 2, key, CancellationToken.None);
+        await transaction.RollbackAsync();
+
+        const string staffUrl = "https://staff.example.org/staff/";
+        const string requestId = "9007199254740993", taskId = "9007199254740994";
+        var task = key is StaffEmailTemplateCatalog.AdditionalCopyAssignment or StaffEmailTemplateCatalog.AdditionalCopyReminder;
+        var stage = key == StaffEmailTemplateCatalog.PurchaseReminder ? "outstanding_purchase" : "suggestion";
+        foreach (var (template, wording) in new[] { (systemTemplate, label), (libraryTemplate, libraryLabel) })
+        {
+            Assert.IsNotNull(template);
+            Assert.AreEqual(Body(wording), template.Body);
+            var delivery = weekly
+                ? StaffEmailTemplateRenderer.RenderWeekly(template, new StaffEmailWeeklyValues(
+                    2, staffUrl, "Casey Staff", "Library Two", new DateTime(2026, 11, 5), new DateTime(2026, 11, 12),
+                    1, [new(requestId, 2, "Example title", null, null, false, "suggestion")],
+                    0, [], 1, [new(taskId, 2, "Example copy", null, "123456", true, "additional_copies")]))
+                : StaffEmailTemplateRenderer.RenderRequest(template, new StaffEmailRequestValues(
+                    2, staffUrl, "Casey Staff", "Morgan Staff", "Casey Staff", "Library Two", requestId,
+                    task ? taskId : null, stage, task ? "123456" : null, "Example title", null, "Print"));
+            var url = weekly ? staffUrl + "?stage=submitted&scope=2"
+                : task ? staffUrl + "?request=9007199254740994&stage=additional_copies&scope=2"
+                : staffUrl + "?request=9007199254740993&stage=" + stage + "&scope=2";
+            var detail = weekly ? "Orders: 0" : "Media: Print";
+            Assert.AreEqual("Notice for Casey Staff", delivery.Subject);
+            Assert.AreEqual($"{detail}\n{wording}: {url}", delivery.BodyText);
+            Assert.AreEqual($"{detail}<br><a href=\"{url.Replace("&", "&amp;")}\">{wording.Replace("&", "&amp;")}</a>", delivery.BodyHtml);
+
+            using var response = await client.PostAsJsonAsync("/api/asap/staff/settings/email-preview",
+                new { template.TemplateKey, template.Subject, template.Body });
+            response.EnsureSuccessStatusCode();
+            Assert.AreEqual(delivery, await response.Content.ReadFromJsonAsync<RenderedEmailTemplate>());
+        }
+    }
+
+    [TestMethod]
     public async Task StaffEmailTemplatesUseLibraryOverridesAndRejectInvalidOrUnauthorizedWrites()
     {
         var actor = await ReadConfiguredSuperAdminAsync();
