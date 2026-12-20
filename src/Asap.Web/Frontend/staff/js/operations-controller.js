@@ -14,7 +14,7 @@ const manualWorkflow = '/api/asap/staff/workflow/manual-runs';
 const legacyWorkflow = '/api/asap/staff/workflow/run-now';
 const operationIdPattern = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i;
 
-export function createOperationsController({ root, sessionIdentity, announce, onScopeChange,
+export function createOperationsController({ root, sessionIdentity, announce, onScopeChange, onOpenRequest,
   onReceipt, clearReceipt, onRouteChange = () => {}, request = authorizedJson }) {
   const state = { operationsScope: 'all', emailTestScope: '1', readinessScope: 'all', section: 'workflow', operationMutation: null };
   const reads = createLatestLoad();
@@ -38,7 +38,7 @@ export function createOperationsController({ root, sessionIdentity, announce, on
     emailTestScopeField: root.querySelector('#email-test-scope-field'),
   };
   const audit = createAdministrationAudit({ root, sessionIdentity, request, onRouteChange: options => onRouteChange(currentRoute(), options) });
-  const emailHistory = createEmailHistory({ root, sessionIdentity, request, selectSnapshot: listed => {
+  const emailHistory = createEmailHistory({ root, sessionIdentity, request, onOpenRequest, selectSnapshot: listed => {
     const row = currentEmailSnapshot(listed);
     return row.canRetry && !hasReviewScope(emailRowScope(row), sessionIdentity.preferences()) ? { ...row, canRetry: false } : row;
   },
@@ -66,6 +66,7 @@ export function createOperationsController({ root, sessionIdentity, announce, on
   function selectSection(section, { focus = false, write = true } = {}) {
     const selected = ['workflow', 'email', 'audit'].includes(section) ? section : 'workflow';
     if (state.section === 'audit' && selected !== 'audit') audit.deactivate();
+    if (state.section === 'email' && selected !== 'email') emailHistory.closeDetail(false);
     state.section = selected;
     for (const tab of sectionTabs) {
       const chosen = tab.dataset.operationsSection === selected;
@@ -755,7 +756,6 @@ export function createOperationsController({ root, sessionIdentity, announce, on
     const reviewedQueueRevision = ++queueRevision;
     const requestedScope = state.operationsScope;
     const requestedTestScope = state.emailTestScope;
-    const requestedHistory = JSON.stringify(emailHistory.route());
     const startingLibraries = libraries;
     let catalogLibraries = startingLibraries, reconciledScope = false;
     const reconciliation = { owner, scope: requestedTestScope, signal: load.signal };
@@ -828,7 +828,7 @@ export function createOperationsController({ root, sessionIdentity, announce, on
       if (pair.status === 'rejected') throw pair.reason;
       const { listed, test } = pair.value;
       if (test.status === 'rejected') throw test.reason;
-      if (listed.status === 'fulfilled' && !listed.value && requestedHistory === JSON.stringify(emailHistory.route()) && emailHistory.failure()) throw emailHistory.failure();
+      if (listed.status === 'fulfilled' && !listed.value && historyRevision === emailHistory.revision() && emailHistory.failure()) throw emailHistory.failure();
       const currentCatalog = libraries === catalogLibraries;
       // Workflow and Email have independent scopes. Each missing read must
       // succeed under the retained command's authority before retry is enabled.
@@ -863,7 +863,7 @@ export function createOperationsController({ root, sessionIdentity, announce, on
       // read, including audit and retained-command review. A newer poll wins.
       emailHistory.render();
       updateOperationControls();
-      return listed.status === 'fulfilled' && (listed.value || requestedHistory !== JSON.stringify(emailHistory.route()) ||
+      return listed.status === 'fulfilled' && (listed.value || historyRevision !== emailHistory.revision() ||
         state.section !== 'email' && emailHistory.hasInvalidFilters() && !retained?.uncertain);
     } catch (error) {
       if (currentLoad() && state.operationMutation?.journalWriteFailed) updateOperationControls();
@@ -1119,7 +1119,7 @@ export function createOperationsController({ root, sessionIdentity, announce, on
               (route.testScope === state.emailTestScope || emailTest.retainForDeparture())) state.emailTestScope = route.testScope;
           populateTestScopes();
         }
-        emailHistory.setRoute(route.email || { scope: route.emailScope });
+        emailHistory.setRoute(route.email || { scope: route.emailScope }, { restore: true });
         audit.setRoute(route.audit); selectSection(route.section, { write: false });
       } else selectSection(state.section, { write: false });
       if (initialActionContext) {

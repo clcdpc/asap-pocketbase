@@ -37,8 +37,9 @@ export function staffSignInHref() {
 
 export function readInitialSignInFailure() {
   const location = new URL(window.location.href);
-  if (!location.searchParams.has('signInError')) return null;
+  if (!location.searchParams.has('signInError') && !location.searchParams.has('emailSearch')) return null;
   const category = location.searchParams.get('signInError');
+  location.searchParams.delete('emailSearch');
   location.searchParams.delete('signInError');
   window.history.replaceState(
     window.history.state,
@@ -46,6 +47,11 @@ export function readInitialSignInFailure() {
     `${location.pathname}${location.search}${location.hash}`
   );
   return ['denied', 'cancelled', 'temporary'].includes(category) ? category : null;
+}
+
+function returnsToResults(href) {
+  const stage = requestedStatusFromUrl(href);
+  return stage === 'search' || stage === 'operations' && requestedOperationsContextFromUrl(href).section === 'email';
 }
 
 export function parseStaffRoute(href) {
@@ -96,7 +102,7 @@ export function createRouter() {
     const marker = window.history.state?.asapStaff;
     const path = replaceStageUrl(window.location.href, stage, context);
     if (marker?.detailOrigin && marker.detailOrigin.index === marker.index - 1 &&
-        (marker.detailOrigin.path === path || requestedStatusFromUrl(new URL(marker.detailOrigin.path, window.location.href).href) === 'search')) {
+        (marker.detailOrigin.path === path || returnsToResults(new URL(marker.detailOrigin.path, window.location.href).href))) {
       window.history.back();
       return true;
     }
@@ -213,7 +219,7 @@ export function createRouter() {
           closing = false;
           if (window.history.state?.asapStaff?.index === closingOrigin?.index &&
               historyPath(readUrl()) === closingOrigin?.path) {
-            if (requestedStatusFromUrl() === 'search') void onTraversal();
+            if (returnsToResults()) void onTraversal();
             else remember();
             return;
           }

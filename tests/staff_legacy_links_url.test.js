@@ -38,11 +38,14 @@ for (const destination of [
 
 const historyContext = { section: 'email', runScope: 'all', testScope: '2', email: { scope: 'system', search: 'safe detail',
   status: 'failed', type: 'operational_test', from: '2026-11-01', through: '2026-11-02', sort: 'oldest', page: 3, reference: '9223372036854775807' } };
-const operationsUrl = new URL(replaceStageUrl(url('?stage=suggestion&scope=2&request=47'), 'operations', { operations: historyContext }), origin);
+const operationsUrl = new URL(replaceStageUrl(url('?stage=suggestion&scope=2&request=47&emailSearch=stale'), 'operations', { operations: historyContext }), origin);
 const parsedOperations = requestedOperationsContextFromUrl(operationsUrl.href);
 assert.equal(parsedOperations.testScope, '2');
 assert.equal(parsedOperations.email.reference, '9223372036854775807', 'exact references survive route round trips');
-assert.deepEqual(parsedOperations.email, { ...historyContext.email, page: '3' });
+const { search, ...publicFilters } = historyContext.email;
+assert.deepEqual(parsedOperations.email, { ...publicFilters, page: '3' });
+assert.equal(operationsUrl.searchParams.has('emailSearch'), false);
+assert.equal(Object.hasOwn(requestedOperationsContextFromUrl(url('?stage=operations&emailSearch=stale')).email, 'search'), false);
 assert.equal(operationsUrl.searchParams.has('request'), false);
 
 for (const [query, expected] of [

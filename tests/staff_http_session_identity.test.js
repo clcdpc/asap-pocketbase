@@ -84,6 +84,22 @@ const { pathToFileURL } = require('node:url');
       assert.equal(posted, 1, `${component} replacement cannot submit an old actor command`);
       assert.equal(invalidated, 1);
     }
+    const historyHttp = await import(pathToFileURL(path.join(temporary, 'staff/js/http.js')).href + '?history');
+    let library = 2;
+    global.fetch = async (url, options = {}) => {
+      if (url.endsWith('/session')) return { ok: true, status: 200, json: async () => ({ authenticated: true,
+        accessAllowed: true, antiforgeryToken: 'token', staff: { id: '20', tenantId: 'tenant',
+          authenticationEmail: 'admin@example.org', role: 'admin', organizationId: library } }) };
+      assert.equal(url, '/api/asap/staff/email-operations/search?scope=2');
+      assert.equal(options.method, 'POST');
+      library = 3;
+      return { ok: true, status: 200, json: async () => ({ scope: '2', items: [], count: 0 }) };
+    };
+    await historyHttp.loadStaffSession();
+    await assert.rejects(historyHttp.authorizedJson('/api/asap/staff/email-operations/search?scope=2', {
+      method: 'POST', body: { search: 'reader@example.org' }
+    }), error => error.status === 401 && error.response?.code === 'staff_session_changed',
+    'A private search must revalidate the session after the read, just like history GET.');
     console.log('Staff HTTP preflight: replaced account and three same-ID identity boundaries reject dispatch; preferences preserve it');
   } finally {
     fs.rmSync(temporary, { recursive: true, force: true });

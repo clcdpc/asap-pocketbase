@@ -24,7 +24,9 @@ async function main() {
   const contexts = [];
   const pendingGateReleases = new Set();
   const listResponse = response => response.request().method() === 'GET' &&
-    new URL(response.url()).pathname === '/api/asap/staff/email-operations';
+    new URL(response.url()).pathname === '/api/asap/staff/email-operations' ||
+    response.request().method() === 'POST' && new URL(response.url()).pathname === '/api/asap/staff/email-operations/search';
+  const searchTerm = request => request.method() === 'POST' ? request.postDataJSON().search : null;
   const requestHeaders = actor => ({
     'X-ASAP-Test-Staff-Id': actor.id,
     'X-ASAP-Test-Tenant-Id': actor.tenant,
@@ -50,13 +52,14 @@ async function main() {
     page.on('pageerror', error => report.pageErrors.push(error.message));
     rejectNativeDialogs(page, report.pageErrors);
     page.on('request', request => {
-      if (!isReadRequest(request)) report.writes++;
+      if (!isReadRequest(request, origin)) report.writes++;
+      assert.doesNotMatch(request.url(), /history\.reader|emailSearch=|email-operations[^?]*\?[^#]*\bsearch=/i);
     });
     page.on('response', response => {
       if (!listResponse(response)) return;
       const url = new URL(response.url());
       report.emailReads.push({
-        scope: url.searchParams.get('scope'), search: url.searchParams.get('search'),
+        scope: url.searchParams.get('scope'), searched: response.request().method() === 'POST',
         status: url.searchParams.get('status'), type: url.searchParams.get('type'),
         fromUtc: url.searchParams.get('fromUtc'), beforeUtc: url.searchParams.get('beforeUtc'),
         sort: url.searchParams.get('sort'), page: url.searchParams.get('page'),
@@ -66,7 +69,7 @@ async function main() {
     return { context, page };
   }
 
-  function historyUrl({ scope = library, testScope = otherLibrary, page = 1, search = '', status = '', type = '', from = '', through = '', sort = 'newest', reference = '' } = {}) {
+  function historyUrl({ scope = library, testScope = otherLibrary, page = 1, status = '', type = '', from = '', through = '', sort = 'newest', reference = '' } = {}) {
     const url = new URL('/staff/', origin);
     url.searchParams.set('stage', 'operations');
     url.searchParams.set('opSection', 'email');
@@ -74,7 +77,6 @@ async function main() {
     url.searchParams.set('emailTestScope', testScope);
     url.searchParams.set('emailPage', String(page));
     url.searchParams.set('emailSort', sort);
-    if (search) url.searchParams.set('emailSearch', search);
     if (status) url.searchParams.set('emailStatus', status);
     if (type) url.searchParams.set('emailType', type);
     if (from) url.searchParams.set('emailFrom', from);
@@ -129,7 +131,7 @@ async function main() {
   }
 
   async function readAfter(page, action, predicate = () => true, expectedStatus = 200) {
-    const responsePromise = page.waitForResponse(response => listResponse(response) && predicate(new URL(response.url())));
+    const responsePromise = page.waitForResponse(response => listResponse(response) && predicate(new URL(response.url()), searchTerm(response.request())));
     await action();
     const response = await responsePromise;
     const data = await response.json();
@@ -202,6 +204,7 @@ async function main() {
     report.states.push({ name, violations, layout, capture });
     assert.deepEqual(violations, [], name);
     assert.ok(layout.scrollWidth <= layout.width, `Page horizontal overflow: ${name}`);
+    assert.ok(layout.tableWidth <= layout.tableClientWidth, `History horizontal overflow: ${name}`);
     assert.equal(layout.imagesLoaded, true, `Unexpected missing image: ${name}`);
     assert.equal(layout.statusLabel.value, 'failed', `The failed filter must be selected in ${name}.`);
     assert.equal(layout.statusLabel.text, 'Failed or unconfirmed');
@@ -213,7 +216,7 @@ async function main() {
     assert.equal(await page.locator('#email-count').textContent(), `${data.count.toLocaleString()} matching ${data.count === 1 ? 'operation' : 'operations'}`);
     assert.match(await page.locator('#email-page').textContent(), new RegExp(`Page ${expectedPage}(?:\\s|$)`));
     assert.equal(await page.locator('#email-operations-table tbody tr').count(), Math.max(data.items.length, 1));
-    assert.equal(await page.locator('#email-operations-table tbody tr').first().locator('td').count(), 5);
+    assert.equal(await page.locator('#email-operations-table tbody tr').first().locator('td').count(), 6);
   }
 
   try {
@@ -226,7 +229,7 @@ async function main() {
     assert.equal(first.items.length, 25);
     await assertPageState(page, first, 1);
     assert.deepEqual(await page.locator('#email-operations-table thead th').allTextContents(),
-      ['Reference', 'Created', 'Status', 'Type / detail', 'Action']);
+      ['Reference', 'Created', 'Status', 'Type / detail', 'Library / recipient', 'Action']);
     assert.equal(first.items[0].id, '9007199254741994');
     assert.equal(first.items[1].id, '9007199254741993');
     assert.equal(await page.locator('#email-operations-table tbody tr').nth(0).locator('td').nth(0).textContent(), '9007199254741994');
@@ -323,25 +326,25 @@ async function main() {
 
     await readAfter(page, () => page.locator('#email-view-scope').selectOption(library), url => url.searchParams.get('scope') === library);
     read = await readAfter(page, () => page.locator('#email-search').fill('business_event'),
-      url => url.searchParams.get('search') === 'business_event');
+      (_, search) => search === 'business_event');
     assert.equal(read.data.count, 176);
     assert.ok(read.data.items.every(item => item.typeLabel === 'Business event'));
     read = await readAfter(page, () => page.locator('#email-search').fill('pre_send_cancelled'),
-      url => url.searchParams.get('search') === 'pre_send_cancelled');
+      (_, search) => search === 'pre_send_cancelled');
     assert.equal(read.data.count, 1);
     assert.equal(read.data.items[0].status, 'pending');
     assert.equal(read.data.items[0].canRetry, false);
     assert.match(await page.locator('#email-operations-table').textContent(), /Queued.*Pre-send cancelled; send not started/);
     assert.equal(await page.locator('#email-operations-table button').count(), 0);
     read = await readAfter(page, () => page.locator('#email-search').fill('send not started'),
-      url => url.searchParams.get('search') === 'send not started');
+      (_, search) => search === 'send not started');
     assert.equal(read.data.count, 1, 'The safe pre-send cancellation label is searchable over full history.');
     read = await readAfter(page, () => page.locator('#email-search').fill('Recipient domain not allowed'),
-      url => url.searchParams.get('search') === 'Recipient domain not allowed');
+      (_, search) => search === 'Recipient domain not allowed');
     assert.ok(read.data.count > 0);
     assert.ok(read.data.items.every(item => item.detailLabel === 'Recipient domain not allowed'));
     await readAfter(page, () => page.locator('#email-search').fill('hidden-subject'),
-      url => url.searchParams.get('search') === 'hidden-subject');
+      (_, search) => search === 'hidden-subject');
     assert.match(await page.locator('#email-count').textContent(), /^0 matching operations$/,
       'Subjects and message payloads are not searchable.');
     assert.match(await page.locator('#email-operations-table').textContent(), /No email operations match these filters/);
@@ -352,7 +355,7 @@ async function main() {
     assert.equal(read.data.count, expected.allCount);
     read = await readAfter(page, () => page.locator('#email-view-scope').selectOption(library), url => url.searchParams.get('scope') === library);
     read = await readAfter(page, () => page.locator('#email-search').fill('9007199254741993'),
-      url => url.searchParams.get('search') === '9007199254741993');
+      (_, search) => search === '9007199254741993');
     assert.equal(read.data.count, 1);
     assert.equal(read.data.items[0].id, '9007199254741993', 'Reference search preserves the exact value above JavaScript safe-integer range.');
     assert.deepEqual((await page.locator('#email-operations-table tbody tr').first().locator('td').allTextContents()).slice(0, 2),
@@ -413,9 +416,9 @@ async function main() {
     report.focus.push({ scenario: 'pager-loading-success', focusedDuring: 'email-operations-table', focusedAfter: 'email-next' });
 
     let failOnce = true;
-    await page.route('**/api/asap/staff/email-operations?*', async route => {
-      const url = new URL(route.request().url());
-      if (failOnce && route.request().method() === 'GET' && url.searchParams.get('search') === 'i459-forced-read-failure') {
+    const privateRead = '**/api/asap/staff/email-operations/search?*';
+    await page.route(privateRead, async route => {
+      if (failOnce && searchTerm(route.request()) === 'i459-forced-read-failure') {
         failOnce = false;
         const real = await route.fetch();
         report.races.failureBackedByRealRead = real.status() === 200;
@@ -424,15 +427,15 @@ async function main() {
       return route.continue();
     });
     const failedResponse = page.waitForResponse(response => listResponse(response) &&
-      new URL(response.url()).searchParams.get('search') === 'i459-forced-read-failure');
+      searchTerm(response.request()) === 'i459-forced-read-failure');
     await page.locator('#email-search').fill('i459-forced-read-failure');
     assert.equal((await failedResponse).status(), 503);
     await page.locator('#email-history-status').filter({ hasText: 'Synthetic history read failure.' }).waitFor();
     assert.match(await page.locator('#email-operations-table').textContent(), /Email history is unavailable/);
     assert.equal(await page.locator('#email-history-status').getAttribute('class').then(value => value.includes('error')), true);
-    await page.unroute('**/api/asap/staff/email-operations?*');
+    await page.unroute(privateRead);
     const retryHistory = page.waitForResponse(response => listResponse(response) &&
-      new URL(response.url()).searchParams.get('search') === 'i459-forced-read-failure' && response.status() === 200);
+      searchTerm(response.request()) === 'i459-forced-read-failure' && response.status() === 200);
     const retryQueues = page.waitForResponse(response => response.request().method() === 'GET' &&
       new URL(response.url()).pathname === '/api/asap/staff/workflow/queues');
     await page.locator('#refresh-operations').click();
@@ -446,10 +449,9 @@ async function main() {
     let oldStarted;
     const oldStartedPromise = new Promise(resolve => { oldStarted = resolve; });
     const delayedScope = createGate();
-    await page.route('**/api/asap/staff/email-operations?*', async route => {
+    await page.route(privateRead, async route => {
       const url = new URL(route.request().url());
-      if (route.request().method() !== 'GET' || url.searchParams.get('scope') !== library ||
-          url.searchParams.get('search') !== 'business_event') return route.continue();
+      if (url.searchParams.get('scope') !== library || searchTerm(route.request()) !== 'business_event') return route.continue();
       const response = await route.fetch();
       oldStarted();
       await delayedScope.promise;
@@ -459,7 +461,7 @@ async function main() {
     await waitForGate(oldStartedPromise, 'Delayed scope');
     const systemRead = page.waitForResponse(response => listResponse(response) &&
       new URL(response.url()).searchParams.get('scope') === 'system' &&
-      new URL(response.url()).searchParams.get('search') === 'business_event');
+      searchTerm(response.request()) === 'business_event');
     await page.locator('#email-view-scope').selectOption('system');
     const systemResponse = await systemRead;
     const systemData = await systemResponse.json();
@@ -470,17 +472,16 @@ async function main() {
     assert.equal(await page.locator('#email-count').textContent(), `${expected.systemBusinessEventCount.toLocaleString()} matching operations`,
       'A delayed real library response cannot overwrite the newer System filter.');
     assert.ok((await page.locator('#email-operations-table tbody tr').allTextContents()).every(text => !text.includes(library)));
-    await page.unroute('**/api/asap/staff/email-operations?*');
+    await page.unroute(privateRead);
     report.races.delayedScopeResponseRetired = true;
 
     await page.goto(historyUrl({ scope: 'all' }), { waitUntil: 'networkidle' });
     await waitSettled(page);
     const staleStarted = new Promise(resolve => { oldStarted = resolve; });
     const delayedIdentity = createGate();
-    await page.route('**/api/asap/staff/email-operations?*', async route => {
+    await page.route(privateRead, async route => {
       const url = new URL(route.request().url());
-      if (route.request().method() !== 'GET' || url.searchParams.get('scope') !== 'all' ||
-          url.searchParams.get('search') !== 'Recipient domain not allowed') return route.continue();
+      if (url.searchParams.get('scope') !== 'all' || searchTerm(route.request()) !== 'Recipient domain not allowed') return route.continue();
       const response = await route.fetch();
       oldStarted();
       await delayedIdentity.promise;
@@ -499,7 +500,7 @@ async function main() {
     assert.doesNotMatch(oldIdentityText, /Recipient domain not allowed/,
       'A response captured under the previous session never remains visible after identity replacement.');
     assert.equal(await page.locator('#email-count').textContent().catch(() => ''), '');
-    await page.unroute('**/api/asap/staff/email-operations?*');
+    await page.unroute(privateRead);
     report.races.delayedIdentityResponseRetired = true;
     await context.close();
 
@@ -531,6 +532,64 @@ async function main() {
     await adminPage.emulateMedia({ colorScheme: 'dark' });
     await scan(adminPage, 'email-history-dark-mobile');
 
+    const address = 'history.reader+test@example.org';
+    const byRequest = await readAfter(adminPage, () => adminPage.locator('#email-search').fill(`#${expected.requestId}`),
+      (_, search) => search === `#${expected.requestId}`);
+    assert.equal(byRequest.data.count, 28);
+    assert.ok(byRequest.data.items.every(item => item.requestId === expected.requestId && item.intendedRecipient === address));
+    const byAddress = await readAfter(adminPage, () => adminPage.locator('#email-search').fill(address),
+      (_, search) => search === address);
+    assert.equal(byAddress.data.count, 28);
+    const retained = await nextPage(adminPage, 2);
+    assert.equal(retained.items.length, 3);
+    assert.ok(retained.items.every(item => item.intendedRecipient === address && item.notificationLabel === 'Patron confirmation'));
+    assert.doesNotMatch(JSON.stringify(retained), /subject|bodyHtml|bodyText|preview|1234.*Visit the suggestion/i);
+    assert.doesNotMatch(adminPage.url(), /history\.reader|emailSearch/);
+    assert.doesNotMatch(await adminPage.evaluate(() => JSON.stringify([history.state, sessionStorage, localStorage])), /history\.reader/);
+    const opener = adminPage.locator(`[data-email-reference="${retained.items[0].id}"]`);
+    const panel = adminPage.locator('#email-detail[open]');
+    await opener.focus(); await opener.press('Enter');
+    await panel.getByText('Email details loaded.').waitFor();
+    assert.equal(await adminPage.evaluate(() => document.activeElement?.id), 'email-detail-close');
+    assert.equal(await panel.locator('.email-preview').first().textContent(), `We received your suggestion • Request #${expected.requestId}`);
+    assert.equal(await panel.locator('.email-preview').last().textContent(),
+      "Card: ••••1234\nVisit the suggestion portal: https://example.org/library/2\n<img src='https://example.org/image' onerror='throw Error(1)'><script>throw Error(2)</script>");
+    assert.equal(await panel.locator('.email-preview :is(img,script,a,iframe)').count(), 0);
+    assert.ok(await panel.evaluate(node => node.scrollWidth <= node.clientWidth));
+    assert.deepEqual(await adminPage.evaluate(async () => (await axe.run()).violations.filter(item =>
+      ['critical', 'serious'].includes(item.impact))), []);
+    await adminPage.screenshot({ path: path.join(artifacts, 'email-details-mobile.png') });
+    await adminPage.keyboard.press('Escape');
+    await panel.waitFor({ state: 'hidden' });
+    assert.ok(await opener.evaluate(node => node === document.activeElement));
+    await assertPageState(adminPage, retained, 2);
+    for (const returnAction of ['close', 'back']) {
+      await opener.press('Enter');
+      await panel.getByRole('link', { name: `Open request #${expected.requestId}` }).click();
+      await adminPage.locator('#request-dialog[open]').waitFor();
+      assert.equal(new URL(adminPage.url()).searchParams.get('request'), expected.requestId);
+      const restored = await readAfter(adminPage, () => returnAction === 'close'
+        ? adminPage.locator('#close-request').click() : adminPage.goBack(),
+        (url, search) => url.searchParams.get('page') === '2' && search === address);
+      await assertPageState(adminPage, restored.data, 2);
+      assert.deepEqual(restored.data.items.map(item => item.id), retained.items.map(item => item.id));
+      assert.equal(await adminPage.locator('#email-search').inputValue(), address);
+      assert.equal(await adminPage.locator('#email-status').inputValue(), 'failed');
+      assert.doesNotMatch(adminPage.url(), /history\.reader|emailSearch/);
+    }
+    const hidden = await readAfter(adminPage, () => adminPage.locator('#email-search').fill('private-recipient@example.org'),
+      (_, search) => search === 'private-recipient@example.org');
+    assert.equal(hidden.data.count, 0, 'The super-admin and unverified historical recipients are restricted.');
+    assert.equal(await adminPage.locator('#email-detail-content').textContent(), '');
+    await adminPage.goForward();
+    await adminPage.locator('#request-dialog[open]').waitFor();
+    const repeated = await readAfter(adminPage, () => adminPage.goBack(),
+      (_, search) => search === 'private-recipient@example.org');
+    assert.equal(repeated.data.count, 0, 'Returning again respects the edited search and cannot resurrect the old address.');
+    assert.equal(await adminPage.locator('#email-search').inputValue(), 'private-recipient@example.org');
+    assert.doesNotMatch(adminPage.url(), /private-recipient|history\.reader|emailSearch/);
+    report.races.privateSearchAndReturn = true;
+
     const extension = path.join(__dirname, 'native-zoom-extension');
     const zoomContext = await chromium.launchPersistentContext(path.join(artifacts, 'native-zoom-profile'), {
       channel: 'chromium', headless: true, viewport: null,
@@ -548,11 +607,11 @@ async function main() {
     zoomContext.setDefaultNavigationTimeout(20000);
     zoomPage.on('pageerror', error => report.pageErrors.push(error.message));
     rejectNativeDialogs(zoomPage, report.pageErrors);
-    zoomPage.on('request', request => { if (!isReadRequest(request)) report.writes++; });
+    zoomPage.on('request', request => { if (!isReadRequest(request, origin)) report.writes++; });
     zoomPage.on('response', response => {
       if (!listResponse(response)) return;
       const url = new URL(response.url());
-      report.emailReads.push({ scope: url.searchParams.get('scope'), search: url.searchParams.get('search'),
+      report.emailReads.push({ scope: url.searchParams.get('scope'), searched: response.request().method() === 'POST',
         status: url.searchParams.get('status'), type: url.searchParams.get('type'), fromUtc: url.searchParams.get('fromUtc'),
         beforeUtc: url.searchParams.get('beforeUtc'), sort: url.searchParams.get('sort'), page: url.searchParams.get('page'),
         statusCode: response.status() });

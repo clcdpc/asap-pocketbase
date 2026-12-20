@@ -83,6 +83,7 @@ public sealed partial class PatronJourneyTests
         Directory.CreateDirectory(artifacts);
         TestContext.WriteLine($"Email history browser evidence: {artifacts}");
         var baselineKeys = new[] { "i459-browser-unrelated:system", "i459-browser-unrelated:library", "i459-browser-unrelated:branch" };
+        var source = await SeedBibOwnershipRequestAsync($"history-browser-{Guid.NewGuid():N}", null, false, libraryOrganizationId: EmailHistoryLibrary);
 
         async Task<string> SnapshotAsync()
         {
@@ -130,6 +131,19 @@ public sealed partial class PatronJourneyTests
                 Assert.AreEqual(3, (await seed.Organizations.SingleAsync(row => row.Id == EmailHistoryOtherLibrary + 1)).OrganizationCodeId);
                 Assert.IsFalse(await seed.EmailOutbox.AnyAsync(row => baselineKeys.Contains(row.BusinessKey!)));
                 seed.EmailOutbox.AddRange(unrelated);
+                var messages = await seed.EmailOutbox.Where(item => item.OrganizationId == EmailHistoryLibrary &&
+                    item.DeliveryClass == "business_event" && item.Status == "failed").OrderBy(item => item.Id).Take(28).ToArrayAsync();
+                Assert.HasCount(28, messages);
+                foreach (var item in messages)
+                {
+                    item.MessageKind = "confirmation";
+                    item.TitleRequestId = source.Id;
+                    item.ToAddress = "history.reader+test@example.org";
+                    item.Subject = $"We received your suggestion • Request #{source.Id}";
+                    item.BodyText = "Card: ••••1234\nVisit the suggestion portal: https://example.org/library/2\n" +
+                        "<img src='https://example.org/image' onerror='throw Error(1)'><script>throw Error(2)</script>";
+                    item.BodyHtml = "<a href='https://example.org'>Remote link</a>";
+                }
                 await seed.SaveChangesAsync();
             }
             var expected = await CountHistoryAsync();
@@ -138,6 +152,7 @@ public sealed partial class PatronJourneyTests
             Assert.AreEqual(originalCounts.SystemBusinessEventCount + 1, expected.SystemBusinessEventCount);
             await File.WriteAllTextAsync(Path.Combine(artifacts, "history-expectations.json"), JsonSerializer.Serialize(new
             {
+                requestId = source.Id.ToString(CultureInfo.InvariantCulture),
                 allCount = expected.AllCount, systemCount = expected.SystemCount, systemBusinessEventCount = expected.SystemBusinessEventCount,
                 baseline = unrelated.Select(row => new { reference = row.Id.ToString(CultureInfo.InvariantCulture),
                     organizationId = row.OrganizationId, count = row.OrganizationId == EmailHistoryOtherLibrary + 1 ? 0 : 1 }).ToArray()
@@ -180,6 +195,7 @@ public sealed partial class PatronJourneyTests
             Assert.IsTrue(races.GetProperty("delayedIdentityResponseRetired").GetBoolean());
             Assert.IsTrue(races.GetProperty("directScopeDenied").GetBoolean());
             Assert.IsTrue(races.GetProperty("unrelatedBaselineScopeVerified").GetBoolean());
+            Assert.IsTrue(races.GetProperty("privateSearchAndReturn").GetBoolean());
             Assert.AreEqual(2, result.GetProperty("nativeZoom").GetProperty("zoom").GetInt32());
             var nativeCapture = result.GetProperty("states").EnumerateArray()
                 .Single(item => item.GetProperty("name").GetString() == "email-history-native-200").GetProperty("capture");
@@ -197,6 +213,7 @@ public sealed partial class PatronJourneyTests
                 await cleanup.EmailOutbox.Where(row => baselineKeys.Contains(row.BusinessKey!)).ExecuteDeleteAsync();
             }
             await CleanupEmailHistoryAsync();
+            await DeleteRequestAsync(source.Id);
         }
     }
 }

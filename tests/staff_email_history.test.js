@@ -11,6 +11,79 @@ const pageOf25 = url => page(url, Array.from({ length: 25 }, (_, i) =>
   row(String(25 * Number(new URL(url, 'https://localhost').searchParams.get('page')) + 24 - i))), { count: 60 });
 
 (async () => {
+  await fixture(async ({ load, get, dom }) => {
+    const { createSessionIdentity } = await load('session-identity');
+    const { createEmailHistory } = await load('email-history');
+    const identity = createSessionIdentity(), owner = identity.accept(staff()), requests = [], retries = [];
+    const history = createEmailHistory({ root: get('#operations-view'), sessionIdentity: identity,
+      onRetry: item => retries.push([item.id, item.version]),
+      onOpenRequest: () => history.deactivate(),
+      request: (url, options) => new Promise(resolve => requests.push({ url, options, resolve })) });
+    history.setStaff(owner); history.activate();
+    const search = value => {
+      get('#email-search').value = value;
+      get('#email-search').dispatchEvent(new dom.window.Event('input'));
+      return history.refresh();
+    };
+    const first = search('earlier@example.org'), second = search('later@example.org');
+    assert.ok(requests[0].options.signal.aborted);
+    assert.equal(requests[1].options.method, 'POST');
+    assert.match(requests[1].url, /^\/api\/asap\/staff\/email-operations\/search\?/);
+    assert.doesNotMatch(requests[1].url, /earlier|later|search=/);
+    assert.deepEqual(requests[1].options.body, { search: 'later@example.org' });
+    assert.doesNotMatch(JSON.stringify(history.route()), /earlier|later/);
+    const current = { ...row('9007199254740995'), intendedRecipient: 'later@example.org', recipientRestricted: false, attemptCount: 1,
+      scopeName: 'Library Two', notificationLabel: 'Patron confirmation', requestId: '9007199254740999' };
+    const message = (operation, preview) => ({ operation, preview, subject: 'Recorded', fromAddress: 'sender@example.org',
+      fromName: null, providerMessageId: null, lastAttemptUtc: null, nextAttemptUtc: null, suppressedUtc: null,
+      deliveredUtc: null, incompleteHistory: true });
+    const old = { ...current, id: '9007199254740993', intendedRecipient: 'earlier@example.org', version: 'AAAAAAAAAAI=' };
+    requests[1].resolve(page(requests[1].url, [current])); assert.equal(await second, true);
+    get('#email-operations-table [data-email-reference]').click();
+    const detail = requests[2];
+    assert.match(detail.url, /9007199254740995\/detail\?scope=all$/);
+    assert.equal(get('#email-detail').open, true);
+    get('#email-detail-close').click();
+    assert.equal(detail.options.signal.aborted, true);
+    assert.equal(dom.window.document.activeElement, get('#email-operations-table [data-email-reference]'));
+    const third = search('earlier@example.org');
+    requests[3].resolve(page(requests[3].url, [old])); await third;
+    get('#email-operations-table [data-email-reference]').click();
+    requests[4].resolve(message(current, 'Wrong message'));
+    detail.resolve(message(current, 'Late message'));
+    requests[0].resolve(page(requests[0].url, [{ ...old, id: '37', version: 'AAAAAAAAAAM=' }])); await first; await settle();
+    assert.match(get('#email-detail').textContent, /unavailable|unreadable/i);
+    assert.doesNotMatch(get('#email-detail').textContent, /Wrong message|Late message|later@example/);
+    get('#email-detail-close').click();
+    get('#email-operations-table [data-email-retry-id]').click();
+    assert.deepEqual(retries, [[old.id, old.version]]);
+    get('#email-operations-table [data-email-reference]').click();
+    requests[5].resolve(message(old, 'Stored body')); await settle();
+    assert.equal(get('#email-detail-content a').textContent, 'Open request #9007199254740999');
+    assert.match(get('#email-detail-content').textContent, /Stored body/);
+    get('#email-detail-close').click();
+    get('#email-operations-table [data-email-reference]').click();
+    requests[6].resolve(message({ ...old, version: 'AAAAAAAAAAM=', canRetry: false }, 'New version')); await settle();
+    assert.equal(get('#email-detail').open, false);
+    assert.equal(get('#email-operations-table [data-email-retry-id]'), null, 'A newer detail retires stale retry authority');
+    assert.doesNotMatch(get('#email-detail-content').textContent, /Stored body|New version/);
+    const recent = search('later@example.org');
+    requests[7].resolve(page(requests[7].url, [current])); await recent;
+    get('#email-operations-table [data-email-reference]').click();
+    requests[8].resolve(message(current, 'Recorded')); await settle();
+    dom.window.history.replaceState({ asapStaff: { session: 'session', index: 2 } }, '');
+    get('#email-detail-content a').click(); await settle();
+    history.activate(); history.setRoute(history.route(), { restore: true });
+    assert.equal(get('#email-search').value, 'later@example.org');
+    get('#email-search').value = 'edited@example.org';
+    get('#email-search').dispatchEvent(new dom.window.Event('input'));
+    history.deactivate(); history.activate(); history.setRoute(history.route(), { restore: true });
+    assert.equal(get('#email-search').value, 'edited@example.org', 'Forward and Back cannot resurrect the previous private search');
+    dom.window.history.replaceState({ asapStaff: { session: 'other', index: 2 } }, '');
+    history.setRoute(history.route(), { restore: true });
+    assert.equal(get('#email-search').value, '', 'Other history entries never acquire the private search');
+    history.dispose();
+  });
   await fixture(async ({ load }) => {
     const { requireEmailHistoryPage } = await load('email-history');
     const data = { scope: '2', page: 1, pageSize: 25, count: 1, items: [row('71')] };
@@ -78,8 +151,8 @@ const pageOf25 = url => page(url, Array.from({ length: 25 }, (_, i) =>
     const cancelled = { id: '9007199254740993', organizationId: 2, status: 'pending', attemptCount: 0,
       lastErrorCode: 'pre_send_cancelled', detailLabel: 'Pre-send cancelled; send not started',
       deliveryClass: 'business_event', typeLabel: 'Business event', canRetry: false, createdUtc: '2026-11-01T06:30:00Z' };
-    const history = createEmailHistory({ root: get('#operations-view'), sessionIdentity: identity, request: async url => {
-      assert.equal(new URL(url, 'https://localhost').searchParams.get('search'), 'pre_send_cancelled');
+    const history = createEmailHistory({ root: get('#operations-view'), sessionIdentity: identity, request: async (url, options) => {
+      assert.equal(options.body.search, 'pre_send_cancelled');
       return page(url, [cancelled]);
     } });
     history.setStaff(owner); history.activate(); history.setRoute({ search: 'pre_send_cancelled' }); await history.refresh();
@@ -100,8 +173,8 @@ const pageOf25 = url => page(url, Array.from({ length: 25 }, (_, i) =>
       onRouteChange: () => routes.push(history.route()), onRetry: value => retries.push(value), request: async (url, init) => {
         reads.push({ url: new URL(url, 'https://localhost'), init });
         const query = reads.at(-1).url.searchParams;
-        if (query.get('search') === 'missing') return page(url, [], { page: 1 });
-        if (query.get('search') === 'failure') throw new Error('History dependency failed');
+        if (init.body?.search === 'missing') return page(url, [], { page: 1 });
+        if (init.body?.search === 'failure') throw new Error('History dependency failed');
         if (query.get('reference') || query.get('scope') === 'system') return page(url, [], { page: 1 });
         const accepted = Math.min(Number(query.get('page')), 3);
         return page(url, rows.slice((accepted - 1) * 25, accepted * 25), { count: rows.length, page: accepted });
@@ -112,7 +185,7 @@ const pageOf25 = url => page(url, Array.from({ length: 25 }, (_, i) =>
     assert.equal(get('#email-operations-table').querySelectorAll('tbody tr').length, 25);
     assert.match(get('#email-operations-table').textContent, /9007199254740993/);
     assert.equal(get('#email-operations-table').querySelectorAll('img,b,script').length, 0);
-    assert.deepEqual([...get('#email-operations-table').querySelectorAll('th')].map(node => node.textContent), ['Reference', 'Created', 'Status', 'Type / detail', 'Action']);
+    assert.deepEqual([...get('#email-operations-table').querySelectorAll('th')].map(node => node.textContent), ['Reference', 'Created', 'Status', 'Type / detail', 'Library / recipient', 'Action']);
     get('#email-operations-table button').click(); assert.equal(retries[0].id, '9007199254740993');
     get('#email-next').click(); await settle();
     assert.equal(reads.at(-1).url.searchParams.get('page'), '2');
@@ -150,7 +223,8 @@ const pageOf25 = url => page(url, Array.from({ length: 25 }, (_, i) =>
     history.setRoute({ from: '2026-11-02', through: '2026-11-01' }); assert.equal(await history.refresh(), false);
     assert.equal(reads.length, beforeInvalid, 'invalid local date bounds never reach the API');
     assert.match(get('#email-history-status').textContent, /From must be on or before Through/);
-    assert.ok(reads.every(read => !read.init.method || read.init.method === 'GET'), 'history never requests sending, retries, or retirement');
+    assert.ok(reads.every(read => !read.init.method || read.init.method === 'GET' ||
+      read.init.method === 'POST' && read.url.pathname === '/api/asap/staff/email-operations/search'), 'history never requests sending, retries, or retirement');
     history.dispose();
   });
 

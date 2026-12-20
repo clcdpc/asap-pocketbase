@@ -16,12 +16,13 @@ const libraries = [{ id: 2, name: 'Library Two', organizationCodeId: 2, isActive
       const controller = createOperationsController({ root: get('#operations-view'), sessionIdentity: identity,
         announce() {}, onScopeChange() {}, onReceipt() {}, clearReceipt() {}, request: async (path, init = {}) => {
           const url = new URL(path, 'https://localhost');
-          if (init.method === 'POST') { init.beforeDispatch(); posts.push({ path, init }); return pending; }
+          const search = url.pathname === '/api/asap/staff/email-operations/search';
+          if (init.method === 'POST' && !search) { init.beforeDispatch(); posts.push({ path, init }); return pending; }
           if (url.pathname.endsWith('/organizations')) return { data: organizationCatalog(libraries) };
           if (url.pathname.endsWith('/workflow/queues')) return queuePage(path);
           if (url.pathname.endsWith('/test-context')) return { code: 'ok', data: { organizationId: 1,
             scopeName: 'System', deliveryMode: 'postmark', state: 'ready', configurationVersion: 'A'.repeat(64) } };
-          if (url.pathname.endsWith('/email-operations')) return emailHistoryPage({ count: 60, libraries,
+          if (url.pathname.endsWith('/email-operations') || search) return emailHistoryPage({ count: 60, libraries,
             items: Array.from({ length: 25 }, (_, i) => ({
               id: i === 0 && url.searchParams.get('page') === '1' ? id : String(Number(url.searchParams.get('page')) * 25 + i),
               organizationId: url.searchParams.get('scope') === 'system' ? 1 : 2, status, deliveryClass: 'business_event', typeLabel: 'Business event',

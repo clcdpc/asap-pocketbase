@@ -191,6 +191,8 @@ export function createWorkflowApp() {
     onSessionLost: () => session.lose(), onAccessUnavailable: () => session.accessUnavailable()
   });
   const operations = createOperationsController({ root: get('#operations-view'), sessionIdentity, announce,
+    onOpenRequest: ({ id, opener, isCurrent, signal }) => titleDetail.open(id, opener,
+      { history: 'push', align: true, searchIsCurrent: isCurrent, signal }),
     onScopeChange: shell.refreshReadiness, onReceipt, clearReceipt,
     onRouteChange: (route, options) => router.pushOperationsRoute(route, options)
   });

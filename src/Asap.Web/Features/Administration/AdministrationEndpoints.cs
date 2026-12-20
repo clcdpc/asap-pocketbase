@@ -11,6 +11,9 @@ namespace Asap.Web.Features.Administration;
 public sealed record AdministrationVersionInput(string? Version);
 public sealed record EmailTemplatePreviewInput(string TemplateKey, string Subject, string Body);
 public sealed record EmailTestIntentInput(string? ConfigurationVersion, string? IntendedDeliveryMode);
+public sealed record EmailHistorySearch(string? Search);
+public sealed record EmailHistoryFilters(string? Scope, int? OrganizationId, string? Status, string? Type,
+    DateTimeOffset? FromUtc, DateTimeOffset? BeforeUtc, string? Sort, int? Page, int? PageSize, string? Reference);
 
 public static class AdministrationEndpoints
 {
@@ -86,6 +89,11 @@ public static class AdministrationEndpoints
         endpoints.MapGet("/api/asap/staff/workflow/queues", ListQueueProgressAsync)
             .RequireAuthorization();
         endpoints.MapGet("/api/asap/staff/email-operations", ListEmailOperationsAsync)
+            .RequireAuthorization();
+        endpoints.MapPost("/api/asap/staff/email-operations/search", SearchEmailOperationsAsync)
+            .RequireAuthorization()
+            .AddEndpointFilter<StaffAntiforgeryFilter>();
+        endpoints.MapGet("/api/asap/staff/email-operations/{id:long}/detail", GetEmailOperationDetailAsync)
             .RequireAuthorization();
         endpoints.MapGet("/api/asap/staff/email-readiness", GetEmailReadinessAsync)
             .RequireAuthorization();
@@ -503,14 +511,16 @@ public static class AdministrationEndpoints
         return Results.Json(new { scopeOrganizationId = scope, items });
     }
 
-    private static async Task<IResult> ListEmailOperationsAsync(
-        HttpContext context,
-        string? scope,
-        int? organizationId,
-        string? search, string? status, string? type, DateTimeOffset? fromUtc, DateTimeOffset? beforeUtc,
-        string? sort, int? page, int? pageSize, string? reference,
-        EmailOperationsService service,
-        CancellationToken cancellationToken)
+    private static Task<IResult> ListEmailOperationsAsync(HttpContext context, [AsParameters] EmailHistoryFilters filters,
+        string? search, EmailOperationsService service, CancellationToken cancellationToken) =>
+        ReadEmailOperationsAsync(context, filters, search, service, cancellationToken);
+
+    private static Task<IResult> SearchEmailOperationsAsync(HttpContext context, [AsParameters] EmailHistoryFilters filters,
+        EmailHistorySearch input, EmailOperationsService service, CancellationToken cancellationToken) =>
+        ReadEmailOperationsAsync(context, filters, input.Search, service, cancellationToken, privateSearch: true);
+
+    private static async Task<IResult> ReadEmailOperationsAsync(HttpContext context, EmailHistoryFilters filters,
+        string? search, EmailOperationsService service, CancellationToken cancellationToken, bool privateSearch = false)
     {
         var actor = StaffAuthenticationEndpoints.RequireCurrentStaff(context);
         if (!EmailOperationsService.CanOperate(actor))
@@ -518,23 +528,42 @@ public static class AdministrationEndpoints
             return Results.Json(new { code = "staff_scope_forbidden" }, statusCode: StatusCodes.Status403Forbidden);
         }
         var defaultScope = actor.Role == StaffRole.SuperAdmin ? LibraryScope.All : LibraryScope.ForLibrary(actor.OrganizationId);
-        if (scope is not null && organizationId.HasValue ||
-            !LibraryScope.TryParse(scope ?? organizationId?.ToString(System.Globalization.CultureInfo.InvariantCulture),
+        if (filters.Scope is not null && filters.OrganizationId.HasValue ||
+            !LibraryScope.TryParse(filters.Scope ?? filters.OrganizationId?.ToString(System.Globalization.CultureInfo.InvariantCulture),
                 defaultScope, out var requestedScope))
         {
             return Results.BadRequest(new { code = "email_query_invalid" });
         }
-        var result = await service.ListAsync(actor, new EmailOperationsQuery(requestedScope, search, status, type,
-            fromUtc, beforeUtc, sort ?? "newest", page ?? 1, pageSize ?? 25, reference), cancellationToken);
-        return result.Code == "ok" ? Results.Json(result.Data) :
+        return HistoryResponse(await service.ListAsync(actor, new EmailOperationsQuery(requestedScope, search,
+            filters.Status, filters.Type, filters.FromUtc, filters.BeforeUtc, filters.Sort ?? "newest",
+            filters.Page ?? 1, filters.PageSize ?? 25, filters.Reference, privateSearch), cancellationToken));
+    }
+
+    private static async Task<IResult> GetEmailOperationDetailAsync(HttpContext context, string id, string? scope,
+        EmailOperationsService service, CancellationToken cancellationToken)
+    {
+        var actor = StaffAuthenticationEndpoints.RequireCurrentStaff(context);
+        if (!EmailOperationsService.CanOperate(actor))
+        {
+            return Results.Json(new { code = "staff_scope_forbidden" }, statusCode: StatusCodes.Status403Forbidden);
+        }
+        var defaultScope = actor.Role == StaffRole.SuperAdmin ? LibraryScope.All : LibraryScope.ForLibrary(actor.OrganizationId);
+        if (!LibraryScope.TryParse(scope, defaultScope, out var requestedScope))
+        {
+            return Results.BadRequest(new { code = "email_query_invalid" });
+        }
+        return HistoryResponse(await service.DetailAsync(actor, requestedScope, id, cancellationToken));
+    }
+
+    private static IResult HistoryResponse(EmailOperationResult result) =>
+        result.Code == "ok" ? Results.Json(result.Data) :
             Results.Json(new { code = result.Code }, statusCode: result.Code switch
             {
                 "staff_scope_forbidden" => StatusCodes.Status403Forbidden,
                 "staff_session_invalid" => StatusCodes.Status401Unauthorized,
-                "organization_not_found" => StatusCodes.Status404NotFound,
+                "organization_not_found" or "not_found" => StatusCodes.Status404NotFound,
                 _ => StatusCodes.Status400BadRequest
             });
-    }
 
     private static async Task<IResult> QueueTestEmailAsync(
         HttpContext context,

@@ -20,10 +20,10 @@ export function emailHistoryDateBounds(from, through, controls) {
   return historyDateBounds(from, through, 'Created', 'Created From', controls);
 }
 
-function readHistoryPage(data, scope, requestedPage = 1, query = new URLSearchParams()) {
+function readHistoryPage(data, scope, requestedPage = 1, query = new URLSearchParams(), term = query.get('search')) {
   const reference = query.get('reference'), status = query.get('status'), type = query.get('type');
   const from = query.get('fromUtc'), before = query.get('beforeUtc');
-  const search = query.get('search')?.trim().toLowerCase();
+  const search = term?.trim().toLowerCase();
   const oldest = query.get('sort') === 'oldest';
   let previousDate, previousId;
   function matchesReview(row) {
@@ -42,7 +42,12 @@ function readHistoryPage(data, scope, requestedPage = 1, query = new URLSearchPa
           row.detailLabels.some((label, index) => label !== labels[index])) ||
         row.detailLabel !== undefined && (labels.length ? row.detailLabel !== labels.join('; ')
           : row.detailLabel !== null && row.detailLabel !== 'Recorded detail unavailable')) return false;
-    return !search || row.id === search ||
+    if (row.requestId != null && (!canonicalId(row.requestId) || row.organizationId === 1 || row.deliveryClass === 'operational_test') ||
+        row.intendedRecipient != null && (typeof row.intendedRecipient !== 'string' || row.recipientRestricted !== false) ||
+        row.recipientRestricted != null && typeof row.recipientRestricted !== 'boolean' ||
+        ['scopeName', 'notificationLabel'].some(field => row[field] != null && typeof row[field] !== 'string')) return false;
+    return !search || row.id === search || row.requestId && [row.requestId, `#${row.requestId}`].includes(search) ||
+      search.includes('@') && row.intendedRecipient?.trim().toLowerCase() === search ||
       [row.deliveryClass, typeLabel, ...codes, ...labels].some(value => value.toLowerCase().includes(search));
   }
   const page = Math.min(requestedPage, Math.max(1, Math.ceil(data?.count / pageSize)));
@@ -77,17 +82,91 @@ export function requireEmailHistoryPage(data, scope, page, query) {
   return data;
 }
 
-export function createEmailHistory({ root, sessionIdentity, request = authorizedJson, onRouteChange = () => {},
+const recipientLabel = row => row.recipientRestricted ? 'Recipient restricted' : row.intendedRecipient || 'Recipient not recorded';
+
+function readDetail(data, listed) {
+  const row = data?.operation;
+  if (!row || row.id !== listed.id || row.organizationId !== listed.organizationId ||
+      emailRowVersionBytes(row.version) === null || typeof row.recipientRestricted !== 'boolean' ||
+      !Number.isSafeInteger(row.attemptCount) || row.attemptCount < 0 || typeof data.incompleteHistory !== 'boolean' ||
+      ['subject', 'preview', 'fromAddress', 'fromName', 'providerMessageId'].some(field =>
+        data[field] !== null && typeof data[field] !== 'string') ||
+      row.recipientRestricted && (data.subject !== null || data.preview !== null) ||
+      ['lastAttemptUtc', 'nextAttemptUtc', 'deliveredUtc', 'suppressedUtc'].some(field =>
+        data[field] !== null && utcTimestampKey(data[field]) === null) ||
+      data.deliveredUtc && (row.status !== 'sent' || row.deliveryMode !== 'postmark')) {
+    throw new Error('Unreadable email details.');
+  }
+  return row;
+}
+
+function messageContent(data, openRequest) {
+  const row = data.operation;
+  const facts = element('dl', { className: 'email-facts' });
+  function add(label, value) {
+    facts.append(element('div', {}, [element('dt', { text: label }), element('dd', {}, value || 'Not recorded')]));
+  }
+  const when = (label, value) => {
+    if (value) add(label, element('time', { datetime: value, text: dateTime(value) }));
+  };
+  add('To', recipientLabel(row));
+  add('Sender name', data.fromName);
+  add('From', data.fromAddress);
+  add('Scope', row.scopeName);
+  add('Notification', row.notificationLabel);
+  if (row.requestId) {
+    const link = element('a', { text: `Open request #${row.requestId}`,
+      href: `/staff/?stage=suggestion&scope=${row.organizationId}&request=${row.requestId}` });
+    link.addEventListener('click', event => {
+      if (event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
+      event.preventDefault();
+      void openRequest(row, link);
+    });
+    add('Purchase request', link);
+  }
+  add('Status', emailOperationStatusLabel(row));
+  add('Delivery mode', ({ postmark: 'Postmark', postmark_sandbox: 'Postmark sandbox', file: 'File capture',
+    non_delivery: 'Non-delivery' })[row.deliveryMode]);
+  add('Attempts', String(row.attemptCount));
+  when('Created', row.createdUtc);
+  when('Last attempt', data.lastAttemptUtc);
+  when(row.attemptCount || data.lastAttemptUtc ? 'Next retry' : 'Next attempt', data.nextAttemptUtc);
+  when(row.deliveryMode === 'postmark' ? 'Provider accepted' : 'Result recorded', row.sentUtc);
+  when('Suppressed', data.suppressedUtc);
+  when('Provider recorded delivery', data.deliveredUtc);
+  if (data.providerMessageId) add('Provider message ID', data.providerMessageId);
+  if (row.detailLabel) add('Recorded reason', row.detailLabel);
+  const summary = element('div', {}, facts);
+  if (row.status === 'sent' && !data.deliveredUtc) {
+    summary.append(element('p', { text: ['file', 'postmark_sandbox', 'non_delivery'].includes(row.deliveryMode)
+      ? 'No live email was sent.' : 'Delivery is unconfirmed. Provider acceptance does not confirm mailbox delivery.' }));
+  }
+  summary.append(element('p', { className: 'operations-meta',
+    text: `Times use ${Intl.DateTimeFormat().resolvedOptions().timeZone}.${data.incompleteHistory ? ' This history is incomplete.' : ''}` }));
+  if (row.recipientRestricted) {
+    summary.append(element('p', { text: 'Subject and message restricted for this recipient.' }));
+  } else {
+    summary.append(element('h3', { text: 'Recorded subject' }),
+      element('div', { className: 'email-preview', text: data.subject ?? 'Subject unavailable or expired.' }),
+      element('h3', { text: 'Message preview' }),
+      element('div', { className: 'email-preview', text: data.preview ?? 'Message unavailable or expired.' }));
+  }
+  return summary;
+}
+
+export function createEmailHistory({ root, sessionIdentity, request = authorizedJson, onRouteChange = () => {}, onOpenRequest,
   selectSnapshot = row => row, onRetry = () => {}, onInvalidate = () => {}, onRows = () => {}, isVisible = () => true }) {
   const get = id => root.querySelector(`#email-${id}`);
   const dom = Object.fromEntries(['search', 'status', 'type', 'from', 'through', 'sort', 'filters', 'clear',
-    'history-status', 'count', 'page', 'prev', 'next', 'timezone', 'reference-context', 'reference-value', 'reference-clear']
+    'history-status', 'count', 'page', 'prev', 'next', 'timezone', 'reference-context', 'reference-value', 'reference-clear',
+    'detail', 'detail-close', 'detail-title', 'detail-status', 'detail-content']
     .map(id => [id, get(id)]));
   dom.scope = get('view-scope'); dom.results = get('operations-table');
   const reads = createLatestLoad(), events = new window.AbortController();
   let owner = null, active = false, disposed = false, searchTimer = null, page = 1, blocked = false, projection = null, failure = null;
   let invalidFilters = false;
   let revision = 0;
+  let selected = null, returnTo = null;
   const defaults = () => ({ search: '', scope: sessionIdentity.preferences()?.role === 'super_admin' ? 'all'
     : String(sessionIdentity.preferences()?.organizationId || ''), status: '', type: '', from: '', through: '', sort: 'newest', reference: '' });
   let filters = defaults();
@@ -108,6 +187,7 @@ export function createEmailHistory({ root, sessionIdentity, request = authorized
     dom.scope.disabled = sessionIdentity.preferences()?.role !== 'super_admin';
   }
   function clearProjection(message = 'Email history has not been loaded for this context.') {
+    closeDetail(false);
     revision++;
     onInvalidate();
     reads.begin('history').abort(); projection = null; failure = null; invalidFilters = false;
@@ -126,11 +206,20 @@ export function createEmailHistory({ root, sessionIdentity, request = authorized
     dom['reference-context'].hidden = !filters.reference;
     dom['reference-value'].textContent = filters.reference ? `Showing exact email operation ${filters.reference}.` : '';
   }
-  function route() { return { ...filters, page }; }
+  function route() {
+    const { search, ...shareable } = filters;
+    return { ...shareable, page };
+  }
+  function queryKey() { return JSON.stringify([filters, page]); }
   function changed() { onRouteChange({ replace: true }); }
-  function setRoute(value = {}) {
+  function setRoute(value = {}, { restore = false } = {}) {
+    const currentSearch = filters.search;
     window.clearTimeout(searchTimer); filters = defaults(); page = 1;
     for (const field of [...fields, 'reference']) if (typeof value[field] === 'string') filters[field] = value[field];
+    const marker = window.history.state?.asapStaff;
+    if (restore && marker && returnTo && marker.session === returnTo.session && marker.index === returnTo.index) {
+      filters.search = currentSearch;
+    } else returnTo = null;
     if (filters.scope === '1') filters.scope = 'system';
     if (sessionIdentity.preferences()?.role !== 'super_admin' || !validScope(filters.scope)) filters.scope = defaults().scope;
     if (!statuses.includes(filters.status)) filters.status = '';
@@ -140,13 +229,72 @@ export function createEmailHistory({ root, sessionIdentity, request = authorized
     if (/^[1-9]\d{0,7}$/.test(String(value.page || ''))) page = Number(value.page);
     clearProjection(); sync();
   }
+  function closeDetail(restore = true) {
+    if (!selected) return;
+    const { id, load } = selected;
+    selected = null;
+    load.abort();
+    dom.detail.close();
+    dom['detail-content'].replaceChildren();
+    dom['detail-status'].textContent = '';
+    if (restore && active && isVisible() && sessionIdentity.isCurrent(owner)) {
+      (dom.results.querySelector(`[data-email-reference="${id}"]`) || dom.results).focus();
+    }
+  }
+  async function openDetail(listed, rendered) {
+    closeDetail(false);
+    const load = reads.begin('detail');
+    selected = { id: listed.id, load };
+    const current = () => load.isCurrent() && projection === rendered && sessionIdentity.isCurrent(rendered.owner) &&
+      active && isVisible() && dom.detail.open && queryKey() === rendered.query;
+    dom['detail-title'].textContent = `Email ${listed.id}`;
+    dom['detail-status'].textContent = 'Loading email details…';
+    dom.detail.showModal();
+    dom.detail.scrollTop = 0;
+    dom['detail-close'].focus();
+    async function openRequest(row, link) {
+      if (!current() || link.getAttribute('aria-disabled') === 'true') return;
+      link.setAttribute('aria-disabled', 'true');
+      dom['detail-status'].textContent = 'Opening request…';
+      const marker = window.history.state?.asapStaff;
+      returnTo = marker && { session: marker.session, index: marker.index };
+      await onOpenRequest({ id: row.requestId, opener: link, isCurrent: current, signal: load.signal });
+      if (current()) {
+        returnTo = null;
+        link.removeAttribute('aria-disabled');
+        dom['detail-status'].textContent = 'The request could not be opened.';
+      }
+    }
+    try {
+      const data = await request(`/api/asap/staff/email-operations/${listed.id}/detail?scope=${filters.scope}`, { signal: load.signal });
+      if (!current()) return;
+      const row = readDetail(data, listed);
+      // A detail is never retry evidence. Retire obsolete list authority if the
+      // message, its library, or recipient visibility changed in the meantime.
+      const snapshot = selectSnapshot(listed);
+      if (snapshot.version !== row.version || snapshot.status !== row.status ||
+          ['organizationVersion', 'intendedRecipient', 'recipientRestricted', 'notificationLabel', 'scopeName',
+            'requestId', 'deliveryClass', 'deliveryMode', 'createdUtc', 'sentUtc', 'detailLabel', 'attemptCount', 'canRetry']
+            .some(key => row[key] !== listed[key])) {
+        clearProjection('This email changed. Refresh Operations to review the current history.');
+        dom.results.focus();
+        return;
+      }
+      dom['detail-content'].replaceChildren(messageContent(data, openRequest));
+      dom['detail-status'].textContent = 'Email details loaded.';
+    } catch (error) {
+      if (current() && !isAbortError(error)) {
+        dom['detail-status'].textContent = 'Email details are unavailable. Close this panel and refresh Operations.';
+      }
+    }
+  }
   function render() {
-    if (!projection || !active || !sessionIdentity.isCurrent(projection.owner) || projection.query !== JSON.stringify(route())) return;
+    if (!projection || !active || !sessionIdentity.isCurrent(projection.owner) || projection.query !== queryKey()) return;
     const rendered = projection;
     const data = projection.data;
     const table = element('table', { 'aria-label': 'Email operations history' });
     const head = element('thead'), headings = element('tr'), body = element('tbody');
-    for (const label of ['Reference', 'Created', 'Status', 'Type / detail', 'Action']) headings.append(element('th', { scope: 'col', text: label }));
+    for (const label of ['Reference', 'Created', 'Status', 'Type / detail', 'Library / recipient', 'Action']) headings.append(element('th', { scope: 'col', text: label }));
     head.append(headings);
     for (const listed of data.items) {
       const row = selectSnapshot(listed), tr = element('tr');
@@ -154,24 +302,34 @@ export function createEmailHistory({ root, sessionIdentity, request = authorized
         ? element('button', { className: 'secondary-button', type: 'button', text: 'Retry', disabled: blocked, 'data-email-retry-id': row.id })
         : element('span', { text: 'No action' });
       if (action.tagName === 'BUTTON') action.addEventListener('click', () => {
-        if (projection !== rendered || blocked || !active || !sessionIdentity.isCurrent(rendered.owner) || rendered.query !== JSON.stringify(route())) return;
+        if (projection !== rendered || blocked || !active || !sessionIdentity.isCurrent(rendered.owner) || rendered.query !== queryKey()) return;
         // An exact poll can advance after rendering. Recheck the whole snapshot
         // before dispatch so an old list button never revives retry permission.
         if (selectSnapshot(listed) !== listed) { render(); return; }
         void retryWithFocus(listed, action);
       });
-      tr.append(element('td', { text: row.id }),
+      const link = element('a', { href: `/staff/?stage=operations&opSection=email&emailScope=${filters.scope}&emailReference=${row.id}`,
+        'data-email-reference': row.id, 'aria-label': `View email ${row.id}`, 'aria-haspopup': 'dialog', text: row.id });
+      link.addEventListener('click', event => {
+        if (event.ctrlKey || event.metaKey || event.shiftKey || event.altKey) return;
+        event.preventDefault();
+        if (projection === rendered && active && isVisible() && sessionIdentity.isCurrent(rendered.owner) &&
+            rendered.query === queryKey()) void openDetail(listed, rendered);
+      });
+      tr.append(element('td', {}, link),
         element('td', {}, element('time', { text: dateTime(row.createdUtc), datetime: row.createdUtc })),
         element('td', { text: emailOperationStatusLabel(row) }),
-        element('td', {}, [element('div', { text: row.typeLabel || types.find(type => type.value === row.deliveryClass)?.label || 'Unknown message type' }),
-          row.detailLabel ? element('div', { className: 'operations-meta', text: row.detailLabel }) : null]), element('td', {}, action));
+        element('td', {}, [element('div', { text: row.notificationLabel || row.typeLabel || types.find(type => type.value === row.deliveryClass)?.label || 'Unknown message type' }),
+          row.detailLabel ? element('div', { className: 'operations-meta', text: row.detailLabel }) : null]),
+        element('td', {}, [element('div', { text: row.scopeName || (row.organizationId === 1 ? 'System' : `Library ${row.organizationId}`) }),
+          element('div', { className: 'operations-meta', text: recipientLabel(row) })]), element('td', {}, action));
       body.append(tr);
     }
-    if (!data.items.length) body.append(element('tr', {}, element('td', { colspan: '5', text: 'No email operations match these filters.' })));
+    if (!data.items.length) body.append(element('tr', {}, element('td', { colspan: '6', text: 'No email operations match these filters.' })));
     table.append(head, body); dom.results.replaceChildren(table);
   }
   async function retryWithFocus(listed, button) {
-    const capturedOwner = owner, captured = JSON.stringify(route());
+    const capturedOwner = owner, captured = queryKey();
     const restore = document.activeElement === button;
     let focusMoved = false;
     const moved = () => { focusMoved = true; };
@@ -183,7 +341,7 @@ export function createEmailHistory({ root, sessionIdentity, request = authorized
     } finally {
       document.removeEventListener('focusin', moved);
       if (restore && !focusMoved && !disposed && active && isVisible() && sessionIdentity.isCurrent(capturedOwner) &&
-          captured === JSON.stringify(route()) && document.activeElement === dom.results) {
+          captured === queryKey() && document.activeElement === dom.results) {
         const retry = [...dom.results.querySelectorAll('[data-email-retry-id]')]
           .find(control => control.dataset.emailRetryId === listed.id && !control.disabled);
         if (retry) retry.focus();
@@ -200,25 +358,28 @@ export function createEmailHistory({ root, sessionIdentity, request = authorized
     const moved = () => { focusMoved = true; };
     if (pager) { dom.results.focus(); document.addEventListener('focusin', moved); }
     clearProjection('Loading email history…');
-    const load = reads.begin('history'), capturedOwner = owner, captured = JSON.stringify(route());
-    const current = () => load.isCurrent() && !disposed && active && sessionIdentity.isCurrent(capturedOwner) && captured === JSON.stringify(route());
+    const load = reads.begin('history'), capturedOwner = owner, captured = queryKey();
+    const current = () => load.isCurrent() && !disposed && active && sessionIdentity.isCurrent(capturedOwner) && captured === queryKey();
     dom['history-status'].textContent = 'Loading email history…'; dom.results.setAttribute('aria-busy', 'true');
     invalidFilters = true;
     try {
       const query = new URLSearchParams({ scope: filters.scope, sort: filters.sort, page: String(page), pageSize: String(pageSize) });
-      if (filters.search.length > 200) throw new Error('Search must contain at most 200 characters.');
-      for (const [key, value] of Object.entries({ search: filters.search.trim(), status: filters.status, type: filters.type,
+      if (filters.search.length > 320) throw new Error('Search must contain at most 320 characters.');
+      const search = filters.search.trim();
+      for (const [key, value] of Object.entries({ status: filters.status, type: filters.type,
         reference: filters.reference, ...emailHistoryDateBounds(filters.from, filters.through, dom) })) if (value) query.set(key, value);
       invalidFilters = false;
-      const [listed] = await Promise.allSettled([request(`/api/asap/staff/email-operations?${query}`, { signal: load.signal }), waitFor]);
+      const read = search ? request(`/api/asap/staff/email-operations/search?${query}`, { method: 'POST', body: { search }, signal: load.signal })
+        : request(`/api/asap/staff/email-operations?${query}`, { signal: load.signal });
+      const [listed] = await Promise.allSettled([read, waitFor]);
       if (!current()) return false;
       if (listed.status === 'rejected') throw listed.reason;
-      const data = readHistoryPage(listed.value, filters.scope, page, query);
+      const data = readHistoryPage(listed.value, filters.scope, page, query, search);
       // Saved-email status can still render from its independent exact read.
       failure = retryVersionError(data);
       if (!failure) onRows(data.items);
       page = data.page;
-      projection = { data, owner: capturedOwner, query: JSON.stringify(route()) };
+      projection = { data, owner: capturedOwner, query: queryKey() };
       render();
       dom.count.textContent = `${data.count.toLocaleString()} matching ${data.count === 1 ? 'operation' : 'operations'}`;
       dom.page.textContent = data.count ? `Showing ${((page - 1) * pageSize + 1).toLocaleString()}–${Math.min(page * pageSize, data.count).toLocaleString()} of ${data.count.toLocaleString()} · Page ${page.toLocaleString()}` : '0 operations · Page 1';
@@ -226,7 +387,7 @@ export function createEmailHistory({ root, sessionIdentity, request = authorized
       scopeChoices(data.libraries || []);
       choices(dom.type, [{ value: '', label: 'All types' }, ...types], filters.type);
       dom['history-status'].textContent = failure?.message || (data.librariesTruncated ? 'Some library choices are omitted. An existing library link can still select its authorized scope.' : '');
-      if (captured !== JSON.stringify(route())) changed();
+      if (captured !== queryKey()) changed();
       return !failure;
     } catch (error) {
       if (current() && !isAbortError(error) && error.status !== 401) {
@@ -248,6 +409,8 @@ export function createEmailHistory({ root, sessionIdentity, request = authorized
     }
   }
   const listen = (node, event, handler) => node.addEventListener(event, handler, { signal: events.signal });
+  listen(dom['detail-close'], 'click', () => closeDetail());
+  listen(dom.detail, 'cancel', event => { event.preventDefault(); closeDetail(); });
   function filterChanged(field) {
     if (dom[field].validity.badInput) { void refresh(); return; }
     filters[field] = dom[field].value; page = 1; window.clearTimeout(searchTimer); clearProjection(); changed();
@@ -263,7 +426,7 @@ export function createEmailHistory({ root, sessionIdentity, request = authorized
   listen(dom['reference-clear'], 'click', () => { filters.reference = ''; page = 1; clearProjection(); syncReference(); changed(); void refresh(); dom.search.focus(); });
   listen(dom.prev, 'click', () => { if (!dom.prev.disabled) { page--; changed(); void refresh({ focusButton: dom.prev }); } });
   listen(dom.next, 'click', () => { if (!dom.next.disabled) { page++; changed(); void refresh({ focusButton: dom.next }); } });
-  return { route, setRoute, refresh, render, revision: () => revision, failure: () => failure, hasInvalidFilters: () => invalidFilters,
+  return { route, setRoute, refresh, render, closeDetail, revision: () => revision, failure: () => failure, hasInvalidFilters: () => invalidFilters,
     visibleRow: id => projection?.data.items.find(row => row.id === id),
     isReviewCurrent(reviewedRevision) {
       return Boolean(projection) && !failure && reviewedRevision === revision && ['from', 'through'].every(field =>

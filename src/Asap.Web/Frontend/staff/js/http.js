@@ -74,7 +74,9 @@ export async function authorizedJson(path, options = {}) {
       }
     });
     options.signal?.throwIfAborted();
-    if (method === 'GET' && sessionContext) await loadStaffSession({ signal: options.signal });
+    if (sessionContext && (method === 'GET' || method === 'POST' && path.startsWith('/api/asap/staff/email-operations/search?'))) {
+      await loadStaffSession({ signal: options.signal });
+    }
     return result;
   } catch (error) {
     if (!dispatched && error instanceof Error) error.beforeDispatch = true;

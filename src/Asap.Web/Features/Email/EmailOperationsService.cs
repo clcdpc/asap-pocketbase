@@ -27,7 +27,12 @@ public sealed record EmailOperationItem(
     string DeliveryMode,
     string TypeLabel,
     string? DetailLabel,
-    IReadOnlyList<string> DetailLabels);
+    IReadOnlyList<string> DetailLabels,
+    string ScopeName,
+    string NotificationLabel,
+    string? IntendedRecipient,
+    bool RecipientRestricted,
+    string? RequestId);
 
 public sealed record EmailOperationResult(string Code, object? Data = null);
 

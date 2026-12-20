@@ -21,7 +21,8 @@ async function main() {
   const report = { externalRequests: 0, pageErrors: [], writes: [], scenarios: [], violations: [] };
   const releases = new Set();
   const axeSource = await fs.readFile(require.resolve('axe-core/axe.min.js'), 'utf8');
-  const list = response => response.request().method() === 'GET' && new URL(response.url()).pathname === '/api/asap/staff/email-operations';
+  const list = response => response.request().method() === 'GET' && new URL(response.url()).pathname === '/api/asap/staff/email-operations' ||
+    response.request().method() === 'POST' && new URL(response.url()).pathname === '/api/asap/staff/email-operations/search';
   try {
     await context.route('**/*', route => {
       if (new URL(route.request().url()).origin === origin) return route.continue();
@@ -31,7 +32,7 @@ async function main() {
     page.setDefaultTimeout(15000); page.setDefaultNavigationTimeout(20000);
     page.on('pageerror', error => report.pageErrors.push(error.message)); rejectNativeDialogs(page, report.pageErrors);
     page.on('request', request => {
-      if (!isReadRequest(request)) report.writes.push({ path: new URL(request.url()).pathname, method: request.method() });
+      if (!isReadRequest(request, origin)) report.writes.push({ path: new URL(request.url()).pathname, method: request.method() });
     });
     const settled = async () => {
       await page.locator('#email-operations-table:not([aria-busy])').waitFor();

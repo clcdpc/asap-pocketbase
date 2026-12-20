@@ -220,9 +220,15 @@ public sealed partial class PatronJourneyTests
             }
             using var page = await EmailHistoryGetAsync(client, $"scope={EmailHistoryLibrary}&status=failed&pageSize=100");
             var raw = page.RootElement.GetRawText();
-            foreach (var hidden in new[] { EmailHistoryMarker, "hidden-error", "private-recipient", "hidden-provider", "hidden-body", "hidden-subject" })
+            foreach (var hidden in new[] { EmailHistoryMarker, "hidden-error", "hidden-provider", "hidden-body", "hidden-subject" })
             {
                 Assert.IsFalse(raw.Contains(hidden, StringComparison.Ordinal), hidden);
+            }
+            foreach (var item in page.RootElement.GetProperty("items").EnumerateArray())
+            {
+                var authorized = item.GetProperty("deliveryClass").GetString() == "staff_authorization_sensitive";
+                Assert.AreEqual(authorized ? "private-recipient@example.org" : null, item.GetProperty("intendedRecipient").GetString());
+                Assert.AreEqual(!authorized, item.GetProperty("recipientRestricted").GetBoolean());
             }
             var unknown = stored.Single(item => item.LastErrorCode == "hidden-error-code");
             using var unknownResult = await EmailHistoryGetAsync(client, $"scope={EmailHistoryLibrary}&reference={unknown.Id}");
@@ -565,12 +571,14 @@ public sealed partial class PatronJourneyTests
             foreach (var command in history)
             {
                 Assert.IsTrue(command.ParameterCount > 0);
-                foreach (var hidden in new[] { "[BodyText]", "[BodyHtml]", "[Subject]", "[ToAddress]", "[LastErrorDetail]", "[BusinessKey]" })
+                foreach (var hidden in new[] { "[BodyText]", "[BodyHtml]", "[Subject]", "[RecipientAuthenticationEmail]", "[LastErrorDetail]", "[FromAddress]" })
                 {
                     Assert.IsFalse(command.Sql.Contains(hidden, StringComparison.Ordinal), hidden);
                 }
                 TestContext.WriteLine(command.Sql);
             }
+            Assert.IsFalse(history[0].Sql.Contains("[ToAddress]", StringComparison.Ordinal));
+            Assert.IsTrue(history[1].Sql.Contains("[ToAddress]", StringComparison.Ordinal));
             AssertEmailHistoryReadOnly();
         }
         finally
