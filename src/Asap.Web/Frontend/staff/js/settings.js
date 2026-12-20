@@ -467,6 +467,7 @@ export function createSettingsController({
   let recoveryFeedback = null;
   let blockedDraftNotice = null;
   let pendingInheritanceNotice = null;
+  let pendingResetReveal = null;
   let settingsValidationNotice = null;
   let templateValidationTarget = null;
   const staffFeedback = new Map(), staffValidations = new Map();
@@ -682,6 +683,10 @@ export function createSettingsController({
     commonAuthorsFocusTarget,
     onChange: draftChanged,
     onTemplatesRendered: () => placeholders.refresh(),
+    onTemplatePin: (fieldResetKey, templateResetKey) => {
+      clearResetFeedback(fieldResetKey);
+      clearResetFeedback(templateResetKey);
+    },
     onInvalidTemplate: (control, message, recheck) => placeholders.showError(control, message, recheck),
     onRetryCodes: retryPatronCodes,
     confirmReset: message => confirmSettings('Use system value?', message, 'Use system value', 'normal', () => !loadingSettings()),
@@ -700,7 +705,9 @@ export function createSettingsController({
   const placeholders = createEmailTemplatePlaceholders({
     root, panel: root.querySelector('#settings-templates'), listen,
     staffTemplateValue: (key, role, value) => builtinTemplateField(key, role, value).effective,
-    renderEmail: (body, signal) => authorizedJson('/api/asap/staff/settings/email-preview', { method: 'POST', body, signal }),
+    renderEmail: (body, signal) => authorizedJson('/api/asap/staff/settings/email-preview', {
+      method: 'POST', body: { ...body, orgId: state.scope }, signal
+    }),
     onReveal: () => activatePanel('templates'),
     onValidationError: (control, message) => {
       if (templateValidationTarget) templateValidationTarget = { control, message };
@@ -1272,6 +1279,7 @@ export function createSettingsController({
 
   function cancelSettingsOperations(nextScope) {
     const sameScope = nextScope === state.scope;
+    clearResetFeedback();
     clearScopeReadError?.();
     clearScopeReadError = null;
     clearRecoveryFeedback();
@@ -1829,6 +1837,18 @@ export function createSettingsController({
     emailTest.sync();
   }
 
+  function clearResetFeedback(key) {
+    // The chooser can announce a different pending reset while the Settings notice remains visible.
+    if (pendingInheritanceNotice && (!key || pendingInheritanceNotice.key === key)) {
+      pendingInheritanceNotice.clear();
+      pendingInheritanceNotice = null;
+    }
+    if (pendingResetReveal && (!key || pendingResetReveal.key === key)) {
+      pendingResetReveal.clear();
+      pendingResetReveal = null;
+    }
+  }
+
   function draftChanged(event) {
     const target = event?.target;
     if (target === dom.staffShowInactive || isPickerSearch(target)) return;
@@ -1838,8 +1858,11 @@ export function createSettingsController({
     refreshSettingsValidation();
     updateDirtyState();
     if (event?.resetLabel) {
-      pendingInheritanceNotice?.();
-      pendingInheritanceNotice = notify(`${event.resetLabel}: using the System value is pending. Save settings to apply.`, '');
+      clearResetFeedback();
+      pendingInheritanceNotice = {
+        key: event.resetKey,
+        clear: notify(`${event.resetLabel}: using the System value is pending. Save settings to apply.`)
+      };
     }
   }
 
@@ -2339,16 +2362,19 @@ export function createSettingsController({
     const intent = state.templateIntents.get(`${key}.${role}`);
     const inheritedControl = control.cloneNode(false);
     inheritedControl.value = source?.[role] ?? '';
+    const resetKey = `template:${key}:${role}`;
     const status = inheritanceStatus({ owned: intent ? intent === 'pin' : accepted?.[role] !== null && accepted?.[role] !== undefined,
       value: control.value, systemValue: inheritedControl.value, comparisonOpen,
-      resetKey: `template:${key}:${role}`, resetLabel: role === 'body' ? 'Message body' : 'Subject',
+      resetKey, resetLabel: role === 'body' ? 'Message body' : 'Subject',
       pending: Boolean(intent), label: `${key} ${role}`, onReset: () => {
         if (dom.form.inert || state.awaitingReload || !control.isConnected) return;
         state.templateIntents.set(`${key}.${role}`, 'reset');
         control.value = source?.[role] ?? '';
         state.scalarDisplays.set(control.id, control.value);
         refreshBuiltinTemplateStatus(key, role, control);
-        placeholders.refresh(); draftChanged({ target: control, resetLabel: `${fieldset.querySelector('legend')?.textContent || key} ${role}` }); control.focus();
+        placeholders.refresh();
+        draftChanged({ target: control, resetKey, resetLabel: `${fieldset.querySelector('legend')?.textContent || key} ${role}` });
+        control.focus();
       } });
     status.dataset.templateStatus = role;
     const wrapper = control.closest('.settings-template-field');
@@ -2911,13 +2937,14 @@ export function createSettingsController({
     const target = button || (status === dom.clearLogo ? dom.brandingStatus : status);
     if (!button) target.tabIndex = -1;
     focusSettingControl(target);
-    announce(button ? `Showing ${entry.label} in ${settingsPanelLabels.get(entry.panel)}.`
+    const clear = announce(button ? `Showing ${entry.label} in ${settingsPanelLabels.get(entry.panel)}.`
       : `${entry.label}: the reset is already pending. Save settings to apply it.`);
+    pendingResetReveal = !button && typeof clear === 'function' ? { key, clear } : null;
   }
 
   function populate(data, { preservePatronCodeFocus = false, preserveCommonAuthorsFocus = false,
     preserveStaffDrafts = false, validationAtReadStart } = {}) {
-    pendingInheritanceNotice?.(); pendingInheritanceNotice = null;
+    clearResetFeedback();
     clearSettingsValidation();
     const codeSummary = dom.patronCodeConfiguration.querySelector('summary');
     const codeFocus = document.activeElement;
@@ -4499,6 +4526,7 @@ export function createSettingsController({
       if (template) {
         const role = control.matches('textarea') ? 'body' : 'subject';
         state.templateIntents.set(`${template.dataset.templateKey}.${role}`, 'pin');
+        clearResetFeedback(`template:${template.dataset.templateKey}:${role}`);
         refreshBuiltinTemplateStatus(template.dataset.templateKey, role, control);
         return;
       }

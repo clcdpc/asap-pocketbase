@@ -895,7 +895,8 @@ public sealed partial class TitleRequestMutationService(
         {
             var providers = await PatronConfigurationService.LoadExternalSearchProvidersAsync(
                 context, [request.LibraryOrganizationId], cancellationToken);
-            researchLinks = StaffSearchProvider.Resolve(providers[request.LibraryOrganizationId], request.Title, request.Identifier);
+            researchLinks = StaffSearchProvider.Resolve(providers[request.LibraryOrganizationId],
+                request.Title, request.Identifier, request.Author);
         }
         var rendered = template is null ? null : StaffEmailTemplateRenderer.RenderRequest(template,
             new StaffEmailRequestValues(

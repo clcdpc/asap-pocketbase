@@ -27,7 +27,7 @@ public sealed partial class PatronJourneyTests
                     WHEN 'external_search_3' THEN 'Invalid destination'
                     WHEN 'external_search_4' THEN 'ConsortiumBibliographicResearchDirectoryWithALongLabel' END,
                 CASE WHEN ProviderKey = 'external_search_1' THEN 'https://research.example.test/?q={{title}}&id={{identifier}}'
-                    WHEN ProviderKey = 'external_search_2' THEN 'https://research.example.test/#search|{{title}}|{{identifier}}'
+                    WHEN ProviderKey = 'external_search_2' THEN 'https://research.example.test/#search|{{title}}|{{identifier}}|{{author}}'
                     WHEN ProviderKey = 'external_search_3' THEN 'http://192.168.1.300/search?q={{title}}'
                     ELSE 'https://research.example.test/catalog/{{identifier}}' END
             FROM asap.ExternalSearchProvider;
@@ -63,7 +63,7 @@ public sealed partial class PatronJourneyTests
                             : status == "suggestion" ? "Title layout suggestion 0 — Café & O'Brien / \"Why?\"" : $"Title layout {status} {index}",
                         Author = longTitle
                             ? string.Join(' ', Enumerable.Repeat("Long author name segment", 10))
-                            : $"Layout author {index}",
+                            : status == "suggestion" ? "O'Brien & D’Arcy" : $"Layout author {index}",
                         MaterialFormatId = format.Id,
                         Identifier = status switch
                         {
@@ -114,7 +114,7 @@ public sealed partial class PatronJourneyTests
             var suggestion = setup.TitleRequests.Local.Single(item => item.Status == "suggestion");
             suggestionId = suggestion.Id;
             var providers = await PatronConfigurationService.LoadExternalSearchProvidersAsync(setup, [library], TestContext.CancellationToken);
-            emailLinks = StaffSearchProvider.Resolve(providers[library], suggestion.Title, suggestion.Identifier);
+            emailLinks = StaffSearchProvider.Resolve(providers[library], suggestion.Title, suggestion.Identifier, suggestion.Author);
             closedIds = await setup.TitleRequests.Where(item => item.LibraryOrganizationId == library && item.Status == "closed")
                 .OrderBy(item => item.Id).Select(item => item.Id).ToArrayAsync();
         }

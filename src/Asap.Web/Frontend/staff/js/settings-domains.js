@@ -808,7 +808,7 @@ function validPositiveIdentity(value) {
 
 
 export function createSettingsDomainEditors({ root, onChange = () => {}, onRetryCodes = () => {},
-  canRemoveTemplate = () => true, onTemplatesRendered = () => {}, onInvalidTemplate = () => {},
+  canRemoveTemplate = () => true, onTemplatesRendered = () => {}, onTemplatePin = () => {}, onInvalidTemplate = () => {},
   confirmReset = async () => true, commonAuthorsFocusTarget }) {
   const events = new window.AbortController();
   let disposed = false;
@@ -2258,6 +2258,7 @@ export function createSettingsDomainEditors({ root, onChange = () => {}, onRetry
     };
     for (const [index, name] of fields.entries()) {
       const control = row.querySelector(selectors[index]);
+      const fieldResetKey = `${resetKey}:${name}`;
       const local = intent?.fields?.[name];
       const comparisonOpen = row.querySelector(`[data-template-status="${name}"] .settings-system-comparison`)?.open;
       row.querySelector(`[data-template-status="${name}"]`)?.remove();
@@ -2265,11 +2266,13 @@ export function createSettingsDomainEditors({ root, onChange = () => {}, onRetry
       const status = inheritanceStatus({ owned,
         value: name === 'enabled' ? control.checked : control.value,
         systemValue: inheritedDisplay(name), comparisonOpen,
-        resetKey: `${resetKey}:${name}`, resetLabel: fieldLabels[index],
+        resetKey: fieldResetKey, resetLabel: fieldLabels[index],
         pending: Boolean(intent?.reset || local), label: `${value.displayName} ${name}`, onReset: () => {
           const old = templateIntents.get(id);
           templateIntents.set(id, { reset: false, fields: { ...old?.fields, [name]: 'reset' } });
-          preview(name); attachTemplateInheritance(row, value); onTemplatesRendered(); onChange({ target: control, resetLabel: `${value.displayName} ${name}` }); control.focus();
+          preview(name); attachTemplateInheritance(row, value); onTemplatesRendered();
+          onChange({ target: control, resetKey: fieldResetKey, resetLabel: `${value.displayName} ${name}` });
+          control.focus();
         } });
       status.dataset.templateStatus = name;
       const field = control.closest('.settings-template-field');
@@ -2280,6 +2283,7 @@ export function createSettingsDomainEditors({ root, onChange = () => {}, onRetry
         const next = old?.reset ? Object.fromEntries(fields.map(key => [key, 'reset'])) : { ...old?.fields };
         next[name] = 'pin';
         templateIntents.set(id, { reset: false, fields: next });
+        onTemplatePin(fieldResetKey, resetKey);
         attachTemplateInheritance(row, value);
       });
     }
@@ -2293,7 +2297,8 @@ export function createSettingsDomainEditors({ root, onChange = () => {}, onRetry
       resetKey, resetLabel: 'Entire template',
       onReset: () => {
         templateIntents.set(id, { reset: true, fields: {} });
-        fields.forEach(preview); attachTemplateInheritance(row, value); onTemplatesRendered(); onChange({ resetLabel: `${value.displayName} template` });
+        fields.forEach(preview); attachTemplateInheritance(row, value); onTemplatesRendered();
+        onChange({ resetKey, resetLabel: `${value.displayName} template` });
         row.querySelector('.template-display-name')?.focus();
       } });
     status.dataset.templateItemStatus = 'true';

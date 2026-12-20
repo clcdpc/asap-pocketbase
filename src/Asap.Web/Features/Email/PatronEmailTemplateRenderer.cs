@@ -12,12 +12,14 @@ public sealed record RenderedEmailTemplate(string Subject, string BodyText, stri
 
 public sealed record PatronEmailRequestValues(
     int LibraryOrganizationId, string LibraryName, bool IsLibraryActive, string? StaffApplicationUrl,
-    long RequestId, DateOnly SubmissionDate);
+    long RequestId, DateOnly SubmissionDate, string? PickupLocation = null);
 
 public static partial class PatronEmailTemplateRenderer
 {
+    private const string HoldReminder = "Please wait for your pickup notice before visiting the library.";
+
     public static IReadOnlyList<string> SupportedPlaceholders { get; } =
-        BuildValues("", "", "", null, "", "", new(0, "", false, null, 0, default)).Keys.ToArray();
+        BuildValues("hold_placed", "", "", "", null, "", "", new(0, "", false, null, 0, default)).Keys.ToArray();
 
     internal static async Task<RenderedEmailTemplate> RenderRequestAsync(
         AsapDbContext context,
@@ -25,7 +27,8 @@ public static partial class PatronEmailTemplateRenderer
         TitleRequest request,
         PatronSnapshot? currentPatron,
         TimeZoneInfo businessTimeZone,
-        CancellationToken cancellationToken)
+        CancellationToken cancellationToken,
+        string? pickupLocation = null)
     {
         var data = await context.Organizations
             .Where(item => item.Id == request.LibraryOrganizationId)
@@ -40,8 +43,8 @@ public static partial class PatronEmailTemplateRenderer
             .SingleAsync(cancellationToken);
         var submitted = TimeZoneInfo.ConvertTimeFromUtc(DateTime.SpecifyKind(request.CreatedUtc, DateTimeKind.Utc), businessTimeZone);
         var details = new PatronEmailRequestValues(request.LibraryOrganizationId, data.DisplayName, data.IsActive,
-            data.StaffUrl, request.Id, DateOnly.FromDateTime(submitted));
-        return Render(template, BuildValues(
+            data.StaffUrl, request.Id, DateOnly.FromDateTime(submitted), pickupLocation);
+        return Render(template, BuildValues(template.TemplateKey,
             currentPatron is null ? request.NameFirst : currentPatron.NameFirst,
             currentPatron is null ? request.NameLast : currentPatron.NameLast,
             request.Title, request.Author, data.Format, request.Barcode, details));
@@ -55,22 +58,31 @@ public static partial class PatronEmailTemplateRenderer
         string formatLabel,
         string barcode,
         PatronEmailRequestValues? request = null) =>
-        Render(template, BuildValues(patron.NameFirst, patron.NameLast, title, author, formatLabel, barcode, request));
+        Render(template, BuildValues(template.TemplateKey, patron.NameFirst, patron.NameLast, title, author, formatLabel, barcode, request));
 
     private static RenderedEmailTemplate Render(EffectiveEmailTemplate template, IReadOnlyDictionary<string, string> values)
     {
         var subjectTemplate = RemoveBlankAuthorPhrase(template.SubjectTemplate, values["author"]);
         var bodyTemplate = EmailBodyText.FromTemplate(RemoveBlankAuthorPhrase(template.BodyTemplate, values["author"]));
-        if (values.TryGetValue("patronPortalUrl", out var portal) && portal.Length == 0)
+        var lines = bodyTemplate.Split('\n').Where(line =>
         {
-            bodyTemplate = string.Join('\n', bodyTemplate.Split('\n').Where(line => !PortalLineRegex().IsMatch(line)));
-        }
-        var body = Replace(bodyTemplate, values).ReplaceLineEndings("\n");
-        // Split the template, never expanded patron data. Only the public link builder can supply a URL.
-        var html = string.IsNullOrEmpty(portal) || !bodyTemplate.Contains("{{patronPortalUrl}}", StringComparison.Ordinal)
-            ? EmailBodyText.ToHtml(body)
-            : string.Join(PortalLink(portal), bodyTemplate.Split("{{patronPortalUrl}}")
-                .Select(part => EmailBodyText.ToHtml(Replace(part, values))));
+            var detail = OptionalLineRegex().Match(line);
+            return !detail.Success || values.GetValueOrDefault(detail.Groups[1].Value) != string.Empty;
+        }).ToArray();
+        var body = Replace(string.Join('\n', lines), values).ReplaceLineEndings("\n");
+        var portal = values.GetValueOrDefault("patronPortalUrl");
+        // Only standalone template text can add emphasis. Never interpret expanded patron or branch data as markup.
+        var html = string.Join("<br>", lines.Select(line =>
+        {
+            if (template.TemplateKey == "hold_placed" && line == HoldReminder)
+            {
+                return $"<strong>{HoldReminder}</strong>";
+            }
+            return string.IsNullOrEmpty(portal) || !line.Contains("{{patronPortalUrl}}", StringComparison.Ordinal)
+                ? EmailBodyText.ToHtml(Replace(line, values))
+                : string.Join(PortalLink(portal), line.Split("{{patronPortalUrl}}")
+                    .Select(part => EmailBodyText.ToHtml(Replace(part, values))));
+        }));
         return new RenderedEmailTemplate(
             EmailSubject.ToSingleLine(Replace(subjectTemplate, values)), body, html);
     }
@@ -82,6 +94,7 @@ public static partial class PatronEmailTemplateRenderer
     }
 
     private static Dictionary<string, string> BuildValues(
+        string templateKey,
         string? firstName,
         string? lastName,
         string title,
@@ -111,7 +124,19 @@ public static partial class PatronEmailTemplateRenderer
             values["patronPortalUrl"] = PublicPatronLinkBuilder.Build(request.StaffApplicationUrl,
                 request.LibraryOrganizationId, request.IsLibraryActive)?.Url ?? string.Empty;
         }
+        if (templateKey == "hold_placed")
+        {
+            values["pickupLocation"] = request?.PickupLocation ?? string.Empty;
+            values["maskedBarcode"] = MaskBarcode(barcode);
+        }
         return values;
+    }
+
+    private static string MaskBarcode(string? barcode)
+    {
+        var card = barcode?.Trim() ?? string.Empty;
+        var characters = StringInfo.ParseCombiningCharacters(card);
+        return characters.Length > 4 ? "••••" + card[characters[^4]..] : string.Empty;
     }
 
     private static string Replace(
@@ -138,6 +163,6 @@ public static partial class PatronEmailTemplateRenderer
     private static partial Regex BlankAuthorRegex();
 
     // A standalone label can contain punctuation. Keep preceding sentences and other fields.
-    [GeneratedRegex(@"^(?:[^{}:.!?;…。！？]+:)?\s*{{patronPortalUrl}}\s*$", RegexOptions.CultureInvariant)]
-    private static partial Regex PortalLineRegex();
+    [GeneratedRegex(@"^(?:[^{}:.!?;…。！？]+:)?\s*{{(patronPortalUrl|maskedBarcode|pickupLocation)}}\s*$", RegexOptions.CultureInvariant)]
+    private static partial Regex OptionalLineRegex();
 }

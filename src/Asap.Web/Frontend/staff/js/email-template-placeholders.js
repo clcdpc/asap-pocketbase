@@ -67,30 +67,34 @@ const staffPlaceholderPattern = new RegExp('{{([' +
   ']+)}}', 'g');
 
 
-// Both rejection workflows use the same case-sensitive patron placeholders.
-// Hold placement currently uses fixed content, not the configured hold template.
+// Both rejection workflows and confirmed holds share the request placeholders.
 const PATRON_PLACEHOLDERS = [
   { key: 'name', name: 'Patron name', description: 'Patron’s full name; Library Patron when unavailable.', example: 'Alex Reader' },
   { key: 'title', name: 'Requested title', description: 'Requested title.', example: 'Example title' },
   { key: 'author', name: 'Author or creator', description: 'Request author or creator; may be blank.', example: 'Example creator' },
   { key: 'format', name: 'Material format', description: 'Requested material-format label.', example: 'Video Game' },
-  { key: 'barcode', name: 'Library card barcode', description: 'Library-card barcode; use only when needed.', example: '00000000000000' },
+  { key: 'barcode', name: 'Library card barcode', description: 'Full library card number. Use only when needed.', example: '00000000000000' },
   { key: 'firstName', name: 'Patron first name', description: 'Patron’s first name, when available.', example: 'Alex' },
   { key: 'lastName', name: 'Patron last name', description: 'Patron’s last name, when available.', example: 'Reader' }
 ];
-export const PLACEHOLDERS = [
+const REQUEST_PLACEHOLDERS = [
   ...PATRON_PLACEHOLDERS,
   { key: 'libraryName', name: 'Handling library', description: 'Library handling the suggestion.', example: 'Library Two' },
   { key: 'requestId', name: 'Request ID', description: 'Original suggestion number.', example: '9007199254740993' },
   { key: 'submissionDate', name: 'Submission date', description: 'Original local submission date.', example: 'November 5, 2026' },
   { key: 'patronPortalUrl', name: 'Suggestion portal', description: 'Public suggestion portal for the handling library, when available.', example: 'https://example.org/patron/?libraryOrgId=2' }
 ];
-const PATRON_CONTEXTS = new Set(['suggestion_submitted', 'purchase_approved', 'already_owned', 'rejected']);
+export const PLACEHOLDERS = [
+  ...REQUEST_PLACEHOLDERS,
+  { key: 'maskedBarcode', name: 'Masked library card', description: 'Recommended for privacy. Shows only the last four characters when available.', example: '••••0000' },
+  { key: 'pickupLocation', name: 'Hold pickup location', description: 'Actual pickup branch recorded for the confirmed hold, when known.', example: 'North Branch' }
+];
+const PATRON_CONTEXTS = new Set(['suggestion_submitted', 'purchase_approved', 'already_owned', 'rejected', 'hold_placed']);
 const EVENTS = {
   suggestion_submitted: 'Sent when a suggestion is received',
   purchase_approved: 'Sent when a purchase is approved',
   already_owned: 'Sent when a suggested title is already owned',
-  hold_placed: 'Configured text for editing',
+  hold_placed: 'Sent when a hold is confirmed. The patron still needs to wait for a pickup notice.',
   rejected: 'Sent when a suggestion is rejected'
 };
 let nextCardId = 0;
@@ -138,8 +142,9 @@ export function templateLabelSuffixes(templates, actionLabel) {
 export function supportedPlaceholderKeys(templateKey, usage, staffDefinitions = []) {
   const staffTemplate = staffDefinitions.find(item => item?.templateKey === templateKey);
   if (usage === 'builtin' && staffTemplate) return (staffTemplate.placeholders || []).map(item => item.key);
+  if (usage === 'builtin' && templateKey === 'hold_placed') return PLACEHOLDERS.map(item => item.key);
   if (usage === 'builtin' && templateKey === 'rejected' ||
-      usage === 'additional' && /^rejection:/i.test(templateKey || '')) return PLACEHOLDERS.map(item => item.key);
+      usage === 'additional' && /^rejection:/i.test(templateKey || '')) return REQUEST_PLACEHOLDERS.map(item => item.key);
   if (usage === 'builtin' && PATRON_CONTEXTS.has(templateKey)) return PATRON_PLACEHOLDERS.map(item => item.key);
   return [];
 }
@@ -301,7 +306,7 @@ export function createEmailTemplatePlaceholders({ root, panel, listen, captureCo
     card.subjectExcerpt.textContent = `Subject: ${excerpt(subject)}`;
     card.previewSubject.textContent = exampleTemplateText(subject, target.key, target.usage, advertised, [...staffDefinitions.values()]);
     const namedRejection = target.usage === 'additional' && /^rejection:/i.test(target.key);
-    const exampleBody = namedRejection || target.usage === 'builtin' && target.key !== 'hold_placed' ? body.replaceAll('\\n', '\n') : body;
+    const exampleBody = namedRejection || target.usage === 'builtin' ? body.replaceAll('\\n', '\n') : body;
     card.previewBody.textContent = exampleTemplateText(exampleBody, target.key, target.usage, advertised, [...staffDefinitions.values()]);
     card.renderButton.hidden = !renderEmail || !(namedRejection ||
       target.usage === 'builtin' && (definitionFor(card) || PATRON_CONTEXTS.has(target.key)));
@@ -317,8 +322,6 @@ export function createEmailTemplatePlaceholders({ root, panel, listen, captureCo
     const keys = supported(card);
     card.note.textContent = definitionFor(card)
       ? 'Preview uses synthetic staff and request data. Missing optional values are empty; unsupported placeholders stay visible. No email is sent.'
-      : target.usage === 'builtin' && target.key === 'hold_placed'
-      ? 'Editing preview only. The hold workflow composes its own plain-text notice with the pickup location when available.'
       : !keys.length
       ? 'Editing preview only. Placeholder support and a sending path are not verified for this configured template. Unresolved placeholders remain literal. No email sent.'
       : namedRejection || target.key === 'rejected'
@@ -338,7 +341,7 @@ export function createEmailTemplatePlaceholders({ root, panel, listen, captureCo
       button.type = 'button';
       button.dataset.placeholderKey = item.key;
       button.setAttribute('aria-label', `Insert ${item.name} — {{${item.key}}}`);
-      const description = make('small', '', `${item.description} Example: ${item.example}`);
+      const description = make('small', '', item.example ? `${item.description} Example: ${item.example}` : item.description);
       description.id = `${entry.control.id}-${item.key}-description`;
       button.setAttribute('aria-describedby', description.id);
       button.append(make('span', '', item.name), make('code', '', `{{${item.key}}}`), description);
@@ -359,11 +362,12 @@ export function createEmailTemplatePlaceholders({ root, panel, listen, captureCo
       const mail = await renderEmail({ templateKey: target.usage === 'additional' ? 'rejected' : target.key, subject: draft.subject, body: draft.body },
         draft.controller.signal);
       if (!current()) return;
-      // Copy only text, breaks and link labels. Example destinations are deliberately inert in Settings.
+      // Copy only text, breaks, emphasis and link labels. Example destinations are deliberately inert in Settings.
       const parsed = new view.DOMParser().parseFromString(mail.bodyHtml, 'text/html');
       const html = make('p', 'settings-template-delivered-html');
       for (const child of parsed.body.childNodes) {
         if (child.nodeName === 'BR') html.append(make('br'));
+        else if (child.nodeName === 'STRONG') html.append(make('strong', '', child.textContent));
         else if (child.nodeName === 'A') html.append(make('u', '', child.textContent));
         else html.append(document.createTextNode(child.textContent));
       }
@@ -576,7 +580,9 @@ export function createEmailTemplatePlaceholders({ root, panel, listen, captureCo
   function contentError(owner, control, allowed) {
     const role = control.dataset.templateField;
     const value = allowed ? staffTemplateValue(owner.dataset.templateKey, role, control.value) : control.value;
-    if (!value.trim()) {
+    // .NET IsNullOrWhiteSpace counts U+0085 as whitespace and U+FEFF as content.
+    const blank = allowed ? /^\p{White_Space}*$/u.test(value) : !value.trim();
+    if (blank) {
       const label = role === 'body' ? 'Body' : 'Subject';
       return `${identity(owner).name}: ${label} is required.`;
     }

@@ -231,7 +231,7 @@ public sealed class PatronConfigurationService(IDbContextFactory<AsapDbContext> 
             Inherit(libraryEmail?.FromAddress, systemEmail.FromAddress),
             Inherit(libraryEmail?.FromName, systemEmail.FromName),
             systemEmail.ProtectedServerToken);
-        var template = await LoadSubmissionTemplateAsync(context, organizationId, cancellationToken);
+        var (template, _) = await LoadEmailTemplateAsync(context, organizationId, "suggestion_submitted", cancellationToken);
         var branding = await LoadBrandingAsync(context, organizationId, organization.DisplayName, cancellationToken);
         var externalSearchProviders = await LoadExternalSearchProvidersAsync(
             context,
@@ -486,18 +486,19 @@ public sealed class PatronConfigurationService(IDbContextFactory<AsapDbContext> 
         return values.ToHashSet();
     }
 
-    private static async Task<EffectiveEmailTemplate?> LoadSubmissionTemplateAsync(
+    internal static async Task<(EffectiveEmailTemplate? Template, string? SuppressionReason)> LoadEmailTemplateAsync(
         AsapDbContext context,
         int organizationId,
+        string templateKey,
         CancellationToken cancellationToken)
     {
         var system = await context.EmailTemplates.AsNoTracking()
             .SingleOrDefaultAsync(
-                item => item.OrganizationId == LibraryScope.SystemOrganizationId && item.TemplateKey == "suggestion_submitted",
+                item => item.OrganizationId == LibraryScope.SystemOrganizationId && item.TemplateKey == templateKey,
                 cancellationToken);
         if (system is null)
         {
-            return null;
+            return (null, "template_unavailable");
         }
 
         var library = organizationId == LibraryScope.SystemOrganizationId
@@ -509,17 +510,14 @@ public sealed class PatronConfigurationService(IDbContextFactory<AsapDbContext> 
         var selected = library ?? system;
         if (system.IsHidden || selected.IsHidden)
         {
-            return null;
+            return (null, "template_hidden");
         }
 
         var subject = Inherit(selected.SubjectTemplate, system.SubjectTemplate);
         var body = Inherit(selected.BodyTemplate, system.BodyTemplate);
         return subject is null || body is null
-            ? null
-            : new EffectiveEmailTemplate(
-                system.TemplateKey,
-                subject,
-                body);
+            ? (null, "template_blank")
+            : (new EffectiveEmailTemplate(templateKey, subject, body), null);
     }
 
     private static async Task<EffectiveBranding> LoadBrandingAsync(

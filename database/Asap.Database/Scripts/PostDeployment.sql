@@ -191,7 +191,6 @@ SELECT Code, Label, SortOrder FROM @workflowTags AS seed
 WHERE NOT EXISTS (SELECT 1 FROM [asap].[WorkflowTag] WHERE Code = seed.Code);
 
 -- Refresh only a complete, byte-for-byte match to a previously shipped system row.
--- Hold placed is an editor default. The hold workflow composes its own plain-text notice.
 DECLARE @lf nchar(1) = NCHAR(10), @paragraph nchar(2) = NCHAR(10) + NCHAR(10);
 DECLARE @emailDefaults TABLE (
     TemplateKey nvarchar(100) PRIMARY KEY, DisplayName nvarchar(256), SortOrder int,
@@ -236,11 +235,12 @@ VALUES
         N'{{title}} by {{author}} in {{format}} format is now available in the catalog.' + @paragraph +
         N'We have placed a hold on card {{barcode}}. You will receive the usual pickup notice when the item is ready.' + @paragraph +
         N'Thank you for your suggestion.',
-     N'Hold placed for {{title}}',
+     N'Hold placed • Please wait for your pickup notice',
      N'Hello {{name}},' + @paragraph +
-        N'A hold has been placed on your card ({{barcode}}).' + @paragraph +
-        N'Title: {{title}} by {{author}}' + @lf + N'Format: {{format}}' + @paragraph +
-        N'Please wait for your pickup notice before visiting the library.'),
+        N'{{libraryName}} has confirmed your hold.' + @paragraph +
+        N'Please wait for your pickup notice before visiting the library.' + @paragraph +
+        N'{{title}} by {{author}}' + @lf + N'Format: {{format}}' + @lf +
+        N'Library card: {{maskedBarcode}}' + @lf + N'Request #{{requestId}}'),
     (N'rejected', N'Rejected', 50,
      N'Update on your suggestion: {{title}}',
      N'Hello {{name}},' + @paragraph +
@@ -321,18 +321,34 @@ VALUES
         N'New submissions' + @lf + N'{{submissionCount}} active requests' + @lf + N'Five most recent:' + @lf + N'{{submissionItems}}' + @lf + N'View new submissions: {{submissionQueueUrl}}' + @paragraph +
         N'Approved purchases without bibs' + @lf + N'{{purchaseCount}} active requests' + @lf + N'Five most recent:' + @lf + N'{{purchaseItems}}' + @lf + N'View purchases awaiting BIBs: {{purchaseQueueUrl}}' + @paragraph +
         N'Additional copies' + @lf + N'{{additionalCopyCount}} open tasks' + @lf + N'Five most recent:' + @lf + N'{{additionalCopyItems}}' + @lf + N'View additional copies: {{additionalCopiesQueueUrl}}',
-     N'Weekly ASAP summary: {{submissionCount}} new, {{purchaseCount}} awaiting BIBs, {{additionalCopyCount}} additional copies',
+     N'ASAP weekly summary • {{libraryName}}',
      N'Hello {{recipientName}},' + @paragraph +
-        N'Here is the weekly action summary for {{libraryName}}.' + @lf + N'Business period: {{periodStart}} through {{periodEnd}}' + @paragraph +
-        N'New submissions' + @lf + N'Active requests: {{submissionCount}}' + @lf + N'Recent items (up to five):' + @lf + N'{{submissionItems}}' + @lf + N'View new submissions: {{submissionQueueUrl}}' + @paragraph +
-        N'Purchases awaiting BIBs' + @lf + N'Active requests: {{purchaseCount}}' + @lf + N'Recent items (up to five):' + @lf + N'{{purchaseItems}}' + @lf + N'View purchases awaiting BIBs: {{purchaseQueueUrl}}' + @paragraph +
-        N'Additional copies' + @lf + N'Open tasks: {{additionalCopyCount}}' + @lf + N'Recent items (up to five):' + @lf + N'{{additionalCopyItems}}' + @lf + N'View Additional copies: {{additionalCopiesQueueUrl}}');
+        N'Week ending {{periodEnd}} • {{libraryName}}' + @lf +
+        N'These counts include open items from earlier weeks.' + @paragraph +
+        N'Suggestions awaiting review: {{submissionCount}}' + @lf +
+        N'Assigned to you: {{myAssignedSubmissionCount}}' + @lf +
+        N'Unassigned: {{unassignedSubmissionCount}}' + @lf +
+        N'Age of oldest suggestion (days): {{oldestSubmissionDays}}' + @lf +
+        N'View suggestions: {{submissionQueueUrl}}' + @paragraph +
+        N'Purchases awaiting BIBs: {{purchaseCount}}' + @lf +
+        N'View purchases: {{purchaseQueueUrl}}' + @paragraph +
+        N'Open additional-copy tasks: {{additionalCopyCount}}' + @lf +
+        N'Assigned to you: {{myAssignedAdditionalCopyCount}}' + @lf +
+        N'Unassigned: {{unassignedAdditionalCopyCount}}' + @lf +
+        N'Age of oldest task (days): {{oldestAdditionalCopyDays}}' + @lf +
+        N'View additional-copy tasks: {{additionalCopiesQueueUrl}}');
 
 UPDATE t SET SubjectTemplate = d.Subject, BodyTemplate = d.Body
 FROM [asap].[EmailTemplate] AS t
 JOIN @emailDefaults AS d ON t.TemplateKey = d.TemplateKey
 CROSS APPLY (
     SELECT d.PriorSubject, d.PriorBody
+    UNION ALL
+    SELECT N'Hold placed for {{title}}', N'Hello {{name}},' + @paragraph +
+        N'A hold has been placed on your card ({{barcode}}).' + @paragraph +
+        N'Title: {{title}} by {{author}}' + @lf + N'Format: {{format}}' + @paragraph +
+        N'Please wait for your pickup notice before visiting the library.'
+    WHERE d.TemplateKey = N'hold_placed'
     UNION ALL
     SELECT N'Update on your suggestion: {{title}}', N'Hello {{name}},' + @paragraph +
         N'Thank you for suggesting this item for the collection.' + @paragraph +
@@ -348,6 +364,14 @@ CROSS APPLY (
         N'If we add this item, we will place a hold for you automatically and send another update.' + @paragraph +
         N'Thank you for helping us shape the library collection.'
     WHERE d.TemplateKey = N'suggestion_submitted'
+    UNION ALL
+    SELECT N'Weekly ASAP summary: {{submissionCount}} new, {{purchaseCount}} awaiting BIBs, {{additionalCopyCount}} additional copies',
+        N'Hello {{recipientName}},' + @paragraph +
+        N'Here is the weekly action summary for {{libraryName}}.' + @lf + N'Business period: {{periodStart}} through {{periodEnd}}' + @paragraph +
+        N'New submissions' + @lf + N'Active requests: {{submissionCount}}' + @lf + N'Recent items (up to five):' + @lf + N'{{submissionItems}}' + @lf + N'View new submissions: {{submissionQueueUrl}}' + @paragraph +
+        N'Purchases awaiting BIBs' + @lf + N'Active requests: {{purchaseCount}}' + @lf + N'Recent items (up to five):' + @lf + N'{{purchaseItems}}' + @lf + N'View purchases awaiting BIBs: {{purchaseQueueUrl}}' + @paragraph +
+        N'Additional copies' + @lf + N'Open tasks: {{additionalCopyCount}}' + @lf + N'Recent items (up to five):' + @lf + N'{{additionalCopyItems}}' + @lf + N'View Additional copies: {{additionalCopiesQueueUrl}}'
+    WHERE d.TemplateKey = N'staff_weekly_summary'
 ) AS historical(Subject, Body)
 WHERE t.OrganizationId = 1 AND t.SourceTemplateId IS NULL AND t.IsCustom = 0 AND t.IsHidden = 0
   AND t.SortOrder = d.SortOrder

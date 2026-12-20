@@ -685,7 +685,13 @@
                 <legend data-settings-group="providers">External search providers</legend>
                 <p id="providers-scope-help" class="field-help"></p>
                 <div class="settings-heading-actions">
-                  <p id="external-search-provider-help" class="field-help">Use <code>{{title}}</code> for the request title in URL templates, for example <code>https://example.com/search?q={{title}}</code>.</p>
+                  <p id="external-search-provider-help" class="field-help">
+                    Use <code>{{title}}</code> for the request title in URL templates, <code>{{identifier}}</code> for the requested item’s ISBN/UPC,
+                    and <code>{{author}}</code> for the author. Use them alone or together. A link appears only when all its values are available.
+                    <br><code>https://example.com/search?q={{title}}</code>
+                    <br><code>https://example.com/search?q={{identifier}}</code>
+                    <br><code>https://example.com/search?title={{title}}&amp;author={{author}}</code>
+                  </p>
                   <button id="add-provider" class="secondary-button" type="button"><i class="fa fa-plus" aria-hidden="true"></i> Add provider</button>
                 </div>
                 <div id="external-search-provider-editor" class="settings-row-editor" aria-live="polite"></div>
