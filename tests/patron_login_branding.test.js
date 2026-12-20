@@ -146,6 +146,8 @@ for (const releaseAt of ['login screen', 'second session']) {
     assert.equal(byId('ui-login-prompt').textContent, '');
     assert.equal(byId('ui-login-note-container').textContent, '');
     assert.equal(byId('nav-logo').classList.contains('hidden'), true);
+    assert.equal(byId('nav-logo').hasAttribute('src'), false);
+    assert.equal(byId('nav-logo').alt, 'Library Logo');
     assert.equal(byId('app-icon').getAttribute('href'), '/jpl.png');
     if (releaseAt === 'second session') {
       await portal.login('B');

@@ -412,6 +412,12 @@ public sealed partial class PatronJourneyTests : PolarisProtocolTestSupport
                 INSERT INTO [asap].[PatronSettings] ([OrganizationId], [PageTitle], [LoginPrompt], [UpdatedUtc])
                 VALUES (59601, N'Receiving suggestions', N'Enter your Receiving card.', SYSUTCDATETIME()),
                        (59602, N'Home suggestions', N'Enter your Home card.', SYSUTCDATETIME());
+                -- Single-pixel red and green GIFs make each library's painted logo distinguishable.
+                INSERT INTO [asap].[Branding] ([OrganizationId], [LogoData], [LogoContentType], [LogoFileName], [LogoAltText], [UpdatedUtc])
+                VALUES (59601, 0x47494638396101000100800000FF0000FFFFFF2C00000000010001000002024401003B,
+                        N'image/gif', N'red.gif', N'Receiving logo', SYSUTCDATETIME()),
+                       (59602, 0x4749463839610100010080000000FF00FFFFFF2C00000000010001000002024401003B,
+                        N'image/gif', N'green.gif', N'Home logo', SYSUTCDATETIME());
                 """);
             await RunPatronBrowserJourneyAsync(client);
             await using var db = await factory.Services.GetRequiredService<IDbContextFactory<AsapDbContext>>().CreateDbContextAsync();
@@ -459,7 +465,7 @@ public sealed partial class PatronJourneyTests : PolarisProtocolTestSupport
         using (var report = JsonDocument.Parse(
                    await File.ReadAllTextAsync(Path.Combine(artifactDirectory, "browser-results.json"))))
         {
-            Assert.HasCount(17, report.RootElement.GetProperty("majorStates").EnumerateArray().ToArray());
+            Assert.HasCount(19, report.RootElement.GetProperty("majorStates").EnumerateArray().ToArray());
             Assert.HasCount(3, report.RootElement.GetProperty("authRaces").EnumerateArray().ToArray());
         }
 

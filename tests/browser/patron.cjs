@@ -9,6 +9,7 @@ const JOURNEY_FIXTURES = [
   ['desktop', { width: 1280, height: 900 }, '20000000000801'],
   ['mobile', { width: 390, height: 844 }, '20000000000802']
 ];
+const RESTORE_BARCODE = '20000000000901';
 
 function parseArguments(argv) {
   if (argv.length !== 2) {
@@ -194,6 +195,33 @@ async function runJourney(browser, baseOrigin, artifactRoot, axeSource, report) 
   }
 }
 
+async function submitAdmissionLogin(page, expected) {
+  const response = page.waitForResponse(r => r.url().endsWith('/patron/login'));
+  await page.locator('#pin').press('Enter');
+  const result = await response;
+  assert.equal(result.status(), expected ? 200 : 403);
+  if (expected) {
+    assert.equal((await result.json()).effectiveLibraryOrgId, expected);
+    await page.locator('#step-form').waitFor({ state: 'visible' });
+  }
+  return result.request().postDataJSON();
+}
+
+// Chromium can still paint a previous bitmap even when currentSrc is empty and naturalWidth is zero.
+async function paintedLogo(page) {
+  const logo = page.locator('#nav-logo');
+  if (!await logo.isVisible()) return null;
+  const screenshot = await logo.screenshot();
+  return page.evaluate(async png => {
+    const image = new Image();
+    image.src = 'data:image/png;base64,' + png;
+    await image.decode();
+    const drawing = document.createElement('canvas').getContext('2d');
+    drawing.drawImage(image, Math.floor(image.width / 2), Math.floor(image.height / 2), 1, 1, 0, 0, 1, 1);
+    return [...drawing.getImageData(0, 0, 1, 1).data].slice(0, 3);
+  }, screenshot.toString('base64'));
+}
+
 async function runLibraryAdmission(browser, baseOrigin, artifactRoot, axeSource, report) {
   const { context, traffic } = await createOriginGatedContext(browser, { width: 360, height: 800 }, baseOrigin);
   const page = await context.newPage();
@@ -207,15 +235,7 @@ async function runLibraryAdmission(browser, baseOrigin, artifactRoot, axeSource,
   const login = async (card, expected) => {
     await page.locator('#barcode').fill(card);
     await page.locator('#pin').fill('1234');
-    const response = page.waitForResponse(r => r.url().endsWith('/patron/login'));
-    await page.locator('#pin').press('Enter');
-    const result = await response;
-    assert.equal(result.status(), expected ? 200 : 403);
-    if (expected) {
-      assert.equal((await result.json()).effectiveLibraryOrgId, expected);
-      await page.locator('#step-form').waitFor({ state: 'visible' });
-    }
-    return result.request().postDataJSON();
+    return submitAdmissionLogin(page, expected);
   };
   try {
     await visit(59602);
@@ -231,6 +251,10 @@ async function runLibraryAdmission(browser, baseOrigin, artifactRoot, axeSource,
     assert.equal(await page.evaluate(() => sessionStorage.getItem('asap_patron_token')), null);
     await scanMajorState(page, axeSource, artifactRoot, report, 'mobile', 'outside-denied');
     await login('local-admission', 59601);
+    await page.locator('#step-form .btn-logout').press('Enter');
+    await page.locator('#step-login').waitFor({ state: 'visible' });
+    assert.deepEqual(await paintedLogo(page), [255, 0, 0], 'Explicit logout lost the Receiving logo');
+    assert.equal((await login('local-admission', 59601)).libraryOrgId, '59601');
     await visit(59602);
     await login('local-admission', 59602);
     await page.reload({ waitUntil: 'networkidle' });
@@ -267,6 +291,88 @@ async function runLibraryAdmission(browser, baseOrigin, artifactRoot, axeSource,
   }
 }
 
+async function runDelayedSystemLogo(browser, baseOrigin, artifactRoot, axeSource, report, expired) {
+  const { context, traffic } = await createOriginGatedContext(browser, { width: 360, height: 800 }, baseOrigin);
+  const page = await context.newPage();
+  const errors = [];
+  page.on('pageerror', error => errors.push(error.message));
+  const release = deferred();
+  const delivered = deferred();
+  const systemLogo = baseOrigin + '/jpl.png';
+  const logo = page.locator('#nav-logo');
+  const scenario = expired ? 'expired-late-logo' : 'signout-delayed-logo';
+  try {
+    // Hold the first load too. Otherwise Chromium can repaint the cached system image immediately.
+    await page.route(systemLogo, async route => {
+      const response = await route.fetch();
+      await release.promise;
+      await route.fulfill({ response });
+      delivered.resolve();
+    });
+    const requested = page.waitForRequest(systemLogo);
+    await page.goto(baseOrigin + '/patron/', { waitUntil: 'domcontentloaded' });
+    await requested;
+    await page.locator('#nav-logo[src="/jpl.png"]').waitFor({ state: 'attached' });
+    const systemTitle = await page.title();
+    await page.locator('#barcode').fill('local-admission');
+    await page.locator('#pin').fill('1234');
+    assert.equal(Object.hasOwn(await submitAdmissionLogin(page, 59601), 'libraryOrgId'), false);
+    await logo.evaluate(image => image.decode());
+    assert.deepEqual(await paintedLogo(page), [255, 0, 0]);
+    if (expired) {
+      const token = await page.evaluate(() => sessionStorage.getItem('asap_patron_token'));
+      const revoked = await context.request.post(baseOrigin + '/api/asap/patron/logout', {
+        headers: { Authorization: `Bearer ${token}` }
+      });
+      assert.equal(revoked.status(), 204);
+      await page.locator('#title').fill('Expired session');
+      await page.locator('#author').fill('Example Author');
+      await page.locator('#publication').selectOption({ label: 'Coming soon' });
+      const submitted = page.waitForResponse(baseOrigin + '/api/asap/patron/suggestions');
+      await page.locator('#submit-btn').press('Enter');
+      assert.equal((await submitted).status(), 401);
+      await page.locator('#login-error').waitFor({ state: 'visible' });
+      assert.match(await page.locator('#login-error').textContent(), /session has expired/);
+    } else {
+      await page.locator('#step-form .btn-logout').press('Enter');
+    }
+    await page.locator('#step-login').waitFor({ state: 'visible' });
+    assert.equal(await page.evaluate(() => document.activeElement.id), expired ? 'login-error' : 'barcode');
+    assert.equal(await page.title(), systemTitle);
+    assert.equal(await logo.getAttribute('src'), '/jpl.png');
+    await page.screenshot({ path: path.join(artifactRoot, `${scenario}-pending.png`), fullPage: true });
+    assert.notDeepEqual(await paintedLogo(page), [255, 0, 0], `${scenario} still paints Receiving at login`);
+    await page.locator('#barcode').fill('outside-admission');
+    await page.locator('#pin').fill('1234');
+    assert.equal(await page.locator('#login-btn').isEnabled(), true);
+    assert.notDeepEqual(await paintedLogo(page), [255, 0, 0], `${scenario} still paints Receiving during input`);
+    if (!expired) {
+      release.resolve();
+      await logo.evaluate(image => image.decode());
+      assert.equal(await logo.evaluate(image => image.currentSrc), systemLogo);
+      assert.equal(await logo.isVisible(), true);
+      assert.notDeepEqual(await paintedLogo(page), [255, 0, 0], 'System logo did not replace Receiving');
+      await scanMajorState(page, axeSource, artifactRoot, report, 'mobile', scenario);
+    }
+    assert.equal(Object.hasOwn(await submitAdmissionLogin(page, 59602), 'libraryOrgId'), false);
+    await logo.evaluate(image => image.decode());
+    assert.deepEqual(await paintedLogo(page), [0, 255, 0]);
+    if (expired) {
+      await page.locator('#title').fill('Home draft');
+      release.resolve();
+      await delivered.promise;
+      await page.waitForLoadState('networkidle');
+      assert.deepEqual(await paintedLogo(page), [0, 255, 0], 'Late system image replaced Home');
+      assert.equal(await page.locator('#title').inputValue(), 'Home draft');
+      await scanMajorState(page, axeSource, artifactRoot, report, 'mobile', scenario);
+    }
+    assertCleanBrowser(traffic, errors, scenario);
+  } finally {
+    release.resolve();
+    await context.close();
+  }
+}
+
 function deferred() {
   let resolve;
   const promise = new Promise(done => { resolve = done; });
@@ -281,9 +387,8 @@ async function loginForRace(context, baseOrigin, barcode) {
   return (await response.json()).token;
 }
 
-async function runSessionRestoreRace(browser, baseOrigin, artifactRoot, report, revokedOldSession) {
+async function runSessionRestoreRace(browser, baseOrigin, artifactRoot, report, oldToken, revokedOldSession) {
   const scenario = revokedOldSession ? 'restore-401-after-revocation' : 'restore-200';
-  const oldBarcode = '20000000000901';
   const newBarcode = '20000000000902';
   const { context, traffic } = await createOriginGatedContext(
     browser,
@@ -297,14 +402,15 @@ async function runSessionRestoreRace(browser, baseOrigin, artifactRoot, report, 
   const restoreFetched = deferred();
   const restoreReleased = deferred();
   try {
-    const oldToken = await loginForRace(context, baseOrigin, oldBarcode);
     await gotoPatron(page, baseOrigin);
     await page.evaluate(token => sessionStorage.setItem('asap_patron_token', token), oldToken);
 
     if (revokedOldSession) {
-      const logout = await context.request.post(`${baseOrigin}/api/asap/patron/logout`, {
-        headers: { Authorization: `Bearer ${oldToken}` }
-      });
+      const headers = { Authorization: `Bearer ${oldToken}` };
+      const active = await context.request.get(`${baseOrigin}/api/asap/patron/session?libraryOrgId=2`, { headers });
+      assert.equal(active.status(), 200, 'Old race session was invalid before revocation');
+      assert.equal((await active.json()).barcode, RESTORE_BARCODE);
+      const logout = await context.request.post(`${baseOrigin}/api/asap/patron/logout`, { headers });
       assert.equal(logout.status(), 204, 'Could not revoke the old race session');
     }
 
@@ -391,7 +497,7 @@ async function runStartupRace(browser, baseOrigin, artifactRoot, report) {
       loginFetched.resolve();
       await releaseLogin.promise;
       await route.fulfill({ response });
-      loginReleased.resolve();
+      loginReleased.resolve(response.status());
     });
 
     await page.reload({ waitUntil: 'domcontentloaded' });
@@ -409,7 +515,8 @@ async function runStartupRace(browser, baseOrigin, artifactRoot, report) {
     await configDelivered;
     await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
     releaseLogin.resolve();
-    await loginReleased.promise;
+    const loginStatus = await loginReleased.promise;
+    assert.equal(loginStatus, 200, `Startup race login returned HTTP ${loginStatus}`);
     await page.locator('#step-form:not(.hidden)').waitFor();
     await page.waitForLoadState('networkidle');
     await page.screenshot({ path: path.join(artifactRoot, 'auth-startup-race.png'), fullPage: true });
@@ -479,11 +586,17 @@ async function main() {
   try {
     await runJourney(browser, baseOrigin, artifactRoot, axeSource, report);
     await runLibraryAdmission(browser, baseOrigin, artifactRoot, axeSource, report);
-    await runSessionRestoreRace(browser, baseOrigin, artifactRoot, report, false);
-    await runSessionRestoreRace(browser, baseOrigin, artifactRoot, report, true);
+    await runDelayedSystemLogo(browser, baseOrigin, artifactRoot, axeSource, report, false);
+    await runDelayedSystemLogo(browser, baseOrigin, artifactRoot, axeSource, report, true);
+    // Exercise the same real session before and after revocation within the host's 20-login window.
+    const setup = await browser.newContext();
+    const oldToken = await loginForRace(setup, baseOrigin, RESTORE_BARCODE);
+    await setup.close();
+    await runSessionRestoreRace(browser, baseOrigin, artifactRoot, report, oldToken, false);
+    await runSessionRestoreRace(browser, baseOrigin, artifactRoot, report, oldToken, true);
     await runStartupRace(browser, baseOrigin, artifactRoot, report);
     await writeReport(artifactRoot, report);
-    assert.equal(report.majorStates.length, 17, 'Expected seventeen desktop/mobile journey states');
+    assert.equal(report.majorStates.length, 19, 'Expected nineteen desktop/mobile journey states');
     assert.equal(report.authRaces.length, 3, 'Expected three authentication ordering cases');
   } finally {
     await browser.close();

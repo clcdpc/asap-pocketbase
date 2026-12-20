@@ -233,10 +233,16 @@ export function applyUiConfig() {
   }
 
   if (navLogo) {
-    if (uiConfig.logoUrl) navLogo.src = uiConfig.logoUrl;
-    else navLogo.removeAttribute('src');
-    navLogo.classList.toggle('hidden', !uiConfig.logoUrl);
-    navLogo.alt = uiConfig.logoAlt || 'Library Logo';
+    let logo = navLogo;
+    if (navLogo.hasAttribute('src') && navLogo.getAttribute('src') !== uiConfig.logoUrl) {
+      // Changing src in place can keep the previous library's bitmap painted until the next load.
+      navLogo.removeAttribute('src');
+      logo = navLogo.cloneNode(false);
+      navLogo.replaceWith(logo);
+    }
+    if (uiConfig.logoUrl) logo.src = uiConfig.logoUrl;
+    logo.classList.toggle('hidden', !uiConfig.logoUrl);
+    logo.alt = uiConfig.logoAlt || 'Library Logo';
   }
   if (appIcon) appIcon.href = uiConfig.logoUrl || '/jpl.png';
 
