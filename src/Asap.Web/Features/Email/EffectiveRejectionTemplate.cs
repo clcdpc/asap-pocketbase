@@ -4,22 +4,30 @@ using Microsoft.EntityFrameworkCore;
 namespace Asap.Web.Features.Email;
 
 internal sealed record EffectiveRejectionTemplate(
-    long ReferenceId, string TemplateKey, bool IsHidden, string? Subject, string? Body)
+    long ReferenceId, string TemplateKey, string Name, bool IsHidden, string? Subject, string? Body)
 {
     public bool IsUsable => TemplateKey.StartsWith("rejection:", StringComparison.OrdinalIgnoreCase) &&
         !IsHidden && !string.IsNullOrWhiteSpace(Subject) && !string.IsNullOrWhiteSpace(Body);
 
-    public static async Task<EffectiveRejectionTemplate?> LoadUsableAsync(
-        AsapDbContext context, long referenceId, int organizationId, CancellationToken cancellationToken)
+    public static async Task<(EffectiveRejectionTemplate? Selected, EffectiveRejectionTemplate? Fallback)> LoadForTimeoutAsync(
+        AsapDbContext context, long? referenceId, int organizationId, CancellationToken cancellationToken)
     {
-        var selected = context.EmailTemplates.Where(item => item.Id == referenceId && item.OrganizationId == organizationId);
-        var rows = await context.EmailTemplates.AsNoTracking()
-            .Where(item => item.OrganizationId == LibraryScope.SystemOrganizationId || item.OrganizationId == organizationId)
-            .Where(item => item.Id == referenceId || item.SourceTemplateId == referenceId ||
-                selected.Any(reference => reference.SourceTemplateId == item.Id))
+        var scoped = context.EmailTemplates.AsNoTracking().Where(item =>
+            item.OrganizationId == LibraryScope.SystemOrganizationId || item.OrganizationId == organizationId);
+        var candidates = scoped.Where(item => item.Id == referenceId ||
+            item.OrganizationId == LibraryScope.SystemOrganizationId && item.TemplateKey == "rejected");
+        var rows = await scoped.Where(row => candidates.Any(item =>
+                item.Id == row.Id || item.Id == row.SourceTemplateId || item.SourceTemplateId == row.Id))
             .ToListAsync(cancellationToken);
-        var template = Resolve(rows, referenceId, organizationId);
-        return template is { IsUsable: true } ? template : null;
+        var selected = referenceId.HasValue ? Resolve(rows, referenceId.Value, organizationId) : null;
+        return (selected is { IsUsable: true } ? selected : null, Default(rows, organizationId));
+    }
+
+    public static EffectiveRejectionTemplate? Default(IReadOnlyList<EmailTemplate> rows, int organizationId)
+    {
+        var source = rows.SingleOrDefault(row =>
+            row.OrganizationId == LibraryScope.SystemOrganizationId && row.TemplateKey == "rejected");
+        return source is null ? null : Resolve(rows, source.Id, organizationId);
     }
 
     public static EffectiveRejectionTemplate? Resolve(
@@ -46,11 +54,11 @@ internal sealed record EffectiveRejectionTemplate(
             return null;
         }
 
-        if (requested.IsCustom || requested.SourceTemplateId is null)
+        if (requested.IsCustom)
         {
             return ToEffectiveTemplate(requested, null, requested.Id);
         }
-        var source = rows.SingleOrDefault(item => item.OrganizationId == LibraryScope.SystemOrganizationId && item.Id == requested.SourceTemplateId.Value);
+        var source = rows.SingleOrDefault(item => item.OrganizationId == LibraryScope.SystemOrganizationId && item.Id == requested.SourceTemplateId);
         return source is null ? null : ToEffectiveTemplate(source, requested, requested.Id);
     }
 
@@ -60,6 +68,7 @@ internal sealed record EffectiveRejectionTemplate(
         long referenceId) => new(
         referenceId,
         source.TemplateKey,
+        Clean(overrideRow?.DisplayName) ?? Clean(source.DisplayName) ?? source.TemplateKey,
         source.IsHidden || overrideRow?.IsHidden == true,
         Clean(overrideRow?.SubjectTemplate) ?? Clean(source.SubjectTemplate),
         EmailBodyText.NonBlank(overrideRow?.BodyTemplate) ?? EmailBodyText.NonBlank(source.BodyTemplate));

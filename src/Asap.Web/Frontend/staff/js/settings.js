@@ -199,7 +199,7 @@ function templateRows(data) {
   return Array.isArray(data?.stored?.templates) ? data.stored.templates : [];
 }
 
-function templateEffectiveRows(data, organizationId) {
+function templateEffectiveRows(data, organizationId, hasText = meaningful) {
   const rows = templateRows(data);
   const system = rows.filter(row => Number(row.organizationId) === 1);
   if (organizationId === 1) return system;
@@ -210,12 +210,14 @@ function templateEffectiveRows(data, organizationId) {
     return {
       ...row,
       organizationId,
+      displayName: hasText(override?.displayName) ? override.displayName : row.displayName,
+      overrideId: override?.id,
       subject: staffTemplate
         ? override?.subject !== null && override?.subject !== undefined ? override.subject : row.subject
-        : meaningful(override?.subject) ? override.subject : row.subject,
+        : hasText(override?.subject) ? override.subject : row.subject,
       body: staffTemplate
         ? override?.body !== null && override?.body !== undefined ? override.body : row.body
-        : meaningful(override?.body) ? override.body : row.body,
+        : hasText(override?.body) ? override.body : row.body,
       enabled: override?.enabled === false ? false : row.enabled,
       sourceTemplateId: override ? String(row.id) : null,
       overridden: Boolean(override)
@@ -465,6 +467,7 @@ export function createSettingsController({
   let recoveryFeedback = null;
   let blockedDraftNotice = null;
   let pendingInheritanceNotice = null;
+  let pendingResetReveal = null;
   let settingsValidationNotice = null;
   let templateValidationTarget = null;
   const staffFeedback = new Map(), staffValidations = new Map();
@@ -647,6 +650,10 @@ export function createSettingsController({
     commonAuthorsFocusTarget,
     onChange: draftChanged,
     onTemplatesRendered: () => placeholders.refresh(),
+    onTemplatePin: (fieldResetKey, templateResetKey) => {
+      clearResetFeedback(fieldResetKey);
+      clearResetFeedback(templateResetKey);
+    },
     onInvalidTemplate: (control, message, recheck) => placeholders.showError(control, message, recheck),
     onRetryCodes: retryPatronCodes,
     confirmReset: message => confirmSettings('Use system value?', message, 'Use system value', 'normal', () => !loadingSettings()),
@@ -665,7 +672,9 @@ export function createSettingsController({
   const placeholders = createEmailTemplatePlaceholders({
     root, panel: root.querySelector('#settings-templates'), listen,
     staffTemplateValue: (key, role, value) => builtinTemplateField(key, role, value).effective,
-    renderEmail: (body, signal) => authorizedJson('/api/asap/staff/settings/email-preview', { method: 'POST', body, signal }),
+    renderEmail: (body, signal) => authorizedJson('/api/asap/staff/settings/email-preview', {
+      method: 'POST', body: { ...body, orgId: state.scope }, signal
+    }),
     onReveal: () => activatePanel('templates'),
     onValidationError: (control, message) => {
       if (templateValidationTarget) templateValidationTarget = { control, message };
@@ -1237,6 +1246,7 @@ export function createSettingsController({
 
   function cancelSettingsOperations(nextScope) {
     const sameScope = nextScope === state.scope;
+    clearResetFeedback();
     clearScopeReadError?.();
     clearScopeReadError = null;
     clearRecoveryFeedback();
@@ -1794,6 +1804,18 @@ export function createSettingsController({
     emailTest.sync();
   }
 
+  function clearResetFeedback(key) {
+    // The chooser can announce a different pending reset while the Settings notice remains visible.
+    if (pendingInheritanceNotice && (!key || pendingInheritanceNotice.key === key)) {
+      pendingInheritanceNotice.clear();
+      pendingInheritanceNotice = null;
+    }
+    if (pendingResetReveal && (!key || pendingResetReveal.key === key)) {
+      pendingResetReveal.clear();
+      pendingResetReveal = null;
+    }
+  }
+
   function draftChanged(event) {
     const target = event?.target;
     if (target === dom.staffShowInactive || isPickerSearch(target)) return;
@@ -1803,8 +1825,11 @@ export function createSettingsController({
     refreshSettingsValidation();
     updateDirtyState();
     if (event?.resetLabel) {
-      pendingInheritanceNotice?.();
-      pendingInheritanceNotice = notify(`${event.resetLabel}: using the System value is pending. Save settings to apply.`, '');
+      clearResetFeedback();
+      pendingInheritanceNotice = {
+        key: event.resetKey,
+        clear: notify(`${event.resetLabel}: using the System value is pending. Save settings to apply.`)
+      };
     }
   }
 
@@ -2114,9 +2139,7 @@ export function createSettingsController({
       const normalize = value => kind === 'boolean' ? Boolean(value) : kind === 'number' ? value === null || value === undefined ? null : Number(value)
         : kind === 'message' ? (String(value ?? '').trim() ? String(value) : null)
         : typeof value === 'string' ? clean(value) : value ?? null;
-      const inheritedTemplate = kind === 'id' ? templateRows(state.data).find(row => String(row.id) === String(inherited)) : null;
-      const comparison = kind === 'id' ? [...input.options].find(option => option.value === stringValue(inherited))?.textContent ||
-        inheritedTemplate?.displayName || (inherited ? 'Unavailable rejection template' : 'Use no rejection template') : normalize(inherited);
+      const comparison = kind === 'id' ? input.options[0].textContent : normalize(inherited);
       field.append(inheritanceStatus({ owned: intent ? intent === 'pin' : hasRawOverride(section, key),
         value: readControl(input, kind), systemValue: comparison, pending: Boolean(intent), comparisonOpen,
         resetKey: name,
@@ -2306,16 +2329,19 @@ export function createSettingsController({
     const intent = state.templateIntents.get(`${key}.${role}`);
     const inheritedControl = control.cloneNode(false);
     inheritedControl.value = source?.[role] ?? '';
+    const resetKey = `template:${key}:${role}`;
     const status = inheritanceStatus({ owned: intent ? intent === 'pin' : accepted?.[role] !== null && accepted?.[role] !== undefined,
       value: control.value, systemValue: inheritedControl.value, comparisonOpen,
-      resetKey: `template:${key}:${role}`, resetLabel: role === 'body' ? 'Message body' : 'Subject',
+      resetKey, resetLabel: role === 'body' ? 'Message body' : 'Subject',
       pending: Boolean(intent), label: `${key} ${role}`, onReset: () => {
         if (dom.form.inert || state.awaitingReload || !control.isConnected) return;
         state.templateIntents.set(`${key}.${role}`, 'reset');
         control.value = source?.[role] ?? '';
         state.scalarDisplays.set(control.id, control.value);
         refreshBuiltinTemplateStatus(key, role, control);
-        placeholders.refresh(); draftChanged({ target: control, resetLabel: `${fieldset.querySelector('legend')?.textContent || key} ${role}` }); control.focus();
+        placeholders.refresh();
+        draftChanged({ target: control, resetKey, resetLabel: `${fieldset.querySelector('legend')?.textContent || key} ${role}` });
+        control.focus();
       } });
     status.dataset.templateStatus = role;
     const wrapper = control.closest('.settings-template-field');
@@ -2327,50 +2353,41 @@ export function createSettingsController({
     const select = document.getElementById('outstanding-timeout-rejection-template-id');
     if (!select) return;
     const selected = clean(property(workflow, 'outstandingTimeoutRejectionTemplateId'));
-    const raw = templateRows(data);
-    const systemRows = raw.filter(row => Number(property(row, 'organizationId')) === 1 &&
-      String(property(row, 'templateKey') || '').startsWith('rejection:'));
-    const libraryRows = raw.filter(row => Number(property(row, 'organizationId')) === organizationId());
-    const rows = [];
-    for (const system of systemRows) {
-      const override = organizationId() === 1 ? null : libraryRows.find(row =>
-        property(row, 'isCustom') !== true &&
-        String(property(row, 'sourceTemplateId') || '') === String(property(system, 'id') || ''));
-      const subject = meaningful(property(override, 'subject')) ? property(override, 'subject') : property(system, 'subject');
-      const body = meaningful(property(override, 'body')) ? property(override, 'body') : property(system, 'body');
-      const enabled = property(system, 'enabled') !== false && property(override, 'enabled') !== false;
-      if (enabled && meaningful(subject) && meaningful(body)) {
-        rows.push({
-          value: clean(property(system, 'id')),
-          name: clean(property(override, 'displayName')) || clean(property(system, 'displayName')) || clean(property(system, 'templateKey')),
-          subject
-        });
-      }
+    const inherited = isSystem() ? null : clean(inheritedScalar('workflow', 'outstandingTimeoutRejectionTemplateId'));
+    // Resolve overrides using the raw .NET whitespace rules in EffectiveRejectionTemplate.
+    // JavaScript trim would discard U+FEFF and count U+0085 as content.
+    const hasText = value => typeof value === 'string' && /\P{White_Space}/u.test(value);
+    // Only after inheritance can EmailSubject or EmailBodyText turn an explicit value blank.
+    const usable = templateEffectiveRows(data, organizationId(), hasText).filter(({ enabled, subject, body }) =>
+      enabled !== false && typeof subject === 'string' && typeof body === 'string' &&
+      hasText(subject.replace(/\p{Control}/gu, '')) && hasText(body.replaceAll('\\n', '\n')));
+    const useDefault = 'Use default Rejected template';
+    const suppressed = 'Default Rejected template unavailable — No email will be sent';
+    const useSystem = 'Use system selection';
+    const fallback = usable.some(row => !row.isCustom && row.templateKey === 'rejected') ? useDefault : suppressed;
+    const unavailable = id => `Unavailable rejection template (${id}) — ${fallback}`;
+    const options = [];
+    for (const row of usable) {
+      if (!/^rejection:/i.test(row.templateKey) || !row.id) continue;
+      // Preserve saved override references. Labels use the stable source ID just like the editor.
+      const source = clean(row.id), override = clean(row.overrideId);
+      const value = selected && selected === override ? selected : source;
+      options.push({ value, inherited: inherited && (inherited === source || inherited === override),
+        name: clean(row.displayName?.replace(/\u0085/g, ' ')) || row.templateKey,
+        subject: row.subject.replace(/\u0085/g, ' '), identity: `Template ${source}` });
     }
-    if (organizationId() !== 1) {
-      for (const row of libraryRows.filter(item => property(item, 'isCustom') === true &&
-        String(property(item, 'templateKey') || '').startsWith('rejection:'))) {
-        if (property(row, 'enabled') === false || !meaningful(property(row, 'subject')) || !meaningful(property(row, 'body'))) continue;
-        rows.push({
-          value: clean(property(row, 'id')),
-          name: clean(property(row, 'displayName')) || clean(property(row, 'templateKey')),
-          subject: property(row, 'subject')
-        });
-      }
+    if (selected && !options.some(option => option.value === selected)) {
+      options.push({ value: selected, name: unavailable(selected), disabled: true });
     }
-    const options = [{ value: '', name: 'Use no rejection template' }];
-    const seen = new Set();
-    for (const row of rows) {
-      if (!row.value || !row.name || seen.has(row.value)) continue;
-      seen.add(row.value);
-      options.push({ ...row, identity: `Template ${row.value}` });
-    }
-    if (selected && !seen.has(selected)) {
-      options.push({ value: selected, name: `Unavailable rejection template (${selected})`, disabled: true });
-    }
-    const suffixes = templateLabelSuffixes(options);
-    select.replaceChildren(...options.map(({ value, name, disabled }, index) =>
-      node('option', { value, text: name + suffixes[index], disabled })));
+    // Reserve both outcomes even when the first option is the System action.
+    const reserved = [{ name: useDefault }, { name: suppressed }, { name: useSystem }];
+    const index = options.findIndex(option => option.inherited);
+    if (inherited && index < 0 && inherited !== selected) reserved.push({ name: unavailable(inherited) });
+    const systemAction = labels => `${useSystem} — ${labels[index] ?? unavailable(inherited)}`;
+    const suffixes = templateLabelSuffixes([...options, ...reserved], inherited && systemAction);
+    const labels = options.map(({ name }, i) => name + suffixes[i]);
+    select.replaceChildren(node('option', { value: '', text: inherited ? systemAction(labels) : fallback }),
+      ...options.map(({ value, disabled }, i) => node('option', { value, text: labels[i], disabled })));
     select.value = selected || '';
   }
 
@@ -2887,13 +2904,14 @@ export function createSettingsController({
     const target = button || (status === dom.clearLogo ? dom.brandingStatus : status);
     if (!button) target.tabIndex = -1;
     focusSettingControl(target);
-    announce(button ? `Showing ${entry.label} in ${settingsPanelLabels.get(entry.panel)}.`
+    const clear = announce(button ? `Showing ${entry.label} in ${settingsPanelLabels.get(entry.panel)}.`
       : `${entry.label}: the reset is already pending. Save settings to apply it.`);
+    pendingResetReveal = !button && typeof clear === 'function' ? { key, clear } : null;
   }
 
   function populate(data, { preservePatronCodeFocus = false, preserveCommonAuthorsFocus = false,
     preserveStaffDrafts = false, validationAtReadStart } = {}) {
-    pendingInheritanceNotice?.(); pendingInheritanceNotice = null;
+    clearResetFeedback();
     clearSettingsValidation();
     const codeSummary = dom.patronCodeConfiguration.querySelector('summary');
     const codeFocus = document.activeElement;
@@ -4469,13 +4487,15 @@ export function createSettingsController({
       if (template) {
         const role = control.matches('textarea') ? 'body' : 'subject';
         state.templateIntents.set(`${template.dataset.templateKey}.${role}`, 'pin');
+        clearResetFeedback(`template:${template.dataset.templateKey}:${role}`);
         refreshBuiltinTemplateStatus(template.dataset.templateKey, role, control);
         return;
       }
       const field = control.closest('[data-setting-section][data-setting-key]');
       if (!field || field.dataset.systemOnly === 'true') return;
       const section = field.dataset.settingSection, key = field.dataset.settingKey;
-      state.scalarIntents.set(`${section}.${key}`, 'pin');
+      const resetSelection = key === 'outstandingTimeoutRejectionTemplateId' && !value;
+      state.scalarIntents.set(`${section}.${key}`, resetSelection ? 'reset' : 'pin');
       refreshScalarStatus(section, key);
     };
     listen(dom.form, 'input', trackInheritanceEdit, true);

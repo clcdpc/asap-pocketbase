@@ -1917,7 +1917,8 @@ public sealed class HoldPlacementService(
             .SingleOrDefaultAsync(item => item.OrganizationId == request.LibraryOrganizationId, cancellationToken);
         var from = Clean(library?.FromAddress) ?? Clean(system?.FromAddress);
         var fromName = Clean(library?.FromName) ?? Clean(system?.FromName);
-        var suppression = PatronNotificationIdentity.SuppressionReason(patron, request, operation);
+        var identitySuppression = PatronNotificationIdentity.SuppressionReason(patron, request, operation);
+        var suppression = identitySuppression;
         var to = suppression is null && StaffEmail.TryNormalize(patron?.Email, out var normalized) ? normalized : null;
         if (suppression is null && to is null)
         {
@@ -1944,12 +1945,17 @@ public sealed class HoldPlacementService(
                 .Select(item => item.DisplayName)
                 .SingleOrDefaultAsync(cancellationToken));
         }
-        var body = $"A hold has been placed for {request.Title}.";
-        if (pickupName is not null)
+        var (template, templateSuppression) = await PatronConfigurationService.LoadEmailTemplateAsync(
+            context, request.LibraryOrganizationId, "hold_placed", cancellationToken);
+        suppression ??= templateSuppression;
+        var rendered = template is null ? null : await PatronEmailTemplateRenderer.RenderRequestAsync(
+            context, template, request, identitySuppression is null ? patron : null,
+            businessTimeZone, cancellationToken, pickupName);
+        if (string.IsNullOrWhiteSpace(rendered?.Subject) || string.IsNullOrWhiteSpace(rendered.BodyText))
         {
-            body += $"\n\nPickup location: {pickupName}";
+            suppression ??= "template_blank";
+            rendered = null;
         }
-        body += "\n\nPlease wait for your pickup notice before visiting the library.";
 
         var outbox = new EmailOutbox
         {
@@ -1961,8 +1967,9 @@ public sealed class HoldPlacementService(
             ToAddress = to,
             FromAddress = from,
             FromName = fromName,
-            Subject = EmailSubject.ToSingleLine($"Hold placed: {request.Title}"),
-            BodyText = body,
+            Subject = rendered?.Subject,
+            BodyText = rendered?.BodyText,
+            BodyHtml = rendered?.BodyHtml,
             Status = suppression is null ? "pending" : "suppressed",
             SuppressionReason = suppression,
             NextAttemptUtc = suppression is null ? now : null,

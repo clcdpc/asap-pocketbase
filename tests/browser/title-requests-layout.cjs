@@ -276,6 +276,7 @@ async function measure(page, name, width, stage) {
     assert.deepEqual(item.labels, ['Local index', 'Catalog', 'ConsortiumBibliographicResearchDirectoryWithALongLabel']);
     const params = new URL(item.urls[0]).searchParams;
     assert.deepEqual([...params], [['q', item.title], ['id', item.identifier]]);
+    if (stage === 'suggestion') assert.ok(item.urls[1].endsWith("|012345678X|O'Brien%20%26%20D%E2%80%99Arcy"));
     assert.equal(item.clipped, false, `${name}/${stage}: full provider labels fit`);
     if (width >= 1280) assert.equal(item.firstTwoShareLine, true);
   }

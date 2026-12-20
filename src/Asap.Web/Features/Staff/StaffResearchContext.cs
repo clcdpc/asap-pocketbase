@@ -8,8 +8,6 @@ public sealed record StaffResearchLink(string Label, string Url);
 
 public sealed partial record StaffSearchProvider(string Key, string Label, string UrlTemplate, int SortOrder)
 {
-    private const string CatalogKey = "catalog_title_search";
-
     internal static StaffSearchProvider[] Enabled(IEnumerable<EffectiveExternalSearchProvider> providers) =>
         providers.Where(item => item.IsEnabled && !string.IsNullOrWhiteSpace(item.Label))
             .OrderBy(item => item.SortOrder)
@@ -17,12 +15,11 @@ public sealed partial record StaffSearchProvider(string Key, string Label, strin
             .Where(provider => provider.HasUsableTemplate())
             .ToArray();
 
-    // The staff editor also receives these checked templates for live, unsaved title and identifier edits.
+    // The staff editor also receives these checked templates for live, unsaved edits.
     private bool HasUsableTemplate()
     {
-        var probe = UrlTemplate.Replace("{{title}}", "title").Replace("{{identifier}}", "identifier");
-        return (Key != CatalogKey || UrlTemplate.Contains("{{title}}") && !UrlTemplate.Contains("{{identifier}}")) &&
-            FixedHttpAuthority().IsMatch(UrlTemplate) && !UrlTemplate.Any(char.IsControl) &&
+        var probe = UrlTemplate.Replace("{{title}}", "title").Replace("{{identifier}}", "identifier").Replace("{{author}}", "author");
+        return FixedHttpAuthority().IsMatch(UrlTemplate) && !UrlTemplate.Any(char.IsControl) &&
             probe.IndexOfAny(['{', '}', '\\']) < 0 && Uri.TryCreate(probe, UriKind.Absolute, out var uri) &&
             uri.Host.Length > 0 && uri.UserInfo.Length == 0 &&
             (!NumericHostSuffix().IsMatch(uri.Host) || IPAddress.TryParse(uri.Host.TrimEnd('.'), out _));
@@ -40,20 +37,23 @@ public sealed partial record StaffSearchProvider(string Key, string Label, strin
     private static partial Regex FragmentCharactersToEscape();
 
     internal static IReadOnlyList<StaffResearchLink> Resolve(IEnumerable<EffectiveExternalSearchProvider> providers,
-        string? title, string? identifier)
+        string? title, string? identifier, string? author)
     {
         var links = new List<StaffResearchLink>();
         var encodedTitle = EncodeLookupValue(title);
         var encodedId = EncodeLookupValue(identifier);
+        var encodedAuthor = EncodeLookupValue(author);
         foreach (var provider in Enabled(providers))
         {
             var pattern = provider.UrlTemplate;
             if (encodedTitle.Length == 0 && pattern.Contains("{{title}}") ||
-                encodedId.Length == 0 && pattern.Contains("{{identifier}}"))
+                encodedId.Length == 0 && pattern.Contains("{{identifier}}") ||
+                encodedAuthor.Length == 0 && pattern.Contains("{{author}}"))
             {
                 continue;
             }
-            var expanded = pattern.Replace("{{title}}", encodedTitle).Replace("{{identifier}}", encodedId);
+            var expanded = pattern.Replace("{{title}}", encodedTitle).Replace("{{identifier}}", encodedId)
+                .Replace("{{author}}", encodedAuthor);
             if (Uri.TryCreate(expanded, UriKind.Absolute, out var url))
             {
                 // The browser's HTTP(S) URL serializer escapes apostrophes in the query only.

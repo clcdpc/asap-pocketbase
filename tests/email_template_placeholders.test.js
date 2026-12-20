@@ -18,19 +18,27 @@ const { JSDOM } = require('jsdom');
     const { PLACEHOLDERS, supportedPlaceholderKeys, exampleTemplateText, createEmailTemplatePlaceholders } =
       await import(pathToFileURL(path.join(temporary, 'helper.mjs')).href);
     const keys = ['name', 'title', 'author', 'format', 'barcode', 'firstName', 'lastName'];
-    assert.deepEqual(PLACEHOLDERS.map(item => item.key), keys);
+    const rejectionKeys = [...keys, 'libraryName', 'requestId', 'submissionDate', 'patronPortalUrl'];
+    const holdKeys = [...rejectionKeys, 'maskedBarcode', 'pickupLocation'];
+    assert.deepEqual(PLACEHOLDERS.map(item => item.key), holdKeys);
     for (const key of ['suggestion_submitted', 'purchase_approved', 'already_owned', 'rejected']) {
-      assert.deepEqual(supportedPlaceholderKeys(key, 'builtin'), keys);
+      assert.deepEqual(supportedPlaceholderKeys(key, 'builtin'), key === 'rejected' ? rejectionKeys : keys);
       assert.deepEqual(supportedPlaceholderKeys(key, 'additional'), []);
     }
     assert.deepEqual(supportedPlaceholderKeys('suggestion_submitted'), [], 'A key alone cannot establish sending usage.');
-    assert.deepEqual(supportedPlaceholderKeys('rejection:timeout', 'additional'), ['title']);
-    assert.deepEqual(supportedPlaceholderKeys('hold_placed', 'builtin'), []);
+    assert.deepEqual(supportedPlaceholderKeys('rejection:timeout', 'additional'), rejectionKeys);
+    assert.deepEqual(supportedPlaceholderKeys('hold_placed', 'builtin'), holdKeys);
+    assert.deepEqual(supportedPlaceholderKeys('hold_placed', 'additional'), []);
     assert.deepEqual(supportedPlaceholderKeys('unknown', 'additional'), []);
     assert.equal(exampleTemplateText('{{name}}\n{{title}} {{unknown}} {{Title}}', 'suggestion_submitted', 'builtin'),
       'Alex Reader\nExample title {{unknown}} {{Title}}');
-    assert.equal(exampleTemplateText('{{name}} {{title}}', 'rejection:timeout', 'additional'), '{{name}} Example title');
-    assert.equal(exampleTemplateText('{{title}}', 'hold_placed', 'builtin'), '{{title}}');
+    assert.equal(exampleTemplateText('{{name}} {{title}}', 'rejection:timeout', 'additional'), 'Alex Reader Example title');
+    assert.equal(exampleTemplateText('{{libraryName}} #{{requestId}} {{submissionDate}} {{patronPortalUrl}}', 'rejected', 'builtin'),
+      'Library Two #9007199254740993 November 5, 2026 https://example.org/patron/?libraryOrgId=2');
+    assert.equal(exampleTemplateText('{{title}} {{pickupLocation}} {{maskedBarcode}}', 'hold_placed', 'builtin'),
+      'Example title North Branch ••••0000');
+    assert.equal(exampleTemplateText('{{pickupLocation}} {{maskedBarcode}}', 'rejected', 'builtin'),
+      '{{pickupLocation}} {{maskedBarcode}}');
     const root = document.getElementById('settings-view');
     const panel = document.getElementById('settings-templates');
     root.hidden = false;
@@ -277,9 +285,14 @@ const { JSDOM } = require('jsdom');
       assert.equal(body.value, 'Scroll keeps this draft', 'A dismissed option cannot activate its retired selection.');
     }
     const hold = document.getElementById('email-hold-subject');
-    open(hold);
-    assert.equal(trigger(hold).disabled, true);
-    assert.match(owner(hold).querySelector('.settings-template-preview-note').textContent, /Editing preview only/);
+    helper.populate(holdKeys);
+    focus(hold, 'Hold ', 5);
+    assert.equal(trigger(hold).disabled, false);
+    assert.doesNotMatch(owner(hold).querySelector('.settings-template-preview-note').textContent, /Editing preview only/);
+    pick(hold, 'maskedBarcode');
+    assert.equal(hold.value, 'Hold {{maskedBarcode}}');
+    assert.equal(owner(hold).querySelector('.settings-template-preview-subject').textContent, 'Hold ••••0000');
+    open(subject);
     subject.value = ''; body.value = '';
     owner(subject).querySelector('[data-template-toggle]').click();
     assert.throws(() => helper.validate([{ templateKey: 'suggestion_submitted', subject: '', body: '' }], true), /Subject is required/);
