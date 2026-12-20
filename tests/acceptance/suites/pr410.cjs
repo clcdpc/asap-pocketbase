@@ -20,6 +20,28 @@ async function outcomeCheckpoint(t, name = t.id + '-complete') {
   await title.scrollIntoViewIfNeeded();
   await checkpoint(t.page, t.directory, name, { visible: [title, t.page.locator('#request-dialog .status-badge')] });
 }
+async function profileCheckpoint(t, form, preference, name) {
+  const title = t.page.locator('#profile-title');
+  const save = form.getByRole('button', { name: 'Save profile', exact: true });
+  const groups = form.locator('fieldset');
+  assert.equal(await title.innerText(), 'Profile');
+  assert.equal(await groups.count(), 4);
+  assert.deepEqual(await groups.locator('legend').allTextContents(), [
+    'Email notifications', 'Weekly action summary', 'Reminder defaults', 'Display preferences'
+  ]);
+  assert.equal(await groups.locator('input').count(), 7);
+  const [email, ...remaining] = await groups.all();
+  const evidence = group => [group, group.locator('legend'), group.locator('label'), group.locator('input')];
+
+  // Profile spans two viewports. Keep the original capture name on the purchase reminder.
+  await title.evaluate(node => node.scrollIntoView({ behavior: 'instant', block: 'center' }));
+  await checkpoint(t.page, t.directory, name + '-top', {
+    visible: [title, ...evidence(email), email.locator('#notification-explanation')]
+  });
+  await save.evaluate(node => node.scrollIntoView({ behavior: 'instant', block: 'center' }));
+  await checkpoint(t.page, t.directory, name, { visible: [...remaining.flatMap(evidence), preference, save] });
+  assert.equal(t.mutations.length, 0);
+}
 async function fresh(t, key, expected) {
   const environment = await t.verify();
   const fixture = requireFixture(environment.evidence, key, expected);
@@ -271,7 +293,7 @@ const scenarios = [
       await discard(t, () => t.page.locator('[data-view=settings]').click(), false);
       assert.equal(t.page.url(), route);
       assert.equal(await preference.isChecked(), !initial);
-      await checkpoint(t.page, t.directory, t.id + '-draft', { visible: [form, preference] });
+      await profileCheckpoint(t, form, preference, t.id + '-draft');
       await t.page.evaluate(() => history.back());
       await confirmation(t.page).waitFor(); await confirm(t.page, 'Keep editing');
       await t.page.waitForURL(route);
@@ -281,9 +303,10 @@ const scenarios = [
       await form.waitFor({ state: 'hidden' });
       await t.page.evaluate(() => history.forward());
       await form.waitFor({ state: 'visible' });
+      await t.page.waitForURL(route);
       assert.equal(await preference.isChecked(), initial);
       assert.equal(t.mutations.length, 0);
-      await checkpoint(t.page, t.directory, t.id, { visible: [t.page.locator('#profile-title'), form, preference] });
+      await profileCheckpoint(t, form, preference, t.id);
     } },
   { id: 'competing-navigation-consent', requirements: ['#401: newer navigation invalidates prior approval and preserves the current Profile draft'], writes: false,
     run: async t => {
