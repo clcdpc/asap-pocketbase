@@ -1556,7 +1556,9 @@ async function runCampaign2Editor(page, axeSource, args, report, saveSettings, r
   const errorId = await correction.getAttribute('id');
   const save = page.locator('#settings-save');
   const posts = [];
-  const recordPost = request => {
+  let requests = 0;
+  const recordRequest = request => {
+    requests++;
     if (request.method() === 'POST' && new URL(request.url()).pathname === '/api/asap/staff/settings') {
       posts.push(request.postDataJSON());
     }
@@ -1570,7 +1572,7 @@ async function runCampaign2Editor(page, axeSource, args, report, saveSettings, r
     assert.equal(await page.locator('#app-status').textContent(), expected);
     assert.deepEqual(posts, []);
   };
-  page.on('request', recordPost);
+  page.on('request', recordRequest);
   try {
     const subjectHelp = await weeklySubject.getAttribute('aria-describedby');
     const bodyHelp = await weeklyBody.getAttribute('aria-describedby');
@@ -1657,8 +1659,48 @@ async function runCampaign2Editor(page, axeSource, args, report, saveSettings, r
     const current = (await read(scope)).stored.configuredSystem.templates.find(item => item.id === weeklySource.id);
     assert.equal(current.subject, weeklySource.subject);
     assert.equal(current.body, scope === 'system' ? validBody : weeklySource.body);
+
+    // Editing and correcting a required staff field must not send a request.
+    const beforeContent = posts.length;
+    const beforeEdits = requests;
+    await openCard(weeklySubject);
+    for (const [field, help, label] of [[weeklySubject, subjectHelp, 'Subject'], [weeklyBody, bodyHelp, 'Body']]) {
+      const required = `Weekly action summary: ${label} is required.`;
+      for (const [blank, content] of [['\u00A0', '\uFEFF'], ['\u0085', 'A']]) {
+        await field.fill(blank);
+        await save.click();
+        assert.equal(await field.evaluate(element => element === document.activeElement), true);
+        assert.equal(await field.getAttribute('aria-invalid'), 'true');
+        assert.equal(await field.getAttribute('aria-describedby'), [help, errorId].filter(Boolean).join(' '));
+        assert.equal(await correction.textContent(), required);
+        assert.equal(await page.locator('#settings-message').textContent(), required);
+        assert.equal(await page.locator('#app-status').textContent(), required);
+        await field.fill(content);
+        assert.equal(await field.getAttribute('aria-invalid'), null);
+        assert.equal(await field.getAttribute('aria-describedby'), help);
+        assert.equal(await correction.textContent(), '');
+        assert.equal(await page.locator('#settings-message').textContent(), '');
+        assert.equal(await page.locator('#app-status').textContent(), '');
+        assert.equal(requests, beforeEdits, 'Blank saves and corrections must not dispatch.');
+      }
+    }
+    await decideConfirmation(page, () => page.locator('#settings-discard').click(), dialog => dialog.accept());
+    await page.locator('#settings-discard').waitFor({ state: 'hidden' });
+    const target = scope === 'system' ? { templateKey: weeklyKey } : lineage;
+    for (const body of ['\uFEFF', validBody]) {
+      await openCard(weeklyBody);
+      await weeklyBody.fill(body);
+      assert.deepEqual((await saveSettings()).templates, [{ ...target, body }]);
+      const saved = scope === 'system'
+        ? (await read(scope)).stored.configuredSystem.templates.find(item => item.id === weeklySource.id)
+        : await readOverride();
+      assert.equal(saved.subject, scope === 'system' ? weeklySource.subject : null);
+      assert.equal(saved.body, body);
+    }
+    assert.equal(posts.length, beforeContent + 2);
+    report.staffTemplateRequiredContent = true;
   } finally {
-    page.off('request', recordPost);
+    page.off('request', recordRequest);
   }
   report.unicodeTemplateValidation = true;
 
