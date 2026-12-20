@@ -260,40 +260,51 @@ public static partial class StaffEmailTemplateRenderer
         var filtered = values.Where(item => supported.Contains(item.Key))
             .ToDictionary(item => item.Key, item => item.Value, StringComparer.Ordinal);
         var subject = EmailSubject.ToSingleLine(ReplaceText(template.Subject, filtered));
-        // The editable action line supplies the plain-text label. In HTML the same words are the anchor.
-        var actionLines = filtered.Where(pair => pair.Value.LinkLabel is not null)
-            .ToDictionary(pair => pair.Value.LinkLabel + ": {{" + pair.Key + "}}", pair => pair.Value, StringComparer.Ordinal);
         var textLines = new List<string>();
         var htmlLines = new List<string>();
         foreach (var line in EmailBodyText.FromTemplate(template.Body).Split('\n'))
         {
-            // Only omit the built-in detail line. Leave inline uses and intentional blank lines alone.
-            var optionalKey = line switch
+            string? actionHtml = null;
+            if (StandaloneField(line) is { } field && filtered.TryGetValue(field.Key, out var value))
             {
-                "Author / creator: {{author}}" => "author",
-                "Format: {{format}}" => "format",
-                "BIB: {{bibId}}" => "bibId",
-                "Request ID: {{requestId}}" => "requestId",
-                "{{researchLinks}}" => "researchLinks",
-                _ => null
-            };
-            if (optionalKey is not null && filtered.TryGetValue(optionalKey, out var detail) && string.IsNullOrWhiteSpace(detail.Text))
-            {
-                continue;
-            }
-            if (actionLines.TryGetValue(line, out var action))
-            {
-                if (action.Text.Length > 0)
+                var omitWhenBlank = value.IsLink || (field.Label is null
+                    ? field.Key == "researchLinks"
+                    : field.Key is "author" or "format" or "bibId" or "requestId");
+                if (omitWhenBlank && string.IsNullOrWhiteSpace(value.Text))
                 {
-                    textLines.Add($"{action.LinkLabel}: {action.Text}");
-                    htmlLines.Add(action.Html);
+                    continue;
                 }
-                continue;
+                if (value.IsLink && field.Label is not null)
+                {
+                    actionHtml = Link(value.Text, field.Label).Html;
+                }
             }
             textLines.Add(ReplaceText(line, filtered));
-            htmlLines.Add(ReplaceHtml(line, filtered));
+            htmlLines.Add(actionHtml ?? ReplaceHtml(line, filtered));
         }
         return new RenderedEmailTemplate(subject, string.Join("\n", textLines).ReplaceLineEndings("\n"), string.Join("<br>", htmlLines));
+    }
+
+    private static (string Key, string? Label)? StandaloneField(string line)
+    {
+        // The first token must also be the last thing on the line. Never consume another value as label text.
+        var match = PlaceholderRegex().Match(line);
+        if (!match.Success || !line.AsSpan(match.Index + match.Length).Trim().IsEmpty)
+        {
+            return null;
+        }
+        var key = match.Groups[1].Value;
+        var prefix = line[..match.Index].Trim();
+        if (prefix.Length == 0)
+        {
+            return (key, null);
+        }
+        if (!prefix.EndsWith(':'))
+        {
+            return null;
+        }
+        var label = prefix[..^1].TrimEnd();
+        return label.Length == 0 ? null : (key, label);
     }
 
     private static TemplateValue SummaryItems(
@@ -355,10 +366,10 @@ public static partial class StaffEmailTemplateRenderer
     {
         if (url is null)
         {
-            return new TemplateValue(string.Empty, string.Empty, label);
+            return new TemplateValue(string.Empty, string.Empty, IsLink: true);
         }
         var encoded = HtmlEncoder.Default.Encode(url);
-        return new TemplateValue(url, $"<a href=\"{encoded}\">{HtmlEncoder.Default.Encode(label)}</a>", label);
+        return new TemplateValue(url, $"<a href=\"{encoded}\">{HtmlEncoder.Default.Encode(label)}</a>", IsLink: true);
     }
 
     private static TemplateValue Value(string? value)
@@ -370,7 +381,7 @@ public static partial class StaffEmailTemplateRenderer
     private static string NonEmpty(string? value, string fallback) =>
         string.IsNullOrWhiteSpace(value) ? fallback : value.Trim();
 
-    private sealed record TemplateValue(string Text, string Html, string? LinkLabel = null);
+    private sealed record TemplateValue(string Text, string Html, bool IsLink = false);
 
     [GeneratedRegex(@"{{(\w+)}}", RegexOptions.CultureInvariant)]
     private static partial Regex PlaceholderRegex();
