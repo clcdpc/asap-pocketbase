@@ -29,12 +29,15 @@ export function createRequestEditor({ context, configuration, polarisLookup, ann
   function updateResearchLinks() {
     if (!isCurrent()) return;
     const container = root.querySelector('.request-research-links');
-    if (!container || !request) return;
+    if (!container || !request || !editControls) return;
+    // A single-line input can strip line breaks. Omit unchanged drafts so the
+    // lookup uses the accepted value, even after a field is changed back.
+    const lookupDraft = key => editControls[key].value === editControls.baseline[key] ? undefined : editControls[key].value;
     renderResearchLinks(container, request, research, {
-      title: editControls?.title.value,
-      author: editControls?.author.value,
-      identifier: editControls?.identifier.value,
-      bibId: editControls?.bib.value
+      title: lookupDraft('title'),
+      author: lookupDraft('author'),
+      identifier: lookupDraft('identifier'),
+      bibId: editControls.bib.value
     });
   }
 
@@ -311,6 +314,7 @@ export function createRequestEditor({ context, configuration, polarisLookup, ann
       else control.value = draftValue;
     };
     const baseline = Object.fromEntries(Object.entries(controls).map(([key, control]) => [key, value(control)]));
+    editControls.baseline = baseline;
     const savedValue = field => field.custom ? customFieldValue(request.customFields?.[field.key]) : baseline[field.key];
     const controlFor = field => field.custom ? customFieldControls.get(field.key)?.input : controls[field.key];
     const matches = (field, left, right) => {

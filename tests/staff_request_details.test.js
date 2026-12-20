@@ -656,6 +656,62 @@ async function setup(ui, initial = source, options = {}) {
     } finally { t.dispose(); }
   });
 
+  // Single-line controls strip internal line breaks accepted by the request API.
+  for (const changed of [null, 'title', 'author', 'identifier']) await fixture(async ui => {
+    const item = { ...source, title: 'Volume\rOne', author: 'A\r\nB', identifier: '012\n345678X' };
+    const saved = { title: 'Volume%0DOne', author: 'A%0D%0AB', identifier: '012%0A345678X' };
+    const config = { ...research, externalSearchProviders: [
+      { key: 'catalog_title_search', label: 'Catalog', sortOrder: 0,
+        urlTemplate: 'https://catalog.test/?q={{title}}&by={{author}}&id={{identifier}}' },
+      { key: 'external_search_1', label: 'Title', sortOrder: 10, urlTemplate: 'https://search.test/?q={{title}}' },
+      { key: 'external_search_2', label: 'By', sortOrder: 20, urlTemplate: 'https://search.test/?by={{author}}' },
+      { key: 'external_search_3', label: 'ISBN', sortOrder: 30, urlTemplate: 'https://search.test/?id={{identifier}}' }
+    ] };
+    let release;
+    const t = await setup(ui, item, { send: path => path.includes('research-configuration?requestId=91')
+      ? new Promise(resolve => { release = resolve; }) : undefined });
+    try {
+      const links = () => [...t.root.querySelectorAll('.polaris-edit-tools a')].map(a => a.href);
+      const check = ({ title, author, identifier }, bib = 123) => assert.deepEqual(links(), [
+        'https://example.org/bib/' + bib,
+        title && author && identifier && `https://catalog.test/?q=${title}&by=${author}&id=${identifier}`,
+        title && 'https://search.test/?q=' + title,
+        author && 'https://search.test/?by=' + author,
+        identifier && 'https://search.test/?id=' + identifier
+      ].filter(Boolean));
+      const input = [...t.root.querySelectorAll('.edit-form label')]
+        .find(label => label.firstElementChild.textContent.toLowerCase() === (changed || 'title')).querySelector('input');
+      const displayed = input.value;
+      const edit = value => {
+        input.value = value;
+        input.dispatchEvent(new ui.dom.window.Event('input', { bubbles: true }));
+      };
+      if (changed) edit('Draft & Co');
+      assert.deepEqual(links(), []);
+      release(config); await settle();
+      if (changed) {
+        check({ ...saved, [changed]: 'Draft%20%26%20Co' });
+        edit('');
+        check({ ...saved, [changed]: '' });
+        edit(displayed);
+        check(saved);
+        edit('Another draft');
+        check({ ...saved, [changed]: 'Another%20draft' });
+      } else {
+        check(saved);
+        [...t.root.querySelectorAll('button')].find(n => n.textContent.trim() === 'Search Polaris catalog').click();
+        const selected = { bibId: 789, title: 'Catalog', author: 'Other', identifier: '987' };
+        t.lookups[0].apply(selected, selected);
+        assert.match(t.root.querySelector('.polaris-selection-context').textContent, /BIB 789 verified/);
+        check({ ...saved, title: 'Catalog%20(VolumeOne)' }, 789);
+      }
+      t.root.querySelector('.request-save-footer .secondary-button').click(); await settle();
+      assert.equal(input.isConnected, false);
+      check(saved);
+      assert.equal(t.calls.some(call => call.init.method), false);
+    } finally { t.dispose(); }
+  });
+
   await fixture(async ui => {
     let release;
     const t = await setup(ui, source, { send: path => path.includes('research-configuration?requestId=91')

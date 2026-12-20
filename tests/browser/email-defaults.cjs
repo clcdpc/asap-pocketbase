@@ -20,7 +20,7 @@ async function main() {
   const browser = await chromium.launch({ headless: true,
     ...(process.env.ASAP_TEST_CHROMIUM_EXECUTABLE_PATH
       ? { executablePath: process.env.ASAP_TEST_CHROMIUM_EXECUTABLE_PATH } : {}) });
-  const report = { externalRequests: [], pageErrors: [], scans: [], saves: 0 };
+  const report = { externalRequests: [], pageErrors: [], scans: [], pickers: [], saves: 0 };
   const context = await browser.newContext({ viewport: { width: 1280, height: 900 }, extraHTTPHeaders: {
     'X-ASAP-Test-Staff-Id': staffId, 'X-ASAP-Test-Tenant-Id': tenantId, 'X-ASAP-Test-Staff-Email': email
   } });
@@ -81,6 +81,44 @@ async function main() {
     assert.deepEqual(violations, [], name);
     assert.ok(layout.scrollWidth <= layout.width, `Horizontal overflow: ${name}`);
     assert.equal(layout.imagesLoaded, true, `Missing image: ${name}`);
+  }
+  async function checkResearchPickers() {
+    for (const key of ['staff_title_assignment', 'staff_new_patron_request']) {
+      const card = field(key);
+      const body = card.locator('textarea');
+      const before = await body.inputValue();
+      await body.evaluate(node => node.setSelectionRange(node.value.length, node.value.length));
+      const trigger = card.locator('.template-placeholder-trigger').nth(1);
+      const picker = card.locator('.template-placeholder-picker:popover-open');
+      const option = picker.locator('[data-placeholder-key="researchLinks"]');
+      const focused = node => node === document.activeElement;
+      async function openResearch() {
+        await trigger.press('Enter');
+        const index = await picker.locator('button').evaluateAll(buttons =>
+          buttons.findIndex(button => button.dataset.placeholderKey === 'researchLinks'));
+        assert.ok(index >= 0);
+        for (let i = 0; i < index; i++) await page.keyboard.press('Tab');
+        assert.equal(await option.evaluate(focused), true);
+      }
+      await trigger.scrollIntoViewIfNeeded();
+      await openResearch();
+      const description = await option.locator('small').textContent();
+      assert.ok(description.includes('Title and author: https://example.com/search?title=Example%20title&author=O%27Brien%20%26%20D%E2%80%99Arcy'));
+      assert.ok(description.includes('Local catalog: https://local.test/?id=012345678X'));
+      const widths = node => ({ client: node.clientWidth, scroll: node.scrollWidth });
+      const width = page.viewportSize().width;
+      report.pickers.push({ key, width, menu: await picker.evaluate(widths), option: await option.evaluate(widths) });
+      await scan(`${key}-picker-${width}`);
+      await page.keyboard.press('Escape');
+      assert.equal(await trigger.evaluate(focused), true);
+      assert.equal(await trigger.getAttribute('aria-expanded'), 'false');
+      assert.equal(await body.inputValue(), before);
+      await openResearch();
+      await page.keyboard.press('Enter');
+      assert.equal(await body.evaluate(focused), true);
+      assert.equal(await body.inputValue(), before + '{{researchLinks}}');
+      await body.fill(before);
+    }
   }
   try {
     await open('system');
@@ -224,7 +262,9 @@ async function main() {
     const inherited = (await snapshot(library)).stored.templates.find(row => String(row.organizationId) === library);
     assert.deepEqual(inherited, overridden, 'A System edit must preserve the library override identity, version and sparse content.');
     await scan('library-desktop');
+    await checkResearchPickers();
     await page.setViewportSize({ width: 390, height: 844 });
+    await checkResearchPickers();
     const notice = field('staff_new_patron_request');
     const longTitle = 'X'.repeat(400);
     await notice.locator('textarea').fill('Hello {{recipientName}},\n\nTitle: {{title}} <' + longTitle +
@@ -241,6 +281,8 @@ async function main() {
     assert.deepEqual(report.externalRequests, []);
     assert.deepEqual(report.pageErrors, []);
     assert.equal(report.saves, 3);
+    assert.deepEqual(report.pickers.filter(({ menu, option }) =>
+      menu.scroll > menu.client || option.scroll > option.client), [], 'Research examples must fit the open picker.');
   } finally {
     await fs.writeFile(path.join(artifacts, 'email-defaults-report.json'), JSON.stringify(report, null, 2));
     await context.close();
