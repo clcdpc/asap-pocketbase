@@ -3,7 +3,8 @@ const assert = require('node:assert/strict');
 const fs = require('node:fs/promises');
 const path = require('node:path');
 const { json, detail, openFixture } = require('../helpers/assertions.cjs');
-const { requireFixture } = require('../helpers/environment.cjs');
+const { must, requireFixture } = require('../helpers/environment.cjs');
+const { readTitlePage } = require('../helpers/staff-queue.cjs');
 const { checkpoint, nativeZoom } = require('../helpers/accessibility.cjs');
 const d1 = require('./d1.cjs');
 const patronPattern = 'https://catalog.example.invalid/leap/patron/{{patron-id}}';
@@ -26,16 +27,49 @@ async function view(page, copy, status) {
   await page.locator(copy ? `#additional-copy-status-tabs [data-copy-status="${status}"]`
     : `#status-tabs [data-status="${status}"]`).click();
 }
+async function titleItems(t, scope, status) {
+  // Fetch the complete stage in queue order. The reviewer predicate below
+  // must remain independent of the claim filter being exercised in the UI.
+  const items = [];
+  let total;
+  for (let page = 1; page === 1 || items.length < total; page++) {
+    const response = await readTitlePage(t.context.request, t.origin, { scope, status, claim: 'all', page });
+    must(response.ok(), 'Authenticated title queue read failed.');
+    const result = await response.json();
+    assert.equal(result.scope, scope);
+    assert.equal(result.status, status);
+    assert.equal(result.page, page);
+    assert.equal(result.pageSize, 25);
+    assert.ok(Number.isSafeInteger(result.total) && result.total >= 0);
+    total ??= result.total;
+    assert.equal(result.total, total, 'Title total changed during pagination');
+    assert.ok(Array.isArray(result.items));
+    assert.equal(result.items.length, Math.min(25, total - items.length));
+    assert.ok(result.items.every(item => item.status === status && (scope === 'all' || String(item.libraryOrgId) === scope)));
+    items.push(...result.items);
+  }
+  assert.equal(new Set(items.map(item => item.id)).size, total, 'Expected every title exactly once');
+  return items;
+}
+async function expectedIds(t, copy, scope, status, choice, actor) {
+  let items;
+  if (copy) {
+    const result = await json(t.context, t.origin, `/api/asap/staff/additional-copies?scope=${scope}&status=${status}`);
+    assert.equal(result.scope, scope);
+    items = result.items;
+  } else {
+    items = await titleItems(t, scope, status);
+  }
+  return items.filter(item => item.status === status && matches(item, choice, actor)).map(item => String(item.id));
+}
 async function rows(t, copy, scope, status, choice, actor) {
   await selected(t.page, choice);
-  const base = copy ? 'additional-copies' : 'title-requests';
-  const result = await json(t.context, t.origin, `/api/asap/staff/${base}?scope=${scope}&status=${status}`);
-  assert.equal(result.scope, scope);
-  const ordered = result.items.filter(item => item.status === status && matches(item, choice, actor)).map(item => String(item.id));
+  const ordered = await expectedIds(t, copy, scope, status, choice, actor);
   const expected = [...ordered].sort();
   const grid = copy ? '#additional-copy-grid' : '#request-grid';
   const selector = grid + (copy ? ' .additional-copy-open' : ' .request-title-link');
   await t.page.locator(copy ? '#refresh-additional-copies:enabled' : '#refresh-queue:enabled').waitFor();
+  if (!copy) await t.page.locator('#request-grid[aria-busy="false"]').waitFor({ state: 'attached' });
   if (expected.length) {
     await t.page.locator(grid + ' .gridjs-summary').filter({ hasText: `of ${expected.length} results` }).waitFor();
   } else {
@@ -71,6 +105,7 @@ async function rows(t, copy, scope, status, choice, actor) {
       await next.click();
     } else if (await next.count()) assert.equal(await next.isDisabled(), true, 'No unexpected further page');
   }
+  if (!copy) assert.deepEqual(actual, ordered, 'Title pages retain queue order');
   assert.deepEqual(actual.sort(), expected, `Exact ${copy ? 'copy' : 'title'} rows: ${scope}/${status}/${choice}`);
   assert.equal(new Set(actual).size, actual.length, 'No duplicate rows across pagination');
   return { copy, scope, status, choice, ids: expected };
@@ -244,7 +279,7 @@ const scenarios = [
     await rows(t, false, '2', 'suggestion', 'unclaimed', actor);
   } }
 ];
-module.exports = { id: 'i479', requires: d1.requires, mutations: true, scenarios,
+module.exports = { id: 'i479', requires: d1.requires, mutations: true, scenarios, expectedIds,
   human: [['i479-human-acceptance', '#398: actual screen reader, visual usability and final accessibility sign-off']],
   uncovered: [['i479-native-identity-and-invalid-links', '#457 identity/Profile/stale responses; #458 delayed valid-link upgrade',
     'Covered by retained shared-claims and leap-consumers native SQL/browser owners plus focused frontend tests. This suite keeps the single verified reviewer.'],

@@ -1141,7 +1141,8 @@ public sealed partial class PatronSuggestionService
         var systemSettings = await context.SystemSettings.AsNoTracking()
             .SingleOrDefaultAsync(item => item.OrganizationId == LibraryScope.SystemOrganizationId, cancellationToken);
         var renderedByRecipient = new Dictionary<long, RenderedEmailTemplate?>();
-        var researchLinks = StaffSearchProvider.Resolve(configuration.ExternalSearchProviders, suggestion.Title, suggestion.Identifier);
+        var researchLinks = StaffSearchProvider.Resolve(configuration.ExternalSearchProviders,
+            suggestion.Title, suggestion.Identifier, suggestion.Author);
         foreach (var recipient in recipients)
         {
             renderedByRecipient[recipient.Id] = template is null

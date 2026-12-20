@@ -1,4 +1,5 @@
 using System.Globalization;
+using System.Net.Http.Json;
 using System.Text.Json;
 using Asap.Tests.Email;
 using Asap.Web.Features.Email;
@@ -14,6 +15,64 @@ namespace Asap.Tests.Integration;
 
 public sealed partial class PatronJourneyTests
 {
+    [TestMethod]
+    public async Task RejectedPreviewRendersBothStockAndAdditionalDraftsWithSyntheticRequestData()
+    {
+        var actor = await ReadConfiguredSuperAdminAsync();
+        using var client = factory!.CreateClient();
+        AddTestingStaffHeaders(client, actor.Id, actor.EntraTenantId, actor.AuthenticationEmail);
+        client.DefaultRequestHeaders.Add("X-ASAP-Antiforgery", await ReadAntiforgeryTokenAsync(client));
+        var before = await ReadCountAsync("SELECT COUNT(*) FROM [asap].[EmailOutbox];");
+        var stock = BuiltInEmailTemplateExpectations.All.Single(item => item.Key == "rejected");
+        const string tokens = "{{name}} {{firstName}} {{lastName}} {{title}} by {{author}} {{format}} {{barcode}} " +
+            "{{libraryName}} #{{requestId}} {{submissionDate}} {{patronPortalUrl}}";
+        foreach (var (subject, body) in new[] { (stock.Subject, stock.Body), (tokens, "<&>\r\n" + tokens) })
+        {
+            using var response = await client.PostAsJsonAsync("/api/asap/staff/settings/email-preview",
+                new { templateKey = "rejected", subject, body });
+            response.EnsureSuccessStatusCode();
+            var actual = await response.Content.ReadFromJsonAsync<RenderedEmailTemplate>();
+            var patron = new PatronSnapshot(7, "00000000000000", null, "Alex", "Reader", null, null, 2, 2, "Library Two", null);
+            var delivery = PatronEmailTemplateRenderer.Render(new EffectiveEmailTemplate("rejected", subject, body),
+                patron, "Example title", null, "Video Game", patron.Barcode,
+                new PatronEmailRequestValues(2, "Library Two", true, "https://example.org/staff/",
+                    9007199254740993, new DateOnly(2026, 11, 5)));
+            Assert.AreEqual(delivery, actual);
+            Assert.IsFalse(delivery.BodyText.Contains("{{", StringComparison.Ordinal));
+            StringAssert.Contains(delivery.Subject, "#9007199254740993");
+            StringAssert.Contains(delivery.BodyText, "Library Two");
+        }
+        Assert.AreEqual(before, await ReadCountAsync("SELECT COUNT(*) FROM [asap].[EmailOutbox];"));
+    }
+
+    [TestMethod]
+    public async Task HoldPreviewRendersTheDraftWithSyntheticDataWithoutQueuing()
+    {
+        var actor = await ReadConfiguredSuperAdminAsync();
+        using var client = factory!.CreateClient();
+        AddTestingStaffHeaders(client, actor.Id, actor.EntraTenantId, actor.AuthenticationEmail);
+        client.DefaultRequestHeaders.Add("X-ASAP-Antiforgery", await ReadAntiforgeryTokenAsync(client));
+        var before = await ReadCountAsync("SELECT COUNT(*) FROM [asap].[EmailOutbox];");
+        var stock = BuiltInEmailTemplateExpectations.All.Single(item => item.Key == "hold_placed");
+        using var response = await client.PostAsJsonAsync("/api/asap/staff/settings/email-preview",
+            new { templateKey = stock.Key, subject = stock.Subject, body = stock.Body });
+        response.EnsureSuccessStatusCode();
+        var actual = await response.Content.ReadFromJsonAsync<RenderedEmailTemplate>();
+        Assert.AreEqual("Hold placed • Please wait for your pickup notice", actual!.Subject);
+        Assert.AreEqual("Hello Alex Reader,\n\nLibrary Two has confirmed your hold.\n\n" +
+            "Please wait for your pickup notice before visiting the library.\n\n" +
+            "Example title\nFormat: Video Game\nLibrary card: ••••0000\nRequest #9007199254740993", actual.BodyText);
+        Assert.AreEqual("Hello Alex Reader,<br><br>Library Two has confirmed your hold.<br><br>" +
+            "<strong>Please wait for your pickup notice before visiting the library.</strong><br><br>" +
+            "Example title<br>Format: Video Game<br>Library card: &#x2022;&#x2022;&#x2022;&#x2022;0000<br>Request #9007199254740993", actual.BodyHtml);
+        using var custom = await client.PostAsJsonAsync("/api/asap/staff/settings/email-preview",
+            new { templateKey = stock.Key, subject = "At {{pickupLocation}}", body = "<b>{{pickupLocation}}</b>" });
+        custom.EnsureSuccessStatusCode();
+        Assert.AreEqual(new RenderedEmailTemplate("At North Branch", "<b>North Branch</b>", "&lt;b&gt;North Branch&lt;/b&gt;"),
+            await custom.Content.ReadFromJsonAsync<RenderedEmailTemplate>());
+        Assert.AreEqual(before, await ReadCountAsync("SELECT COUNT(*) FROM [asap].[EmailOutbox];"));
+    }
+
     [TestMethod]
     public async Task PatronActionSeededAndFallbackCopyAgreeWithoutAddingHoldDispatch()
     {
@@ -87,7 +146,9 @@ public sealed partial class PatronJourneyTests
                     var patron = await provider.RefreshAsync(barcode, library, CancellationToken.None);
                     var rendered = PatronEmailTemplateRenderer.Render(
                         new EffectiveEmailTemplate(key, expected.Subject, expected.Body), patron,
-                        request.Title, request.Author, format.Label, barcode);
+                        request.Title, request.Author, format.Label, barcode,
+                        key == "rejected" ? new PatronEmailRequestValues(library, "Default action email library", true, null,
+                            request.Id, DateOnly.FromDateTime(request.CreatedUtc)) : null);
                     Assert.AreEqual(rendered.Subject, mail.Subject, key + fallback);
                     Assert.AreEqual(rendered.BodyText, mail.BodyText, key + fallback);
                     Assert.AreEqual(rendered.BodyHtml, mail.BodyHtml, key + fallback);
@@ -147,6 +208,14 @@ public sealed partial class PatronJourneyTests
         await initialContext.SaveChangesAsync();
         try
         {
+            await ExecuteNonQueryAsync("""
+                INSERT INTO asap.ExternalSearchProviderOverride (LibraryOrganizationId, ExternalSearchProviderId, IsEnabled, Label, UrlTemplate)
+                SELECT @library, Id, 1, 'Local catalog', 'https://local.test/?id={{identifier}}'
+                FROM asap.ExternalSearchProvider WHERE ProviderKey = 'catalog_title_search'
+                UNION ALL
+                SELECT @library, Id, 1, 'Title and author', 'https://example.com/search?title={{title}}&author={{author}}'
+                FROM asap.ExternalSearchProvider WHERE ProviderKey = 'external_search_4';
+                """, ("@library", library));
             var root = Path.GetDirectoryName(TestArtifactPaths.FindRepositoryFile("Asap.sln"))!;
             var artifacts = Path.Combine(root, ".artifacts", "browser", $"email-defaults-{Guid.NewGuid():N}");
             Directory.CreateDirectory(artifacts);

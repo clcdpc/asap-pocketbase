@@ -19,6 +19,70 @@ test('Requests cleanup suite preserves its issue map and guarded mutation owner'
   assert.ok(suite.human.some(row => row[1].includes('#398')));
   assert.ok(suite.uncovered.some(row => row[0] === 'i479-native-identity-and-invalid-links'));
 });
+test('Requests cleanup reads every title page with all claims before filtering by reviewer', async () => {
+  const { expectedIds } = require('./suites/i479.cjs');
+  const origin = 'https://localhost:8080', staff = origin + '/api/asap/staff/';
+  const response = body => ({ ok: () => true, json: async () => body });
+  const titles = Array.from({ length: 27 }, (_, index) => ({
+    id: String(27 - index), status: 'suggestion', libraryOrgId: 2, claimedByStaffUserId: '9'
+  }));
+  titles[0].claimedByStaffUserId = '7';
+  titles[25].claimedByStaffUserId = null;
+  titles[26].claimedByStaffUserId = '7';
+  const pages = [];
+  let secondPage;
+  const request = {
+    async get(url, options) {
+      assert.equal(options.maxRedirects, 0);
+      assert.equal(url, staff + 'session');
+      return response({ antiforgeryToken: 'review-token' });
+    },
+    async post(url, { data, headers, maxRedirects }) {
+      assert.equal(url, staff + 'title-requests/queue');
+      assert.equal(headers['X-ASAP-Antiforgery'], 'review-token');
+      assert.equal(maxRedirects, 0);
+      pages.push(data.page);
+      assert.deepEqual(data, { scope: '2', status: 'suggestion', claim: 'all', page: pages.length });
+      return response({ scope: '2', status: 'suggestion', page: data.page, pageSize: 25, total: 27,
+        items: data.page === 1 ? titles.slice(0, 25) : titles.slice(25), statusCounts: { suggestion: 27 },
+        suggestionClaimTotal: 27, organizations: [{ id: 2, name: 'Review Library' }],
+        workflowTags: [], tag: 'all', anchorMatches: null, ...(data.page === 2 && secondPage) });
+    }
+  };
+  const read = () => expectedIds({ origin, context: { request } }, false, '2', 'suggestion', 'mine_unclaimed', '7');
+  assert.deepEqual(await read(), ['27', '2', '1']);
+  assert.deepEqual(pages, [1, 2]);
+  for (secondPage of [{ scope: '3' }, { status: 'closed' }, { page: 1 }, { pageSize: 50 },
+    { total: 26, items: titles.slice(25, 26) }, { items: [] }, { items: [titles[0], titles[26]] }]) {
+    pages.length = 0;
+    await assert.rejects(read, assert.AssertionError);
+    assert.deepEqual(pages, [1, 2]);
+  }
+});
+test('Requests cleanup accepts an empty title page, blocks failed reads and keeps Additional copies on GET', async () => {
+  const { expectedIds } = require('./suites/i479.cjs');
+  const origin = 'https://localhost:8080', staff = origin + '/api/asap/staff/';
+  const request = {
+    async get(url) {
+      if (url === staff + 'session') return { ok: () => true, json: async () => ({ antiforgeryToken: 'review-token' }) };
+      assert.equal(url, staff + 'additional-copies?scope=3&status=open');
+      return { ok: () => true, json: async () => ({ scope: '3', status: 'open', availableLibraries: [{ id: 3, name: 'Library' }],
+        items: [{ id: '8', status: 'open', claimedByStaffUserId: null }, { id: '7', status: 'open', claimedByStaffUserId: '7' }] }) };
+    },
+    async post(url, { data }) {
+      assert.equal(url, staff + 'title-requests/queue');
+      assert.deepEqual(data, { scope: 'all', status: 'closed', claim: 'all', page: 1 });
+      return { ok: () => true, json: async () => ({ scope: 'all', status: 'closed', page: 1, pageSize: 25, total: 0,
+        items: [], statusCounts: {}, suggestionClaimTotal: 0, organizations: [], workflowTags: [], tag: 'all', anchorMatches: null }) };
+    }
+  };
+  const t = { origin, context: { request } };
+  assert.deepEqual(await expectedIds(t, true, '3', 'open', 'unclaimed', '7'), ['8']);
+  const read = () => expectedIds(t, false, 'all', 'closed', 'unclaimed', '7');
+  assert.deepEqual(await read(), []);
+  request.post = async () => ({ ok: () => false });
+  await assert.rejects(read, Blocked);
+});
 test('confirmation failure is observed while its trigger is still pending', async () => {
   const { decideConfirmation } = require('../browser/confirmation.cjs');
   const page = { locator: () => ({ waitFor: async () => { throw new Error('Synthetic confirmation unavailable'); } }) };
