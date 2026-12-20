@@ -52,6 +52,7 @@ public sealed partial class PatronJourneyTests
         Assert.AreEqual(fixture.Source.MaterialFormatId, source.MaterialFormatId);
         Assert.AreEqual(fixture.Source.Notes, source.Notes);
         Assert.AreEqual(source.BibId, task.BibId);
+        Assert.AreEqual(9001, task.TrustedBibId, "Capture the validation that changed the source during this action.");
         Assert.AreEqual(source.LibraryOrganizationId, task.LibraryOrganizationId);
         Assert.AreEqual(source.MaterialFormatId, task.MaterialFormatId);
         Assert.AreEqual(source.Identifier, task.Identifier);
@@ -69,6 +70,8 @@ public sealed partial class PatronJourneyTests
             Assert.AreEqual(fixture.Actor.Id, outbox!.RecipientStaffUserId);
             Assert.AreEqual(2, outbox.AuthorizationOrganizationId);
             Assert.AreEqual("staff_authorization_sensitive", outbox.DeliveryClass);
+            StringAssert.Contains(outbox.BodyText!, "ISBN/UPC: 9780000000001\nBIB: 9001");
+            StringAssert.Contains(outbox.BodyHtml!, "ISBN/UPC: 9780000000001<br>BIB: 9001");
             await AssertRequestMailEvidenceAsync(outbox, source.Id, "additional_copy_reminder");
         }
         Assert.AreEqual(0, fixture.Provider.CreateCommands.Count);

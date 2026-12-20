@@ -141,6 +141,7 @@ public sealed partial class PatronSuggestionService
             currentConfiguration,
             cancellationToken);
 
+        var createdUtc = timeProvider.GetUtcNow().UtcDateTime;
         long requestId;
         await using (var insert = new SqlCommand(
             """
@@ -161,7 +162,7 @@ public sealed partial class PatronSuggestionService
             connection,
             transaction))
         {
-            Add(insert, "@now", SqlDbType.DateTime2, timeProvider.GetUtcNow().UtcDateTime);
+            Add(insert, "@now", SqlDbType.DateTime2, createdUtc);
             Add(insert, "@libraryOrganizationId", SqlDbType.Int, currentConfiguration.OrganizationId);
             Add(insert, "@patronOrganizationId", SqlDbType.Int, patron.PatronOrganizationId);
             Add(insert, "@staffLibraryOrganizationIdCreatedBy", SqlDbType.Int, creationActor.StaffLibraryOrganizationId);
@@ -221,6 +222,7 @@ public sealed partial class PatronSuggestionService
             connection,
             transaction,
             requestId,
+            createdUtc,
             currentConfiguration,
             currentSuggestion,
             emailTransportReadiness,
@@ -312,6 +314,7 @@ public sealed partial class PatronSuggestionService
             configuration,
             cancellationToken);
 
+        var createdUtc = timeProvider.GetUtcNow().UtcDateTime;
         long requestId;
         await using (var insert = new SqlCommand(
             """
@@ -334,7 +337,7 @@ public sealed partial class PatronSuggestionService
             connection,
             transaction))
         {
-            Add(insert, "@now", SqlDbType.DateTime2, timeProvider.GetUtcNow().UtcDateTime);
+            Add(insert, "@now", SqlDbType.DateTime2, createdUtc);
             Add(insert, "@libraryOrganizationId", SqlDbType.Int, configuration.OrganizationId);
             Add(insert, "@patronOrganizationId", SqlDbType.Int, patron.PatronOrganizationId);
             Add(insert, "@staffLibraryOrganizationIdCreatedBy", SqlDbType.Int, creationActor.StaffLibraryOrganizationId);
@@ -398,6 +401,7 @@ public sealed partial class PatronSuggestionService
             connection,
             transaction,
             requestId,
+            createdUtc,
             configuration,
             suggestion,
             emailTransportReadiness,
@@ -1104,6 +1108,7 @@ public sealed partial class PatronSuggestionService
         SqlConnection connection,
         SqlTransaction transaction,
         long requestId,
+        DateTime createdUtc,
         EffectivePatronConfiguration configuration,
         ValidatedSuggestion suggestion,
         EmailTransportReadiness emailTransportReadiness,
@@ -1160,7 +1165,14 @@ public sealed partial class PatronSuggestionService
                     null,
                     suggestion.Title,
                     suggestion.Author,
-                    suggestion.Format.Label, researchLinks));
+                    suggestion.Format.Label, researchLinks)
+                {
+                    Identifier = suggestion.Identifier,
+                    Publication = suggestion.Publication,
+                    ExactPublicationDate = suggestion.ExactPublicationDate,
+                    CreatedDate = StaffEmailRequestValues.LocalDate(createdUtc, businessTimeZone),
+                    AutoHold = suggestion.AutoHold
+                });
         }
 
         var outboxIds = new List<long>(recipients.Length);

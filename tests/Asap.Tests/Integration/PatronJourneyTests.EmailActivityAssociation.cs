@@ -98,6 +98,11 @@ public sealed partial class PatronJourneyTests
             all.Add(unlinkedNotification);
             Assert.IsNull(unlinkedNotification.TitleRequestId);
             Assert.IsNull(unlinkedNotification.MessageKind);
+            StringAssert.Contains(unlinkedNotification.BodyText!, "BIB: 9001");
+            Assert.IsFalse(unlinkedNotification.BodyText!.Contains("Related request:"));
+            Assert.IsFalse(unlinkedNotification.BodyHtml!.Contains("Related request:"));
+            Assert.IsFalse(unlinkedNotification.BodyText.Contains("View record in LEAP"));
+            Assert.IsFalse(unlinkedNotification.BodyHtml.Contains("View record in LEAP"));
 
             var detail = await ReadActivityDetailAsync(actor, source.Id);
             var mail = detail.Activity.Where(item => item.Email is not null).ToArray();

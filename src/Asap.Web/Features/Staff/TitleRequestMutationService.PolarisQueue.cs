@@ -114,7 +114,9 @@ public sealed partial class TitleRequestMutationService
         await AdditionalCopyService.LockAndCountOpenAsync(context, source.LibraryOrganizationId, source.BibId!.Value, cancellationToken);
         var format = await context.MaterialFormats.AsNoTracking().Where(item => item.Id == source.MaterialFormatId)
             .Select(item => item.Code).SingleAsync(cancellationToken);
-        var task = AdditionalCopyService.NewTask(source, format, actor, timeProvider.GetUtcNow().UtcDateTime);
+        // Both queue actions accept a staff-verified BIB. HasTrustedBib still describes the pre-action SQL row.
+        var task = AdditionalCopyService.NewTask(source, format, actor, timeProvider.GetUtcNow().UtcDateTime,
+            source.BibIdStaffVerified);
         if (purchaseTaskBib is { } verifiedBib)
         {
             task.Title = Clean(verifiedBib.Title) ?? task.Title;

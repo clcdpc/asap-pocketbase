@@ -23,7 +23,7 @@ internal static class BuiltInEmailTemplateExpectations
             "Hello {{name}},\n\nThank you for suggesting this item to {{libraryName}}.\n\n{{title}} by {{author}}\nFormat: {{format}}\n\nWe’re unable to add it to the collection at this time. We’ve closed request #{{requestId}}.\n\nWe welcome your suggestions for future purchases.", 50)
     ];
 
-    internal static readonly Template[] Staff =
+    internal static readonly Template[] PreviousStaff =
     [
         new("staff_title_assignment", "Title request assigned", "Title request assigned: {{title}}",
             "Hello {{recipientName}},\n\nA title request at {{libraryName}} has been assigned to you.\n\nAssigned by: {{actorName}}\nAssignee: {{assigneeName}}\n\nTitle: {{title}}\nAuthor / creator: {{author}}\n{{researchLinks}}\nFormat: {{format}}\nRequest ID: {{requestId}}\n\nView request in ASAP: {{requestUrl}}", 60),
@@ -35,6 +35,20 @@ internal static class BuiltInEmailTemplateExpectations
             "Hello {{recipientName}},\n\nAn additional-copy task at {{libraryName}} has been assigned to you.\n\nAssigned by: {{actorName}}\nAssignee: {{assigneeName}}\n\nTitle: {{title}}\nAuthor / creator: {{author}}\nFormat: {{format}}\nBIB: {{bibId}}\nTask ID: {{taskId}}\nRequest ID: {{requestId}}\n\nView additional-copy task in ASAP: {{requestUrl}}", 90),
         new("staff_new_patron_request", "New patron purchase request", "New purchase request — {{title}}",
             "Hello {{recipientName}},\n\nA patron submitted a new purchase request to {{libraryName}}.\n\nTitle: {{title}}\nAuthor / creator: {{author}}\n{{researchLinks}}\nFormat: {{format}}\nRequest ID: {{requestId}}\n\nView request in ASAP: {{requestUrl}}", 65),
+    ];
+
+    internal static readonly Template[] Staff =
+    [
+        new("staff_title_assignment", "Title request assigned", "Assigned to you • #{{requestId}} • {{title}}",
+            "Hello {{recipientName}},\n\n{{actorName}} assigned request #{{requestId}} to you at {{libraryName}} on {{assignmentDate}}.\n\nTitle: {{title}}\nAuthor / creator: {{author}}\nFormat: {{format}}\nISBN/UPC: {{identifier}}\nPublication: {{publication}}\nSubmitted: {{submissionDate}}\n\nOpen request in ASAP: {{requestUrl}}\n{{researchLinks}}", 60),
+        new("staff_purchase_reminder", "Purchase reminder", "Purchase reminder • #{{requestId}} • {{title}}",
+            "Hello {{recipientName}},\n\nYou asked for a reminder to follow up on this approved purchase for {{libraryName}}.\n\nTitle: {{title}}\nAuthor / creator: {{author}}\nFormat: {{format}}\nISBN/UPC: {{identifier}}\nPublication: {{publication}}\nRequest #{{requestId}}\nSubmitted: {{submissionDate}}\n\nOpen purchase in ASAP: {{requestUrl}}\nView record in LEAP: {{leapBibUrl}}\n{{researchLinks}}", 70),
+        new("staff_additional_copy_reminder", "Additional-copy reminder", "Purchase reminder • Additional copy of {{title}}",
+            "Hello {{recipientName}},\n\nYou asked for a reminder to follow up on an additional copy for {{libraryName}}.\n\nTitle: {{title}}\nAuthor / creator: {{author}}\nFormat: {{format}}\nISBN/UPC: {{identifier}}\nBIB: {{bibId}}\nTask #{{taskId}}\nCreated: {{taskCreatedDate}}\nRelated request: {{requestId}}\n\nOpen task in ASAP: {{requestUrl}}\nView record in LEAP: {{leapBibUrl}}", 80),
+        new("staff_additional_copy_assignment", "Additional-copy task assigned", "Assigned to you • Additional copy of {{title}}",
+            "Hello {{recipientName}},\n\n{{actorName}} assigned you task #{{taskId}} on {{assignmentDate}}. Please review the additional copy request for {{libraryName}}.\n\nTitle: {{title}}\nAuthor / creator: {{author}}\nFormat: {{format}}\nISBN/UPC: {{identifier}}\nBIB: {{bibId}}\nRelated request: {{requestId}}\n\nOpen task in ASAP: {{requestUrl}}\nView record in LEAP: {{leapBibUrl}}", 90),
+        new("staff_new_patron_request", "New patron purchase request", "New suggestion • #{{requestId}} • {{title}}",
+            "Hello {{recipientName}},\n\n{{libraryName}} received a purchase suggestion on {{submissionDate}}.\n\nTitle: {{title}}\nAuthor / creator: {{author}}\nFormat: {{format}}\nISBN/UPC: {{identifier}}\nPublication: {{publication}}\nRequest #{{requestId}}\nAutomatic hold requested: {{autoHold}}\n\nReview suggestion in ASAP: {{requestUrl}}\n{{researchLinks}}", 65),
         new("staff_weekly_summary", "Weekly action summary", "ASAP weekly summary • {{libraryName}}",
             "Hello {{recipientName}},\n\nWeek ending {{periodEnd}} • {{libraryName}}\nThese counts include open items from earlier weeks.\n\n" +
             "Suggestions awaiting review: {{submissionCount}}\nAssigned to you: {{myAssignedSubmissionCount}}\nUnassigned: {{unassignedSubmissionCount}}\n" +

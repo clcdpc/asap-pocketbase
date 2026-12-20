@@ -228,10 +228,23 @@ public static class AdministrationEndpoints
             }
             researchLinks = preview.Links;
         }
+        var created = new DateOnly(2026, 11, isTask ? 6 : 5);
+        var notified = input.CompleteExample ? new DateOnly(2026, 11, 7) : created;
         return Results.Json(StaffEmailTemplateRenderer.RenderRequest(template, new StaffEmailRequestValues(
-            2, staffUrl, "Casey Staff", "Morgan Staff", "Casey Staff", "Library Two", requestId, isTask ? taskId : null,
+            2, staffUrl, "Casey Staff", "Morgan Staff", "Casey Staff", "Library Two",
+            isTask && !input.CompleteExample ? null : requestId, isTask ? taskId : null,
             input.TemplateKey == StaffEmailTemplateCatalog.PurchaseReminder ? RequestStatus.OutstandingPurchase : RequestStatus.Suggestion,
-            isTask ? "123456" : null, StaffEmailTemplateCatalog.ExampleTitle, author, "Print", researchLinks)));
+            isTask || input.CompleteExample ? "123456" : null, StaffEmailTemplateCatalog.ExampleTitle, author, "Print", researchLinks)
+        {
+            Identifier = StaffEmailTemplateCatalog.ExampleIdentifier,
+            ExactPublicationDate = input.CompleteExample ? new DateOnly(2026, 10, 15) : null,
+            CreatedDate = created,
+            AssignmentDate = notified,
+            NotificationDate = notified,
+            AutoHold = input.CompleteExample,
+            TrustedBibId = input.CompleteExample ? 123456 : null,
+            LeapBibUrlPattern = StaffEmailTemplateCatalog.ExampleLeapPattern
+        }));
     }
 
     private static async Task<IResult> SaveLogoAsync(

@@ -2,6 +2,7 @@ using System.Globalization;
 using System.Text;
 using System.Text.Encodings.Web;
 using System.Text.RegularExpressions;
+using Asap.Web.Features.Patron;
 using Asap.Web.Features.Staff;
 using Asap.Web.Infrastructure.Data;
 using Asap.Web.Infrastructure.Security;
@@ -33,7 +34,37 @@ public sealed record StaffEmailRequestValues(
     string? Title,
     string? Author,
     string? Format,
-    IReadOnlyList<StaffResearchLink>? ResearchLinks = null);
+    IReadOnlyList<StaffResearchLink>? ResearchLinks = null)
+{
+    public string? Identifier { get; init; }
+    public string? Publication { get; init; }
+    public DateOnly? ExactPublicationDate { get; init; }
+    public DateOnly? CreatedDate { get; init; }
+    public DateOnly? AssignmentDate { get; init; }
+    public DateOnly? NotificationDate { get; init; }
+    public bool? AutoHold { get; init; }
+    public int? TrustedBibId { get; init; }
+    public string? LeapBibUrlPattern { get; init; }
+
+    internal static DateOnly LocalDate(DateTime utc, TimeZoneInfo zone) =>
+        DateOnly.FromDateTime(TimeZoneInfo.ConvertTimeFromUtc(DateTime.SpecifyKind(utc, DateTimeKind.Utc), zone));
+
+    internal static StaffEmailRequestValues ForTask(AdditionalCopyRequest task, long? linkedRequestId,
+        SystemSettings? system, string? libraryName, string? recipient, string? actor, DateTime now, TimeZoneInfo zone) =>
+        new(task.LibraryOrganizationId, system?.StaffApplicationUrl, recipient, actor, recipient, libraryName,
+            linkedRequestId?.ToString(CultureInfo.InvariantCulture), task.Id.ToString(CultureInfo.InvariantCulture),
+            "additional_copies", task.BibId.ToString(CultureInfo.InvariantCulture), task.Title, task.Author, task.FormatSnapshot)
+        {
+            Identifier = task.Identifier,
+            Publication = task.Publication,
+            ExactPublicationDate = task.ExactPublicationDate,
+            CreatedDate = LocalDate(task.CreatedUtc, zone),
+            AssignmentDate = task.ClaimedAtUtc is { } assigned ? LocalDate(assigned, zone) : null,
+            NotificationDate = LocalDate(now, zone),
+            TrustedBibId = task.TrustedBibId,
+            LeapBibUrlPattern = system?.LeapBibUrlPattern
+        };
+}
 
 public sealed record StaffEmailSummaryItem(
     string Id,
@@ -73,6 +104,7 @@ public static partial class StaffEmailTemplateCatalog
     internal const string ExampleTitle = "Example title";
     internal const string ExampleAuthor = "O'Brien & D’Arcy";
     internal const string ExampleIdentifier = "012345678X";
+    internal const string ExampleLeapPattern = "https://leap.example.org/record/{{bibid}}?id={{bibid}}&view=bib";
 
     private static readonly StaffEmailPlaceholderDefinition[] RequestPlaceholders =
     [
@@ -84,32 +116,53 @@ public static partial class StaffEmailTemplateCatalog
         new("bibId", "BIB ID", "Polaris BIB ID when one is available.", "123456"),
         new("title", "Requested title", "Title or task title.", ExampleTitle),
         new("author", "Author or creator", "Author or creator when one is available; otherwise empty.", ExampleAuthor),
-        new("format", "Material format", "Material-format label when one is available; otherwise empty.", "Print")
+        new("format", "Material format", "Material-format label when one is available; otherwise empty.", "Print"),
+        new("identifier", "ISBN/UPC", "ISBN/UPC recorded for this item, including leading zeros.", ExampleIdentifier),
+        new("publication", "Publication", "Recorded publication date or publication timing, when available.", "October 15, 2026")
     ];
+
+    private static readonly StaffEmailPlaceholderDefinition SubmissionDate =
+        new("submissionDate", "Submission date", "Local date the original suggestion was submitted.", "November 5, 2026");
+    private static readonly StaffEmailPlaceholderDefinition TaskCreatedDate =
+        new("taskCreatedDate", "Task creation date", "Local date the additional-copy task was created.", "November 6, 2026");
+    private static readonly StaffEmailPlaceholderDefinition AssignmentDate =
+        new("assignmentDate", "Assignment date", "Local date of the assignment that triggered this email.", "November 7, 2026");
+    private static readonly StaffEmailPlaceholderDefinition RequestAge =
+        new("daysOpen", "Days open", "Local calendar days from submission to this notification. Same-day requests show 0.", "2");
+    private static readonly StaffEmailPlaceholderDefinition TaskAge =
+        new("daysOpen", "Days open", "Local calendar days from task creation to this notification. Same-day tasks show 0.", "1");
+    private static readonly StaffEmailPlaceholderDefinition AutoHold =
+        new("autoHold", "Automatic hold requested", "Yes or No records the preference only. It does not confirm a hold.", "Yes");
+    private static readonly StaffEmailPlaceholderDefinition LeapBibUrl =
+        new("leapBibUrl", "LEAP bibliographic URL", "Link to the verified BIB when a LEAP URL is configured. Use a labeled line to omit it when unavailable.",
+            StaffSearchProvider.LeapBibUrl(ExampleLeapPattern, 123456)!);
 
     private static readonly StaffEmailPlaceholderDefinition TaskIdPlaceholder =
         new("taskId", "Additional-copy task ID", "Additional-copy task ID, preserved as text.", "9007199254740994");
 
     // Settings supplies this example from the selected scope's enabled providers.
     private static readonly StaffEmailPlaceholderDefinition ResearchLinksPlaceholder =
-        new("researchLinks", "Catalog and research links", "Available searches for this title at the request's library. Insert on its own line to omit it when empty.", "");
+        new("researchLinks", "Catalog and research links", "Available searches for this item at the handling library. Insert on its own line to omit it when empty.", "");
 
     private static readonly StaffEmailPlaceholderDefinition[] TitleAssignmentPlaceholders =
-        RequestPlaceholders.Concat([ResearchLinksPlaceholder, RequestUrlPlaceholder("suggestion", "9007199254740993")]).ToArray();
+        RequestPlaceholders.Concat([SubmissionDate, AssignmentDate, RequestAge, AutoHold, LeapBibUrl,
+            ResearchLinksPlaceholder, RequestUrlPlaceholder("suggestion", "9007199254740993")]).ToArray();
 
     private static readonly StaffEmailPlaceholderDefinition[] PurchaseReminderPlaceholders =
         RequestPlaceholders.Where(item => item.Key != "assigneeName")
-            .Concat([RequestUrlPlaceholder("outstanding_purchase", "9007199254740993")]).ToArray();
+            .Concat([SubmissionDate, RequestAge, LeapBibUrl, ResearchLinksPlaceholder,
+                RequestUrlPlaceholder("outstanding_purchase", "9007199254740993")]).ToArray();
 
     private static readonly StaffEmailPlaceholderDefinition[] AdditionalCopyAssignmentPlaceholders =
-        RequestPlaceholders.Concat([TaskIdPlaceholder, RequestUrlPlaceholder("additional_copies", "9007199254740994")]).ToArray();
+        RequestPlaceholders.Concat([TaskIdPlaceholder, TaskCreatedDate, AssignmentDate, TaskAge, LeapBibUrl,
+            ResearchLinksPlaceholder, RequestUrlPlaceholder("additional_copies", "9007199254740994")]).ToArray();
 
     private static readonly StaffEmailPlaceholderDefinition[] AdditionalCopyReminderPlaceholders =
-        AdditionalCopyAssignmentPlaceholders.Where(item => item.Key != "assigneeName").ToArray();
+        AdditionalCopyAssignmentPlaceholders.Where(item => item.Key is not ("assigneeName" or "assignmentDate")).ToArray();
 
     private static readonly StaffEmailPlaceholderDefinition[] NewPatronRequestPlaceholders =
-        RequestPlaceholders.Where(item => item.Key is "recipientName" or "libraryName" or "requestId" or "title" or "author" or "format")
-            .Concat([ResearchLinksPlaceholder, RequestUrlPlaceholder("suggestion", "9007199254740993")]).ToArray();
+        RequestPlaceholders.Where(item => item.Key is "recipientName" or "libraryName" or "requestId" or "title" or "author" or "format" or "identifier" or "publication")
+            .Concat([SubmissionDate, AutoHold, ResearchLinksPlaceholder, RequestUrlPlaceholder("suggestion", "9007199254740993")]).ToArray();
 
     private static readonly StaffEmailPlaceholderDefinition[] WeeklyPlaceholders =
     [
@@ -136,7 +189,7 @@ public static partial class StaffEmailTemplateCatalog
 
     public static IReadOnlyList<StaffEmailTemplateDefinition> Definitions { get; } =
     [
-        new(TitleAssignment, "Title request assigned", "Sent when a title request is assigned to a staff member.", TitleAssignmentPlaceholders),
+        new(TitleAssignment, "Title request assigned", "Sent when a staff member explicitly assigns a title request.", TitleAssignmentPlaceholders),
         new(PurchaseReminder, "Purchase reminder", "Sent when staff request a reminder while recording a purchase.", PurchaseReminderPlaceholders),
         new(AdditionalCopyReminder, "Additional-copy reminder", "Sent when staff request a reminder after creating an additional-copy task.", AdditionalCopyReminderPlaceholders),
         new(AdditionalCopyAssignment, "Additional-copy task assigned", "Sent when an additional-copy task is assigned to a staff member.", AdditionalCopyAssignmentPlaceholders),
@@ -207,6 +260,24 @@ public static partial class StaffEmailTemplateRenderer
 {
     public static bool IsStaffUrlConfigured(string? staffUrl) => StaffApplicationLinkBuilder.TryGetBase(staffUrl, out _);
 
+    internal static async Task<RenderedEmailTemplate> RenderRequestAsync(
+        AsapDbContext context, EffectiveStaffEmailTemplate template, StaffEmailRequestValues request,
+        CancellationToken cancellationToken)
+    {
+        if (template.Subject.Contains("{{researchLinks}}", StringComparison.Ordinal) ||
+            template.Body.Contains("{{researchLinks}}", StringComparison.Ordinal))
+        {
+            var providers = await PatronConfigurationService.LoadExternalSearchProvidersAsync(
+                context, [request.LibraryOrganizationId], cancellationToken);
+            request = request with
+            {
+                ResearchLinks = StaffSearchProvider.Resolve(providers[request.LibraryOrganizationId],
+                    request.Title, request.Identifier, request.Author)
+            };
+        }
+        return RenderRequest(template, request);
+    }
+
     public static RenderedEmailTemplate RenderRequest(
         EffectiveStaffEmailTemplate template,
         StaffEmailRequestValues request)
@@ -217,6 +288,8 @@ public static partial class StaffEmailTemplateRenderer
                 ? StaffApplicationLinkBuilder.BuildRecordUrl(request.StaffUrl, request.RequestId,
                     request.RequestStage ?? RequestStatus.Suggestion, request.LibraryOrganizationId)
                 : null;
+        var leapUrl = request.TrustedBibId?.ToString(CultureInfo.InvariantCulture) == request.BibId
+            ? StaffSearchProvider.LeapBibUrl(request.LeapBibUrlPattern, request.TrustedBibId) : null;
         var values = new Dictionary<string, TemplateValue>(StringComparer.Ordinal)
         {
             ["recipientName"] = Value(NonEmpty(request.RecipientName, "Staff member")),
@@ -229,6 +302,15 @@ public static partial class StaffEmailTemplateRenderer
             ["title"] = Value(request.Title),
             ["author"] = Value(request.Author),
             ["format"] = Value(request.Format),
+            ["identifier"] = Value(request.Identifier),
+            ["publication"] = Value(DateText(request.ExactPublicationDate) ?? EmailBodyText.NonBlank(request.Publication)),
+            ["submissionDate"] = Value(request.TaskId is null ? DateText(request.CreatedDate) : null),
+            ["taskCreatedDate"] = Value(request.TaskId is not null ? DateText(request.CreatedDate) : null),
+            ["assignmentDate"] = Value(DateText(request.AssignmentDate)),
+            ["daysOpen"] = Number(request.NotificationDate is { } sent && request.CreatedDate is { } created
+                ? Math.Max(0, sent.DayNumber - created.DayNumber) : null),
+            ["autoHold"] = Value(request.AutoHold switch { true => "Yes", false => "No", null => null }),
+            ["leapBibUrl"] = Link(leapUrl, "View record in LEAP"),
             ["researchLinks"] = ResearchLinks(request.ResearchLinks ?? []),
             ["requestUrl"] = Link(requestUrl, request.TaskId is null ? "View request in ASAP" : "View additional-copy task in ASAP")
         };
@@ -282,9 +364,9 @@ public static partial class StaffEmailTemplateRenderer
             string? actionHtml = null;
             if (StandaloneField(line) is { } field && filtered.TryGetValue(field.Key, out var value))
             {
-                var omitWhenBlank = value.IsLink || field.Key is "oldestSubmissionDays" or "oldestAdditionalCopyDays" || (field.Label is null
-                    ? field.Key == "researchLinks"
-                    : field.Key is "author" or "format" or "bibId" or "requestId");
+                var omitWhenBlank = value.IsLink || field.Key is "oldestSubmissionDays" or "oldestAdditionalCopyDays" or "researchLinks" ||
+                    field.Label is not null && field.Key is "author" or "format" or "bibId" or "requestId" or "identifier" or
+                        "publication" or "submissionDate" or "taskCreatedDate" or "assignmentDate" or "daysOpen" or "autoHold";
                 if (omitWhenBlank && string.IsNullOrWhiteSpace(value.Text))
                 {
                     continue;
@@ -391,6 +473,8 @@ public static partial class StaffEmailTemplateRenderer
     }
 
     private static TemplateValue Number(int? value) => Value(value?.ToString(CultureInfo.InvariantCulture));
+
+    private static string? DateText(DateOnly? date) => date?.ToString("MMMM d, yyyy", CultureInfo.InvariantCulture);
 
     private static TemplateValue Value(string? value)
     {
