@@ -73,13 +73,21 @@ public static partial class PatronEmailTemplateRenderer
 
     private static RenderedEmailTemplate Render(EffectiveEmailTemplate template, IReadOnlyDictionary<string, string> values)
     {
-        var subjectTemplate = RemoveBlankAuthorPhrase(template.SubjectTemplate, values["author"]);
-        var bodyTemplate = EmailBodyText.FromTemplate(RemoveBlankAuthorPhrase(template.BodyTemplate, values["author"]));
-        var lines = bodyTemplate.Split('\n').Where(line =>
+        bool KeepLine(string line)
         {
+            // Only body templates expand a literal \n. Never consume that subject text as part of a label.
+            if (line.Contains(@"\n", StringComparison.Ordinal))
+            {
+                return true;
+            }
             var detail = OptionalLineRegex().Match(line);
             return !detail.Success || values.GetValueOrDefault(detail.Groups[1].Value) != string.Empty;
-        }).ToArray();
+        }
+
+        var subjectTemplate = RemoveBlankAuthorPhrase(template.SubjectTemplate, values["author"]).ReplaceLineEndings("\n");
+        var subject = string.Join('\n', subjectTemplate.Split('\n').Where(KeepLine));
+        var bodyTemplate = EmailBodyText.FromTemplate(RemoveBlankAuthorPhrase(template.BodyTemplate, values["author"]));
+        var lines = bodyTemplate.Split('\n').Where(KeepLine).ToArray();
         var body = Replace(string.Join('\n', lines), values).ReplaceLineEndings("\n");
         var portal = values.GetValueOrDefault("patronPortalUrl");
         // Only standalone template text can add emphasis. Never interpret expanded patron or branch data as markup.
@@ -94,8 +102,7 @@ public static partial class PatronEmailTemplateRenderer
                 : string.Join(PortalLink(portal), line.Split("{{patronPortalUrl}}")
                     .Select(part => EmailBodyText.ToHtml(Replace(part, values))));
         }));
-        return new RenderedEmailTemplate(
-            EmailSubject.ToSingleLine(Replace(subjectTemplate, values)), body, html);
+        return new RenderedEmailTemplate(EmailSubject.ToSingleLine(Replace(subject, values)), body, html);
     }
 
     private static string PortalLink(string url)

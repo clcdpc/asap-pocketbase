@@ -15,6 +15,9 @@ public sealed partial class PatronJourneyTests
     [DataRow("staff", true, null, "ISBN: {{identifier}}", "recipient_domain_not_allowed")]
     [DataRow("public", true, null, "Preferred pickup location: {{preferredPickupLocation}}", null)]
     [DataRow("staff", false, null, "First\nPreferred pickup location: {{preferredPickupLocation}}\nLast", null)]
+    [DataRow("public", true, "ISBN No.: {{identifier}}", "Body", "template_blank")]
+    [DataRow("staff", false, "Preferred: {{preferredPickupLocation}}", "Body", "template_blank")]
+    [DataRow("staff", true, "Preferred: {{preferredPickupLocation}}", "Body", null)]
     public async Task SparseConfirmationPreservesCreationAndDispatchesOnlyUsableMail(
         string caller, bool automatic, string? subject, string? body, string? reason)
     {
@@ -48,8 +51,15 @@ public sealed partial class PatronJourneyTests
                 item.TitleRequestId == request.Id && item.MessageKind == "confirmation", token);
             Assert.AreEqual($"patron-submission:{request.Id}", mail.BusinessKey);
             Assert.AreEqual(address, mail.ToAddress);
-            await AssertSparsePatronMailAsync(mail, dispatch, result.NotificationStatus, reason, token);
-            if (reason is null)
+            Assert.AreEqual(reason is null ? "queued" : "suppressed", result.NotificationStatus);
+            await AssertSparsePatronMailAsync(mail, dispatch, reason, token);
+            if (body == "Body")
+            {
+                Assert.AreEqual(reason is null ? "Preferred: Main Library" : "", mail.Subject);
+                Assert.AreEqual("Body", mail.BodyText);
+                Assert.AreEqual("Body", mail.BodyHtml);
+            }
+            else if (reason is null)
             {
                 Assert.AreEqual($"We received your suggestion • Request #{request.Id}", mail.Subject);
                 Assert.AreEqual(automatic ? "Preferred pickup location: Main Library" : "First\nLast", mail.BodyText);
@@ -74,6 +84,13 @@ public sealed partial class PatronJourneyTests
     [DataRow("reject", "rejection:sparse", "closed", "{{author}}", "Body", "template_blank")]
     [DataRow("reject", "rejection:sparse", "closed", "Notice", "Author: {{author}}", "template_blank")]
     [DataRow("reject", "rejection:sparse", "closed", "Notice", "First\nAuthor: {{author}}\nLast", null)]
+    [DataRow("purchase", "purchase_approved", "outstanding_purchase", "Preferred: {{preferredPickupLocation}}", "Body", "template_blank")]
+    [DataRow("purchase", "purchase_approved", "outstanding_purchase", "Preferred: {{preferredPickupLocation}}", "Body", "template_hidden")]
+    [DataRow("purchase", "purchase_approved", "outstanding_purchase", "Automatic: {{autoHold}}", "Body", null)]
+    [DataRow("alreadyOwn", "already_owned_pending", "pending_hold", "ISBN: {{identifier}}", "Body", "template_blank")]
+    [DataRow("alreadyOwn", "already_owned_closed", "closed", "ISBN No.: {{identifier}}", "Body", "template_blank")]
+    [DataRow("reject", "rejected", "closed", "Creator: {{author}}", "Body", "template_blank")]
+    [DataRow("reject", "rejection:sparse", "closed", "Creator: {{author}}", "Body", "template_blank")]
     public async Task SparseActionPreservesDecisionAndDispatchesOnlyUsableMail(
         string action, string key, string status, string? subject, string? body, string? reason)
     {
@@ -118,11 +135,19 @@ public sealed partial class PatronJourneyTests
             Assert.AreEqual(kind, mail.MessageKind);
             Assert.AreEqual($"{prefix}:{request.Id}:{Convert.ToHexString(request.RowVersion)}", mail.BusinessKey);
             Assert.AreEqual("patron@example.org", mail.ToAddress);
-            await AssertSparsePatronMailAsync(mail, dispatch,
-                action == "purchase" ? result.PatronNotificationStatus : result.NotificationStatus, reason, token);
+            await AssertSparsePatronMailAsync(mail, dispatch, reason, token);
+            Assert.AreEqual(reason is null ? "queued" : "suppressed",
+                action == "purchase" ? result.PatronNotificationStatus : result.NotificationStatus);
             Assert.AreEqual(reason, action == "purchase" ? result.PatronNotificationReason : result.NotificationReason);
             CollectionAssert.AreEqual(dispatch.EnqueuedIds, result.DispatchOutboxIds!.ToArray());
-            if (reason is null)
+            Assert.AreEqual(reason is null ? 1 : 0, dispatch.EnqueuedIds.Count);
+            if (body == "Body")
+            {
+                Assert.AreEqual(reason is null ? "Automatic: No" : "", mail.Subject);
+                Assert.AreEqual("Body", mail.BodyText);
+                Assert.AreEqual("Body", mail.BodyHtml);
+            }
+            else if (reason is null)
             {
                 Assert.AreEqual("Notice", mail.Subject);
                 Assert.AreEqual("First\nLast", mail.BodyText);
@@ -150,12 +175,11 @@ public sealed partial class PatronJourneyTests
     }
 
     private async Task AssertSparsePatronMailAsync(EmailOutbox mail, RecordingOutboxDispatcher dispatch,
-        string? notificationStatus, string? reason, CancellationToken token)
+        string? reason, CancellationToken token)
     {
         var outcome = reason is null ? "queued" : "suppressed";
         Assert.AreEqual(reason is null ? "pending" : "suppressed", mail.Status);
         Assert.AreEqual(reason, mail.SuppressionReason);
-        Assert.AreEqual(outcome, notificationStatus);
         Assert.AreEqual(reason is null, mail.NextAttemptUtc.HasValue);
         Assert.AreEqual(reason is not null, mail.SuppressedUtc.HasValue);
         Assert.AreEqual(reason is null ? 1 : 0, dispatch.EnqueuedIds.Count(id => id == mail.Id));

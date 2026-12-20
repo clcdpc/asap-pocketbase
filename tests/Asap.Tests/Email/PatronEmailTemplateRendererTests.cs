@@ -73,6 +73,79 @@ public sealed class PatronEmailTemplateRendererTests
     }
 
     [TestMethod]
+    [DataRow("suggestion_submitted", "identifier publication preferredPickupLocation maskedBarcode")]
+    [DataRow("purchase_approved", "preferredPickupLocation maskedBarcode")]
+    [DataRow("already_owned_pending", "identifier")]
+    [DataRow("already_owned_closed", "identifier")]
+    [DataRow("rejected", "")]
+    [DataRow("hold_placed", "pickupLocation maskedBarcode")]
+    public void MissingStandaloneDetailsDisappearFromSubjectAndBody(string key, string additions)
+    {
+        var patron = new PatronSnapshot(7, "0007", null, null, null, null, null, 2, 2, "Library Two", null);
+        var request = Request with { PreferredPickupLocation = "Not requested" };
+        foreach (var field in ("firstName lastName author patronPortalUrl " + additions).Split(' ', StringSplitOptions.RemoveEmptyEntries))
+        {
+            var detail = "Field no.: {{" + field + "}}";
+            var template = new EffectiveEmailTemplate(key, detail, $"Before\n{detail}\n\nAfter");
+            var mail = PatronEmailTemplateRenderer.Render(template, patron, "Book", null, "Print", patron.Barcode, request);
+
+            Assert.AreEqual("", mail.Subject, detail);
+            Assert.AreEqual("Before\n\nAfter", mail.BodyText, detail);
+            Assert.AreEqual("Before<br><br>After", mail.BodyHtml, detail);
+        }
+    }
+
+    [TestMethod]
+    [DataRow("ISBN: {{identifier}}", "")]
+    [DataRow("ISBN:", "ISBN:")]
+    [DataRow("Keep this. ISBN: {{identifier}}", "Keep this. ISBN:")]
+    [DataRow("For ISBN: {{identifier}} see your library", "For ISBN:  see your library")]
+    [DataRow("ISBN: {{identifier}} / {{publication}}", "ISBN:  /")]
+    [DataRow("Reference {{requestId}}: {{identifier}}", "Reference 9007199254740993:")]
+    [DataRow("Other: {{unsupported}}", "Other: {{unsupported}}")]
+    [DataRow("Actual pickup: {{pickupLocation}}", "Actual pickup: {{pickupLocation}}")]
+    [DataRow("Automatic: {{autoHold}}", "Automatic: No")]
+    [DataRow("Card no.: {{maskedBarcode}}", "Card no.: ••••1234")]
+    [DataRow("Reader: {{name}}", "Reader: Library Patron")]
+    [DataRow("{{title}} by {{author}}", "ISBN: {{identifier}}")]
+    [DataRow(@"Hello\nworld", @"Hello\nworld")]
+    [DataRow(@"Hello\nISBN: {{identifier}}", @"Hello\nISBN:")]
+    public void SubjectOmitsOnlyStandaloneMissingTemplateDetails(string subject, string expected)
+    {
+        var patron = new PatronSnapshot(7, "00001234", null, null, null, null, null, 2, 2, "Library Two", null);
+        var template = new EffectiveEmailTemplate("suggestion_submitted", subject, "Body");
+        var mail = PatronEmailTemplateRenderer.Render(template, patron, "ISBN: {{identifier}}", null, "Print", patron.Barcode, Request);
+
+        Assert.AreEqual(expected, mail.Subject);
+        Assert.AreEqual("Body", mail.BodyText);
+        Assert.AreEqual("Body", mail.BodyHtml);
+    }
+
+    [TestMethod]
+    [DataRow("\r")]
+    [DataRow("\n")]
+    [DataRow("\r\n")]
+    [DataRow("\f")]
+    [DataRow("\u0085")]
+    [DataRow("\u2028")]
+    [DataRow("\u2029")]
+    public void SubjectPreservesOtherLinesAndNeverReinterpretsExpandedData(string separator)
+    {
+        var patron = new PatronSnapshot(7, "0007", null, null, null, null, null, 2, 2, "Library Two", null);
+        var subject = "Hello" + separator + "ISBN: {{identifier}}" + separator + "Last";
+        var template = new EffectiveEmailTemplate("suggestion_submitted", subject, "Body");
+        var missing = PatronEmailTemplateRenderer.Render(template, patron, "Book", null, "Print", patron.Barcode, Request);
+        var present = PatronEmailTemplateRenderer.Render(template, patron, "Book", null, "Print", patron.Barcode,
+            Request with { Identifier = "00123" });
+        var data = PatronEmailTemplateRenderer.Render(new EffectiveEmailTemplate("suggestion_submitted", "{{title}}", "Body"),
+            patron, subject, null, "Print", patron.Barcode, Request);
+
+        Assert.AreEqual("Hello Last", missing.Subject);
+        Assert.AreEqual("Hello ISBN: 00123 Last", present.Subject);
+        Assert.AreEqual("Hello ISBN: {{identifier}} Last", data.Subject);
+    }
+
+    [TestMethod]
     [DataRow("")]
     [DataRow(" 1234 ")]
     [DataRow("1")]

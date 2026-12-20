@@ -340,6 +340,58 @@ public sealed partial class PatronJourneyTests
         });
 
     [TestMethod]
+    [DataRow("Writer", "Reader", "Creator: Writer", "Selected")]
+    [DataRow(null, "Reader", "For: Reader", "Fallback")]
+    [DataRow(null, null, null, null)]
+    public Task TimeoutUsesFirstUsableLabeledSubjectOnlyOnce(
+        string? author, string? firstName, string? expectedSubject, string? expectedBody) =>
+        WithTimeoutSuggestionAsync(async (db, settings, suggestion) =>
+        {
+            var token = TestContext.CancellationToken;
+            var selected = new EmailTemplate
+            {
+                OrganizationId = TimeoutNotificationLibrary, TemplateKey = TimeoutTemplateKey, IsCustom = true,
+                SubjectTemplate = "Creator: {{author}}", BodyTemplate = "Selected"
+            };
+            var fallback = new EmailTemplate
+            {
+                OrganizationId = TimeoutNotificationLibrary, TemplateKey = "rejected",
+                SourceTemplateId = await db.EmailTemplates.Where(item => item.OrganizationId == 1 && item.TemplateKey == "rejected")
+                    .Select(item => item.Id).SingleAsync(token),
+                SubjectTemplate = "For: {{firstName}}", BodyTemplate = "Fallback"
+            };
+            suggestion.Author = author;
+            suggestion.NameFirst = firstName;
+            db.AddRange(selected, fallback);
+            await db.SaveChangesAsync(token);
+            settings.OutstandingTimeoutRejectionTemplateId = selected.Id;
+            await db.SaveChangesAsync(token);
+
+            var dispatch = new RecordingOutboxDispatcher();
+            var sender = new TimeoutReadinessProbe(_ => Task.CompletedTask);
+            var service = ActivatorUtilities.CreateInstance<WorkflowProcessingService>(factory!.Services, sender, dispatch);
+            Assert.AreEqual("completed", (await service.ProcessWorkflowAsync(TimeoutNotificationLibrary, token)).Code);
+            Assert.AreEqual("completed", (await service.ProcessWorkflowAsync(TimeoutNotificationLibrary, token)).Code);
+
+            await db.Entry(suggestion).ReloadAsync(token);
+            Assert.AreEqual("closed", suggestion.Status);
+            Assert.AreEqual("rejected", suggestion.CloseReason);
+            Assert.AreEqual(1, await db.TitleRequestEvents.CountAsync(item =>
+                item.TitleRequestId == suggestion.Id && item.EventType == "timeout_closed", token));
+            var mail = await db.EmailOutbox.SingleAsync(item => item.TitleRequestId == suggestion.Id, token);
+            Assert.AreEqual($"timeout:OutstandingTimeout:{suggestion.Id}", mail.BusinessKey);
+            Assert.AreEqual("reader@example.org", mail.ToAddress);
+            Assert.AreEqual(expectedSubject, mail.Subject);
+            Assert.AreEqual(expectedBody, mail.BodyText);
+            Assert.AreEqual(expectedBody, mail.BodyHtml);
+            var suppressed = expectedSubject is null;
+            Assert.AreEqual(suppressed ? 0 : 1, sender.Calls);
+            Assert.AreEqual(suppressed ? 0 : 1, dispatch.EnqueuedIds.Count);
+            await AssertSparsePatronMailAsync(mail, dispatch, suppressed ? "template_blank" : null, token);
+            await AssertRequestMailEvidenceAsync(mail, suggestion.Id, "timeout");
+        });
+
+    [TestMethod]
     [DataRow(false, false)]
     [DataRow(false, true)]
     [DataRow(true, false)]
