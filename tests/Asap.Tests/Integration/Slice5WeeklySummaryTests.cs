@@ -507,9 +507,12 @@ public sealed partial class PatronJourneyTests
             Assert.AreEqual(
                 $"weekly-summary:{admin.Id}:{periodStart:yyyyMMdd}-{periodEnd:yyyyMMdd}",
                 queued[0].BusinessKey);
-            StringAssert.Contains(queued[0].Subject!, $"{expectedNew} new");
-            StringAssert.Contains(queued[0].BodyText!, "stage=submitted");
-            StringAssert.Contains(queued[0].BodyText!, "Slice 5 normal weekly submission");
+            Assert.AreEqual("ASAP weekly summary • Slice 5 Isolated Library", queued[0].Subject);
+            StringAssert.Contains(queued[0].BodyText!, $"Suggestions awaiting review: {expectedNew}\nAssigned to you: 0\nUnassigned: 1\n");
+            StringAssert.Contains(queued[0].BodyText!, $"View suggestions: https://staff.example.org/staff/?stage=submitted&scope={scope}");
+            Assert.IsFalse(queued[0].BodyText!.Contains("Slice 5 normal weekly submission", StringComparison.Ordinal));
+            Assert.AreEqual(queued[0].BodyText, queued[1].BodyText);
+            Assert.AreEqual(queued[0].BodyHtml, queued[1].BodyHtml);
         }
         finally
         {
@@ -747,7 +750,7 @@ public sealed partial class PatronJourneyTests
     }
 
     [TestMethod]
-    public async Task ForcedWeeklySummaryUsesOpenActionCountsSamplesLinksAndDurableManualId()
+    public async Task ForcedWeeklySummaryUsesOpenActionCountsLinksAndDurableManualId()
     {
         var superAdmin = await ReadConfiguredSuperAdminAsync();
         var contextFactory = factory!.Services.GetRequiredService<IDbContextFactory<AsapDbContext>>();
@@ -771,12 +774,13 @@ public sealed partial class PatronJourneyTests
             staff.WeeklyActionSummaryEnabled = true;
             staff.WeeklyActionSummaryEmail = "weekly-slice5@example.org";
             var format = await seed.MaterialFormats.SingleAsync(item => item.Code == "book");
-            var now = timeProvider!.GetUtcNow().UtcDateTime.AddMinutes(-1);
+            var now = timeProvider!.GetUtcNow().UtcDateTime;
             var submission = new TitleRequest
             {
                 LibraryOrganizationId = scope, Barcode = "slice5-weekly-submission", Title = "Weekly submission",
                 Author = "Summary Author", MaterialFormatId = format.Id, Status = "suggestion",
-                AutoHold = false, CreatedUtc = now, UpdatedUtc = now
+                AutoHold = false, CreatedUtc = now, UpdatedUtc = now,
+                ClaimedByStaffUserId = admin.Id, ClaimedByDisplayName = "Summary staff", ClaimedAtUtc = now, ClaimType = "manual"
             };
             var purchase = new TitleRequest
             {
@@ -819,15 +823,25 @@ public sealed partial class PatronJourneyTests
             Assert.AreEqual("pending", outbox.Status);
             Assert.AreEqual("weekly_summary_primary", outbox.RecipientAddressKind);
             Assert.AreEqual(actor.AuthenticationEmail, outbox.RecipientAuthenticationEmail);
-            StringAssert.Contains(outbox.Subject!, $"{expectedNew} new");
-            StringAssert.Contains(outbox.Subject!, $"{expectedPurchases} awaiting BIBs");
-            StringAssert.Contains(outbox.Subject!, $"{expectedCopies} additional copies");
-            StringAssert.Contains(outbox.BodyText!, "Weekly submission");
-            StringAssert.Contains(outbox.BodyText!, "Weekly purchase");
-            StringAssert.Contains(outbox.BodyText!, "Weekly additional copy");
-            StringAssert.Contains(outbox.BodyText!, "stage=submitted");
-            StringAssert.Contains(outbox.BodyText!, "stage=purchased_waiting_for_bib");
-            StringAssert.Contains(outbox.BodyText!, "stage=additional_copies");
+            Assert.AreEqual("ASAP weekly summary • Slice 5 Isolated Library", outbox.Subject);
+            StringAssert.Contains(outbox.BodyText!, $"Suggestions awaiting review: {expectedNew}\nAssigned to you: 1\nUnassigned: 0\nAge of oldest suggestion (days): 0\n");
+            StringAssert.Contains(outbox.BodyText!, $"Purchases awaiting BIBs: {expectedPurchases}\n");
+            StringAssert.Contains(outbox.BodyText!, $"Open additional-copy tasks: {expectedCopies}\nAssigned to you: 0\nUnassigned: 1\nAge of oldest task (days): 0\n");
+            foreach (var title in new[] { "Weekly submission", "Weekly purchase", "Weekly additional copy" })
+            {
+                Assert.IsFalse(outbox.BodyText!.Contains(title, StringComparison.Ordinal));
+                Assert.IsFalse(outbox.BodyHtml!.Contains(title, StringComparison.Ordinal));
+            }
+            foreach (var (label, stage) in new[] { ("View suggestions", "submitted"), ("View purchases", "purchased_waiting_for_bib"),
+                         ("View additional-copy tasks", "additional_copies") })
+            {
+                StringAssert.Contains(outbox.BodyText!, $"{label}: https://staff.example.org/staff/?stage={stage}&scope={scope}");
+                StringAssert.Contains(outbox.BodyHtml!, $"<a href=\"https://staff.example.org/staff/?stage={stage}&amp;scope={scope}\">{label}</a>");
+            }
+            var additional = await verify.EmailOutbox.AsNoTracking().SingleAsync(item => item.BusinessKey == outbox.BusinessKey + ":additional");
+            Assert.AreEqual(outbox.Subject, additional.Subject);
+            Assert.AreEqual(outbox.BodyText, additional.BodyText);
+            Assert.AreEqual(outbox.BodyHtml, additional.BodyHtml);
             Assert.AreEqual(1, await verify.AdministrativeAudits.CountAsync(item =>
                 item.Action == "weekly_summary_force_queued" && item.TargetId == manualRunAuditKey));
 

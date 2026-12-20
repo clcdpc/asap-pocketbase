@@ -1401,7 +1401,7 @@ async function verifyRejectionTemplatePicker(page, suffix, scope, saveSettings, 
   ];
   const options = async () => {
     const items = await picker.locator('option').evaluateAll(rows => rows.map(row => [row.value, row.label, row.disabled]));
-    assert.deepEqual(items[0], ['', 'Use no rejection template', false]);
+    assert.deepEqual(items[0], ['', 'Use default Rejected template', false]);
     assert.equal(new Set(items.map(([, label]) => label.trim().replace(/\s+/g, ' ').toLowerCase())).size, items.length,
       JSON.stringify(items));
     return items;
@@ -1416,7 +1416,7 @@ async function verifyRejectionTemplatePicker(page, suffix, scope, saveSettings, 
   }
 
   const custom = await id(card('custom'));
-  assert.deepEqual(accepted.find(([value]) => value === custom), [custom, `Use no rejection template (Template ${custom})`, false]);
+  assert.deepEqual(accepted.find(([value]) => value === custom), [custom, `Use default Rejected template (Template ${custom})`, false]);
   for (const draft of draftIds) {
     assert.deepEqual(accepted.find(([value]) => value === draft), [draft, `New rejection template (Template ${draft})`, false]);
   }
@@ -1440,7 +1440,7 @@ async function verifyRejectionTemplatePicker(page, suffix, scope, saveSettings, 
   assert.equal(await picker.inputValue(), b);
   assert.deepEqual(await options(), accepted);
 
-  const unavailable = `Unavailable rejection template (${b})`;
+  const unavailable = `Unavailable rejection template (${b}) — Use default Rejected template`;
   await page.route(url => url.pathname === '/api/asap/staff/settings' && url.searchParams.get('orgId') === scope, async route => {
     const response = await route.fetch();
     const data = await response.json();
@@ -1456,6 +1456,34 @@ async function verifyRejectionTemplatePicker(page, suffix, scope, saveSettings, 
   assert.equal(await picker.inputValue(), b);
   assert.deepEqual(unavailableOptions.at(-1), [b, unavailable, true]);
   assert.deepEqual(unavailableOptions.find(([value]) => value === custom), [custom, `${unavailable} (Template ${custom})`, false]);
+
+  // Return to the saved, enabled template before editing its Library override.
+  await page.reload({ waitUntil: 'networkidle' });
+  await ready(scope);
+  assert.deepEqual(await options(), accepted);
+  await templates.click();
+  await card('b').locator('[data-template-toggle]').click();
+  await card('b').locator('.template-body').fill('\\n');
+  const escaped = await saveSettings();
+  assert.deepEqual(escaped.workflow, {});
+  assert.deepEqual(escaped.templates, [{ templateKey: `rejection:audit_label_b_${suffix}`, sourceTemplateId: b, body: '\\n' }]);
+  assert.equal(await picker.inputValue(), b);
+  assert.deepEqual((await options()).at(-1), [b, unavailable, true]);
+
+  await page.locator('[data-template-key="rejected"] [data-template-toggle]').click();
+  await page.locator('#email-rejected-subject').fill('\u009f');
+  const controls = await saveSettings();
+  assert.deepEqual(controls.workflow, {});
+  assert.equal(controls.templates.length, 1);
+  assert.equal(controls.templates[0].templateKey, 'rejected');
+  assert.equal(controls.templates[0].subject, '\u009f');
+  assert.equal(controls.templates[0].body, undefined);
+  await page.reload({ waitUntil: 'networkidle' });
+  await ready(scope);
+  const suppressed = 'Default Rejected template unavailable — No email will be sent';
+  assert.equal(await picker.inputValue(), b);
+  assert.equal(await picker.locator('option').first().textContent(), suppressed);
+  assert.equal(await picker.locator('option:checked').textContent(), `Unavailable rejection template (${b}) — ${suppressed}`);
   await templates.click();
 }
 
@@ -1526,6 +1554,9 @@ async function runCampaign2Editor(page, axeSource, args, report, saveSettings, r
     await openCard(card); return card;
   };
   const titleButton = () => page.locator('.template-placeholder-picker:popover-open [data-placeholder-key="title"]');
+  const patronKeys = ['name', 'title', 'author', 'format', 'barcode', 'firstName', 'lastName'];
+  const rejectionKeys = [...patronKeys, 'libraryName', 'requestId', 'submissionDate', 'patronPortalUrl'];
+  const holdKeys = [...rejectionKeys, 'maskedBarcode', 'pickupLocation'];
   const tokenKeys = () => page.locator('.template-placeholder-picker:popover-open [data-placeholder-key]')
     .evaluateAll(buttons => buttons.map(button => button.dataset.placeholderKey));
   const openPicker = async control => {
@@ -1753,8 +1784,7 @@ async function runCampaign2Editor(page, axeSource, args, report, saveSettings, r
   } else {
     await page.locator('#settings-nav-templates').click();
     const initial = await read('system');
-    const patronKeys = ['name', 'title', 'author', 'format', 'barcode', 'firstName', 'lastName'];
-    assert.deepEqual([...initial.templatePlaceholders].sort(), [...patronKeys].sort(),
+    assert.deepEqual([...initial.templatePlaceholders].sort(), [...holdKeys].sort(),
       'The UI catalog must remain aligned with the actual patron renderer capability contract.');
     assert.equal(await page.locator('#settings-template-editor section[aria-labelledby="patron-email-templates-title"] [data-template-toggle][aria-expanded="false"]').count(), 7,
       'The five Patron built-in and two existing Additional cards start collapsed.');
@@ -1773,7 +1803,7 @@ async function runCampaign2Editor(page, axeSource, args, report, saveSettings, r
     await added.locator('.template-subject').fill('É & title: ');
     await added.locator('.template-body').fill('First\nselected & last');
     await selectRange(added.locator('.template-body'), 6, 14);
-    assert.deepEqual(await tokenKeys(), ['title']);
+    assert.deepEqual(await tokenKeys(), rejectionKeys);
     await titleButton().focus();
     report.campaign2InsertionFocus = await page.evaluate(() => ({
       active: document.activeElement?.className,
@@ -1884,9 +1914,10 @@ async function runCampaign2Editor(page, axeSource, args, report, saveSettings, r
     await page.getByRole('button', { name: 'Edit sender identity' }).focus();
     await staleTitle.evaluate(button => button.click());
     assert.equal(await purchase.inputValue(), `{{title}}${purchaseBefore}`, 'An unrelated field clears insertion ownership.');
-    await openCard(page.locator('#email-hold-subject'));
-    assert.equal(await page.locator('#email-hold-subject').locator('xpath=..').locator('.template-placeholder-trigger').isDisabled(), true);
-    assert.match(await page.locator('[data-template-key="hold_placed"] .settings-template-preview-note').textContent(), /own plain-text notice/);
+    await openPicker(page.locator('#email-hold-subject'));
+    assert.deepEqual(await tokenKeys(), holdKeys);
+    await page.keyboard.press('Escape');
+    assert.doesNotMatch(await page.locator('[data-template-key="hold_placed"] .settings-template-preview-note').textContent(), /Editing preview only/);
     await purchase.fill(Array.from({ length: 50 }, (_, index) => `Line ${index} & é`).join('\n'));
     await selectRange(purchase, 0);
     const purchaseTrigger = purchase.locator('xpath=..').locator('.template-placeholder-trigger');
@@ -2100,7 +2131,7 @@ async function runCampaign2Editor(page, axeSource, args, report, saveSettings, r
   await upper.locator('.template-subject').fill('Uppercase rejection {{title}}');
   await upper.locator('.template-body').fill('Upper & ');
   await selectRange(upper.locator('.template-body'), 8);
-  assert.deepEqual(await tokenKeys(), ['title']);
+  assert.deepEqual(await tokenKeys(), rejectionKeys);
   assert.match(await upper.locator('.settings-template-preview-note').textContent(), /including timeouts/);
   await titleButton().focus();
   await page.keyboard.press('Enter');
@@ -2147,7 +2178,7 @@ async function runCampaign2Editor(page, axeSource, args, report, saveSettings, r
     assert.equal(await custom.getAttribute('data-template-key'), key);
     if (key === rejectionKey) {
       await openPicker(custom.locator('.template-body'));
-      assert.deepEqual(await tokenKeys(), ['title']);
+      assert.deepEqual(await tokenKeys(), rejectionKeys);
       await page.keyboard.press('Escape');
     } else {
       assert.equal(await custom.locator('.template-placeholder-trigger').first().isDisabled(), true,
@@ -3615,6 +3646,8 @@ async function main() {
     const outstandingDaysInput = page.locator('#outstanding-timeout-days');
     const outstandingEmailInput = page.locator('#outstanding-timeout-send-email');
     const rejectionTemplateInput = page.locator('#outstanding-timeout-rejection-template-id');
+    assert.equal(await rejectionTemplateInput.locator('option').first().textContent(), 'Use default Rejected template');
+    assert.equal(await rejectionTemplateInput.locator('option:checked').textContent(), 'Timeout dependency browser template');
     const holdDaysInput = page.locator('#hold-pickup-timeout-days');
     const pendingDaysInput = page.locator('#pending-hold-timeout-days');
     const additionalDaysInput = page.locator('#additional-copy-timeout-days');
@@ -3720,6 +3753,7 @@ async function main() {
     report.systemTimeoutDependenciesRoundTrip = true;
     const preservedSystemTimeouts = {
       ...systemTimeoutSnapshot,
+      outstandingTimeoutRejectionTemplateId: testTemplateId,
       outstandingTimeoutEnabled: true,
       holdPickupTimeoutEnabled: true,
       holdPickupTimeoutDays: testTimeouts.holdPickupTimeoutDays,
@@ -4166,6 +4200,44 @@ async function main() {
     assert.equal(await libraryTimeoutControl('pendingHoldTimeoutDays').isDisabled(), true);
     assert.equal(await libraryTimeoutControl('pendingHoldTimeoutDays').inputValue(), '17');
     assert.equal(await librarySetting(libraryTimeoutOverride('pendingHoldTimeoutDays')), false);
+
+    const rejectionPicker = libraryTimeoutControl('outstandingTimeoutRejectionTemplateId');
+    assert.equal(await rejectionPicker.locator('option').first().textContent(),
+      'Use system selection — Timeout dependency browser template');
+    await rejectionPicker.selectOption('');
+    assert.match(await libraryTimeoutOverride('outstandingTimeoutRejectionTemplateId').textContent(), /Using system value.*Unsaved/);
+    const resetTemplatePayload = await saveSettings();
+    assert.equal(resetTemplatePayload.workflow.outstandingTimeoutRejectionTemplateId, null);
+    await page.reload({ waitUntil: 'networkidle' });
+    await waitForSettingsReady('2');
+    await page.locator('#settings-nav-workflow').click();
+    assert.equal(await rejectionPicker.inputValue(), testTemplateId);
+    assert.equal(await rejectionPicker.locator('option:checked').textContent(), 'Timeout dependency browser template');
+    assert.equal(await librarySetting(libraryTimeoutOverride('outstandingTimeoutRejectionTemplateId')), false);
+
+    const customTimeout = initialLibrarySettings.stored.templates.find(template =>
+      template.isCustom && template.displayName === 'Use default Rejected template' && template.body === '\uFEFF');
+    const customLabel = `Use default Rejected template (Template ${customTimeout.id})`;
+    assert.equal(await rejectionPicker.locator(`option[value="${customTimeout.id}"]`).count(), 1);
+    await rejectionPicker.selectOption(customTimeout.id);
+    assert.equal(await rejectionPicker.locator('option:checked').textContent(), customLabel);
+    const pinned = await saveSettings();
+    assert.equal(pinned.workflow.outstandingTimeoutRejectionTemplateId, customTimeout.id);
+    assert.equal(pinned.templates, undefined);
+    await page.reload({ waitUntil: 'networkidle' });
+    await waitForSettingsReady('2');
+    await page.locator('#settings-nav-workflow').click();
+    assert.equal(await rejectionPicker.inputValue(), customTimeout.id);
+    assert.equal(await rejectionPicker.locator('option:checked').textContent(), customLabel);
+    const templateField = libraryTimeoutOverride('outstandingTimeoutRejectionTemplateId');
+    assert.match(await templateField.locator('.settings-system-comparison').textContent(),
+      /Use system selection — Timeout dependency browser template/);
+    await useSystemValue(page, templateField);
+    assert.equal(await rejectionPicker.inputValue(), testTemplateId);
+    assert.equal(await rejectionPicker.locator('option:checked').textContent(), 'Timeout dependency browser template');
+    assert.equal((await saveSettings()).workflow.outstandingTimeoutRejectionTemplateId, null);
+    assert.equal(await rejectionPicker.inputValue(), testTemplateId);
+    assert.equal(await rejectionPicker.locator(`option[value="${customTimeout.id}"]`).textContent(), customLabel);
 
     await libraryTimeoutControl('outstandingTimeoutEnabled').uncheck();
     await useSystemValue(page, libraryTimeoutOverride('outstandingTimeoutEnabled'));

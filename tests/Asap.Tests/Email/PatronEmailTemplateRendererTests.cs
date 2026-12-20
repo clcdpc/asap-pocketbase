@@ -36,25 +36,86 @@ public sealed class PatronEmailTemplateRendererTests
     }
 
     [TestMethod]
-    public void AdvertisedPlaceholdersAreResolvedByTheRenderer()
+    public void UnavailablePortalOmitsOnlyItsOwnLineAndNeverInterpretsPatronText()
     {
-        var placeholders = PatronEmailTemplateRenderer.SupportedPlaceholders;
+        var patron = new PatronSnapshot(7, "0007", null, null, null, null, null, 2, 2, "Library Two", null);
+        var template = new EffectiveEmailTemplate("rejected", "Request #{{requestId}}",
+            "Keep this sentence. Portal: {{patronPortalUrl}}\nPortal: {{patronPortalUrl}}\n" +
+            "Catalog & portal: {{patronPortalUrl}}\nPortal (online): {{patronPortalUrl}}\n" +
+            "See {{patronPortalUrl}} or call.\n{{format}}: {{patronPortalUrl}}\n{{title}}");
+        var mail = PatronEmailTemplateRenderer.Render(template, patron, "<{{patronPortalUrl}}>", null, "Print", "0007",
+            new PatronEmailRequestValues(2, "Library Two", true, "https://example.org/staff/?session=private",
+                9007199254740993, new DateOnly(2026, 11, 5)));
+        Assert.AreEqual("Keep this sentence. Portal: \nSee  or call.\nPrint: \n<{{patronPortalUrl}}>", mail.BodyText);
+        Assert.AreEqual("Keep this sentence. Portal: <br>See  or call.<br>Print: <br>&lt;{{patronPortalUrl}}&gt;", mail.BodyHtml);
+    }
+
+    [TestMethod]
+    [DataRow("")]
+    [DataRow(" 1234 ")]
+    [DataRow("1")]
+    [DataRow("💳123")]
+    public void HoldOmitsUnsafeCardsAndMissingPickupWithoutRemovingSurroundingText(string barcode)
+    {
+        var patron = new PatronSnapshot(7, barcode, null, null, null, null, null, 2, 2, "Library Two", null);
+        var template = new EffectiveEmailTemplate("hold_placed", "Hold {{maskedBarcode}}{{pickupLocation}}",
+            "Library card: {{maskedBarcode}}\nBranch (actual): {{pickupLocation}}\n{{pickupLocation}}\n" +
+            "Keep this. Card: {{maskedBarcode}}\n{{title}}: {{pickupLocation}}\nCall {{pickupLocation}} today.");
+        var mail = PatronEmailTemplateRenderer.Render(template, patron, "Title", null, "Print", barcode);
+        Assert.AreEqual("Hold", mail.Subject);
+        Assert.AreEqual("Keep this. Card: \nTitle: \nCall  today.", mail.BodyText);
+        Assert.AreEqual("Keep this. Card: <br>Title: <br>Call  today.", mail.BodyHtml);
+    }
+
+    [TestMethod]
+    public void HoldEmphasizesOnlyTheStandaloneReminderBeforeExpandingValues()
+    {
+        const string reminder = "Please wait for your pickup notice before visiting the library.";
+        var patron = new PatronSnapshot(7, "12345678", null, null, null, null, null, 2, 2, "Library Two", null);
+        var template = new EffectiveEmailTemplate("hold_placed", "Hold {{maskedBarcode}}",
+            "{{title}}\\n" + reminder + "\r\nEdited: " + reminder + "\n<em>{{barcode}}</em>\n{{patronPortalUrl}}");
+        var request = new PatronEmailRequestValues(2, "Library Two", true, "https://example.org/staff/", 1, default);
+        var mail = PatronEmailTemplateRenderer.Render(template, patron,
+            reminder + "\n<em>{{maskedBarcode}}</em>", null, "Print", patron.Barcode, request);
+        Assert.AreEqual("Hold ••••5678", mail.Subject);
+        Assert.AreEqual(reminder + "\n<em>{{maskedBarcode}}</em>\n" + reminder + "\nEdited: " + reminder +
+            "\n<em>12345678</em>\nhttps://example.org/patron/?libraryOrgId=2", mail.BodyText);
+        Assert.AreEqual(reminder + "<br>&lt;em&gt;{{maskedBarcode}}&lt;/em&gt;<br><strong>" + reminder +
+            "</strong><br>Edited: " + reminder + "<br>&lt;em&gt;12345678&lt;/em&gt;<br>" +
+            "<a href=\"https://example.org/patron/?libraryOrgId=2\">https://example.org/patron/?libraryOrgId=2</a>", mail.BodyHtml);
+        var other = PatronEmailTemplateRenderer.Render(new EffectiveEmailTemplate("rejected", "{{maskedBarcode}}",
+            reminder + "\n{{pickupLocation}}"), patron, "Title", null, "Print", patron.Barcode, request);
+        Assert.AreEqual("{{maskedBarcode}}", other.Subject);
+        Assert.AreEqual(reminder + "<br>{{pickupLocation}}", other.BodyHtml);
+    }
+
+    [TestMethod]
+    [DataRow("rejected")]
+    [DataRow("hold_placed")]
+    public void AdvertisedPlaceholdersAreResolvedByTheRenderer(string key)
+    {
+        var catalog = PatronEmailTemplateRenderer.SupportedPlaceholders;
         CollectionAssert.AreEquivalent(
-            new[] { "name", "firstName", "lastName", "title", "author", "format", "barcode" },
-            placeholders.ToArray());
+            new[] { "name", "firstName", "lastName", "title", "author", "format", "barcode",
+                "libraryName", "requestId", "submissionDate", "patronPortalUrl", "maskedBarcode", "pickupLocation" },
+            catalog.ToArray());
+        var placeholders = key == "rejected" ? catalog.Except(["maskedBarcode", "pickupLocation"]) : catalog;
         var text = string.Join(" ", placeholders.Select(key => $"{{{{{key}}}}}"));
         var patron = new PatronSnapshot(7, "20000000000007", "reader@example.org", "Ada", "Reader",
             null, null, 2, 2, "Library Two", null);
-        var template = new EffectiveEmailTemplate("rejected", text, text + " {{unsupported}}");
+        var template = new EffectiveEmailTemplate(key, text, text + " {{unsupported}}");
 
         var rendered = PatronEmailTemplateRenderer.Render(template, patron,
-            "Book", "Author", "Print", patron.Barcode);
+            "Book", "Author", "Print", patron.Barcode,
+            new PatronEmailRequestValues(2, "Library Two", true, "https://example.org/staff/", 9007199254740993, new DateOnly(2026, 11, 5)));
 
-        foreach (var key in placeholders)
+        foreach (var placeholder in placeholders)
         {
-            Assert.IsFalse(rendered.Subject.Contains($"{{{{{key}}}}}", StringComparison.Ordinal));
-            Assert.IsFalse(rendered.BodyText.Contains($"{{{{{key}}}}}", StringComparison.Ordinal));
+            Assert.IsFalse(rendered.Subject.Contains($"{{{{{placeholder}}}}}", StringComparison.Ordinal));
+            Assert.IsFalse(rendered.BodyText.Contains($"{{{{{placeholder}}}}}", StringComparison.Ordinal));
         }
         StringAssert.Contains(rendered.BodyText, "{{unsupported}}");
+        StringAssert.Contains(rendered.Subject, "Library Two 9007199254740993 November 5, 2026 https://example.org/patron/?libraryOrgId=2");
+        StringAssert.Contains(rendered.BodyHtml, "<a href=\"https://example.org/patron/?libraryOrgId=2\">https://example.org/patron/?libraryOrgId=2</a>");
     }
 }

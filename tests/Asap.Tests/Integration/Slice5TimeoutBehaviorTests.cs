@@ -185,10 +185,17 @@ public sealed partial class PatronJourneyTests
             var timeoutMail = await verify.EmailOutbox.AsNoTracking().SingleAsync(item =>
                 item.BusinessKey == $"timeout:OutstandingTimeout:{requests["timeout-suggestion"].Id}");
             Assert.AreEqual("pending", timeoutMail.Status);
-            Assert.IsNull(timeoutMail.BodyHtml);
-            Assert.AreEqual(useTemplate ? "Review closed: Café and Tea — A Guide" : "Suggestion update: Café and Tea — A Guide", timeoutMail.Subject);
-            Assert.AreEqual(useTemplate ? $"The review period ended.\n\nTitle: {suggestionTitle}\nYour suggestion is now closed."
-                : $"The review period has ended. Your suggestion was closed without being selected for purchase.\n\nTitle: {suggestionTitle}", timeoutMail.BodyText);
+            var requestId = requests["timeout-suggestion"].Id;
+            Assert.AreEqual(useTemplate ? "Review closed: Café and Tea — A Guide" : $"An update on your suggestion • Request #{requestId}", timeoutMail.Subject);
+            var expectedBody = useTemplate
+                ? $"The review period ended.\n\nTitle: {suggestionTitle.ReplaceLineEndings("\n")}\nYour suggestion is now closed."
+                : "Hello Library Patron,\n\nThank you for suggesting this item to Slice 5 Isolated Library.\n\n" +
+                    $"{suggestionTitle.ReplaceLineEndings("\n")} by Slice Five\nFormat: Book\n\n" +
+                    $"We’re unable to add it to the collection at this time. We’ve closed request #{requestId}.\n\n" +
+                    "We welcome your suggestions for future purchases.";
+            Assert.AreEqual(expectedBody, timeoutMail.BodyText);
+            Assert.AreEqual(string.Join("<br>", expectedBody.Split('\n').Select(System.Text.Encodings.Web.HtmlEncoder.Default.Encode)),
+                timeoutMail.BodyHtml);
             await AssertRequestMailEvidenceAsync(timeoutMail, requests["timeout-suggestion"].Id, "timeout");
             Assert.AreEqual("system.sender@example.org", timeoutMail.FromAddress);
             Assert.AreEqual("Library Sender", timeoutMail.FromName);

@@ -99,12 +99,17 @@ public sealed partial class PatronJourneyTests
             Assert.AreEqual(1, await verify.TitleRequestEvents.CountAsync(item => item.TitleRequestId == seeded.Id && item.EventType == "hold_placed"));
             var outbox = await verify.EmailOutbox.AsNoTracking().SingleAsync(item => item.BusinessKey == $"title-hold-placed:{seeded.Id}:1");
             Assert.AreEqual(deliverable ? "patron-x@example.org" : null, outbox.ToAddress);
-            Assert.IsNull(outbox.BodyHtml);
+            Assert.AreEqual("Hold placed • Please wait for your pickup notice", outbox.Subject);
+            StringAssert.Contains(outbox.BodyHtml!, "<strong>Please wait for your pickup notice before visiting the library.</strong>");
+            Assert.IsFalse(outbox.BodyText!.Contains("Different patron", StringComparison.Ordinal));
+            Assert.IsFalse(outbox.BodyHtml!.Contains("Different patron", StringComparison.Ordinal));
+            Assert.IsFalse(outbox.BodyText.Contains(finalRequest.Barcode, StringComparison.Ordinal));
             Assert.AreEqual(deliverable ? "pending" : "suppressed", outbox.Status);
             await AssertRequestMailEvidenceAsync(outbox, seeded.Id, "hold_placed");
             Assert.AreEqual(deliverable ? 1 : 0, outboxDispatcher.EnqueuedIds.Count);
             await service.RecoverBackgroundOperationAsync(operationId, null, CancellationToken.None);
             Assert.AreEqual(1, scripted.CreateCount);
+            Assert.AreEqual(deliverable ? 1 : 0, outboxDispatcher.EnqueuedIds.Count);
             Assert.AreEqual(1, await verify.TitleRequestEvents.CountAsync(item => item.TitleRequestId == seeded.Id && item.EventType == "hold_placed"));
             Assert.AreEqual(1, await verify.EmailOutbox.CountAsync(item => item.BusinessKey == $"title-hold-placed:{seeded.Id}:1"));
         }
@@ -137,12 +142,22 @@ public sealed partial class PatronJourneyTests
         await using var scoped = AuditNotificationFactory(provider, outboxDispatcher);
         var service = scoped.Services.GetRequiredService<HoldPlacementService>();
         long operationId = 0;
+        await using var setup = await contexts.CreateDbContextAsync();
+        var source = await setup.EmailTemplates.SingleAsync(item => item.OrganizationId == 1 && item.TemplateKey == "hold_placed");
+        var local = new EmailTemplate
+        {
+            OrganizationId = 2, TemplateKey = source.TemplateKey, SourceTemplateId = source.Id,
+            SubjectTemplate = "Local #{{requestId}}", BodyTemplate = "Confirmed\nAt: {{pickupLocation}}\n{{title}}"
+        };
         try
         {
+            setup.EmailTemplates.Add(local);
+            await setup.SaveChangesAsync();
             var version = await BindAuditNotificationRequestAsync(contexts, seeded.Id, 7105);
             var placed = await service.PlaceBackgroundAsync(seeded.Id, version, CancellationToken.None);
             Assert.AreEqual("hold_operator_required", placed.Code);
             await using var context = await contexts.CreateDbContextAsync();
+            Assert.IsFalse(await context.EmailOutbox.AnyAsync(item => item.TitleRequestId == seeded.Id));
             var operation = await context.HoldPlacementOperations.SingleAsync(item => item.TitleRequestId == seeded.Id);
             operationId = operation.Id;
             var request = await context.TitleRequests.SingleAsync(item => item.Id == seeded.Id);
@@ -176,14 +191,10 @@ public sealed partial class PatronJourneyTests
             Assert.AreEqual(8123, completed.PolarisHoldId);
             var outbox = await verify.EmailOutbox.AsNoTracking().SingleAsync(item => item.BusinessKey == $"title-hold-placed:{seeded.Id}:1");
             Assert.AreEqual(deliverable ? "patron-x@example.org" : null, outbox.ToAddress);
-            if (missingPickupName)
-            {
-                Assert.AreEqual($"A hold has been placed for {request.Title}.\n\nPlease wait for your pickup notice before visiting the library.", outbox.BodyText);
-            }
-            else
-            {
-                StringAssert.Contains(outbox.BodyText!, "\n\nPickup location: Actual provider pickup\n\nPlease wait for your pickup notice");
-            }
+            Assert.AreEqual($"Local #{seeded.Id}", outbox.Subject);
+            Assert.AreEqual(missingPickupName ? $"Confirmed\n{request.Title}" : $"Confirmed\nAt: Actual provider pickup\n{request.Title}", outbox.BodyText);
+            Assert.AreEqual(missingPickupName ? $"Confirmed<br>{request.Title}" : $"Confirmed<br>At: Actual provider pickup<br>{request.Title}", outbox.BodyHtml);
+            await AssertRequestMailEvidenceAsync(outbox, seeded.Id, "hold_placed");
             Assert.IsFalse(outbox.BodyText!.Contains("Historical pickup A", StringComparison.Ordinal));
             Assert.AreEqual(1, await verify.TitleRequestEvents.CountAsync(item => item.TitleRequestId == seeded.Id && item.EventType == "hold_placed"));
             Assert.AreEqual(1, await verify.AdministrativeAudits.CountAsync(item => item.TargetType == "hold_placement_operation" && item.TargetId == operation.Id.ToString()));
@@ -194,6 +205,7 @@ public sealed partial class PatronJourneyTests
         finally
         {
             await using var cleanup = await contexts.CreateDbContextAsync();
+            await cleanup.EmailTemplates.Where(item => item.Id == local.Id).ExecuteDeleteAsync();
             await cleanup.AdministrativeAudits.Where(item => item.TargetType == "hold_placement_operation" && item.TargetId == operationId.ToString()).ExecuteDeleteAsync();
             await DeleteEmailOutboxByBusinessKeyAsync($"title-hold-placed:{seeded.Id}:1");
             await DeleteRequestAsync(seeded.Id);
@@ -278,16 +290,23 @@ public sealed partial class PatronJourneyTests
     }
 
     [TestMethod]
-    [DataRow("new", false)]
-    [DataRow("new", true)]
-    [DataRow("adoption", false)]
-    [DataRow("adoption", true)]
-    [DataRow("recovery", false)]
-    [DataRow("recovery", true)]
-    public async Task HoldNotificationUsesFrozenActualPickupOrGenericWording(string flow, bool missingName)
+    [DataRow("new", "known", "stock")]
+    [DataRow("new", "known", "system")]
+    [DataRow("new", "missing", "library")]
+    [DataRow("adoption", "known", "library")]
+    [DataRow("adoption", "missing", "system")]
+    [DataRow("adoption", "no_id", "library")]
+    [DataRow("recovery", "known", "library")]
+    [DataRow("recovery", "missing", "system")]
+    [DataRow("recovery", "mismatched", "system")]
+    public async Task HoldNotificationUsesFrozenActualPickupOnlyWhenRequested(string flow, string pickup, string template)
     {
         const int actualPickupId = 99681;
         const string requestTitle = "Café\r\n& Tea";
+        const string branch = "Actual <pickup> B";
+        const string portal = "https://trusted.example.org/patron/?libraryOrgId=2";
+        var missingName = pickup == "missing";
+        int? recordedId = pickup == "no_id" ? null : actualPickupId;
         var seeded = await SeedBibOwnershipRequestAsync($"pickup-body-{Guid.NewGuid():N}", 9001,
             staffVerified: true, isbnCheckStatus: "found", status: "pending_hold", autoHold: true);
         var contexts = factory!.Services.GetRequiredService<IDbContextFactory<AsapDbContext>>();
@@ -296,26 +315,49 @@ public sealed partial class PatronJourneyTests
         var provider = new AuditNotificationProvider(scripted)
         {
             PickupBranchId = actualPickupId,
-            PickupBranchName = missingName ? "" : "Actual pickup B"
+            PickupBranchName = missingName ? "" : branch
         };
         if (flow == "adoption")
         {
-            scripted.Holds = [new PolarisHoldSnapshot(8123, 9001, 2, "Active", actualPickupId)];
+            scripted.Holds = [new PolarisHoldSnapshot(8123, 9001, 2, "Active", recordedId)];
         }
-        await using var scoped = AuditNotificationFactory(provider, new RecordingOutboxDispatcher());
+        var dispatcher = new RecordingOutboxDispatcher();
+        await using var scoped = AuditNotificationFactory(provider, dispatcher);
         var service = scoped.Services.GetRequiredService<HoldPlacementService>();
         using var cancellation = new CancellationTokenSource();
+        await using var setup = await contexts.CreateDbContextAsync();
+        var source = await setup.EmailTemplates.SingleAsync(item => item.OrganizationId == 1 && item.TemplateKey == "hold_placed");
+        var originalSubject = source.SubjectTemplate;
+        var originalBody = source.BodyTemplate;
+        var local = new EmailTemplate
+        {
+            OrganizationId = 2, TemplateKey = source.TemplateKey, SourceTemplateId = source.Id,
+            SubjectTemplate = "Library {{title}} {{pickupLocation}}"
+        };
         try
         {
-            var version = await BindAuditNotificationRequestAsync(contexts, seeded.Id, 7105, requestTitle);
+            if (template != "stock")
+            {
+                source.SubjectTemplate = "System {{title}} {{pickupLocation}}";
+                source.BodyTemplate = "  {{libraryName}} #{{requestId}} / {{submissionDate}}\n" +
+                    "Where: {{pickupLocation}}\n{{name}} / {{maskedBarcode}}\n{{patronPortalUrl}}  ";
+            }
+            if (template == "library")
+            {
+                setup.EmailTemplates.Add(local);
+            }
+            var request = await setup.TitleRequests.SingleAsync(item => item.Id == seeded.Id);
+            request.Barcode = "20000000000123";
+            request.PreferredPickupBranchId = 101;
+            request.CreatedUtc = new DateTime(2026, 11, 6, 1, 30, 0, DateTimeKind.Utc);
             if (!missingName)
             {
-                await using var setup = await contexts.CreateDbContextAsync();
                 setup.Organizations.Add(new Organization { Id = actualPickupId,
-                    DisplayName = flow == "adoption" ? "Actual pickup B" : "Changed cached name", Abbreviation = "APB",
+                    DisplayName = flow == "adoption" ? branch : "Changed cached name", Abbreviation = "APB",
                     OrganizationCodeId = 3, ParentOrganizationId = 2, IsActive = true });
-                await setup.SaveChangesAsync();
             }
+            await setup.SaveChangesAsync();
+            var version = await BindAuditNotificationRequestAsync(contexts, seeded.Id, 7105, requestTitle);
             var placing = service.PlaceBackgroundAsync(seeded.Id, version, cancellation.Token);
             if (flow != "adoption")
             {
@@ -326,7 +368,8 @@ public sealed partial class PatronJourneyTests
                     var frozen = await intent.HoldPlacementOperations.AsNoTracking().SingleAsync(item => item.TitleRequestId == seeded.Id);
                     using var detail = System.Text.Json.JsonDocument.Parse(frozen.DetailJson!);
                     Assert.AreEqual(actualPickupId, detail.RootElement.GetProperty("pickupBranchId").GetInt32());
-                    Assert.AreEqual(missingName ? null : "Actual pickup B", detail.RootElement.GetProperty("pickupBranchName").GetString());
+                    Assert.AreEqual(missingName ? null : branch, detail.RootElement.GetProperty("pickupBranchName").GetString());
+                    Assert.IsFalse(await intent.EmailOutbox.AnyAsync(item => item.TitleRequestId == seeded.Id));
                 }
                 if (flow == "recovery")
                 {
@@ -339,6 +382,13 @@ public sealed partial class PatronJourneyTests
                 await Assert.ThrowsAsync<OperationCanceledException>(() => placing);
                 await using var journal = await contexts.CreateDbContextAsync();
                 var operation = await journal.HoldPlacementOperations.AsNoTracking().SingleAsync(item => item.TitleRequestId == seeded.Id);
+                Assert.IsFalse(await journal.EmailOutbox.AnyAsync(item => item.TitleRequestId == seeded.Id));
+                if (pickup == "mismatched")
+                {
+                    await ExecuteNonQueryAsync("""
+                        UPDATE asap.HoldPlacementOperation SET DetailJson = JSON_MODIFY(DetailJson, '$.pickupBranchId', 101) WHERE Id = @id;
+                        """, ("@id", operation.Id));
+                }
                 await ExecuteNonQueryAsync("UPDATE [asap].[HoldPlacementOperation] SET [LeaseExpiresUtc] = DATEADD(second, -1, SYSUTCDATETIME()) WHERE [Id] = @id;", ("@id", operation.Id));
                 Assert.AreEqual("updated", (await service.RecoverBackgroundOperationAsync(operation.Id, null, CancellationToken.None)).Code);
             }
@@ -348,21 +398,39 @@ public sealed partial class PatronJourneyTests
             }
             await using var verify = await contexts.CreateDbContextAsync();
             var completed = await verify.HoldPlacementOperations.AsNoTracking().SingleAsync(item => item.TitleRequestId == seeded.Id);
-            Assert.AreEqual(actualPickupId, completed.PickupBranchIdSnapshot);
+            Assert.AreEqual(recordedId, completed.PickupBranchIdSnapshot);
             Assert.AreEqual("Historical pickup A", (await verify.TitleRequests.AsNoTracking().SingleAsync(item => item.Id == seeded.Id)).PreferredPickupBranchName);
             var outbox = await verify.EmailOutbox.AsNoTracking().SingleAsync(item => item.BusinessKey == $"title-hold-placed:{seeded.Id}:1");
             Assert.AreEqual("pending", outbox.Status);
-            Assert.AreEqual("Hold placed: Café & Tea", outbox.Subject);
+            Assert.AreEqual("patron-x@example.org", outbox.ToAddress);
             Assert.IsFalse(outbox.BodyText!.Contains("Historical pickup A", StringComparison.Ordinal));
-            if (missingName)
+            Assert.IsFalse(outbox.BodyText.Contains(request.Barcode, StringComparison.Ordinal));
+            if (template == "stock")
             {
-                Assert.AreEqual($"A hold has been placed for {requestTitle}.\n\nPlease wait for your pickup notice before visiting the library.", outbox.BodyText);
+                Assert.AreEqual("Hold placed • Please wait for your pickup notice", outbox.Subject);
+                Assert.AreEqual("Hello Original patron Last,\n\nTest Library has confirmed your hold.\n\n" +
+                    "Please wait for your pickup notice before visiting the library.\n\nCafé\n& Tea by Staff entered author\n" +
+                    $"Format: Book\nLibrary card: ••••0123\nRequest #{seeded.Id}", outbox.BodyText);
+                Assert.AreEqual("Hello Original patron Last,<br><br>Test Library has confirmed your hold.<br><br>" +
+                    "<strong>Please wait for your pickup notice before visiting the library.</strong><br><br>Caf&#xE9;<br>&amp; Tea by Staff entered author<br>" +
+                    $"Format: Book<br>Library card: &#x2022;&#x2022;&#x2022;&#x2022;0123<br>Request #{seeded.Id}", outbox.BodyHtml);
             }
             else
             {
-                StringAssert.Contains(outbox.BodyText!, "Actual pickup B");
-                Assert.IsFalse(outbox.BodyText!.Contains("Changed cached name", StringComparison.Ordinal));
+                var location = pickup switch { "known" => branch, "mismatched" => "Changed cached name", _ => null };
+                var heading = template == "library" ? "Library" : "System";
+                Assert.AreEqual($"{heading} Café & Tea" + (location is null ? "" : " " + location), outbox.Subject);
+                var reference = $"  Test Library #{seeded.Id} / November 5, 2026";
+                Assert.AreEqual(reference + (location is null ? "" : $"\nWhere: {location}") +
+                    $"\nOriginal patron Last / ••••0123\n{portal}  ", outbox.BodyText);
+                Assert.AreEqual(reference + (location is null ? "" : $"<br>Where: {System.Text.Encodings.Web.HtmlEncoder.Default.Encode(location)}") +
+                    $"<br>Original patron Last / &#x2022;&#x2022;&#x2022;&#x2022;0123<br><a href=\"{portal}\">{portal}</a>  ", outbox.BodyHtml);
             }
+            Assert.IsFalse(outbox.BodyHtml!.Contains(request.Barcode, StringComparison.Ordinal));
+            await AssertRequestMailEvidenceAsync(outbox, seeded.Id, "hold_placed");
+            await service.RecoverBackgroundOperationAsync(completed.Id, null, CancellationToken.None);
+            Assert.AreEqual(1, await verify.EmailOutbox.CountAsync(item => item.TitleRequestId == seeded.Id));
+            Assert.AreEqual(1, dispatcher.EnqueuedIds.Count);
             Assert.AreEqual(flow == "adoption" ? 0 : 1, scripted.CreateCount);
         }
         finally
@@ -370,7 +438,88 @@ public sealed partial class PatronJourneyTests
             await DeleteEmailOutboxByBusinessKeyAsync($"title-hold-placed:{seeded.Id}:1");
             await DeleteRequestAsync(seeded.Id);
             await using var cleanup = await contexts.CreateDbContextAsync();
+            await cleanup.EmailTemplates.Where(item => item.Id == local.Id).ExecuteDeleteAsync();
+            source.SubjectTemplate = originalSubject;
+            source.BodyTemplate = originalBody;
+            await setup.SaveChangesAsync();
             await cleanup.Organizations.Where(item => item.Id == actualPickupId).ExecuteDeleteAsync();
+        }
+    }
+
+    [TestMethod]
+    [DataRow("missing", "template_unavailable")]
+    [DataRow("system_hidden", "template_hidden")]
+    [DataRow("library_hidden", "template_hidden")]
+    [DataRow("blank", "template_blank")]
+    [DataRow("only_missing_pickup", "template_blank")]
+    public async Task HoldNotificationUnavailableTemplateSuppressesOnlyTheNotice(string scenario, string reason)
+    {
+        var seeded = await SeedBibOwnershipRequestAsync($"hold-suppression-{Guid.NewGuid():N}", 9001,
+            staffVerified: true, isbnCheckStatus: "found", status: "pending_hold", autoHold: true);
+        var contexts = factory!.Services.GetRequiredService<IDbContextFactory<AsapDbContext>>();
+        var scripted = ScriptedHoldProvider.AmbiguousCreate();
+        scripted.Holds = [new PolarisHoldSnapshot(8123, 9001, 2, "Active", null)];
+        var dispatcher = new RecordingOutboxDispatcher();
+        await using var scoped = AuditNotificationFactory(new AuditNotificationProvider(scripted), dispatcher);
+        var service = scoped.Services.GetRequiredService<HoldPlacementService>();
+        await using var setup = await contexts.CreateDbContextAsync();
+        var source = await setup.EmailTemplates.SingleAsync(item => item.OrganizationId == 1 && item.TemplateKey == "hold_placed");
+        var originalBody = source.BodyTemplate;
+        var originalHidden = source.IsHidden;
+        var local = new EmailTemplate
+        {
+            OrganizationId = 2, TemplateKey = source.TemplateKey, SourceTemplateId = source.Id, IsHidden = true
+        };
+        try
+        {
+            switch (scenario)
+            {
+                case "missing":
+                    source.TemplateKey = "other:missing-hold";
+                    break;
+                case "system_hidden":
+                    source.IsHidden = true;
+                    break;
+                case "library_hidden":
+                    setup.EmailTemplates.Add(local);
+                    break;
+                case "blank":
+                    source.BodyTemplate = " \t ";
+                    break;
+                case "only_missing_pickup":
+                    source.BodyTemplate = "Pickup: {{pickupLocation}}";
+                    break;
+            }
+            await setup.SaveChangesAsync();
+            var version = await BindAuditNotificationRequestAsync(contexts, seeded.Id, 7105);
+            var result = await service.PlaceBackgroundAsync(seeded.Id, version, CancellationToken.None);
+            Assert.AreEqual("updated", result.Code);
+            Assert.AreEqual("hold_placed", result.FinalStatus);
+            Assert.AreEqual("suppressed", result.NotificationStatus);
+            Assert.AreEqual(reason, result.NotificationReason);
+            var operation = await setup.HoldPlacementOperations.SingleAsync(item => item.TitleRequestId == seeded.Id);
+            Assert.AreEqual(HoldOperationState.Succeeded, operation.State);
+            Assert.AreEqual("existing_hold_adoption", operation.OutcomeEvidenceKind);
+            await service.RecoverBackgroundOperationAsync(operation.Id, null, CancellationToken.None);
+            Assert.AreEqual(0, scripted.CreateCount);
+            Assert.AreEqual(0, dispatcher.EnqueuedIds.Count);
+            var outbox = await setup.EmailOutbox.SingleAsync(item => item.TitleRequestId == seeded.Id);
+            Assert.AreEqual("suppressed", outbox.Status);
+            Assert.AreEqual(reason, outbox.SuppressionReason);
+            Assert.IsNull(outbox.Subject);
+            Assert.IsNull(outbox.BodyText);
+            Assert.IsNull(outbox.BodyHtml);
+            await AssertRequestMailEvidenceAsync(outbox, seeded.Id, "hold_placed");
+        }
+        finally
+        {
+            await setup.EmailTemplates.Where(item => item.Id == local.Id).ExecuteDeleteAsync();
+            source.TemplateKey = "hold_placed";
+            source.BodyTemplate = originalBody;
+            source.IsHidden = originalHidden;
+            await setup.SaveChangesAsync();
+            await DeleteEmailOutboxByBusinessKeyAsync($"title-hold-placed:{seeded.Id}:1");
+            await DeleteRequestAsync(seeded.Id);
         }
     }
 

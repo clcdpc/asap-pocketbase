@@ -47,6 +47,29 @@ public sealed partial class AdministrationService(
             ["silent"] = nameof(PatronSettings.SilentStatusLabel)
         };
 
+    private static IReadOnlyList<StaffResearchLink> ExampleResearchLinks(
+        IEnumerable<EffectiveExternalSearchProvider> providers, string? author) =>
+        StaffSearchProvider.Resolve(providers, StaffEmailTemplateCatalog.ExampleTitle, StaffEmailTemplateCatalog.ExampleIdentifier, author);
+
+    internal async Task<(IReadOnlyList<StaffResearchLink> Links, AdministrationResult? Failure)> PreviewResearchLinksAsync(
+        CurrentStaff actor, LibraryScope scope, string? author, CancellationToken cancellationToken)
+    {
+        if (!TryResolveScope(actor, scope, out var organizationId, out var failure))
+        {
+            return ([], failure);
+        }
+        await using var context = await contextFactory.CreateDbContextAsync(cancellationToken);
+        await using var transaction = await context.Database.BeginTransactionAsync(System.Data.IsolationLevel.Serializable, cancellationToken);
+        if (organizationId != LibraryScope.SystemOrganizationId && !await context.Organizations.AnyAsync(
+                item => item.Id == organizationId && item.OrganizationCodeId == OrganizationAuthority.LibraryOrganizationCodeId, cancellationToken))
+        {
+            return ([], new AdministrationResult("organization_not_found"));
+        }
+        var providers = await PatronConfigurationService.LoadExternalSearchProvidersAsync(context, [organizationId], cancellationToken);
+        await transaction.CommitAsync(cancellationToken);
+        return (ExampleResearchLinks(providers[organizationId], author), null);
+    }
+
     public async Task<AdministrationResult> GetSettingsAsync(
         CurrentStaff actor,
         LibraryScope requestedScope,
@@ -201,6 +224,8 @@ public sealed partial class AdministrationService(
 
         var effectiveDto = ToEffectiveConfiguration(effective, systemWorkflow, libraryWorkflow,
             overriddenProviderIds, formatMetadata);
+        var researchExample = StaffEmailTemplateRenderer.ResearchLinksText(
+            ExampleResearchLinks(effective.ExternalSearchProviders, StaffEmailTemplateCatalog.ExampleAuthor));
         var inherited = organizationId == LibraryScope.SystemOrganizationId
             ? effective
             : await patronConfiguration.GetAsync(context,
@@ -250,7 +275,7 @@ public sealed partial class AdministrationService(
                         key = placeholder.Key,
                         name = placeholder.Name,
                         description = placeholder.Description,
-                        example = placeholder.Example
+                        example = placeholder.Key == "researchLinks" ? researchExample : placeholder.Example
                     }).ToArray()
                 }).ToArray(),
                 publicPatron = PublicPatronLinkBuilder.Build(systemSettings.StaffApplicationUrl, organizationId, organization.IsActive),

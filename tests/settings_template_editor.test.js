@@ -120,7 +120,7 @@ const { JSDOM } = require('jsdom');
       'Holiday notice (Template 11)', 'Holiday  notice (Template 12)', 'Holiday notice (Closed) (Template 13)',
       'Regular notice (Template 14)', 'Holiday notice (Template 11) (New template 1)'
     ]);
-    const fixedNames = ['Use no rejection template', 'Unavailable rejection template (15)'];
+    const fixedNames = ['Use default Rejected template', 'Unavailable rejection template (15) — Use default Rejected template'];
     assert.deepStrictEqual(labels(fixedNames.flatMap((name, index) => [{ name }, { name, identity: `Template ${16 + index}` }])),
       [fixedNames[0], `${fixedNames[0]} (Template 16)`, fixedNames[1], `${fixedNames[1]} (Template 17)`]);
     const placeholders = placeholderModule.createEmailTemplatePlaceholders({ root, panel: document.getElementById('settings-templates'),
@@ -153,7 +153,8 @@ const { JSDOM } = require('jsdom');
     const customTrigger = customBody.closest('.settings-template-field').querySelector('.template-placeholder-trigger');
     customBody.focus(); customBody.setSelectionRange(0, 0); customTrigger.click();
     const popup = document.getElementById(customTrigger.getAttribute('aria-controls'));
-    assert.deepStrictEqual([...popup.querySelectorAll('[data-placeholder-key]')].map(button => button.dataset.placeholderKey), ['title']);
+    assert.deepStrictEqual([...popup.querySelectorAll('[data-placeholder-key]')].map(button => button.dataset.placeholderKey),
+      ['name', 'title', 'author', 'format', 'barcode', 'firstName', 'lastName', 'libraryName', 'requestId', 'submissionDate', 'patronPortalUrl']);
     const retiredButton = popup.querySelector('[data-placeholder-key="title"]');
     retiredButton.focus();
     savedCustom.dataset.templateKind = 'lineage';

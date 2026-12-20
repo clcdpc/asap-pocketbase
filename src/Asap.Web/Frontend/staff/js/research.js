@@ -15,7 +15,7 @@ export function positivePolarisId(value) {
   return Number.isInteger(value) && value > 0 && value <= 2147483647 ? value : null;
 }
 
-const supportedTokens = new Set(['title', 'identifier', 'bibid', 'patron-id', 'patronId']);
+const supportedTokens = new Set(['title', 'identifier', 'author', 'bibid', 'patron-id', 'patronId']);
 
 export function mergeCatalogValue(catalogValue, existingValue) {
   const catalog = String(catalogValue ?? '').trim();
@@ -51,7 +51,8 @@ export function researchUrl(template, values, requiredToken = '') {
       (requiredToken && !pattern.includes(`{{${requiredToken}}}`))) return '';
   let invalid = false;
   const result = pattern.replace(/\{\{([^{}]+)\}\}/g, (_, token) => {
-    const value = String(values[token] ?? '').trim();
+    // Match .NET String.Trim for lookup values, including Unicode next-line whitespace.
+    const value = String(values[token] ?? '').replace(/^\p{White_Space}+|\p{White_Space}+$/gu, '');
     if (!supportedTokens.has(token) || !value) {
       invalid = true;
       return '';
@@ -101,6 +102,7 @@ export function externalResearchLinks(request, research, draft = {}) {
   const links = [];
   const values = {
     title: draft.title ?? request.title,
+    author: draft.author ?? request.author,
     identifier: draft.identifier ?? request.identifier
   };
   const providers = Array.isArray(research?.externalSearchProviders)
@@ -108,8 +110,9 @@ export function externalResearchLinks(request, research, draft = {}) {
     : [];
   for (const provider of providers) {
     if (provider.isEnabled === false || !provider.label?.trim()) continue;
-    const template = String(provider.urlTemplate || '');
-    if (/[{}]/.test(template.replace(/\{\{(?:title|identifier)\}\}/g, ''))) continue;
+    const template = String(provider.urlTemplate || '').trim();
+    if (!/^https?:\/\/[^/\s\\?#@%{}]+(?:[/#?]|$)/i.test(template) ||
+        /[{}]/.test(template.replace(/\{\{(?:title|identifier|author)\}\}/g, ''))) continue;
     const url = researchUrl(template, values);
     if (url) links.push({ label: provider.label, url });
   }

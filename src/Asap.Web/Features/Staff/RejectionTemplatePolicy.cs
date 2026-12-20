@@ -18,16 +18,12 @@ internal static class RejectionTemplatePolicy
         IReadOnlyList<EmailTemplate> rows,
         int libraryOrgId)
     {
-        var source = rows.SingleOrDefault(row => row.OrganizationId == 1 && row.TemplateKey == "rejected");
-        var overrideRow = source is null ? null : rows.SingleOrDefault(row =>
-            row.OrganizationId == libraryOrgId && !row.IsCustom && row.SourceTemplateId == source.Id);
+        var template = EffectiveRejectionTemplate.Default(rows, libraryOrgId);
         return new ResolvedRejectionTemplate(
             "Default rejection email",
-            Clean(overrideRow?.SubjectTemplate) ?? Clean(source?.SubjectTemplate) ??
-                "Update on your suggestion: {{title}}",
-            EmailBodyText.NonBlank(overrideRow?.BodyTemplate) ?? EmailBodyText.NonBlank(source?.BodyTemplate) ??
-                "Hello {{name}},\n\nThank you for suggesting this item for the collection.\n\nTitle: {{title}} by {{author}}\nFormat: {{format}}\n\nAfter review, we are unable to add it at this time. We appreciate your suggestion.",
-            source?.IsHidden == true || overrideRow?.IsHidden == true);
+            template?.Subject ?? "An update on your suggestion • Request #{{requestId}}",
+            template?.Body ?? "Hello {{name}},\n\nThank you for suggesting this item to {{libraryName}}.\n\n{{title}} by {{author}}\nFormat: {{format}}\n\nWe’re unable to add it to the collection at this time. We’ve closed request #{{requestId}}.\n\nWe welcome your suggestions for future purchases.",
+            template?.IsHidden == true);
     }
 
     internal static IReadOnlyList<RejectionTemplateChoice> Choices(
@@ -48,50 +44,9 @@ internal static class RejectionTemplatePolicy
         int libraryOrgId,
         long selectedId)
     {
-        var selected = rows.SingleOrDefault(row => row.Id == selectedId);
-        if (selected is null || selected.OrganizationId != 1 && selected.OrganizationId != libraryOrgId)
-        {
-            return null;
-        }
-
-        EmailTemplate source;
-        EmailTemplate? overrideRow = null;
-        if (selected.OrganizationId == 1 || selected.IsCustom)
-        {
-            source = selected;
-            if (selected.OrganizationId == 1 && libraryOrgId != 1)
-            {
-                overrideRow = rows.SingleOrDefault(row => row.OrganizationId == libraryOrgId &&
-                    !row.IsCustom && row.SourceTemplateId == source.Id);
-            }
-        }
-        else
-        {
-            if (!selected.SourceTemplateId.HasValue)
-            {
-                return null;
-            }
-            source = rows.SingleOrDefault(row => row.Id == selected.SourceTemplateId.Value &&
-                row.OrganizationId == 1)!;
-            if (source is null)
-            {
-                return null;
-            }
-            overrideRow = selected;
-        }
-
-        var subject = Clean(overrideRow?.SubjectTemplate) ?? Clean(source.SubjectTemplate);
-        var body = EmailBodyText.NonBlank(overrideRow?.BodyTemplate) ?? EmailBodyText.NonBlank(source.BodyTemplate);
-        if (!source.TemplateKey.StartsWith("rejection:", StringComparison.OrdinalIgnoreCase) ||
-            source.IsHidden || overrideRow?.IsHidden == true || subject is null || body is null)
-        {
-            return null;
-        }
-        return new ResolvedRejectionTemplate(
-            Clean(overrideRow?.DisplayName) ?? Clean(source.DisplayName) ?? source.TemplateKey,
-            subject,
-            body);
+        var selected = EffectiveRejectionTemplate.Resolve(rows, selectedId, libraryOrgId);
+        return selected is { IsUsable: true }
+            ? new ResolvedRejectionTemplate(selected.Name, selected.Subject!, selected.Body!)
+            : null;
     }
-
-    private static string? Clean(string? value) => string.IsNullOrWhiteSpace(value) ? null : value.Trim();
 }
