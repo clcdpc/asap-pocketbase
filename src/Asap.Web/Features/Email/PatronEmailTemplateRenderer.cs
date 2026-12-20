@@ -8,7 +8,10 @@ using Microsoft.EntityFrameworkCore;
 
 namespace Asap.Web.Features.Email;
 
-public sealed record RenderedEmailTemplate(string Subject, string BodyText, string BodyHtml);
+public sealed record RenderedEmailTemplate(string Subject, string BodyText, string BodyHtml)
+{
+    internal bool HasSubjectAndBody => !string.IsNullOrWhiteSpace(Subject) && !string.IsNullOrWhiteSpace(BodyText);
+}
 
 public sealed record PatronEmailRequestValues(
     int LibraryOrganizationId, string LibraryName, bool IsLibraryActive, string? StaffApplicationUrl,
@@ -185,7 +188,7 @@ public static partial class PatronEmailTemplateRenderer
     [GeneratedRegex(@"\s+by\s+{{author}}", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant)]
     private static partial Regex BlankAuthorRegex();
 
-    // A standalone label can contain punctuation. Keep preceding sentences and other fields.
-    [GeneratedRegex(@"^(?:[^{}:.!?;…。！？]+:)?\s*{{(\w+)}}\s*$", RegexOptions.CultureInvariant)]
+    // Allow a terminal abbreviation ("ISBN No.:") but keep preceding sentences and other fields.
+    [GeneratedRegex(@"^(?:[^{}:.!?;…。！？]+\.?:)?\s*{{(\w+)}}\s*$", RegexOptions.CultureInvariant)]
     private static partial Regex OptionalLineRegex();
 }

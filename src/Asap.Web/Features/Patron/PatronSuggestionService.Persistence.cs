@@ -1279,7 +1279,6 @@ public sealed partial class PatronSuggestionService
             configuration.SubmissionTemplate,
             recipientDomainPolicy,
             emailTransportReadiness);
-        var status = suppressionReason is null ? "pending" : "suppressed";
         var rendered = configuration.SubmissionTemplate is null
             ? null
             : PatronEmailTemplateRenderer.Render(
@@ -1295,6 +1294,11 @@ public sealed partial class PatronSuggestionService
                     AutoHold: suggestion.AutoHold, PreferredPickupLocation: preferredPickupLocation,
                     Identifier: suggestion.Identifier, Publication: suggestion.Publication,
                     ExactPublicationDate: suggestion.ExactPublicationDate));
+        if (suppressionReason is null && rendered?.HasSubjectAndBody != true)
+        {
+            suppressionReason = "template_blank";
+        }
+        var status = suppressionReason is null ? "pending" : "suppressed";
 
         await using var command = new SqlCommand(
             """

@@ -53,6 +53,26 @@ public sealed class PatronEmailTemplateRendererTests
     }
 
     [TestMethod]
+    [DataRow(null, "1234", "")]
+    [DataRow("012345678X", "00001234", "ISBN No.: 012345678X\nLibrary card no.: ••••1234\n")]
+    public void AbbreviatedLabelsDisappearOnlyForStandaloneMissingDetails(string? identifier, string barcode, string details)
+    {
+        var patron = new PatronSnapshot(7, barcode, null, null, null, null, null, 2, 2, "Library Two", null);
+        var template = new EffectiveEmailTemplate("suggestion_submitted", "Notice",
+            "First\nISBN No.: {{identifier}}\nLibrary card no.: {{maskedBarcode}}\nLast\n" +
+            "Keep this. ISBN No.: {{identifier}}\nSee ISBN No.: {{identifier}} below.\n" +
+            "{{title}} No.: {{identifier}}\nOther no.: {{unsupported}}");
+
+        var mail = PatronEmailTemplateRenderer.Render(template, patron, "Item", null, "Print", barcode,
+            Request with { Identifier = identifier });
+
+        var expected = $"First\n{details}Last\nKeep this. ISBN No.: {identifier}\nSee ISBN No.: {identifier} below.\n" +
+            $"Item No.: {identifier}\nOther no.: {{{{unsupported}}}}";
+        Assert.AreEqual(expected, mail.BodyText);
+        Assert.AreEqual(expected.Replace("\n", "<br>").Replace("•", "&#x2022;"), mail.BodyHtml);
+    }
+
+    [TestMethod]
     [DataRow("")]
     [DataRow(" 1234 ")]
     [DataRow("1")]

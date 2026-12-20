@@ -1042,6 +1042,10 @@ public sealed partial class TitleRequestMutationService(
         {
             suppressionReason = "mail_not_configured";
         }
+        else if (suppressionReason is null && !rendered.HasSubjectAndBody)
+        {
+            suppressionReason = "template_blank";
+        }
         var now = timeProvider.GetUtcNow().UtcDateTime;
         var outbox = new EmailOutbox
         {
@@ -1106,6 +1110,10 @@ public sealed partial class TitleRequestMutationService(
         else if (suppressionReason is null && !transportConfigured)
         {
             suppressionReason = "mail_not_configured";
+        }
+        else if (suppressionReason is null && !rendered.HasSubjectAndBody)
+        {
+            suppressionReason = "template_blank";
         }
         var now = timeProvider.GetUtcNow().UtcDateTime;
         var outbox = new EmailOutbox
