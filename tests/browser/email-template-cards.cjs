@@ -2,6 +2,7 @@
 const assert = require('node:assert/strict');
 const { isReadRequest } = require('../acceptance/helpers/staff-queue.cjs');
 const { decideConfirmation } = require('./confirmation.cjs');
+const patronPlaceholders = require('./patron-email-placeholders.cjs');
 
 async function geometry(card, stacked) {
   const result = await card.evaluate(node => {
@@ -204,7 +205,7 @@ async function verifyEmailTemplateCards({ page, scan, report }) {
     });
     await trigger.focus(); await trigger.press('Enter');
     const popup = page.locator('#email-submit-subject-placeholders');
-    const keys = ['name', 'title', 'author', 'format', 'barcode', 'firstName', 'lastName'];
+    const keys = patronPlaceholders.suggestion_submitted;
     await verifyOptions(popup, keys);
     assert.equal(await popup.locator('button').first().evaluate(node => node === document.activeElement), true);
     await page.keyboard.press('Tab');
@@ -352,7 +353,7 @@ async function verifyEmailTemplateCards({ page, scan, report }) {
     assert.equal(await page.locator('#app-status').textContent(), '', 'Correcting Subject clears its matching shell validation notice.');
     for (const role of ['subject', 'body']) {
       await verifyFieldPicker(added.locator(`.template-${role}`),
-        [...keys, 'libraryName', 'requestId', 'submissionDate', 'patronPortalUrl'], `email-template-additional-${role}-forced-colors`);
+        patronPlaceholders.rejected, `email-template-additional-${role}-forced-colors`);
     }
     for (const [name, width, height] of [['email-template-additional-desktop', 1280, 900], ['email-template-additional-mobile', 390, 844]]) {
       await page.setViewportSize({ width, height });

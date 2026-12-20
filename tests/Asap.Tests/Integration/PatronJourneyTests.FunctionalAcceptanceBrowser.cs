@@ -146,8 +146,15 @@ public sealed partial class PatronJourneyTests
             await using var verify = await contexts.CreateDbContextAsync();
             var requests = await verify.TitleRequests.AsNoTracking().Where(item =>
                 item.LibraryOrganizationId == library).OrderBy(item => item.Id).ToArrayAsync();
-            CollectionAssert.AreEquivalent(new[] { "Acceptance Committed", "Acceptance Unknown",
-                    "Acceptance Old Identity", "Acceptance Current Config", "Acceptance Recovered" },
+            var recipients = new Dictionary<string, string>
+            {
+                ["Acceptance Committed"] = "acceptance1@example.org",
+                ["Acceptance Unknown"] = "acceptance2@example.org",
+                ["Acceptance Old Identity"] = "acceptance1@example.org",
+                ["Acceptance Current Config"] = "acceptance3@example.org",
+                ["Acceptance Recovered"] = "acceptance3@example.org"
+            };
+            CollectionAssert.AreEquivalent(recipients.Keys.ToArray(),
                 requests.Select(item => item.Title).ToArray(),
                 "Failures, repeated clicks, refresh and lost acknowledgements must not create extra requests.");
             var committed = requests.Single(item => item.Title == "Acceptance Committed");
@@ -211,9 +218,13 @@ public sealed partial class PatronJourneyTests
             Assert.HasCount(5, sender.Envelopes, "Re-delivery of a definitive recorded send must not send twice.");
             foreach (var request in requests)
             {
-                var delivered = sender.Envelopes.Single(item => item.Subject.Contains(request.Title, StringComparison.Ordinal));
+                var outbox = outboxes.Single(item => item.TitleRequestId == request.Id);
+                var delivered = sender.Envelopes.Single(item => item.OutboxId == outbox.Id);
+                Assert.AreEqual($"We received your suggestion • Request #{request.Id}", delivered.Subject);
+                Assert.AreEqual(recipients[request.Title], request.Email);
                 Assert.AreEqual(request.Email, delivered.ToAddress);
                 StringAssert.Contains(delivered.BodyText!, request.Title);
+                StringAssert.Contains(delivered.BodyHtml!, request.Title);
             }
             Assert.AreEqual(5, await verify.EmailOutbox.AsNoTracking().CountAsync(item =>
                 item.OrganizationId == library && item.MessageKind == "confirmation" &&

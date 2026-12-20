@@ -203,32 +203,39 @@ VALUES
      N'Hello {{name}},' + @paragraph +
         N'Thank you for suggesting {{title}} by {{author}} in {{format}} format. Our collection development team has received your request and will review it.' + @paragraph +
         N'Thank you for helping us shape the library collection.',
-     N'Suggestion received: {{title}}',
+     N'We received your suggestion • Request #{{requestId}}',
      N'Hello {{name}},' + @paragraph +
-        N'Thank you for your suggestion. We received your request for the following item.' + @paragraph +
-        N'Title: {{title}} by {{author}}' + @lf + N'Format: {{format}}' + @paragraph +
-        N'Our collection development team will review your suggestion.'),
+        N'Thank you for suggesting a purchase. {{libraryName}} received your request on {{submissionDate}}. Our staff will review it.' + @paragraph +
+        N'{{title}} by {{author}}' + @lf + N'Format: {{format}}' + @lf +
+        N'Automatic hold requested: {{autoHold}}' + @lf + N'Preferred pickup location: {{preferredPickupLocation}}' + @paragraph +
+        N'If you contact us about this suggestion, please mention request #{{requestId}}.' + @paragraph +
+        N'Visit the suggestion portal: {{patronPortalUrl}}'),
     (N'purchase_approved', N'Purchase approved', 20,
      N'Purchase approved: {{title}}',
      N'Hello {{name}},' + @paragraph +
         N'Good news. The library has approved your suggestion for purchase: {{title}} by {{author}} in {{format}} format.' + @paragraph +
         N'This request is now awaiting ordering and cataloging.' + @paragraph +
         N'Thank you for your suggestion.',
-     N'Purchase approved: {{title}}',
+     N'We’re adding your suggestion to the collection • Request #{{requestId}}',
      N'Hello {{name}},' + @paragraph +
-        N'The library has approved your suggestion for purchase.' + @paragraph +
-        N'Title: {{title}} by {{author}}' + @lf + N'Format: {{format}}' + @paragraph +
-        N'The item is awaiting ordering and cataloging.'),
-    (N'already_owned', N'Already owned', 30,
-     N'{{title}} is already available',
+        N'Thank you for your suggestion! {{libraryName}} plans to purchase this item. It may take some time before it appears in the catalog.' + @paragraph +
+        N'{{title}} by {{author}}' + @lf + N'Format: {{format}}' + @lf +
+        N'Automatic hold requested: {{autoHold}}' + @paragraph +
+        N'If you have questions, please mention request #{{requestId}}.'),
+    (N'already_owned_pending', N'Already owned — Pending hold', 30, NULL, NULL,
+     N'Already owned or on order • Request #{{requestId}}',
      N'Hello {{name}},' + @paragraph +
-        N'Thank you for suggesting {{title}} by {{author}} in {{format}} format.' + @paragraph +
-        N'The library already owns this title or has it on order.' + @paragraph +
-        N'Thank you for using the library''s suggestion service.',
-     N'Already owned or on order: {{title}}',
+        N'Thank you for your suggestion. {{libraryName}} already owns this item or has it on order.' + @paragraph +
+        N'{{title}} by {{author}}' + @lf + N'Format: {{format}}' + @lf + N'ISBN/UPC: {{identifier}}' + @paragraph +
+        N'We’ll try to place a hold for you. If the hold is confirmed, we’ll send you a separate email.' + @paragraph +
+        N'If you meant a different edition or format, please contact us and mention request #{{requestId}}.'),
+    (N'already_owned_closed', N'Already owned — Closed without hold', 35, NULL, NULL,
+     N'Already owned or on order • Request #{{requestId}}',
      N'Hello {{name}},' + @paragraph +
-        N'Thank you for your suggestion. The library already owns this title or has it on order.' + @paragraph +
-        N'Title: {{title}} by {{author}}' + @lf + N'Format: {{format}}'),
+        N'Thank you for your suggestion. {{libraryName}} already owns this item or has it on order.' + @paragraph +
+        N'{{title}} by {{author}}' + @lf + N'Format: {{format}}' + @lf + N'ISBN/UPC: {{identifier}}' + @paragraph +
+        N'We closed your suggestion without placing a hold. If you’d like a hold, please check the library catalog or contact us.' + @paragraph +
+        N'If you meant a different edition or format, please contact us and mention request #{{requestId}}.'),
     (N'hold_placed', N'Hold placed', 40,
      N'Hold placed for {{title}}',
      N'Hello {{name}},' + @paragraph +
@@ -338,11 +345,85 @@ VALUES
         N'Age of oldest task (days): {{oldestAdditionalCopyDays}}' + @lf +
         N'View additional-copy tasks: {{additionalCopiesQueueUrl}}');
 
+-- Consume the original key atomically. Its absence means the split has finished,
+-- even when a library later resets (and deletes) just one of its overrides.
+SET XACT_ABORT ON;
+BEGIN TRANSACTION;
+DECLARE @ownedId bigint = (
+    SELECT Id FROM [asap].[EmailTemplate] WITH (UPDLOCK, HOLDLOCK)
+    WHERE OrganizationId = 1 AND TemplateKey = N'already_owned'
+);
+IF @ownedId IS NOT NULL
+BEGIN
+    DECLARE @ownedStock bit = 0;
+    SELECT @ownedStock = 1
+    FROM [asap].[EmailTemplate] AS t
+    CROSS JOIN (VALUES
+        (N'{{title}} is already available', N'Hello {{name}},' + @paragraph +
+            N'Thank you for suggesting {{title}} by {{author}} in {{format}} format.' + @paragraph +
+            N'The library already owns this title or has it on order.' + @paragraph +
+            N'Thank you for using the library''s suggestion service.'),
+        (N'Already owned or on order: {{title}}', N'Hello {{name}},' + @paragraph +
+            N'Thank you for your suggestion. The library already owns this title or has it on order.' + @paragraph +
+            N'Title: {{title}} by {{author}}' + @lf + N'Format: {{format}}')
+    ) AS historical(Subject, Body)
+    WHERE t.Id = @ownedId AND t.IsHidden = 0 AND t.SortOrder = 30
+      AND CONVERT(varbinary(max), t.TemplateKey) = CONVERT(varbinary(max), N'already_owned')
+      AND CONVERT(varbinary(max), t.DisplayName) = CONVERT(varbinary(max), N'Already owned')
+      AND CONVERT(varbinary(max), t.SubjectTemplate) = CONVERT(varbinary(max), historical.Subject)
+      AND CONVERT(varbinary(max), t.BodyTemplate) = CONVERT(varbinary(max), historical.Body)
+      AND DATALENGTH(t.TemplateKey) = DATALENGTH(N'already_owned')
+      AND DATALENGTH(t.DisplayName) = DATALENGTH(N'Already owned')
+      AND DATALENGTH(t.SubjectTemplate) = DATALENGTH(historical.Subject)
+      AND DATALENGTH(t.BodyTemplate) = DATALENGTH(historical.Body);
+
+    -- Keep an administrator's raw name on both records. The editor labels identify the outcomes.
+    UPDATE d SET DisplayName = t.DisplayName
+    FROM @emailDefaults AS d CROSS JOIN [asap].[EmailTemplate] AS t
+    WHERE t.Id = @ownedId AND d.TemplateKey IN (N'already_owned_pending', N'already_owned_closed')
+      AND (t.DisplayName IS NULL OR DATALENGTH(t.DisplayName) <> DATALENGTH(N'Already owned')
+        OR CONVERT(varbinary(max), t.DisplayName) <> CONVERT(varbinary(max), N'Already owned'));
+
+    INSERT INTO [asap].[EmailTemplate]
+        (OrganizationId, TemplateKey, DisplayName, SubjectTemplate, BodyTemplate, IsHidden, IsCustom, SortOrder)
+    SELECT 1, d.TemplateKey, d.DisplayName,
+        CASE WHEN @ownedStock = 1 THEN d.Subject ELSE t.SubjectTemplate END,
+        CASE WHEN @ownedStock = 1 THEN d.Body ELSE t.BodyTemplate END, t.IsHidden, 0, d.SortOrder
+    FROM [asap].[EmailTemplate] AS t CROSS JOIN @emailDefaults AS d
+    WHERE t.Id = @ownedId AND d.TemplateKey = N'already_owned_closed';
+    DECLARE @closedId bigint = SCOPE_IDENTITY();
+
+    INSERT INTO [asap].[EmailTemplate]
+        (OrganizationId, TemplateKey, SourceTemplateId, DisplayName, SubjectTemplate, BodyTemplate, IsHidden, IsCustom, SortOrder)
+    SELECT OrganizationId, N'already_owned_closed', @closedId, DisplayName, SubjectTemplate, BodyTemplate, IsHidden, 0, SortOrder
+    FROM [asap].[EmailTemplate] WHERE SourceTemplateId = @ownedId;
+
+    UPDATE t SET TemplateKey = d.TemplateKey, DisplayName = d.DisplayName,
+        SubjectTemplate = CASE WHEN @ownedStock = 1 THEN d.Subject ELSE t.SubjectTemplate END,
+        BodyTemplate = CASE WHEN @ownedStock = 1 THEN d.Body ELSE t.BodyTemplate END
+    FROM [asap].[EmailTemplate] AS t CROSS JOIN @emailDefaults AS d
+    WHERE t.Id = @ownedId AND d.TemplateKey = N'already_owned_pending';
+    UPDATE [asap].[EmailTemplate] SET TemplateKey = N'already_owned_pending' WHERE SourceTemplateId = @ownedId;
+END;
+COMMIT TRANSACTION;
+
 UPDATE t SET SubjectTemplate = d.Subject, BodyTemplate = d.Body
 FROM [asap].[EmailTemplate] AS t
 JOIN @emailDefaults AS d ON t.TemplateKey = d.TemplateKey
 CROSS APPLY (
     SELECT d.PriorSubject, d.PriorBody
+    UNION ALL
+    SELECT N'Suggestion received: {{title}}', N'Hello {{name}},' + @paragraph +
+        N'Thank you for your suggestion. We received your request for the following item.' + @paragraph +
+        N'Title: {{title}} by {{author}}' + @lf + N'Format: {{format}}' + @paragraph +
+        N'Our collection development team will review your suggestion.'
+    WHERE d.TemplateKey = N'suggestion_submitted'
+    UNION ALL
+    SELECT N'Purchase approved: {{title}}', N'Hello {{name}},' + @paragraph +
+        N'The library has approved your suggestion for purchase.' + @paragraph +
+        N'Title: {{title}} by {{author}}' + @lf + N'Format: {{format}}' + @paragraph +
+        N'The item is awaiting ordering and cataloging.'
+    WHERE d.TemplateKey = N'purchase_approved'
     UNION ALL
     SELECT N'Hold placed for {{title}}', N'Hello {{name}},' + @paragraph +
         N'A hold has been placed on your card ({{barcode}}).' + @paragraph +

@@ -144,7 +144,7 @@ async function flush() {
       emails: { fromAddress: 'system@example.org', fromName, templates: [template] },
       patronCodeChoices: [],
       autoClaimStaff: [],
-      templatePlaceholders: ['name', 'title'],
+      templatePlaceholders: { suggestion_submitted: ['name', 'title'], rejected: ['name', 'title'] },
       staffTemplateDefinitions
     });
     global.fetch = async (url, options = {}) => {

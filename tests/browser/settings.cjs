@@ -13,6 +13,7 @@ const { verifyInheritanceInteractions } = require('./settings-inheritance-intera
 const { verifySettingsDraftBlockers } = require('./settings-draft-blockers.cjs');
 const { contrast, focusProof, settingsLayout } = require('./settings-accessibility.cjs');
 const settingsSpacingRecorder = require('./settings-spacing.cjs');
+const patronPlaceholders = require('./patron-email-placeholders.cjs');
 
 function parseArguments(argv) {
   if (![5, 6, 8].includes(argv.length)) {
@@ -1554,9 +1555,7 @@ async function runCampaign2Editor(page, axeSource, args, report, saveSettings, r
     await openCard(card); return card;
   };
   const titleButton = () => page.locator('.template-placeholder-picker:popover-open [data-placeholder-key="title"]');
-  const patronKeys = ['name', 'title', 'author', 'format', 'barcode', 'firstName', 'lastName'];
-  const rejectionKeys = [...patronKeys, 'libraryName', 'requestId', 'submissionDate', 'patronPortalUrl'];
-  const holdKeys = [...rejectionKeys, 'maskedBarcode', 'pickupLocation'];
+  const { rejected: rejectionKeys, hold_placed: holdKeys } = patronPlaceholders;
   const tokenKeys = () => page.locator('.template-placeholder-picker:popover-open [data-placeholder-key]')
     .evaluateAll(buttons => buttons.map(button => button.dataset.placeholderKey));
   const openPicker = async control => {
@@ -1826,12 +1825,14 @@ async function runCampaign2Editor(page, axeSource, args, report, saveSettings, r
   } else {
     await page.locator('#settings-nav-templates').click();
     const initial = await read('system');
-    assert.deepEqual([...initial.templatePlaceholders].sort(), [...holdKeys].sort(),
-      'The UI catalog must remain aligned with the actual patron renderer capability contract.');
-    assert.equal(await page.locator('#settings-template-editor section[aria-labelledby="patron-email-templates-title"] [data-template-toggle][aria-expanded="false"]').count(), 7,
-      'The five Patron built-in and two existing Additional cards start collapsed.');
+    assert.deepEqual(Object.keys(initial.templatePlaceholders).sort(), Object.keys(patronPlaceholders).sort());
+    for (const [key, tokens] of Object.entries(patronPlaceholders)) {
+      assert.deepEqual([...initial.templatePlaceholders[key]].sort(), [...tokens].sort(), key);
+    }
+    assert.equal(await page.locator('#settings-template-editor section[aria-labelledby="patron-email-templates-title"] [data-template-toggle][aria-expanded="false"]').count(), 8,
+      'The six Patron built-in and two existing Additional cards start collapsed.');
     await openPicker(page.locator('#email-submit-subject'));
-    assert.deepEqual(await tokenKeys(), patronKeys);
+    assert.deepEqual(await tokenKeys(), patronPlaceholders.suggestion_submitted);
     for (const key of ['rejection:template_1', 'rejection:template_3']) {
       assert.equal(await (await row(key)).locator('.template-key').count(), 0);
     }

@@ -1514,10 +1514,7 @@ public sealed partial class PatronJourneyTests : PolarisProtocolTestSupport
     [TestMethod]
     public async Task DacpacSeedsPinnedSubmissionEmailTemplate()
     {
-        const string expectedBody =
-            "Hello {{name}},\n\n" +
-            "Thank you for your suggestion. We received your request for the following item.\n\n" +
-            "Title: {{title}} by {{author}}\nFormat: {{format}}\n\nOur collection development team will review your suggestion.";
+        var expected = Email.BuiltInEmailTemplateExpectations.All.Single(row => row.Key == "suggestion_submitted");
         await using var connection = new SqlConnection(databaseConnectionString);
         await connection.OpenAsync();
         await using var command = connection.CreateCommand();
@@ -1529,8 +1526,8 @@ public sealed partial class PatronJourneyTests : PolarisProtocolTestSupport
             """;
         await using var reader = await command.ExecuteReaderAsync();
         Assert.IsTrue(await reader.ReadAsync());
-        Assert.AreEqual("Suggestion received: {{title}}", reader.GetString(0));
-        Assert.AreEqual(expectedBody, reader.GetString(1));
+        Assert.AreEqual(expected.Subject, reader.GetString(0));
+        Assert.AreEqual(expected.Body, reader.GetString(1));
     }
 
     [TestMethod]

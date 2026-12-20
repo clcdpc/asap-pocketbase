@@ -141,6 +141,7 @@ public sealed partial class PatronSuggestionService
             currentConfiguration,
             cancellationToken);
 
+        var createdUtc = timeProvider.GetUtcNow().UtcDateTime;
         long requestId;
         await using (var insert = new SqlCommand(
             """
@@ -161,7 +162,7 @@ public sealed partial class PatronSuggestionService
             connection,
             transaction))
         {
-            Add(insert, "@now", SqlDbType.DateTime2, timeProvider.GetUtcNow().UtcDateTime);
+            Add(insert, "@now", SqlDbType.DateTime2, createdUtc);
             Add(insert, "@libraryOrganizationId", SqlDbType.Int, currentConfiguration.OrganizationId);
             Add(insert, "@patronOrganizationId", SqlDbType.Int, patron.PatronOrganizationId);
             Add(insert, "@staffLibraryOrganizationIdCreatedBy", SqlDbType.Int, creationActor.StaffLibraryOrganizationId);
@@ -231,6 +232,8 @@ public sealed partial class PatronSuggestionService
                 connection,
                 transaction,
                 requestId,
+                createdUtc,
+                selectedBranch.Label,
                 patron,
                 currentSuggestion,
                 currentConfiguration,
@@ -312,6 +315,7 @@ public sealed partial class PatronSuggestionService
             configuration,
             cancellationToken);
 
+        var createdUtc = timeProvider.GetUtcNow().UtcDateTime;
         long requestId;
         await using (var insert = new SqlCommand(
             """
@@ -334,7 +338,7 @@ public sealed partial class PatronSuggestionService
             connection,
             transaction))
         {
-            Add(insert, "@now", SqlDbType.DateTime2, timeProvider.GetUtcNow().UtcDateTime);
+            Add(insert, "@now", SqlDbType.DateTime2, createdUtc);
             Add(insert, "@libraryOrganizationId", SqlDbType.Int, configuration.OrganizationId);
             Add(insert, "@patronOrganizationId", SqlDbType.Int, patron.PatronOrganizationId);
             Add(insert, "@staffLibraryOrganizationIdCreatedBy", SqlDbType.Int, creationActor.StaffLibraryOrganizationId);
@@ -408,6 +412,8 @@ public sealed partial class PatronSuggestionService
                 connection,
                 transaction,
                 requestId,
+                createdUtc,
+                selectedBranch.Label,
                 patron,
                 suggestion,
                 configuration,
@@ -1259,6 +1265,8 @@ public sealed partial class PatronSuggestionService
         SqlConnection connection,
         SqlTransaction transaction,
         long requestId,
+        DateTime createdUtc,
+        string preferredPickupLocation,
         PatronSnapshot patron,
         ValidatedSuggestion suggestion,
         EffectivePatronConfiguration configuration,
@@ -1271,7 +1279,6 @@ public sealed partial class PatronSuggestionService
             configuration.SubmissionTemplate,
             recipientDomainPolicy,
             emailTransportReadiness);
-        var status = suppressionReason is null ? "pending" : "suppressed";
         var rendered = configuration.SubmissionTemplate is null
             ? null
             : PatronEmailTemplateRenderer.Render(
@@ -1280,7 +1287,18 @@ public sealed partial class PatronSuggestionService
                 suggestion.Title,
                 suggestion.Author,
                 suggestion.Format.Label,
-                patron.Barcode);
+                patron.Barcode,
+                new PatronEmailRequestValues(configuration.OrganizationId, configuration.OrganizationName,
+                    configuration.IsActive, configuration.Email.StaffApplicationUrl, requestId,
+                    PatronEmailRequestValues.LocalDate(createdUtc, businessTimeZone),
+                    AutoHold: suggestion.AutoHold, PreferredPickupLocation: preferredPickupLocation,
+                    Identifier: suggestion.Identifier, Publication: suggestion.Publication,
+                    ExactPublicationDate: suggestion.ExactPublicationDate));
+        if (suppressionReason is null && rendered?.HasSubjectAndBody != true)
+        {
+            suppressionReason = "template_blank";
+        }
+        var status = suppressionReason is null ? "pending" : "suppressed";
 
         await using var command = new SqlCommand(
             """
