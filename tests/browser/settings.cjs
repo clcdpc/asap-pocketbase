@@ -355,8 +355,44 @@ async function verifyTemplateResetOnlyDrafts(page, args, report, saveSettings, r
       assert.equal(row.subject, null); assert.equal(Object.hasOwn(row, 'body'), false);
     }
     report.templateResetKeepsSiblingPinsAndRawRows = true;
+
+    const templateKey = keys[1], sourceTemplateId = sources[1].id;
+    const additional = data => lineage(data).find(item => item.sourceTemplateId === sourceTemplateId);
+    const message = page.locator('#settings-message'), status = page.locator('#app-status');
+    const repin = async (resetSelector, field, value) => {
+      const row = await open(templateKey);
+      await row.locator(resetSelector + ' .settings-use-system').press('Enter');
+      const pending = await message.textContent();
+      assert.match(pending, /using the System value is pending/);
+      assert.equal(await status.textContent(), pending);
+      await page.locator('#settings-reset-trigger').click();
+      await page.locator('#settings-reset-individual').click();
+      const key = await row.locator(resetSelector).getAttribute('data-settings-reset-key');
+      await page.locator(`[data-reset-choice="${key}"]`).click();
+      assert.match(await status.textContent(), /reset is already pending/);
+      await row.locator(field).fill(value);
+      assert.equal(await message.textContent(), '');
+      assert.equal(await status.textContent(), '');
+    };
+    const saveRepin = async (before, changes) => {
+      assert.deepEqual(lineage(await read(args.scopeId)), lineage(before), 'Editing must not change a stored override.');
+      assert.deepEqual(await saveSettings(), { orgId: args.scopeId, version: before.version, workflow: {}, patron: {}, email: {},
+        templates: [{ templateKey, sourceTemplateId, ...changes }] });
+      const after = await read(args.scopeId);
+      const saved = additional(after);
+      assert.notEqual(saved.version, additional(before).version);
+      assert.deepEqual(saved, { ...additional(before), ...changes, version: saved.version });
+      assert.deepEqual(custom(after), owned);
+      return after;
+    };
+    await repin('[data-template-status="body"]', '.template-body', 'Temporary edit');
+    const systemBody = `Later system body ${templateKey}`;
+    await card(templateKey).locator('.template-body').fill(systemBody);
+    const equalPin = await saveRepin(acceptedAfter, { body: systemBody });
+    await repin('[data-template-item-status]', '.template-subject', 'New Library subject');
+    await saveRepin(equalPin, { subject: 'New Library subject', body: null, displayName: null, enabled: true });
+
     // SQL identifies an override by its System source and a library custom template by key.
-    const templateKey = keys[1];
     await post(args.scopeId, [{ templateKey, isCustom: true, displayName: 'Same key', subject: 'Owned', body: 'Own body' }]);
     await reload();
     const together = await read(args.scopeId);
@@ -1667,23 +1703,59 @@ async function runCampaign2Editor(page, axeSource, args, report, saveSettings, r
       const pinned = 'Library {{submissionCount}}';
       await weeklySubject.fill(pinned);
       assert.deepEqual((await saveSettings()).templates, [{ ...lineage, subject: pinned }]);
-      assert.equal((await readOverride()).subject, pinned);
+      const pinnedRow = await readOverride();
+      assert.equal(pinnedRow.subject, pinned);
       await openCard(weeklySubject);
       assert.equal(await weeklySubject.inputValue(), pinned);
+
+      const resetField = async role => {
+        await weekly.locator(`[data-template-status="${role}"] .settings-use-system`).press('Enter');
+        const notice = await page.locator('#settings-message').textContent();
+        assert.match(notice, new RegExp(role + ': using the System value is pending'));
+        assert.equal(await page.locator('#app-status').textContent(), notice);
+      };
+      const checkPin = async (field, value) => {
+        await field.fill(value);
+        assert.equal(await page.locator('#settings-message').textContent(), '');
+        assert.equal(await page.locator('#app-status').textContent(), '');
+      };
+      const replacement = 'Pinned {{recipientName}}';
+      await resetField('subject');
+      await checkPin(weeklySubject, replacement);
+      await resetField('body');
+      const systemBody = await weeklyBody.inputValue();
+      assert.equal(systemBody, weeklySource.body.replace(/\r\n?/g, '\n'));
+      await checkPin(weeklyBody, 'Temporary edit');
+      await weeklyBody.fill(systemBody);
+      assert.equal(posts.length, 2);
+      assert.deepEqual(await readOverride(), pinnedRow);
+      assert.deepEqual((await saveSettings()).templates, [{ ...lineage, subject: replacement, body: systemBody }]);
+      const repinned = await readOverride();
+      assert.equal(repinned.subject, replacement);
+      assert.equal(repinned.body, systemBody);
+
+      await openCard(weeklyBody);
+      await resetField('body');
+      await checkPin(weeklyBody, validBody);
+      assert.equal(posts.length, 3);
+      assert.deepEqual((await saveSettings()).templates, [{ ...lineage, body: validBody }]);
+      assert.equal((await readOverride()).body, validBody);
+      await openCard(weeklySubject);
+      assert.equal(await weeklySubject.inputValue(), replacement);
       await weeklySubject.fill(originalSubject);
       await save.click();
       assert.match(await correction.textContent(), /unsupported placeholder {{naïve}}/);
-      assert.equal(posts.length, 2, 'Retyping the displayed System text proposes an invalid pin.');
+      assert.equal(posts.length, 4, 'Retyping the displayed System text proposes an invalid pin.');
       await weekly.locator('[data-template-status="subject"] .settings-use-system').press('Enter');
       assert.equal(await weeklySubject.inputValue(), originalSubject);
       assert.equal(await weeklySubject.getAttribute('aria-invalid'), null);
       assert.equal(await weeklySubject.getAttribute('aria-describedby'), subjectHelp);
       assert.equal(await correction.textContent(), '');
       assert.match(await page.locator('#settings-message').textContent(), /pending.*Save settings/);
-      assert.equal(posts.length, 2);
+      assert.equal(posts.length, 4);
       assert.deepEqual((await saveSettings()).templates, [{ ...lineage, subject: null }]);
       assert.equal((await readOverride()).subject, null);
-      assert.equal(posts.length, 3);
+      assert.equal(posts.length, 5);
     }
     const current = (await read(scope)).stored.configuredSystem.templates.find(item => item.id === weeklySource.id);
     assert.equal(current.subject, weeklySource.subject);
