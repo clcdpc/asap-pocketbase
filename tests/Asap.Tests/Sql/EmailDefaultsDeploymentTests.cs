@@ -112,7 +112,8 @@ public sealed partial class EmailDefaultsDeploymentTests
                     new DateTime(2026, 11, 5), new DateTime(2026, 11, 12), 1,
                     [new StaffEmailSummaryItem("9007199254740993", 2, "Sample <Title>", "Writer & Editor", null, false, "suggestion")],
                     1, [new StaffEmailSummaryItem("9007199254740994", 2, "Purchase", "Creator", null, false, "outstanding_purchase")],
-                    1, [new StaffEmailSummaryItem("9007199254740995", 2, "Copy", "Creator", "123456", true, "additional_copies")]));
+                    1, [new StaffEmailSummaryItem("9007199254740995", 2, "Copy", "Creator", "123456", true, "additional_copies")],
+                    new(1, 0, 12), new(0, 1, 0)));
             }
             else
             {

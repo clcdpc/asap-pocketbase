@@ -27,7 +27,9 @@ public sealed partial class PatronJourneyTests
 
         var weekly = key == StaffEmailTemplateCatalog.WeeklySummary;
         string Body(string wording) => weekly
-            ? "Orders: {{purchaseCount}}\n" + wording + ": {{submissionQueueUrl}}"
+            ? "Orders: {{purchaseCount}}. Suggestions: {{submissionCount}}/{{myAssignedSubmissionCount}}/{{unassignedSubmissionCount}}/{{oldestSubmissionDays}}. " +
+                "Tasks: {{additionalCopyCount}}/{{myAssignedAdditionalCopyCount}}/{{unassignedAdditionalCopyCount}}/{{oldestAdditionalCopyDays}}\n" +
+                wording + ": {{submissionQueueUrl}}"
             : "Written by: {{author}}\nMedia: {{format}}\n" + wording + ": {{requestUrl}}";
         var libraryLabel = "Library & staff: " + label;
         await using var context = await factory.Services.GetRequiredService<IDbContextFactory<AsapDbContext>>().CreateDbContextAsync();
@@ -56,14 +58,15 @@ public sealed partial class PatronJourneyTests
                 ? StaffEmailTemplateRenderer.RenderWeekly(template, new StaffEmailWeeklyValues(
                     2, staffUrl, "Casey Staff", "Library Two", new DateTime(2026, 11, 5), new DateTime(2026, 11, 12),
                     1, [new(requestId, 2, "Example title", null, null, false, "suggestion")],
-                    0, [], 1, [new(taskId, 2, "Example copy", null, "123456", true, "additional_copies")]))
+                    0, [], 1, [new(taskId, 2, "Example copy", null, "123456", true, "additional_copies")],
+                    new(1, 0, 12), new(0, 1, 0)))
                 : StaffEmailTemplateRenderer.RenderRequest(template, new StaffEmailRequestValues(
                     2, staffUrl, "Casey Staff", "Morgan Staff", "Casey Staff", "Library Two", requestId,
                     task ? taskId : null, stage, task ? "123456" : null, "Example title", null, "Print"));
             var url = weekly ? staffUrl + "?stage=submitted&scope=2"
                 : task ? staffUrl + "?request=9007199254740994&stage=additional_copies&scope=2"
                 : staffUrl + "?request=9007199254740993&stage=" + stage + "&scope=2";
-            var detail = weekly ? "Orders: 0" : "Media: Print";
+            var detail = weekly ? "Orders: 0. Suggestions: 1/1/0/12. Tasks: 1/0/1/0" : "Media: Print";
             Assert.AreEqual("Notice for Casey Staff", delivery.Subject);
             Assert.AreEqual($"{detail}\n{wording}: {url}", delivery.BodyText);
             Assert.AreEqual($"{detail}<br><a href=\"{url.Replace("&", "&amp;")}\">{wording.Replace("&", "&amp;")}</a>", delivery.BodyHtml);

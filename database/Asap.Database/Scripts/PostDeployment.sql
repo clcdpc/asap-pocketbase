@@ -320,12 +320,22 @@ VALUES
         N'New submissions' + @lf + N'{{submissionCount}} active requests' + @lf + N'Five most recent:' + @lf + N'{{submissionItems}}' + @lf + N'View new submissions: {{submissionQueueUrl}}' + @paragraph +
         N'Approved purchases without bibs' + @lf + N'{{purchaseCount}} active requests' + @lf + N'Five most recent:' + @lf + N'{{purchaseItems}}' + @lf + N'View purchases awaiting BIBs: {{purchaseQueueUrl}}' + @paragraph +
         N'Additional copies' + @lf + N'{{additionalCopyCount}} open tasks' + @lf + N'Five most recent:' + @lf + N'{{additionalCopyItems}}' + @lf + N'View additional copies: {{additionalCopiesQueueUrl}}',
-     N'Weekly ASAP summary: {{submissionCount}} new, {{purchaseCount}} awaiting BIBs, {{additionalCopyCount}} additional copies',
+     N'ASAP weekly summary • {{libraryName}}',
      N'Hello {{recipientName}},' + @paragraph +
-        N'Here is the weekly action summary for {{libraryName}}.' + @lf + N'Business period: {{periodStart}} through {{periodEnd}}' + @paragraph +
-        N'New submissions' + @lf + N'Active requests: {{submissionCount}}' + @lf + N'Recent items (up to five):' + @lf + N'{{submissionItems}}' + @lf + N'View new submissions: {{submissionQueueUrl}}' + @paragraph +
-        N'Purchases awaiting BIBs' + @lf + N'Active requests: {{purchaseCount}}' + @lf + N'Recent items (up to five):' + @lf + N'{{purchaseItems}}' + @lf + N'View purchases awaiting BIBs: {{purchaseQueueUrl}}' + @paragraph +
-        N'Additional copies' + @lf + N'Open tasks: {{additionalCopyCount}}' + @lf + N'Recent items (up to five):' + @lf + N'{{additionalCopyItems}}' + @lf + N'View Additional copies: {{additionalCopiesQueueUrl}}');
+        N'Week ending {{periodEnd}} • {{libraryName}}' + @lf +
+        N'These counts include open items from earlier weeks.' + @paragraph +
+        N'Suggestions awaiting review: {{submissionCount}}' + @lf +
+        N'Assigned to you: {{myAssignedSubmissionCount}}' + @lf +
+        N'Unassigned: {{unassignedSubmissionCount}}' + @lf +
+        N'Age of oldest suggestion (days): {{oldestSubmissionDays}}' + @lf +
+        N'View suggestions: {{submissionQueueUrl}}' + @paragraph +
+        N'Purchases awaiting BIBs: {{purchaseCount}}' + @lf +
+        N'View purchases: {{purchaseQueueUrl}}' + @paragraph +
+        N'Open additional-copy tasks: {{additionalCopyCount}}' + @lf +
+        N'Assigned to you: {{myAssignedAdditionalCopyCount}}' + @lf +
+        N'Unassigned: {{unassignedAdditionalCopyCount}}' + @lf +
+        N'Age of oldest task (days): {{oldestAdditionalCopyDays}}' + @lf +
+        N'View additional-copy tasks: {{additionalCopiesQueueUrl}}');
 
 UPDATE t SET SubjectTemplate = d.Subject, BodyTemplate = d.Body
 FROM [asap].[EmailTemplate] AS t
@@ -341,6 +351,14 @@ CROSS APPLY (
         N'If we add this item, we will place a hold for you automatically and send another update.' + @paragraph +
         N'Thank you for helping us shape the library collection.'
     WHERE d.TemplateKey = N'suggestion_submitted'
+    UNION ALL
+    SELECT N'Weekly ASAP summary: {{submissionCount}} new, {{purchaseCount}} awaiting BIBs, {{additionalCopyCount}} additional copies',
+        N'Hello {{recipientName}},' + @paragraph +
+        N'Here is the weekly action summary for {{libraryName}}.' + @lf + N'Business period: {{periodStart}} through {{periodEnd}}' + @paragraph +
+        N'New submissions' + @lf + N'Active requests: {{submissionCount}}' + @lf + N'Recent items (up to five):' + @lf + N'{{submissionItems}}' + @lf + N'View new submissions: {{submissionQueueUrl}}' + @paragraph +
+        N'Purchases awaiting BIBs' + @lf + N'Active requests: {{purchaseCount}}' + @lf + N'Recent items (up to five):' + @lf + N'{{purchaseItems}}' + @lf + N'View purchases awaiting BIBs: {{purchaseQueueUrl}}' + @paragraph +
+        N'Additional copies' + @lf + N'Open tasks: {{additionalCopyCount}}' + @lf + N'Recent items (up to five):' + @lf + N'{{additionalCopyItems}}' + @lf + N'View Additional copies: {{additionalCopiesQueueUrl}}'
+    WHERE d.TemplateKey = N'staff_weekly_summary'
 ) AS historical(Subject, Body)
 WHERE t.OrganizationId = 1 AND t.SourceTemplateId IS NULL AND t.IsCustom = 0 AND t.IsHidden = 0
   AND t.SortOrder = d.SortOrder

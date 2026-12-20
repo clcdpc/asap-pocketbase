@@ -91,12 +91,12 @@ public sealed partial class WorkflowProcessingService
                           (item.Status == RequestStatus.Suggestion ||
                            item.Status == RequestStatus.OutstandingPurchase && item.BibId == null))
             .Select(item => new WeeklyTitleSnapshot(item.Id, item.LibraryOrganizationId, item.Status,
-                item.Title, item.Author, item.CreatedUtc, item.UpdatedUtc))
+                item.Title, item.Author, item.CreatedUtc, item.UpdatedUtc, item.ClaimedByStaffUserId))
             .ToListAsync(cancellationToken);
         var copyRequests = await readContext.AdditionalCopyRequests.AsNoTracking()
             .Where(item => organizationIds.Contains(item.LibraryOrganizationId) && item.Status == "open")
             .Select(item => new WeeklyCopySnapshot(item.Id, item.LibraryOrganizationId,
-                item.Title, item.Author, item.BibId, item.CreatedUtc))
+                item.Title, item.Author, item.BibId, item.CreatedUtc, item.ClaimedByStaffUserId))
             .ToListAsync(cancellationToken);
         var systemSettings = await readContext.SystemSettings.AsNoTracking()
             .SingleOrDefaultAsync(item => item.OrganizationId == LibraryScope.SystemOrganizationId, cancellationToken);
@@ -119,7 +119,7 @@ public sealed partial class WorkflowProcessingService
                 ? scopeOrganizationId ?? LibraryScope.SystemOrganizationId : authorizationOrganizationId;
             if (!summariesByDataScope.TryGetValue(dataScopeOrganizationId, out var summary))
             {
-                summary = PrepareWeeklySummary(titleRequests, copyRequests, dataScopeOrganizationId);
+                summary = PrepareWeeklySummary(titleRequests, copyRequests, dataScopeOrganizationId, localNow.Date);
                 summariesByDataScope.Add(dataScopeOrganizationId, summary);
             }
             if (summary.Submissions.Count == 0 && summary.Purchases.Count == 0 && summary.Copies.Count == 0)
@@ -213,11 +213,13 @@ public sealed partial class WorkflowProcessingService
                         periodStartLocal,
                         periodEndLocal,
                         summary.Submissions.Count,
-                        summary.Submissions.Examples.Select(ToEmailSummaryItem).ToArray(),
+                        summary.Submissions.Examples,
                         summary.Purchases.Count,
-                        summary.Purchases.Examples.Select(ToEmailSummaryItem).ToArray(),
+                        summary.Purchases.Examples,
                         summary.Copies.Count,
-                        summary.Copies.Examples.Select(ToEmailSummaryItem).ToArray()));
+                        summary.Copies.Examples,
+                        summary.SubmissionWorkload.ForRecipient(recipient.Id),
+                        summary.CopyWorkload.ForRecipient(recipient.Id)));
                 var primaryAddress = StaffEmail.TryNormalize(recipient.NotificationEmail, out var primary)
                     ? primary : null;
                 var additionalAddress = StaffEmail.TryNormalize(recipient.WeeklyActionSummaryEmail, out var additional)
@@ -590,16 +592,23 @@ public sealed partial class WorkflowProcessingService
         _ => ""
     };
     private sealed record WeeklyTitleSnapshot(long Id, int LibraryOrganizationId, string Status,
-        string Title, string? Author, DateTime CreatedUtc, DateTime UpdatedUtc);
+        string Title, string? Author, DateTime CreatedUtc, DateTime UpdatedUtc, long? ClaimedByStaffUserId);
     private sealed record WeeklyCopySnapshot(long Id, int LibraryOrganizationId,
-        string Title, string? Author, int BibId, DateTime CreatedUtc);
-    private sealed record WeeklySummaryCategory(int Count, IReadOnlyList<WeeklySummaryItem> Examples);
-    private sealed record WeeklySummaryData(WeeklySummaryCategory Submissions, WeeklySummaryCategory Purchases, WeeklySummaryCategory Copies);
+        string Title, string? Author, int BibId, DateTime CreatedUtc, long? ClaimedByStaffUserId);
+    private sealed record WeeklySummaryCategory(int Count, IReadOnlyList<StaffEmailSummaryItem> Examples);
+    private sealed record WeeklySummaryData(WeeklySummaryCategory Submissions, WeeklySummaryCategory Purchases,
+        WeeklySummaryCategory Copies, WeeklyWorkload SubmissionWorkload, WeeklyWorkload CopyWorkload);
 
-    private static WeeklySummaryData PrepareWeeklySummary(
+    private sealed record WeeklyWorkload(IReadOnlyDictionary<long, int> Assigned, int Unassigned, int? OldestDays)
+    {
+        public StaffEmailWorkload ForRecipient(long staffId) => new(Assigned.GetValueOrDefault(staffId), Unassigned, OldestDays);
+    }
+
+    private WeeklySummaryData PrepareWeeklySummary(
         IReadOnlyList<WeeklyTitleSnapshot> titles,
         IReadOnlyList<WeeklyCopySnapshot> copyRequests,
-        int organizationId)
+        int organizationId,
+        DateTime localRunDate)
     {
         var scopedTitles = titles.Where(item => organizationId == LibraryScope.SystemOrganizationId ||
             item.LibraryOrganizationId == organizationId).ToArray();
@@ -609,28 +618,48 @@ public sealed partial class WorkflowProcessingService
             item.LibraryOrganizationId == organizationId).ToArray();
         return new WeeklySummaryData(
             new WeeklySummaryCategory(submissions.Length, submissions.OrderByDescending(item => item.CreatedUtc)
-                .ThenByDescending(item => item.Id).Take(5).Select(item => new WeeklySummaryItem(
+                .ThenByDescending(item => item.Id).Take(5).Select(item => new StaffEmailSummaryItem(
                     item.Id.ToString(System.Globalization.CultureInfo.InvariantCulture), item.LibraryOrganizationId,
                     item.Title, item.Author, null, false, RequestStatus.Suggestion)).ToArray()),
             new WeeklySummaryCategory(purchases.Length, purchases.OrderByDescending(item => item.UpdatedUtc)
-                .ThenByDescending(item => item.Id).Take(5).Select(item => new WeeklySummaryItem(
+                .ThenByDescending(item => item.Id).Take(5).Select(item => new StaffEmailSummaryItem(
                     item.Id.ToString(System.Globalization.CultureInfo.InvariantCulture), item.LibraryOrganizationId,
                     item.Title, item.Author, null, false, RequestStatus.OutstandingPurchase)).ToArray()),
             new WeeklySummaryCategory(copies.Length, copies.OrderByDescending(item => item.CreatedUtc)
-                .ThenByDescending(item => item.Id).Take(5).Select(item => new WeeklySummaryItem(
+                .ThenByDescending(item => item.Id).Take(5).Select(item => new StaffEmailSummaryItem(
                     item.Id.ToString(System.Globalization.CultureInfo.InvariantCulture), item.LibraryOrganizationId,
                     item.Title, item.Author, item.BibId.ToString(System.Globalization.CultureInfo.InvariantCulture),
-                    true, "additional_copies")).ToArray()));
+                    true, "additional_copies")).ToArray()),
+            PrepareWorkload(submissions.Select(item => (item.CreatedUtc, item.ClaimedByStaffUserId)), localRunDate),
+            PrepareWorkload(copies.Select(item => (item.CreatedUtc, item.ClaimedByStaffUserId)), localRunDate));
     }
 
-    private static StaffEmailSummaryItem ToEmailSummaryItem(WeeklySummaryItem item) => new(
-        item.Id,
-        item.LibraryOrganizationId,
-        item.Title,
-        item.Author,
-        item.BibId,
-        item.IsAdditionalCopy,
-        item.Stage);
+    private WeeklyWorkload PrepareWorkload(IEnumerable<(DateTime CreatedUtc, long? StaffId)> items, DateTime localRunDate)
+    {
+        var assigned = new Dictionary<long, int>();
+        var unassigned = 0;
+        DateTime? oldestUtc = null;
+        foreach (var (createdUtc, staffId) in items)
+        {
+            if (staffId is long id)
+            {
+                assigned[id] = assigned.GetValueOrDefault(id) + 1;
+            }
+            else
+            {
+                unassigned++;
+            }
+            if (oldestUtc is null || createdUtc < oldestUtc)
+            {
+                oldestUtc = createdUtc;
+            }
+        }
+        // A deferred occurrence can see work created after its original reporting date.
+        int? oldestDays = oldestUtc is DateTime oldest
+            ? Math.Max(0, (localRunDate - TimeZoneInfo.ConvertTimeFromUtc(oldest, businessTimeZone).Date).Days)
+            : null;
+        return new WeeklyWorkload(assigned, unassigned, oldestDays);
+    }
 
     private static bool IsWeeklyRecipientRoleAllowed(StaffUser recipient, int authorizationOrganizationId) =>
         StaffEligibilityService.IsAssignmentEligible(recipient, authorizationOrganizationId);

@@ -164,7 +164,7 @@ public sealed class StaffEmailTemplateRendererTests
             "Total: {{submissionCount}}\nView suggestions: {{submissionQueueUrl}}\nView purchases: {{purchaseQueueUrl}}\n" +
             "View additional-copy tasks: {{additionalCopiesQueueUrl}}\n\nRecent: {{submissionItems}}", false);
         var summary = new StaffEmailWeeklyValues(LibraryScope.SystemOrganizationId, "https://staff.example.org/staff/",
-            null, null, new DateTime(2026, 11, 5), new DateTime(2026, 11, 12), 0, [], 0, [], 0, []);
+            null, null, new DateTime(2026, 11, 5), new DateTime(2026, 11, 12), 0, [], 0, [], 0, [], new(0, 0, null), new(0, 0, null));
 
         var weekly = StaffEmailTemplateRenderer.RenderWeekly(template, summary);
         Assert.AreEqual("Total: 0\nView suggestions: https://staff.example.org/staff/?stage=submitted&scope=system\n" +
@@ -263,6 +263,40 @@ public sealed class StaffEmailTemplateRendererTests
     }
 
     [TestMethod]
+    public void WeeklyWorkloadIsWeeklyOnlyAndOmitsMissingStandaloneAgesWithoutLosingZerosOrProse()
+    {
+        const string counts = "{{myAssignedSubmissionCount}}/{{unassignedSubmissionCount}} " +
+            "{{myAssignedAdditionalCopyCount}}/{{unassignedAdditionalCopyCount}}";
+        const string ages = "{{oldestSubmissionDays}}/{{oldestAdditionalCopyDays}}";
+        var template = new EffectiveStaffEmailTemplate(StaffEmailTemplateCatalog.WeeklySummary, counts + " age " + ages,
+            counts + "\nFirst & oldest:\t{{oldestSubmissionDays}} \nTask waiting: {{oldestAdditionalCopyDays}}\n" +
+            "{{oldestAdditionalCopyDays}}\n\nAges: " + ages + "\nSee {{oldestSubmissionDays}} days.", false);
+        Assert.IsNull(StaffEmailTemplateCatalog.FindUnsupportedPlaceholder(template.TemplateKey, template.Subject));
+        foreach (var other in StaffEmailTemplateCatalog.Definitions.Where(item => item.Key != template.TemplateKey))
+        {
+            foreach (var token in (counts + " " + ages).Split(' ', '/'))
+            {
+                Assert.AreEqual(token.Trim('{', '}'), StaffEmailTemplateCatalog.FindUnsupportedPlaceholder(other.Key, token));
+            }
+        }
+        var summary = new StaffEmailWeeklyValues(2, null, null, null, new DateTime(2026, 11, 5), new DateTime(2026, 11, 12),
+            0, [], 1, [], 0, [], new(0, 0, null), new(0, 0, null));
+        var mail = StaffEmailTemplateRenderer.RenderWeekly(template, summary);
+        Assert.AreEqual("0/0 0/0 age /", mail.Subject);
+        Assert.AreEqual("0/0 0/0\n\nAges: /\nSee  days.", mail.BodyText);
+        Assert.AreEqual("0/0 0/0<br><br>Ages: /<br>See  days.", mail.BodyHtml);
+
+        var populated = StaffEmailTemplateRenderer.RenderWeekly(template, summary with
+        {
+            SubmissionCount = 9, SubmissionWorkload = new(2, 3, 25),
+            AdditionalCopyCount = 6, AdditionalCopyWorkload = new(1, 4, 0)
+        });
+        Assert.AreEqual("2/3 1/4 age 25/0", populated.Subject);
+        Assert.AreEqual("2/3 1/4\nFirst & oldest:\t25 \nTask waiting: 0\n0\n\nAges: 25/0\nSee 25 days.", populated.BodyText);
+        Assert.AreEqual("2/3 1/4<br>First &amp; oldest:&#x9;25 <br>Task waiting: 0<br>0<br><br>Ages: 25/0<br>See 25 days.", populated.BodyHtml);
+    }
+
+    [TestMethod]
     public void WeeklyTemplatesUseDataScopeAndKeepPerItemTypeLibraryAndLargeIdLinks()
     {
         var template = new EffectiveStaffEmailTemplate(
@@ -284,7 +318,8 @@ public sealed class StaffEmailTemplateRendererTests
             PurchaseCount: 2,
             PurchaseItems: [new(overlappingId, 3, "Purchase title", "Creator", null, false, RequestStatus.OutstandingPurchase)],
             AdditionalCopyCount: 3,
-            AdditionalCopyItems: [new(overlappingId, 2, "Copy title", null, "123456", true, "additional_copies")]);
+            AdditionalCopyItems: [new(overlappingId, 2, "Copy title", null, "123456", true, "additional_copies")],
+            SubmissionWorkload: new(2, 1, 9), AdditionalCopyWorkload: new(1, 1, 0));
 
         var rendered = StaffEmailTemplateRenderer.RenderWeekly(template, summary);
 
@@ -312,7 +347,8 @@ public sealed class StaffEmailTemplateRendererTests
         var empty = StaffEmailTemplateRenderer.RenderWeekly(template, summary with
         {
             SubmissionCount = 0, SubmissionItems = [], PurchaseCount = 0, PurchaseItems = [],
-            AdditionalCopyCount = 0, AdditionalCopyItems = []
+            AdditionalCopyCount = 0, AdditionalCopyItems = [],
+            SubmissionWorkload = new(0, 0, null), AdditionalCopyWorkload = new(0, 0, null)
         });
         StringAssert.Contains(empty.BodyText, "\nNone\nNone\nNone\n");
         StringAssert.Contains(empty.BodyHtml, "<br>None<br>None<br>None<br>");
