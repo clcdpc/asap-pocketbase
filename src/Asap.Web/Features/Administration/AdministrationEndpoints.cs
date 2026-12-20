@@ -183,15 +183,16 @@ public static class AdministrationEndpoints
         }
 
         // Only settings come from storage. Patron and request values are synthetic.
-        if (input.TemplateKey is "suggestion_submitted" or "purchase_approved" or "already_owned" or "rejected")
+        if (input.TemplateKey is "suggestion_submitted" or "purchase_approved" or "already_owned" or "rejected" or "hold_placed")
         {
             var patron = new PatronSnapshot(7, "00000000000000", null, "Alex", "Reader", null, null, 2, 2, "Library Two", null);
             return Results.Json(PatronEmailTemplateRenderer.Render(
                 new EffectiveEmailTemplate(input.TemplateKey, input.Subject, input.Body),
                 patron, "Example title", null, "Video Game", patron.Barcode,
-                input.TemplateKey == "rejected"
+                input.TemplateKey is "rejected" or "hold_placed"
                     ? new PatronEmailRequestValues(2, "Library Two", true, "https://example.org/staff/",
-                        9007199254740993, new DateOnly(2026, 11, 5))
+                        9007199254740993, new DateOnly(2026, 11, 5),
+                        input.TemplateKey == "hold_placed" ? "North Branch" : null)
                     : null));
         }
         var definition = StaffEmailTemplateCatalog.Find(input.TemplateKey);

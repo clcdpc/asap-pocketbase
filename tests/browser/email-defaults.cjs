@@ -67,6 +67,41 @@ async function main() {
     await page.locator('#settings-message').filter({ hasText: /^Settings saved\./ }).waitFor();
     report.saves++;
   }
+  async function checkHoldPreview(system) {
+    const hold = field('hold_placed');
+    const body = hold.locator('textarea');
+    const draft = await body.inputValue();
+    const render = hold.getByRole('button', { name: 'Preview email formats' });
+    const html = hold.locator('.settings-template-delivered-html');
+    const plain = hold.locator('.settings-template-delivered-text');
+    const reminder = 'Please wait for your pickup notice before visiting the library.';
+    const expectedBody = 'Hello Alex Reader,\n\nLibrary Two has confirmed your hold.\n\n' + reminder +
+      '\n\nExample title\nFormat: Video Game\nLibrary card: ••••0000\nRequest #9007199254740993' +
+      (system ? '' : '\n\nAlex Reader');
+    await render.click();
+    await plain.waitFor();
+    assert.equal(await plain.textContent(), expectedBody);
+    assert.equal(await html.textContent(), expectedBody.replaceAll('\n', ''));
+    assert.equal(await html.locator('strong').textContent(), reminder);
+    if (system) {
+      assert.doesNotMatch(await hold.locator('.settings-template-preview').innerText(), /00000000000000|North Branch/);
+    }
+    await body.fill('Confirmed at ');
+    const insert = hold.locator('.template-placeholder-trigger').nth(1);
+    await insert.focus();
+    await insert.press('Enter');
+    const picker = hold.locator('.template-placeholder-picker:popover-open');
+    assert.match(await picker.locator('[data-placeholder-key="maskedBarcode"]').innerText(), /recommended/i);
+    await picker.locator('[data-placeholder-key="pickupLocation"]').press('Enter');
+    assert.equal(await body.inputValue(), 'Confirmed at {{pickupLocation}}');
+    assert.equal(await hold.locator('.settings-template-preview-body').textContent(), 'Confirmed at North Branch');
+    await render.click();
+    await plain.waitFor();
+    assert.equal(await plain.textContent(), 'Confirmed at North Branch');
+    assert.equal(await html.textContent(), 'Confirmed at North Branch');
+    assert.equal(await html.locator('strong').count(), 0);
+    await body.fill(draft);
+  }
   async function scan(name) {
     await page.evaluate(axe);
     const violations = await page.evaluate(async () => (await axe.run()).violations
@@ -122,6 +157,7 @@ async function main() {
   }
   try {
     await open('system');
+    await checkHoldPreview(true);
     for (const item of patronExpected) {
       assert.equal(await field(item.key).locator('input[type=text]').inputValue(), item.subject);
       assert.equal(await field(item.key).locator('textarea').inputValue(), item.body);
@@ -199,6 +235,7 @@ async function main() {
     }
     await scan('system-desktop');
     await open(library);
+    await checkHoldPreview(false);
     for (const item of patronExpected) {
       assert.equal(await field(item.key).locator('input[type=text]').inputValue(), item.subject + ' {{barcode}}');
       assert.equal(await field(item.key).locator('textarea').inputValue(), item.body + '\n\n{{firstName}} {{lastName}}');
