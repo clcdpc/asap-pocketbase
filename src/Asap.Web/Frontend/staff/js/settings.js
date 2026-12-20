@@ -11,7 +11,7 @@ import { createEmailTestController } from './email-test.js';
 import { confirmAction, controlSnapshot } from './confirmation.js';
 import { byDisplayLabel } from './display-order.js';
 import { focusInheritancePreview, inheritanceStatus, openSettingEditor } from './settings-inheritance.js';
-import { clean, object, property, meaningful } from './settings-values.js';
+import { clean, object, property, meaningful, hasTemplateText } from './settings-values.js';
 import { isLibraryOrganization, validateOrganizationCatalog } from './settings-organization-catalog.js';
 
 const WORKFLOW_FIELDS = [
@@ -201,7 +201,7 @@ function templateRows(data) {
   return Array.isArray(data?.stored?.templates) ? data.stored.templates : [];
 }
 
-function templateEffectiveRows(data, organizationId, hasText = meaningful) {
+function templateEffectiveRows(data, organizationId) {
   const rows = templateRows(data);
   const system = rows.filter(row => Number(row.organizationId) === 1);
   if (organizationId === 1) return system;
@@ -212,14 +212,14 @@ function templateEffectiveRows(data, organizationId, hasText = meaningful) {
     return {
       ...row,
       organizationId,
-      displayName: hasText(override?.displayName) ? override.displayName : row.displayName,
+      displayName: hasTemplateText(override?.displayName) ? override.displayName : row.displayName,
       overrideId: override?.id,
       subject: staffTemplate
         ? override?.subject !== null && override?.subject !== undefined ? override.subject : row.subject
-        : hasText(override?.subject) ? override.subject : row.subject,
+        : hasTemplateText(override?.subject) ? override.subject : row.subject,
       body: staffTemplate
         ? override?.body !== null && override?.body !== undefined ? override.body : row.body
-        : hasText(override?.body) ? override.body : row.body,
+        : hasTemplateText(override?.body) ? override.body : row.body,
       enabled: override?.enabled === false ? false : row.enabled,
       sourceTemplateId: override ? String(row.id) : null,
       overridden: Boolean(override)
@@ -706,7 +706,12 @@ export function createSettingsController({
 
   const placeholders = createEmailTemplatePlaceholders({
     root, panel: root.querySelector('#settings-templates'), listen,
-    staffTemplateValue: (key, role, value) => builtinTemplateField(key, role, value).effective,
+    templateValue: (owner, role, value) => {
+      if (owner.matches('.settings-template-row')) return domainEditors.templateValue(owner, role, value);
+      const key = owner.dataset.templateKey;
+      if (!state.baselineTemplates.has(key)) return value;
+      return builtinTemplateField(key, role, value).effective;
+    },
     renderEmail: (body, signal) => authorizedJson('/api/asap/staff/settings/email-preview', {
       method: 'POST', body: { ...body, orgId: state.scope }, signal
     }),
@@ -1853,7 +1858,7 @@ export function createSettingsController({
 
   function draftChanged(event) {
     const target = event?.target;
-    if (target === dom.staffShowInactive || isPickerSearch(target)) return;
+    if (target === dom.staffShowInactive || isPickerSearch(target) || target?.closest?.('.settings-template-preview')) return;
     if (commonAuthorsReveal) syncCommonAuthorsOptions();
     drafts.touch(target);
     if (event?.resetLabel) drafts.touch();
@@ -2340,8 +2345,6 @@ export function createSettingsController({
         display: { subject: document.getElementById(subjectId).value, body: document.getElementById(bodyId).value }
       });
       const fieldset = root.querySelector(`[data-template-key="${key}"]`);
-      fieldset.dataset.templateInheritedSubject = inherited.subject || '';
-      fieldset.dataset.templateInheritedBody = inherited.body || '';
       document.getElementById(subjectId).disabled = false;
       document.getElementById(bodyId).disabled = false;
       for (const [role, id] of [['subject', subjectId], ['body', bodyId]]) {
@@ -2389,13 +2392,10 @@ export function createSettingsController({
     if (!select) return;
     const selected = clean(property(workflow, 'outstandingTimeoutRejectionTemplateId'));
     const inherited = isSystem() ? null : clean(inheritedScalar('workflow', 'outstandingTimeoutRejectionTemplateId'));
-    // Resolve overrides using the raw .NET whitespace rules in EffectiveRejectionTemplate.
-    // JavaScript trim would discard U+FEFF and count U+0085 as content.
-    const hasText = value => typeof value === 'string' && /\P{White_Space}/u.test(value);
     // Only after inheritance can EmailSubject or EmailBodyText turn an explicit value blank.
-    const usable = templateEffectiveRows(data, organizationId(), hasText).filter(({ enabled, subject, body }) =>
+    const usable = templateEffectiveRows(data, organizationId()).filter(({ enabled, subject, body }) =>
       enabled !== false && typeof subject === 'string' && typeof body === 'string' &&
-      hasText(subject.replace(/\p{Control}/gu, '')) && hasText(body.replaceAll('\\n', '\n')));
+      hasTemplateText(subject.replace(/\p{Control}/gu, '')) && hasTemplateText(body.replaceAll('\\n', '\n')));
     const useDefault = 'Use default Rejected template';
     const suppressed = 'Default Rejected template unavailable — No email will be sent';
     const useSystem = 'Use system selection';
@@ -3647,7 +3647,8 @@ export function createSettingsController({
     const baseline = state.baselineTemplates.get(key);
     const intent = state.templateIntents.get(`${key}.${role}`);
     if (isSystem() ? value !== baseline.display[role] : intent === 'pin') {
-      return { effective: value, write: value };
+      const inherit = !isSystem() && !key.startsWith('staff_') && !hasTemplateText(value);
+      return { effective: inherit ? baseline.inherited[role] ?? '' : value, write: value };
     }
     if (intent === 'reset' && baseline.effective.overridden) {
       return { effective: baseline.inherited[role] ?? '', write: null };

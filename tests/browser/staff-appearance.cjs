@@ -454,7 +454,7 @@ async function verifyAppearanceNativeZoom({ baseURL, library, staffIds, headers,
       });
       context.on('request', request => {
         const pathname = new URL(request.url()).pathname;
-        if (!isReadRequest(request)) {
+        if (!isReadRequest(request, new URL(baseURL).origin)) {
           report.writes.push({ method: request.method(), path: pathname });
         }
       });

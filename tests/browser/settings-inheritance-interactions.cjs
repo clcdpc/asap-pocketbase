@@ -1,6 +1,7 @@
 'use strict';
 const assert = require('node:assert/strict');
 const { decideConfirmation } = require('./confirmation.cjs');
+const { isEmailPreview } = require('../acceptance/helpers/staff-queue.cjs');
 
 // Runs inside the production GET/editor/POST journey. Only the temporary long
 // System references are saved; the tested Library edits must all be discarded.
@@ -186,6 +187,7 @@ async function verifyCustomizationDiscovery(page, args, report, ready, scan, sav
   const badge = '.settings-customized';
   const writes = [];
   const record = request => {
+    if (isEmailPreview(request, args.baseOrigin)) return;
     if (!['GET', 'HEAD'].includes(request.method()) && new URL(request.url()).pathname.startsWith('/api/asap/staff/settings')) {
       writes.push(request.postDataJSON());
     }
@@ -239,6 +241,9 @@ async function verifyCustomizationDiscovery(page, args, report, ready, scan, sav
     assert.equal(await card.locator('[data-template-toggle]').getAttribute('aria-expanded'), 'true');
     assert.equal(await active(resetSubject), true);
     assert.equal(await resetSubject.evaluate(node => node.matches(':focus-visible')), true);
+    await card.locator('.settings-template-delivered-html').waitFor();
+    assert.equal(await active(resetSubject), true);
+    assert.equal(await card.locator('.settings-template-preview-subject').textContent(), 'Library reminder for Casey Staff');
     assert.equal((await read(scope)).version, accepted.version);
     assert.deepEqual(writes, [], 'Opening and choosing a target are read-only.');
     await resetSubject.press('Enter');
@@ -440,7 +445,7 @@ async function verifyLogoReset(page, args, report, ready, saveSettings, { read, 
   const writes = [];
   const record = request => {
     const path = new URL(request.url()).pathname;
-    if (request.method() === 'POST' && path.startsWith('/api/asap/staff/settings')) writes.push(path);
+    if (!isEmailPreview(request, args.baseOrigin) && request.method() === 'POST' && path.startsWith('/api/asap/staff/settings')) writes.push(path);
   };
   assert.equal((await read('system')).stored.configuredSystem.branding.hasLogo, false,
     'This fixture starts without a system image.');

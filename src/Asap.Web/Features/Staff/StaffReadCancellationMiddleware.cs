@@ -15,7 +15,10 @@ public sealed class StaffReadCancellationMiddleware(RequestDelegate next)
             HttpMethods.IsPost(request.Method) &&
             (path == "/api/asap/staff/title-requests/queue" || path == "/api/asap/staff/search" ||
              path == "/api/asap/staff/bib-lookup");
-        if (!queueRead)
+        // Editing can retire a preview during authentication or its settings read.
+        var previewRead = request.Method == HttpMethods.Post && path.Value == "/api/asap/staff/settings/email-preview" &&
+            !request.QueryString.HasValue;
+        if (!queueRead && !previewRead)
         {
             await next(context);
             return;

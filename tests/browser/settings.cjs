@@ -429,7 +429,7 @@ async function verifyTemplateResetOnlyDrafts(page, args, report, saveSettings, r
   }
 }
 
-async function verifyRejectionEmailRecovery(page, library, staffId, ready) {
+async function verifyRejectionEmailRecovery(page, library, staffId, ready, origin) {
   const workflow = page.locator('#settings-nav-workflow');
   const row = page.locator(`.settings-staff-row[data-staff-id="${staffId}"]`);
   const rosterToggle = row.locator('.settings-staff-summary');
@@ -442,7 +442,7 @@ async function verifyRejectionEmailRecovery(page, library, staffId, ready) {
   const template = email.locator('#outstanding-timeout-rejection-template-id');
   const ownership = template.locator('..').locator('.settings-inheritance-status');
   const writes = [];
-  const record = request => { if (!isReadRequest(request)) writes.push(request.url()); };
+  const record = request => { if (!isReadRequest(request, origin)) writes.push(request.url()); };
   const recover = async (scope, label, control, target) => {
     await page.locator('#settings-nav-staff').click();
     await row.waitFor();
@@ -1523,7 +1523,7 @@ async function verifyRetiredPromotionExclusion(page, saveSettings) {
 }
 
 async function runCampaign2Editor(page, axeSource, args, report, saveSettings, ready) {
-  await verifyEmailTemplateCards({ page, report,
+  await verifyEmailTemplateCards({ page, report, origin: args.baseOrigin,
     scan: (name, fullPage = false) => scan(page, axeSource, args.artifactRoot, report, name, false, fullPage) });
   const library = args.scopeId;
   const read = scope => page.evaluate(async scope => {
@@ -3088,7 +3088,7 @@ async function runSuggestionLimitPlaceholder(page, axeSource, args, report, save
 async function runLibraryParticipation(page, axeSource, args, report, ready, postedPayloads) {
   const writes = [];
   const track = request => {
-    if (!isReadRequest(request) && new URL(request.url()).pathname.startsWith('/api/asap/staff/')) writes.push(request);
+    if (!isReadRequest(request, args.baseOrigin) && new URL(request.url()).pathname.startsWith('/api/asap/staff/')) writes.push(request);
   };
   page.on('request', track);
   const readCatalog = () => page.evaluate(async () => {
@@ -3463,7 +3463,7 @@ async function main() {
     if (args.mode === 'library-metadata') {
       await verifySettingsDraftBlockers(page, args, report, waitForSettingsReady,
         name => scan(page, axeSource, args.artifactRoot, report, name, false, false));
-      await verifyRejectionEmailRecovery(page, args.scopeId, report.draftBlockers.staffIds[0], waitForSettingsReady);
+      await verifyRejectionEmailRecovery(page, args.scopeId, report.draftBlockers.staffIds[0], waitForSettingsReady, args.baseOrigin);
       report.rejectionEmailRecovery = true;
       await page.locator('#settings-nav-templates').click();
       for (const [suffix, subject] of [['a', 'Library duplicate A'], ['b', 'Library duplicate B']]) {

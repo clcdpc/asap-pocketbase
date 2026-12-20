@@ -65,7 +65,7 @@ async function openReviewerBrowser(origin, signal) {
     // takes over. The trusted API bootstrap follows no redirects and installs
     // no identity headers on ordinary requests.
     await context.route('**/*', route => new URL(route.request().url()).origin === origin &&
-      isReadRequest(route.request()) ? route.continue() : route.abort('blockedbyclient'));
+      isReadRequest(route.request(), origin) ? route.continue() : route.abort('blockedbyclient'));
     await authenticateLocal(context, origin);
     // Establish the antiforgery cookie before the page makes its own session request.
     const session = await verifyStaffSession(context, origin);

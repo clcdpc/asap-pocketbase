@@ -25,8 +25,17 @@ fixture(async ({ load, get }) => {
   const response = (body, status = 200) => ({ ok: status === 200, status, json: async () => body });
   const writes = [];
   let requests = 0;
+  const previews = [];
   let read = () => response(structuredClone(settings()));
   global.fetch = async (url, options = {}) => {
+    if (url === '/api/asap/staff/settings/email-preview' && options.method === 'POST') {
+      const draft = JSON.parse(options.body);
+      previews.push(draft);
+      // Literal-only inputs below exercise native control normalization before HTTP.
+      const subject = draft.subject.replace(/\r\n|\r|\n|\u0085/g, ' ').replace(/^\p{White_Space}+|\p{White_Space}+$/gu, '');
+      const bodyText = draft.body.replace(/\r\n|\r|\u0085/g, '\n');
+      return response({ subject, bodyText, bodyHtml: bodyText.replaceAll('\n', '<br>').replaceAll('\uFEFF', '&#xFEFF;') });
+    }
     requests++;
     if (url.endsWith('/session')) return response({ authenticated: true, antiforgeryToken: 'token' });
     if (url.includes('/settings?orgId=2') || url.includes('/settings?orgId=system')) return read();
@@ -535,6 +544,64 @@ fixture(async ({ load, get }) => {
       corrected(subject);
       await saveTemplate({ ...lineage, subject: null });
     }
+  }
+
+  // Inherited display, effective preview and sparse Save use different representations.
+  // Native inputs strip CR/LF from subjects and normalize CRLF in textareas.
+  const patronSettings = settings();
+  patronSettings.templatePlaceholders = { suggestion_submitted: ['title'], hold_placed: ['title'], rejected: ['title'] };
+  read = () => response(structuredClone(patronSettings));
+  for (const [index, key] of ['suggestion_submitted', 'hold_placed', 'rejection:special'].entries()) {
+    const parent = { ...source, id: String(42 + index), templateKey: key, displayName: 'Special',
+      subject: 'System\r\nsubject', body: 'System\r\nbody' };
+    const local = { ...override, id: String(52 + index), templateKey: key, sourceTemplateId: parent.id,
+      subject: '\u0085', body: '\uFEFF' };
+    patronSettings.stored.configuredSystem.templates.push(parent);
+    patronSettings.stored.libraryOverride.templates.push(local);
+    patronSettings.stored.templates.push(parent, local);
+    patronSettings.customizations.selectedTemplateIds.push(local.id);
+    const owner = () => get('[data-template-key="' + key + '"]');
+    const input = role => owner().querySelector('[data-template-field="' + role + '"]');
+    const useSystem = role => owner().querySelector('[data-template-status="' + role + '"] .settings-use-system').click();
+    const check = async (expectedSubject, expectedBody) => {
+      const prior = previews.length;
+      for (let i = 0; i < 100 && previews.length === prior; i++) await new Promise(resolve => setTimeout(resolve, 10));
+      assert.equal(previews.length, prior + 1, key);
+      assert.deepEqual(previews.at(-1), { templateKey: index === 2 ? 'rejected' : key, orgId: '2',
+        subject: expectedSubject, body: expectedBody, completeExample: true });
+    };
+    const prior = writes.length;
+    assert.equal(await controller.load(), true);
+    assert.equal(input('subject').value, 'Systemsubject');
+    assert.equal(input('body').value, '\uFEFF');
+    owner().querySelector('[data-template-toggle]').click();
+    await check(parent.subject, local.body);
+    edit(input('body'), '\u0085');
+    edit(input('subject'), '\uFEFF');
+    await check('\uFEFF', parent.body);
+    useSystem('subject');
+    await check(parent.subject, parent.body);
+    edit(input('subject'), 'Edit');
+    edit(input('subject'), 'Systemsubject');
+    await check('Systemsubject', parent.body);
+    useSystem('body');
+    assert.equal(writes.length, prior);
+    await saveTemplate({ templateKey: key, sourceTemplateId: parent.id, subject: 'Systemsubject', body: null });
+
+    parent.subject = 'Changed parent';
+    local.subject = '\uFEFF';
+    local.body = '\u00a0';
+    assert.equal(await controller.load(), true);
+    owner().querySelector('[data-template-toggle]').click();
+    assert.equal(input('subject').value, '\uFEFF');
+    assert.equal(input('body').value, 'System\nbody');
+    await check(local.subject, parent.body);
+    edit(input('subject'), 'Only subject');
+    edit(input('body'), ' ');
+    await check('Only subject', parent.body);
+    assert.equal(controller.discardDraft(), true);
+    edit(input('subject'), 'Only subject');
+    await saveTemplate({ templateKey: key, sourceTemplateId: parent.id, subject: 'Only subject' });
   }
 
   controller.setStaff({ id: '21', tenantId: 'tenant', objectId: 'super', role: 'super_admin', organizationId: 1 });

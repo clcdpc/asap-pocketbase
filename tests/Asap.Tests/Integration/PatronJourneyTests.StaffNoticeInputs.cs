@@ -29,24 +29,45 @@ public sealed partial class PatronJourneyTests
         using var client = await PolarisQueueClientAsync(await ReadConfiguredSuperAdminAsync());
         const string subject = "Edition {{identifier}}";
         var supportsLeap = templateKey is not ("staff_new_patron_request" or "staff_automatic_assignment");
-        foreach (var orgId in new[] { "system", "2" })
+        var token = TestContext.CancellationToken;
+        await using var db = await ActivityContexts().CreateDbContextAsync(token);
+        var system = await db.SystemSettings.SingleAsync(token);
+        var original = system.LeapBibUrlPattern;
+        try
         {
-            var label = orgId == "system" ? "Catalog" : "Local & staff";
-            var body = "Published: {{publication}}\n" + fields + (supportsLeap ? "\n" + label + ": {{leapBibUrl}}" : "");
-            foreach (var completeExample in new[] { false, true })
+            system.LeapBibUrlPattern = "https://leap.example.org/record/{{bibid}}?id={{bibid}}&view=bib";
+            await db.SaveChangesAsync(token);
+            foreach (var orgId in new[] { "system", "2" })
             {
-                using var response = await client.PostAsJsonAsync("/api/asap/staff/settings/email-preview",
-                    new { templateKey, subject, body, orgId, completeExample }, TestContext.CancellationToken);
-                response.EnsureSuccessStatusCode();
-                var actual = await response.Content.ReadFromJsonAsync<RenderedEmailTemplate>(TestContext.CancellationToken);
-                var details = completeExample ? "Published: October 15, 2026\n" + full : sparse;
-                var leap = supportsLeap && completeExample;
-                Assert.AreEqual("Edition 012345678X", actual!.Subject);
-                Assert.AreEqual(details + (leap ? "\n" + label + ": https://leap.example.org/record/123456?id=123456&view=bib" : ""), actual.BodyText);
-                Assert.AreEqual(details.Replace("\n", "<br>") + (leap
-                    ? $"<br><a href=\"https://leap.example.org/record/123456?id=123456&amp;view=bib\">{label.Replace("&", "&amp;")}</a>"
-                    : ""), actual.BodyHtml);
+                var label = orgId == "system" ? "Catalog" : "Local & staff";
+                var body = "Published: {{publication}}\n" + fields + (supportsLeap ? "\n" + label + ": {{leapBibUrl}}" : "");
+                foreach (var completeExample in new[] { false, true })
+                {
+                    using var response = await client.PostAsJsonAsync("/api/asap/staff/settings/email-preview",
+                        new { templateKey, subject, body, orgId, completeExample }, TestContext.CancellationToken);
+                    response.EnsureSuccessStatusCode();
+                    var actual = await response.Content.ReadFromJsonAsync<RenderedEmailTemplate>(TestContext.CancellationToken);
+                    var details = completeExample ? "Published: October 15, 2026\n" + full : sparse;
+                    var leap = supportsLeap && completeExample;
+                    Assert.AreEqual("Edition 012345678X", actual!.Subject);
+                    Assert.AreEqual(details + (leap ? "\n" + label + ": https://leap.example.org/record/123456?id=123456&view=bib" : ""), actual.BodyText);
+                    Assert.AreEqual(details.Replace("\n", "<br>") + (leap
+                        ? $"<br><a href=\"https://leap.example.org/record/123456?id=123456&amp;view=bib\">{label.Replace("&", "&amp;")}</a>"
+                        : ""), actual.BodyHtml);
+                }
             }
+            system.LeapBibUrlPattern = "https://example.org/no-record";
+            await db.SaveChangesAsync(token);
+            if (supportsLeap)
+            {
+                var omitted = await PreviewDraftAsync(client, "2", true, templateKey, subject, "Before\nRecord: {{leapBibUrl}}\nAfter");
+                Assert.AreEqual(new RenderedEmailTemplate("Edition 012345678X", "Before\nAfter", "Before<br>After"), omitted);
+            }
+        }
+        finally
+        {
+            system.LeapBibUrlPattern = original;
+            await db.SaveChangesAsync();
         }
     }
 

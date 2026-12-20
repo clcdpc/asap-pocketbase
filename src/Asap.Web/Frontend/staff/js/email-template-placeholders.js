@@ -145,17 +145,8 @@ export function supportedPlaceholderKeys(templateKey, usage, advertised, staffDe
   return key && Array.isArray(advertised?.[key]) ? advertised[key] : [];
 }
 
-export function exampleTemplateText(text, templateKey, usage, advertised, staffDefinitions = []) {
-  const definition = staffDefinitions.find(item => item?.templateKey === templateKey);
-  const supported = new Set(supportedPlaceholderKeys(templateKey, usage, advertised, staffDefinitions));
-  const examples = new Map([
-    ...PLACEHOLDERS.map(item => [item.key, item.example]),
-    ...(definition?.placeholders || []).map(item => [item.key, item.example])
-  ]);
-  return String(text ?? '').replace(/{{(\w+)}}/g, (token, key) => supported.has(key) ? examples.get(key) : token);
-}
-
-export function createEmailTemplatePlaceholders({ root, panel, listen, captureContext, isContextCurrent, isActive, renderEmail, staffTemplateValue,
+export function createEmailTemplatePlaceholders({ root, panel, listen, captureContext, isContextCurrent, isActive, renderEmail,
+  templateValue = (owner, role, value) => value,
   onReveal = () => {}, onValidationError = () => {} }) {
   const document = root.ownerDocument;
   const view = document.defaultView;
@@ -247,10 +238,7 @@ export function createEmailTemplatePlaceholders({ root, panel, listen, captureCo
 
   function effectiveText(card, role) {
     const control = card.owner.querySelector(`[data-template-field="${role}"]`);
-    if (!control.value.trim() && identity(card.owner).audience !== 'staff') {
-      return card.owner.dataset[role === 'subject' ? 'templateInheritedSubject' : 'templateInheritedBody'] ?? control.value;
-    }
-    return control.value;
+    return templateValue(card.owner, role, control.value);
   }
 
   function refreshNameQualifiers() {
@@ -293,29 +281,21 @@ export function createEmailTemplatePlaceholders({ root, panel, listen, captureCo
       return text.length > 120 ? `${text.slice(0, 119)}…` : text;
     };
     card.subjectExcerpt.textContent = `Subject: ${excerpt(subject)}`;
-    card.previewSubject.textContent = exampleTemplateText(subject, target.key, target.usage, advertised, [...staffDefinitions.values()]);
-    const namedRejection = target.usage === 'additional' && /^rejection:/i.test(target.key);
-    const exampleBody = namedRejection || target.usage === 'builtin' ? body.replaceAll('\\n', '\n') : body;
-    card.previewBody.textContent = exampleTemplateText(exampleBody, target.key, target.usage, advertised, [...staffDefinitions.values()]);
-    card.renderButton.hidden = !renderEmail || !(namedRejection ||
-      target.usage === 'builtin' && (definitionFor(card) || Array.isArray(advertised[target.key])));
-    card.renderButton.textContent = namedRejection ? 'Preview rejection email formats' : 'Preview email formats';
-    if (card.renderedDraft && (card.renderedDraft.subject !== subject || card.renderedDraft.body !== body ||
-      card.renderedDraft.key !== target.key || card.details.hidden || !isContextCurrent(card.renderedDraft.context))) {
-      card.renderedDraft.controller.abort();
-      card.renderedDraft = null;
-      card.delivery.replaceChildren();
-      card.example.hidden = false;
-    }
-    card.previewHeading.textContent = card.example.hidden ? 'Email preview (example data)' : 'Editing example';
     const keys = supported(card);
-    card.note.textContent = definitionFor(card)
-      ? 'Preview uses synthetic staff and request data. Missing optional values are empty; unsupported placeholders stay visible. No email is sent.'
-      : !keys.length
-      ? 'Editing preview only. Placeholder support and a sending path are not verified for this configured template. Unresolved placeholders remain literal. No email sent.'
-      : namedRejection || target.key === 'rejected'
-        ? 'All listed placeholders work in the subject and body for manual and automatic rejections, including timeouts. No email sent.'
-        : 'Example only, using synthetic data. Unresolved placeholders remain literal; actual values may be blank. No email sent.';
+    const rejection = target.usage === 'additional' || target.key === 'rejected';
+    card.options.hidden = !keys.length;
+    card.note.textContent = !keys.length
+      ? 'Preview unavailable. Placeholder support and a sending path are not verified for this configured template.'
+      : rejection
+        ? 'These placeholders work for manual and automatic rejections, including timeouts. No email is sent.'
+        : 'Fictional example. Missing optional values are empty or omitted. No email is sent.';
+    if (!keys.length || card.details.hidden || !isActive() || !renderEmail) {
+      cancelPreview(card);
+    } else {
+      schedulePreview(card, { templateKey: rejection ? 'rejected' : target.key, subject, body,
+        completeExample: card.scenario.value === 'complete',
+        ...(card.assignment ? { autoAssigned: card.assignment.value === 'assigned' } : {}) }, keys);
+    }
     for (const entry of card.entries) {
       entry.trigger.disabled = !editable(entry) || !keys.length;
       entry.trigger.setAttribute('aria-label', `Insert placeholder into ${target.name} ${entry.role === 'body' ? 'Body' : 'Subject'}`);
@@ -338,43 +318,94 @@ export function createEmailTemplatePlaceholders({ root, panel, listen, captureCo
     }
   }
 
-  async function previewDelivery(card) {
-    card.renderedDraft?.controller.abort();
-    const target = identity(card.owner);
-    const draft = { key: target.key, subject: effectiveText(card, 'subject'), body: effectiveText(card, 'body'),
-      context: captureContext(), controller: new view.AbortController() };
-    card.renderedDraft = draft;
-    card.delivery.textContent = 'Rendering example…';
-    const current = () => card.renderedDraft === draft && isActive() && isContextCurrent(draft.context) &&
-      card.owner.isConnected && !card.details.hidden;
-    try {
-      const mail = await renderEmail({ templateKey: target.usage === 'additional' ? 'rejected' : target.key, subject: draft.subject, body: draft.body },
-        draft.controller.signal);
-      if (!current()) return;
-      // Copy only text, breaks, emphasis and link labels. Example destinations are deliberately inert in Settings.
-      const parsed = new view.DOMParser().parseFromString(mail.bodyHtml, 'text/html');
-      const html = make('p', 'settings-template-delivered-html');
-      for (const child of parsed.body.childNodes) {
-        if (child.nodeName === 'BR') html.append(make('br'));
-        else if (child.nodeName === 'STRONG') html.append(make('strong', '', child.textContent));
-        else if (child.nodeName === 'A') html.append(make('u', '', child.textContent));
-        else html.append(document.createTextNode(child.textContent));
+  function cancelPreview(card) {
+    if (!card?.preview) return;
+    view.clearTimeout(card.preview.timer);
+    card.preview.controller.abort();
+    card.preview = null;
+    card.delivery.replaceChildren();
+    card.previewStatus.textContent = '';
+    card.diagnostics.replaceChildren();
+  }
+
+  function schedulePreview(card, input, keys) {
+    const prior = card.preview;
+    if (prior && isContextCurrent(prior.context) &&
+        Object.keys(input).every(key => prior.input[key] === input[key])) return;
+    cancelPreview(card);
+    const preview = { input, context: captureContext(), controller: new view.AbortController() };
+    card.preview = preview;
+    for (const [label, value] of [['Subject', input.subject], ['Body', input.body]]) {
+      const invalid = new Set();
+      for (const [token, name] of value.matchAll(/{{([^{}]*?)}}|{{[^{}]*|}}/g)) {
+        if (!keys.includes(name)) invalid.add(token);
       }
-      card.example.hidden = true;
-      card.previewHeading.textContent = 'Email preview (example data)';
-      card.delivery.replaceChildren(make('strong', '', 'Subject'), make('p', '', mail.subject),
-        make('strong', '', 'HTML body'), html, make('strong', '', 'Plain-text body'),
-        make('p', 'settings-template-delivered-text', mail.bodyText));
-    } catch (error) {
-      if (current() && !draft.controller.signal.aborted) card.delivery.textContent = error.message || 'Email preview could not be rendered.';
-    } finally {
-      if (card.renderedDraft === draft && !current()) {
-        card.renderedDraft = null;
-        card.delivery.replaceChildren();
-        card.example.hidden = false;
-        card.previewHeading.textContent = 'Editing example';
+      if (invalid.size) {
+        card.diagnostics.append(make('p', '', label + ': Unsupported or unresolved placeholder ' + [...invalid].join(', ')));
       }
     }
+    card.previewStatus.textContent = 'Updating preview…';
+    preview.timer = view.setTimeout(() => previewDelivery(card, preview), 250);
+  }
+
+  function previewHtml(markup) {
+    // Reject other tags before parsing, so even an invalid response cannot load images or frames.
+    if (markup.replace(/<br>|<\/?strong>|<a href="[^"<>]*">|<\/a>/g, '').includes('<')) {
+      throw new Error('Unexpected preview markup.');
+    }
+    // Start inside body. The HTML document parser otherwise discards leading whitespace.
+    const parsed = new view.DOMParser().parseFromString('<body>' + markup, 'text/html');
+    const html = make('p', 'settings-template-delivered-html');
+    for (const child of parsed.body.childNodes) {
+      if (child.nodeName === 'BR') html.append(make('br'));
+      else if (child.nodeName === 'STRONG') html.append(make('strong', '', child.textContent));
+      else if (child.nodeName === 'A') html.append(make('u', '', child.textContent));
+      else html.append(document.createTextNode(child.textContent));
+    }
+    return html;
+  }
+
+  function showFormat(card) {
+    const text = card.format.value === 'text';
+    for (const node of card.delivery.querySelectorAll('.settings-template-delivered-html')) node.hidden = text;
+    for (const node of card.delivery.querySelectorAll('.settings-template-delivered-text')) node.hidden = !text;
+  }
+
+  async function previewDelivery(card, preview) {
+    const current = () => card.preview === preview && isActive() && isContextCurrent(preview.context) &&
+      card.owner.isConnected && !card.details.hidden;
+    if (!current()) return;
+    try {
+      const mail = await renderEmail(preview.input, preview.controller.signal);
+      if (!current()) return;
+      if (![mail?.subject, mail?.bodyHtml, mail?.bodyText].every(value => typeof value === 'string')) {
+        throw new Error('Incomplete preview.');
+      }
+      card.delivery.replaceChildren(make('strong', '', 'Subject'), make('p', 'settings-template-preview-subject', mail.subject),
+        make('strong', '', 'Body'), previewHtml(mail.bodyHtml), make('p', 'settings-template-delivered-text', mail.bodyText));
+      showFormat(card);
+      const blank = [];
+      if (!/\P{White_Space}/u.test(mail.subject)) blank.push('subject');
+      if (!/\P{White_Space}/u.test(mail.bodyText)) blank.push('body');
+      card.previewStatus.textContent = blank.length
+        ? 'This example has a blank ' + blank.join(' and ') + '. A message needs both a subject and a body.'
+        : 'Preview updated.';
+    } catch {
+      if (current()) card.previewStatus.textContent = 'Preview unavailable. Edit the draft or reopen the template to try again.';
+    }
+  }
+
+  function previewOption(card, name, label, choices) {
+    const field = make('label', '', label);
+    const select = make('select', 'settings-template-' + name);
+    for (const [value, text] of choices) {
+      const option = make('option', '', text);
+      option.value = value;
+      select.append(option);
+    }
+    field.append(select);
+    card.options.append(field);
+    return select;
   }
 
   function createEntry(card, control) {
@@ -508,20 +539,25 @@ export function createEmailTemplatePlaceholders({ root, panel, listen, captureCo
     for (const child of children) (child.querySelector('[data-template-field]') ? editor : admin).append(child);
     const preview = make('aside', 'settings-template-preview');
     preview.dataset.settingsIgnore = 'true';
-    card.previewHeading = make('h3', '', 'Editing example');
-    card.previewHeading.id = `${card.details.id}-preview`;
-    preview.setAttribute('aria-labelledby', card.previewHeading.id);
-    card.previewSubject = make('p', 'settings-template-preview-subject');
-    card.previewBody = make('p', 'settings-template-preview-body');
+    const heading = make('h3', '', 'Email preview');
+    heading.id = `${card.details.id}-preview`;
+    preview.setAttribute('aria-labelledby', heading.id);
+    card.options = make('div', 'settings-template-options');
+    card.scenario = previewOption(card, 'scenario', 'Scenario',
+      [['complete', 'Complete example'], ['missing', 'Missing optional information']]);
+    if (owner.dataset.templateKey === 'staff_new_patron_request') {
+      card.assignment = previewOption(card, 'assignment', 'Assignment at submission',
+        [['assigned', 'Auto-assigned'], ['unclaimed', 'Unclaimed']]);
+    }
+    card.format = previewOption(card, 'format', 'Preview format', [['html', 'HTML'], ['text', 'Plain text']]);
+    listen(card.format, 'change', () => showFormat(card));
+    card.previewStatus = make('p', 'field-help settings-template-preview-status');
+    card.previewStatus.setAttribute('role', 'status');
+    card.diagnostics = make('div', 'settings-template-preview-diagnostics');
+    card.diagnostics.setAttribute('aria-live', 'polite');
     card.note = make('p', 'field-help settings-template-preview-note');
-    card.renderButton = make('button', 'secondary-button', 'Preview email formats');
-    card.renderButton.type = 'button';
     card.delivery = make('div', 'settings-template-delivery');
-    card.delivery.setAttribute('aria-live', 'polite');
-    listen(card.renderButton, 'click', () => previewDelivery(card));
-    card.example = make('div', 'settings-template-example');
-    card.example.append(make('strong', '', 'Subject'), card.previewSubject, make('strong', '', 'Body'), card.previewBody);
-    preview.append(card.previewHeading, card.example, card.delivery, card.note, card.renderButton);
+    preview.append(heading, card.options, card.previewStatus, card.diagnostics, card.delivery, card.note);
     card.error = make('p', 'settings-template-error');
     card.error.id = `${card.details.id}-error`;
     card.error.setAttribute('role', 'alert');
@@ -568,7 +604,7 @@ export function createEmailTemplatePlaceholders({ root, panel, listen, captureCo
 
   function contentError(owner, control, allowed) {
     const role = control.dataset.templateField;
-    const value = allowed ? staffTemplateValue(owner.dataset.templateKey, role, control.value) : control.value;
+    const value = allowed ? templateValue(owner, role, control.value) : control.value;
     // .NET IsNullOrWhiteSpace counts U+0085 as whitespace and U+FEFF as content.
     const blank = allowed ? /^\p{White_Space}*$/u.test(value) : !value.trim();
     if (blank) {
@@ -602,6 +638,9 @@ export function createEmailTemplatePlaceholders({ root, panel, listen, captureCo
       }
       if (reset) {
         clearCardError(card);
+        card.scenario.value = 'complete';
+        if (card.assignment) card.assignment.value = 'assigned';
+        card.format.value = 'html';
         setExpanded(card, false);
         for (const entry of card.entries) entry.scrollBeforeBlur = null;
       }
@@ -686,7 +725,11 @@ export function createEmailTemplatePlaceholders({ root, panel, listen, captureCo
   listen(view, 'resize', clear);
   listen(view, 'blur', clear);
 
-  return { clear, refresh: refreshCards, showError, retireValidationNotice, clearValidation,
+  return { refresh: refreshCards, showError, retireValidationNotice, clearValidation,
+    clear() {
+      clear();
+      for (const owner of panel.querySelectorAll('.settings-template-card')) cancelPreview(cards.get(owner));
+    },
     ownValidationNotice(control, message, clearNotice) {
       const card = cards.get(control.closest('fieldset.settings-template, .settings-template-row'));
       if (!card || card.invalidControl !== control || card.error.textContent !== message ||
