@@ -105,7 +105,7 @@ function duplicateLabelGroups(labels) {
   return [...groups.values()].filter(group => group.length > 1);
 }
 
-export function templateLabelSuffixes(templates) {
+export function templateLabelSuffixes(templates, actionLabel) {
   const names = templates.map(template => template.name);
   const identities = templates.map(({ identity }) => identity ? ` (${identity})` : '');
   const subjects = templates.map(({ subject = '' }) => {
@@ -120,9 +120,16 @@ export function templateLabelSuffixes(templates) {
       if (identities[index]) suffixes[index] = distinctSubjects ? ` (${subjects[index]})` : identities[index];
     }
   }
-  const collisions = () => duplicateLabelGroups(names.map((name, index) => name + suffixes[index]));
+  const collisions = () => {
+    const labels = names.map((name, index) => name + suffixes[index]);
+    // The reset action includes a qualified template name and can itself match a literal name.
+    if (actionLabel) labels.push(actionLabel(labels));
+    return duplicateLabelGroups(labels);
+  };
   for (const group of collisions()) {
-    for (const index of group) suffixes[index] = identities[index];
+    for (const index of group) {
+      if (identities[index]) suffixes[index] = identities[index];
+    }
   }
   // Literal names can also match ID labels. Unique trailing identities distinguish the full collection.
   return collisions().length ? identities : suffixes;

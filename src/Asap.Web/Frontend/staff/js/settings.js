@@ -199,7 +199,7 @@ function templateRows(data) {
   return Array.isArray(data?.stored?.templates) ? data.stored.templates : [];
 }
 
-function templateEffectiveRows(data, organizationId) {
+function templateEffectiveRows(data, organizationId, hasText = meaningful) {
   const rows = templateRows(data);
   const system = rows.filter(row => Number(row.organizationId) === 1);
   if (organizationId === 1) return system;
@@ -210,14 +210,14 @@ function templateEffectiveRows(data, organizationId) {
     return {
       ...row,
       organizationId,
-      displayName: clean(override?.displayName) || row.displayName,
+      displayName: hasText(override?.displayName) ? override.displayName : row.displayName,
       overrideId: override?.id,
       subject: staffTemplate
         ? override?.subject !== null && override?.subject !== undefined ? override.subject : row.subject
-        : meaningful(override?.subject) ? override.subject : row.subject,
+        : hasText(override?.subject) ? override.subject : row.subject,
       body: staffTemplate
         ? override?.body !== null && override?.body !== undefined ? override.body : row.body
-        : meaningful(override?.body) ? override.body : row.body,
+        : hasText(override?.body) ? override.body : row.body,
       enabled: override?.enabled === false ? false : row.enabled,
       sourceTemplateId: override ? String(row.id) : null,
       overridden: Boolean(override)
@@ -2328,30 +2328,38 @@ export function createSettingsController({
     if (!select) return;
     const selected = clean(property(workflow, 'outstandingTimeoutRejectionTemplateId'));
     const inherited = isSystem() ? null : clean(inheritedScalar('workflow', 'outstandingTimeoutRejectionTemplateId'));
-    const usable = templateEffectiveRows(data, organizationId()).filter(row =>
-      row.enabled !== false && meaningful(row.subject) && meaningful(row.body));
-    const fallback = usable.some(row => !row.isCustom && row.templateKey === 'rejected')
-      ? 'Use default Rejected template' : 'Default Rejected template unavailable — No email will be sent';
+    // EffectiveRejectionTemplate uses .NET whitespace for both inheritance and availability.
+    // JavaScript trim would discard U+FEFF and count U+0085 as content.
+    const hasText = value => typeof value === 'string' && /\P{White_Space}/u.test(value);
+    const usable = templateEffectiveRows(data, organizationId(), hasText).filter(row =>
+      row.enabled !== false && hasText(row.subject) && hasText(row.body));
+    const useDefault = 'Use default Rejected template';
+    const suppressed = 'Default Rejected template unavailable — No email will be sent';
+    const useSystem = 'Use system selection';
+    const fallback = usable.some(row => !row.isCustom && row.templateKey === 'rejected') ? useDefault : suppressed;
     const unavailable = id => `Unavailable rejection template (${id}) — ${fallback}`;
-    const options = [{ value: '', name: fallback }];
+    const options = [];
     for (const row of usable) {
       if (!/^rejection:/i.test(row.templateKey) || !row.id) continue;
-      // Preserve an existing override-row reference. New choices use the stable source ID.
-      const value = selected && selected === clean(row.overrideId) ? selected : clean(row.id);
-      options.push({ value, source: clean(row.id), name: clean(row.displayName) || row.templateKey,
-        subject: row.subject, identity: `Template ${value}` });
+      // Preserve saved override references. Labels use the stable source ID just like the editor.
+      const source = clean(row.id), override = clean(row.overrideId);
+      const value = selected && selected === override ? selected : source;
+      options.push({ value, inherited: inherited && (inherited === source || inherited === override),
+        name: clean(row.displayName?.replace(/\u0085/g, ' ')) || row.templateKey,
+        subject: row.subject.replace(/\u0085/g, ' '), identity: `Template ${source}` });
     }
     if (selected && !options.some(option => option.value === selected)) {
       options.push({ value: selected, name: unavailable(selected), disabled: true });
     }
-    if (inherited) {
-      const index = options.findIndex(option => option.source === inherited);
-      const name = index < 0 ? unavailable(inherited) : options[index].name + templateLabelSuffixes(options)[index];
-      options[0].name = `Use system selection — ${name}`;
-    }
-    const suffixes = templateLabelSuffixes(options);
-    select.replaceChildren(...options.map(({ value, name, disabled }, index) =>
-      node('option', { value, text: name + suffixes[index], disabled })));
+    // Reserve both outcomes even when the first option is the System action.
+    const reserved = [{ name: useDefault }, { name: suppressed }, { name: useSystem }];
+    const index = options.findIndex(option => option.inherited);
+    if (inherited && index < 0 && inherited !== selected) reserved.push({ name: unavailable(inherited) });
+    const systemAction = labels => `${useSystem} — ${labels[index] ?? unavailable(inherited)}`;
+    const suffixes = templateLabelSuffixes([...options, ...reserved], inherited && systemAction);
+    const labels = options.map(({ name }, i) => name + suffixes[i]);
+    select.replaceChildren(node('option', { value: '', text: inherited ? systemAction(labels) : fallback }),
+      ...options.map(({ value, disabled }, i) => node('option', { value, text: labels[i], disabled })));
     select.value = selected || '';
   }
 

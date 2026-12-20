@@ -4113,6 +4113,30 @@ async function main() {
     assert.equal(await rejectionPicker.locator('option:checked').textContent(), 'Timeout dependency browser template');
     assert.equal(await librarySetting(libraryTimeoutOverride('outstandingTimeoutRejectionTemplateId')), false);
 
+    const customTimeout = initialLibrarySettings.stored.templates.find(template =>
+      template.isCustom && template.displayName === 'Use default Rejected template' && template.body === '\uFEFF');
+    const customLabel = `Use default Rejected template (Template ${customTimeout.id})`;
+    assert.equal(await rejectionPicker.locator(`option[value="${customTimeout.id}"]`).count(), 1);
+    await rejectionPicker.selectOption(customTimeout.id);
+    assert.equal(await rejectionPicker.locator('option:checked').textContent(), customLabel);
+    const pinned = await saveSettings();
+    assert.equal(pinned.workflow.outstandingTimeoutRejectionTemplateId, customTimeout.id);
+    assert.equal(pinned.templates, undefined);
+    await page.reload({ waitUntil: 'networkidle' });
+    await waitForSettingsReady('2');
+    await page.locator('#settings-nav-workflow').click();
+    assert.equal(await rejectionPicker.inputValue(), customTimeout.id);
+    assert.equal(await rejectionPicker.locator('option:checked').textContent(), customLabel);
+    const templateField = libraryTimeoutOverride('outstandingTimeoutRejectionTemplateId');
+    assert.match(await templateField.locator('.settings-system-comparison').textContent(),
+      /Use system selection — Timeout dependency browser template/);
+    await useSystemValue(page, templateField);
+    assert.equal(await rejectionPicker.inputValue(), testTemplateId);
+    assert.equal(await rejectionPicker.locator('option:checked').textContent(), 'Timeout dependency browser template');
+    assert.equal((await saveSettings()).workflow.outstandingTimeoutRejectionTemplateId, null);
+    assert.equal(await rejectionPicker.inputValue(), testTemplateId);
+    assert.equal(await rejectionPicker.locator(`option[value="${customTimeout.id}"]`).textContent(), customLabel);
+
     await libraryTimeoutControl('outstandingTimeoutEnabled').uncheck();
     await useSystemValue(page, libraryTimeoutOverride('outstandingTimeoutEnabled'));
     assert.equal(await libraryTimeoutControl('outstandingTimeoutEnabled').isChecked(), true);
