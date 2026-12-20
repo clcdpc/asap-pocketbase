@@ -13,6 +13,7 @@ fixture(async ({ load, get }) => {
     subject: 'Library subject', body: 'Library body', version: 'override' };
   const settings = () => ({
     orgId: '2', version: 'v1', organization: library, autoClaimStaff: [],
+    customizations: { sectionsByLibrary: { 2: ['templates'] }, selectedGroups: ['templates'], selectedTemplateIds: ['18'] },
     stored: { systemSettings: { enabledLibraryOrgIds: [2], libraryOrgIds: [2] }, polaris: {},
       configuredSystem: { ...fields, templates: [source] }, libraryOverride: { ...fields, templates: [override] },
       templates: [source, override], providers: [], formats: [], customFields: [], formatRules: [], autoClaimRules: [], origins: [] },
@@ -23,8 +24,10 @@ fixture(async ({ load, get }) => {
   });
   const response = (body, status = 200) => ({ ok: status === 200, status, json: async () => body });
   const writes = [];
+  let requests = 0;
   let read = () => response(structuredClone(settings()));
   global.fetch = async (url, options = {}) => {
+    requests++;
     if (url.endsWith('/session')) return response({ authenticated: true, antiforgeryToken: 'token' });
     if (url.includes('/settings?orgId=2') || url.includes('/settings?orgId=system')) return read();
     if (url.endsWith('/organizations')) return response({ data: organizationCatalog([library]) });
@@ -242,17 +245,168 @@ fixture(async ({ load, get }) => {
   assert.equal(status.textContent, '');
   assert.equal(writes.length, 1);
 
-  const saveTemplate = async expected => {
+  const saveTemplate = async (...expected) => {
     const before = writes.length;
     save();
     await new Promise(resolve => setImmediate(resolve));
     assert.equal(writes.length, before + 1, error.textContent || message.textContent);
-    assert.deepEqual(writes.at(-1).templates, [expected]);
+    assert.deepEqual(writes.at(-1).templates, expected);
   };
   const lineage = { templateKey, sourceTemplateId: '17' };
   const draft = 'Résumé {{submissionCount}} {{x-y}}';
   read = () => response(structuredClone(settings()));
   source.body = 'First\r\n{{submissionItems}}';
+  assert.equal(await controller.load(), true);
+  const feedback = () => [message.textContent, status.textContent];
+  const ownership = role => card.querySelector('[data-template-status="' + role + '"] .settings-inheritance-status').textContent;
+  const beforeEdits = requests;
+  for (const [role, field] of [['subject', subject], ['body', body]]) {
+    reset(role);
+    const pending = message.textContent;
+    assert.match(pending, new RegExp(role + ': using the System value is pending'));
+    field.dispatchEvent(new Event('change', { bubbles: true }));
+    assert.deepEqual(feedback(), [pending, pending], 'A change event without an edit keeps the reset.');
+    edit(field, draft);
+    assert.deepEqual(feedback(), ['', ''], role);
+    assert.match(ownership(role), /Library setting.*Unsaved/);
+    assert.equal(controller.discardDraft(), true);
+    assert.equal(field.value, override[role]);
+    assert.deepEqual(feedback(), ['', '']);
+  }
+  reset('body');
+  edit(subject, draft);
+  assert.match(message.textContent, /body: using the System value is pending/);
+  assert.equal(status.textContent, message.textContent);
+  assert.equal(controller.discardDraft(), true);
+  assert.deepEqual(feedback(), ['', '']);
+  assert.equal(body.value, override.body);
+  assert.equal(controller.isDirty(), false);
+
+  // The chooser can describe Subject in the live region while the notice belongs to Body.
+  reset('subject');
+  reset('body');
+  const bodyNotice = message.textContent;
+  get('#settings-reset-trigger').click();
+  get('#settings-reset-individual').click();
+  get('[data-reset-choice="template:staff_weekly_summary:subject"]').click();
+  assert.match(status.textContent, /Subject.*reset is already pending/);
+  edit(subject, 'Temporary');
+  assert.deepEqual(feedback(), [bodyNotice, '']);
+  edit(subject, source.subject);
+  assert.match(ownership('subject'), /Library setting.*Matches system.*Unsaved/);
+  assert.match(ownership('body'), /Using system value.*Unsaved/);
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(requests, beforeEdits, 'Editing and staging resets must not issue requests.');
+  await saveTemplate({ ...lineage, subject: source.subject, body: null });
+
+  assert.equal(controller.discardDraft(), true);
+  reset('body');
+  announce('New shell feedback');
+  edit(body, draft);
+  assert.deepEqual(feedback(), ['', 'New shell feedback']);
+  reset('subject');
+  edit(body, '{{wrong}}');
+  save();
+  invalid(body, /{{wrong}}/);
+  edit(subject, draft);
+  invalid(body, /{{wrong}}/);
+  assert.deepEqual(feedback(), [error.textContent, error.textContent]);
+  assert.equal(controller.discardDraft(), true);
+  reset('subject');
+  reset('body');
+  edit(body, draft);
+  assert.deepEqual(feedback(), ['', '']);
+  assert.match(ownership('subject'), /Using system value.*Unsaved/);
+  await saveTemplate({ ...lineage, subject: null, body: draft });
+
+  // Two additional templates share the same name and their source IDs coincide as JS numbers.
+  const named = settings();
+  const first = { templateKey: 'rejection:first', sourceTemplateId: '9007199254740992' };
+  const second = { templateKey: 'rejection:second', sourceTemplateId: '9007199254740993' };
+  for (const [index, identity] of [first, second].entries()) {
+    const system = { ...source, id: identity.sourceTemplateId, templateKey: identity.templateKey, sourceTemplateId: null,
+      displayName: 'Rejection', subject: 'System subject', body: 'System body', sortOrder: index };
+    const local = { ...override, ...identity, id: String(30 + index), displayName: 'Library rejection', enabled: false, sortOrder: 0 };
+    named.stored.configuredSystem.templates.push(system);
+    named.stored.libraryOverride.templates.push(local);
+    named.stored.templates.push(system, local);
+    named.customizations.selectedTemplateIds.push(local.id);
+  }
+  read = () => response(structuredClone(named));
+  assert.equal(await controller.load(), true);
+  const additional = (selector, identity = first) => get(`[data-template-source-id="${identity.sourceTemplateId}"] ${selector}`);
+  const resetAdditional = (role, identity) => {
+    const target = role ? `[data-template-status="${role}"]` : '[data-template-item-status]';
+    additional(target + ' .settings-use-system', identity).click();
+    assert.match(message.textContent, /using the System value is pending/);
+    assert.equal(status.textContent, message.textContent);
+  };
+  const revealAdditional = role => {
+    get('#settings-reset-trigger').click();
+    get('#settings-reset-individual').click();
+    get(`[data-reset-choice="template:${first.sourceTemplateId}${role ? ':' + role : ''}"]`).click();
+    assert.match(status.textContent, /reset is already pending/);
+    return status.textContent;
+  };
+  const beforeNamedEdits = requests;
+  for (const [role, selector, value] of [['subject', '.template-subject', 'New subject'], ['body', '.template-body', 'New body'],
+    ['displayName', '.template-display-name', 'New name'], ['enabled', '.template-enabled', false]]) {
+    resetAdditional(role);
+    const field = additional(selector);
+    const pending = message.textContent;
+    field.dispatchEvent(new Event('change', { bubbles: true }));
+    assert.deepEqual(feedback(), [pending, pending]);
+    if (role === 'enabled') field.click();
+    else edit(field, value);
+    assert.deepEqual(feedback(), ['', ''], role);
+    assert.match(additional(`[data-template-status="${role}"]`).textContent, /Library setting.*Unsaved/);
+  }
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(requests, beforeNamedEdits);
+  await saveTemplate({ ...first, subject: 'New subject', body: 'New body', displayName: 'New name', enabled: false });
+
+  assert.equal(controller.discardDraft(), true);
+  resetAdditional('subject');
+  resetAdditional('subject', second);
+  const otherNotice = message.textContent;
+  revealAdditional('subject');
+  edit(additional('.template-subject'), 'New subject');
+  assert.deepEqual(feedback(), [otherNotice, '']);
+  await saveTemplate({ ...first, subject: 'New subject' }, { ...second, subject: null });
+
+  assert.equal(controller.discardDraft(), true);
+  resetAdditional();
+  const siblingNotice = revealAdditional('body');
+  edit(additional('.template-subject'), 'Temporary');
+  assert.deepEqual(feedback(), ['', siblingNotice]);
+  edit(additional('.template-subject'), 'System subject');
+  assert.match(additional('[data-template-status="body"]').textContent, /Using system value.*Unsaved/);
+  await saveTemplate({ ...first, subject: 'System subject', body: null, displayName: null, enabled: true });
+
+  assert.equal(controller.discardDraft(), true);
+  resetAdditional('body');
+  revealAdditional('body');
+  assert.equal(controller.discardDraft(), true);
+  assert.deepEqual(feedback(), ['', '']);
+  assert.equal(additional('.template-body').value, 'Library body');
+  resetAdditional();
+  revealAdditional();
+  edit(additional('.template-body'), 'New body');
+  assert.deepEqual(feedback(), ['', '']);
+  assert.equal(controller.discardDraft(), true);
+  resetAdditional('body');
+  announce('Later shell message');
+  edit(additional('.template-body'), 'New body');
+  assert.deepEqual(feedback(), ['', 'Later shell message']);
+  resetAdditional('subject');
+  edit(body, '{{wrong}}');
+  save();
+  invalid(body, /{{wrong}}/);
+  edit(additional('.template-subject'), 'New subject');
+  invalid(body, /{{wrong}}/);
+  assert.deepEqual(feedback(), [error.textContent, error.textContent]);
+
+  read = () => response(structuredClone(settings()));
   for (const [raw, display] of [['{{na\r\nïve}}', '{{naïve}}'], ['{{wr\rong}}', '{{wrong}}']]) {
     source.subject = raw;
     override.subject = 'Library';
@@ -311,10 +465,84 @@ fixture(async ({ load, get }) => {
   edit(subject, source.subject);
   await saveTemplate({ ...lineage, subject: source.subject });
 
+  const verifyStaffContent = async (target, acceptedRows) => {
+    for (const [field, role, label, sibling] of [[subject, 'subject', 'Subject', body], [body, 'body', 'Body', subject]]) {
+      const notice = 'Weekly action summary: ' + label + ' is required.';
+      const required = posts => assert.deepEqual(validationState(field), {
+        invalid: 'true', description: help.id + ' ' + error.id, inline: notice, notice, status: notice, posts
+      });
+      for (const [blank, content] of [['\u0085', '\uFEFF'], ['\u00A0', 'A'], [' \t\u0085\u2007\u2029', ' \u0085\uFEFF\u00A0 ']]) {
+        assert.equal(await controller.load(), true);
+        const before = writes.length;
+        edit(field, blank);
+        save();
+        await new Promise(resolve => setImmediate(resolve));
+        required(before);
+        edit(field, '{{unknown}}');
+        invalid(field, /unsupported placeholder {{unknown}}/);
+        edit(field, blank);
+        required(before);
+        edit(field, content);
+        corrected(field);
+        assert.equal(message.textContent, '');
+        assert.equal(status.textContent, '');
+        assert.equal(writes.length, before);
+        await saveTemplate({ ...target, [role]: content });
+      }
+
+      // A sparse sibling edit validates the retained or inherited raw value. Native
+      // Subject strips line breaks and Body displays CRLF as LF.
+      for (const accepted of acceptedRows) {
+        const original = accepted[role];
+        for (const value of ['\u0085', '\uFEFF']) {
+          accepted[role] = '\r\n' + value;
+          assert.equal(await controller.load(), true);
+          assert.equal(field.value, (role === 'body' ? '\n' : '') + value);
+          edit(sibling, draft);
+          if (value === '\u0085') {
+            const before = writes.length;
+            save();
+            await new Promise(resolve => setImmediate(resolve));
+            required(before);
+          } else {
+            await saveTemplate({ ...target, [sibling.dataset.templateField]: draft });
+          }
+        }
+        accepted[role] = original;
+      }
+    }
+  };
+  await verifyStaffContent(lineage, [override, source]);
+
+  // A reset rechecks the inherited content even though the operation writes null.
+  for (const [raw, blank] of [['\r\n\u0085', true], ['\r\n\uFEFF', false]]) {
+    source.subject = raw;
+    override.subject = 'Local';
+    assert.equal(await controller.load(), true);
+    const prior = writes.length;
+    edit(subject, '{{wrong}}');
+    save();
+    invalid(subject, /{{wrong}}/);
+    reset('subject');
+    assert.equal(writes.length, prior);
+    if (blank) {
+      invalid(subject, /Subject is required/);
+      save();
+      await new Promise(resolve => setImmediate(resolve));
+      assert.equal(writes.length, prior);
+      assert.equal(message.textContent, error.textContent);
+    } else {
+      corrected(subject);
+      await saveTemplate({ ...lineage, subject: null });
+    }
+  }
+
   controller.setStaff({ id: '21', tenantId: 'tenant', objectId: 'super', role: 'super_admin', organizationId: 1 });
   read = () => {
     const data = settings();
     data.orgId = 'system';
+    data.customizations.selectedGroups = [];
+    data.customizations.selectedTemplateIds = [];
     data.organization = null;
     data.stored.libraryOverride = null;
     data.stored.systemSettings.patronEmbedAllowedOrigins = [];
@@ -338,6 +566,19 @@ fixture(async ({ load, get }) => {
     edit(subject, draft);
     await saveTemplate({ templateKey, subject: draft });
   }
+  await verifyStaffContent({ templateKey }, [source]);
+
+  // The staff rule does not change patron template validation.
+  assert.equal(await controller.load(), true);
+  const patron = get('#email-submit-subject');
+  const prior = writes.length;
+  edit(patron, '\uFEFF');
+  edit(get('#email-submit-body'), 'Patron body');
+  save();
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(patron.getAttribute('aria-invalid'), 'true');
+  assert.match(message.textContent, /Subject is required/);
+  assert.equal(writes.length, prior);
   controller.dispose();
   console.log('Template corrections follow staff content, inherited resets, current notices and accepted reads');
 }).catch(error => { console.error(error); process.exitCode = 1; });

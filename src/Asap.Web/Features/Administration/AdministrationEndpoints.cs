@@ -206,7 +206,9 @@ public static class AdministrationEndpoints
             return Results.Json(StaffEmailTemplateRenderer.RenderWeekly(template, new StaffEmailWeeklyValues(
                 2, staffUrl, "Casey Staff", "Library Two", new DateTime(2026, 11, 5), new DateTime(2026, 11, 12),
                 1, [new(requestId, 2, "Example title", null, null, false, RequestStatus.Suggestion)],
-                0, [], 1, [new(taskId, 2, "Example copy", null, "123456", true, "additional_copies")])));
+                0, [], 1, [new(taskId, 2, "Example copy", null, "123456", true, "additional_copies")],
+                new(MyAssignedCount: 1, UnassignedCount: 0, OldestDays: 12),
+                new(MyAssignedCount: 0, UnassignedCount: 1, OldestDays: 0))));
         }
         var isTask = input.TemplateKey is StaffEmailTemplateCatalog.AdditionalCopyReminder or StaffEmailTemplateCatalog.AdditionalCopyAssignment;
         var author = input.CompleteExample ? StaffEmailTemplateCatalog.ExampleAuthor : null;

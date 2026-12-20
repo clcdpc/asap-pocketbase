@@ -27,7 +27,9 @@ public sealed partial class PatronJourneyTests
 
         var weekly = key == StaffEmailTemplateCatalog.WeeklySummary;
         string Body(string wording) => weekly
-            ? "Orders: {{purchaseCount}}\n" + wording + ": {{submissionQueueUrl}}"
+            ? "Orders: {{purchaseCount}}. Suggestions: {{submissionCount}}/{{myAssignedSubmissionCount}}/{{unassignedSubmissionCount}}/{{oldestSubmissionDays}}. " +
+                "Tasks: {{additionalCopyCount}}/{{myAssignedAdditionalCopyCount}}/{{unassignedAdditionalCopyCount}}/{{oldestAdditionalCopyDays}}\n" +
+                wording + ": {{submissionQueueUrl}}"
             : "Written by: {{author}}\nMedia: {{format}}\n" + wording + ": {{requestUrl}}";
         var libraryLabel = "Library & staff: " + label;
         await using var context = await factory.Services.GetRequiredService<IDbContextFactory<AsapDbContext>>().CreateDbContextAsync();
@@ -56,14 +58,15 @@ public sealed partial class PatronJourneyTests
                 ? StaffEmailTemplateRenderer.RenderWeekly(template, new StaffEmailWeeklyValues(
                     2, staffUrl, "Casey Staff", "Library Two", new DateTime(2026, 11, 5), new DateTime(2026, 11, 12),
                     1, [new(requestId, 2, "Example title", null, null, false, "suggestion")],
-                    0, [], 1, [new(taskId, 2, "Example copy", null, "123456", true, "additional_copies")]))
+                    0, [], 1, [new(taskId, 2, "Example copy", null, "123456", true, "additional_copies")],
+                    new(1, 0, 12), new(0, 1, 0)))
                 : StaffEmailTemplateRenderer.RenderRequest(template, new StaffEmailRequestValues(
                     2, staffUrl, "Casey Staff", "Morgan Staff", "Casey Staff", "Library Two", requestId,
                     task ? taskId : null, stage, task ? "123456" : null, "Example title", null, "Print"));
             var url = weekly ? staffUrl + "?stage=submitted&scope=2"
                 : task ? staffUrl + "?request=9007199254740994&stage=additional_copies&scope=2"
                 : staffUrl + "?request=9007199254740993&stage=" + stage + "&scope=2";
-            var detail = weekly ? "Orders: 0" : "Media: Print";
+            var detail = weekly ? "Orders: 0. Suggestions: 1/1/0/12. Tasks: 1/0/1/0" : "Media: Print";
             Assert.AreEqual("Notice for Casey Staff", delivery.Subject);
             Assert.AreEqual($"{detail}\n{wording}: {url}", delivery.BodyText);
             Assert.AreEqual($"{detail}<br><a href=\"{url.Replace("&", "&amp;")}\">{wording.Replace("&", "&amp;")}</a>", delivery.BodyHtml);
@@ -72,6 +75,75 @@ public sealed partial class PatronJourneyTests
                 new { template.TemplateKey, template.Subject, template.Body, orgId });
             response.EnsureSuccessStatusCode();
             Assert.AreEqual(delivery, await response.Content.ReadFromJsonAsync<RenderedEmailTemplate>());
+        }
+    }
+
+    [TestMethod]
+    public async Task StaffTemplateRequiredContentRejectsWhitespaceAndPersistsExactNonblankTextInBothScopes()
+    {
+        var actor = await ReadConfiguredSuperAdminAsync();
+        using var client = factory!.CreateClient();
+        AddTestingStaffHeaders(client, actor.Id, actor.EntraTenantId, actor.AuthenticationEmail);
+        client.DefaultRequestHeaders.Add("X-ASAP-Antiforgery", await ReadAntiforgeryTokenAsync(client));
+        var token = TestContext.CancellationToken;
+        await using var context = await factory.Services.GetRequiredService<IDbContextFactory<AsapDbContext>>()
+            .CreateDbContextAsync(token);
+        const string key = StaffEmailTemplateCatalog.WeeklySummary;
+        var templates = context.EmailTemplates.AsNoTracking().Where(item => item.TemplateKey == key);
+        var system = await templates.SingleAsync(item => item.OrganizationId == 1, token);
+        var libraryId = await ReserveSettingsCourseLibraryIdAsync();
+        var auditBefore = await ReadAuditHighWatermarkAsync();
+        await UpsertTestOrganizationAsync(libraryId, "Staff template content", "STC");
+        try
+        {
+            foreach (var org in new[] { 1, libraryId })
+            {
+                var scope = org == 1 ? "system" : org.ToString(System.Globalization.CultureInfo.InvariantCulture);
+                var sourceId = org == 1 ? (long?)null : system.Id;
+                foreach (var (subject, body, valid) in new[]
+                {
+                    ("A", "\uFEFF", true), ("\u0085", "A", false), ("A", "\u0085", false),
+                    ("\u00A0", "A", false), ("A", "\u00A0", false), ("\uFEFF", "A", true),
+                    (" \u0085\uFEFF\u00A0 ", "\r\n\uFEFF\r\n", true)
+                })
+                {
+                    using var current = await ReadSettingsDocumentAsync(client, scope);
+                    var previous = await templates.SingleOrDefaultAsync(item => item.OrganizationId == org, token);
+                    using var response = await client.PostAsJsonAsync("/api/asap/staff/settings", new
+                    {
+                        orgId = scope,
+                        version = current.RootElement.GetProperty("version").GetString(),
+                        templates = new[] { new { templateKey = key, sourceTemplateId = sourceId, subject, body } }
+                    }, token);
+                    using var result = JsonDocument.Parse(await response.Content.ReadAsStringAsync(token));
+                    var stored = await templates.SingleAsync(item => item.OrganizationId == org, token);
+                    if (!valid)
+                    {
+                        Assert.AreEqual(HttpStatusCode.BadRequest, response.StatusCode);
+                        Assert.AreEqual("settings_invalid", result.RootElement.GetProperty("code").GetString());
+                        StringAssert.Contains(result.RootElement.GetProperty("message").GetString()!, org == 1
+                            ? "requires both subject and body content" : "subject and body are required");
+                        CollectionAssert.AreEqual(previous!.RowVersion, stored.RowVersion);
+                        continue;
+                    }
+
+                    Assert.AreEqual(HttpStatusCode.OK, response.StatusCode, result.RootElement.ToString());
+                    Assert.AreEqual("saved", result.RootElement.GetProperty("code").GetString());
+                    Assert.AreEqual(sourceId, stored.SourceTemplateId);
+                    Assert.AreEqual(subject, stored.SubjectTemplate);
+                    Assert.AreEqual(body, stored.BodyTemplate);
+                }
+            }
+        }
+        finally
+        {
+            await ExecuteNonQueryAsync("""
+                DELETE FROM [asap].[AdministrativeAudit] WHERE [Id] > @auditBefore;
+                DELETE FROM [asap].[EmailTemplate] WHERE [OrganizationId] = @library;
+                DELETE FROM [asap].[Organization] WHERE [Id] = @library;
+                UPDATE [asap].[EmailTemplate] SET [SubjectTemplate] = @subject, [BodyTemplate] = @body WHERE [Id] = @id;
+                """, ("@auditBefore", auditBefore), ("@library", libraryId), ("@id", system.Id),
+                ("@subject", system.SubjectTemplate!), ("@body", system.BodyTemplate!));
         }
     }
 

@@ -44,6 +44,8 @@ public sealed record StaffEmailSummaryItem(
     bool IsAdditionalCopy,
     string Stage);
 
+public sealed record StaffEmailWorkload(int MyAssignedCount, int UnassignedCount, int? OldestDays);
+
 public sealed record StaffEmailWeeklyValues(
     int DataScopeOrganizationId,
     string? StaffUrl,
@@ -56,7 +58,9 @@ public sealed record StaffEmailWeeklyValues(
     int PurchaseCount,
     IReadOnlyList<StaffEmailSummaryItem> PurchaseItems,
     int AdditionalCopyCount,
-    IReadOnlyList<StaffEmailSummaryItem> AdditionalCopyItems);
+    IReadOnlyList<StaffEmailSummaryItem> AdditionalCopyItems,
+    StaffEmailWorkload SubmissionWorkload,
+    StaffEmailWorkload AdditionalCopyWorkload);
 
 public static partial class StaffEmailTemplateCatalog
 {
@@ -113,12 +117,18 @@ public static partial class StaffEmailTemplateCatalog
         new("libraryName", "Data scope", "Selected library name, or All libraries for an all-library summary.", "Library Two"),
         new("periodStart", "Period start", "First local business date in this summary.", "2026-11-05"),
         new("periodEnd", "Period end", "Last local business date in this summary.", "2026-11-11"),
-        new("submissionCount", "New submission count", "Number of active suggestions in the summary's data scope.", "4"),
-        new("submissionItems", "New submission samples", "Up to five recent suggestions, each with its own request link.", "1. Example title — Example creator\nView request: https://staff.example.org/staff/?request=9007199254740993&stage=suggestion&scope=2"),
-        new("purchaseCount", "Purchase awaiting BIB count", "Number of active approved purchases without a BIB.", "2"),
-        new("purchaseItems", "Purchase samples", "Up to five recently updated purchases, each with its own request link.", "1. Example title — Example creator\nView request: https://staff.example.org/staff/?request=9007199254740994&stage=outstanding_purchase&scope=2"),
-        new("additionalCopyCount", "Additional-copy task count", "Number of open additional-copy tasks in the summary's data scope.", "3"),
-        new("additionalCopyItems", "Additional-copy samples", "Up to five recent tasks, each with its own type-qualified task link.", "1. Example title — Example creator\nView task: https://staff.example.org/staff/?request=9007199254740995&stage=additional_copies&scope=2"),
+        new("submissionCount", "Active suggestion count", "Number of suggestions awaiting review, including those from earlier weeks.", "1"),
+        new("myAssignedSubmissionCount", "Suggestions assigned to you", "Active suggestions assigned to the staff member receiving this summary.", "1"),
+        new("unassignedSubmissionCount", "Unassigned suggestions", "Active suggestions with no staff member assigned.", "0"),
+        new("oldestSubmissionDays", "Oldest suggestion (days)", "Local calendar days since the oldest active suggestion was created. Empty if there are no suggestions.", "12"),
+        new("submissionItems", "Suggestion samples", "Up to five recent suggestions, each with its own request link.", "1. Example title\nView request: https://staff.example.org/staff/?request=9007199254740993&stage=suggestion&scope=2"),
+        new("purchaseCount", "Purchase awaiting BIB count", "Number of active approved purchases without a BIB.", "0"),
+        new("purchaseItems", "Purchase samples", "Up to five recently updated purchases, each with its own request link.", "None"),
+        new("additionalCopyCount", "Additional-copy task count", "Number of open additional-copy tasks in the summary's data scope.", "1"),
+        new("myAssignedAdditionalCopyCount", "Additional-copy tasks assigned to you", "Open additional-copy tasks assigned to the staff member receiving this summary.", "0"),
+        new("unassignedAdditionalCopyCount", "Unassigned additional-copy tasks", "Open additional-copy tasks with no staff member assigned.", "1"),
+        new("oldestAdditionalCopyDays", "Oldest additional-copy task (days)", "Local calendar days since the oldest open additional-copy task was created. Empty if there are no open tasks.", "0"),
+        new("additionalCopyItems", "Additional-copy samples", "Up to five recent tasks, each with its own type-qualified task link.", "1. Example copy — 123456\nView task: https://staff.example.org/staff/?request=9007199254740994&stage=additional_copies&scope=2"),
         new("submissionQueueUrl", "Submission queue URL", "Queue link for suggestions within this summary's data scope.", "https://staff.example.org/staff/?stage=submitted&scope=2"),
         new("purchaseQueueUrl", "Purchase queue URL", "Queue link for purchases awaiting BIBs within this summary's data scope.", "https://staff.example.org/staff/?stage=purchased_waiting_for_bib&scope=2"),
         new("additionalCopiesQueueUrl", "Additional-copies queue URL", "Queue link for additional-copy tasks within this summary's data scope.", "https://staff.example.org/staff/?stage=additional_copies&scope=2")
@@ -237,11 +247,17 @@ public static partial class StaffEmailTemplateRenderer
             ["libraryName"] = Value(allLibraries ? "All libraries" : NonEmpty(summary.LibraryName, "Library")),
             ["periodStart"] = Value(summary.PeriodStartLocal.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture)),
             ["periodEnd"] = Value(summary.PeriodEndLocal.AddDays(-1).ToString("yyyy-MM-dd", CultureInfo.InvariantCulture)),
-            ["submissionCount"] = Value(summary.SubmissionCount.ToString(CultureInfo.InvariantCulture)),
+            ["submissionCount"] = Number(summary.SubmissionCount),
+            ["myAssignedSubmissionCount"] = Number(summary.SubmissionWorkload.MyAssignedCount),
+            ["unassignedSubmissionCount"] = Number(summary.SubmissionWorkload.UnassignedCount),
+            ["oldestSubmissionDays"] = Number(summary.SubmissionWorkload.OldestDays),
             ["submissionItems"] = SummaryItems(summary.SubmissionItems, summary.StaffUrl, "View request"),
-            ["purchaseCount"] = Value(summary.PurchaseCount.ToString(CultureInfo.InvariantCulture)),
+            ["purchaseCount"] = Number(summary.PurchaseCount),
             ["purchaseItems"] = SummaryItems(summary.PurchaseItems, summary.StaffUrl, "View request"),
-            ["additionalCopyCount"] = Value(summary.AdditionalCopyCount.ToString(CultureInfo.InvariantCulture)),
+            ["additionalCopyCount"] = Number(summary.AdditionalCopyCount),
+            ["myAssignedAdditionalCopyCount"] = Number(summary.AdditionalCopyWorkload.MyAssignedCount),
+            ["unassignedAdditionalCopyCount"] = Number(summary.AdditionalCopyWorkload.UnassignedCount),
+            ["oldestAdditionalCopyDays"] = Number(summary.AdditionalCopyWorkload.OldestDays),
             ["additionalCopyItems"] = SummaryItems(summary.AdditionalCopyItems, summary.StaffUrl, "View task"),
             ["submissionQueueUrl"] = Link(StaffApplicationLinkBuilder.BuildQueueUrl(summary.StaffUrl, "submitted", scope), "View new submissions"),
             ["purchaseQueueUrl"] = Link(StaffApplicationLinkBuilder.BuildQueueUrl(summary.StaffUrl, "purchased_waiting_for_bib", scope), "View purchases awaiting BIBs"),
@@ -266,7 +282,7 @@ public static partial class StaffEmailTemplateRenderer
             string? actionHtml = null;
             if (StandaloneField(line) is { } field && filtered.TryGetValue(field.Key, out var value))
             {
-                var omitWhenBlank = value.IsLink || (field.Label is null
+                var omitWhenBlank = value.IsLink || field.Key is "oldestSubmissionDays" or "oldestAdditionalCopyDays" || (field.Label is null
                     ? field.Key == "researchLinks"
                     : field.Key is "author" or "format" or "bibId" or "requestId");
                 if (omitWhenBlank && string.IsNullOrWhiteSpace(value.Text))
@@ -373,6 +389,8 @@ public static partial class StaffEmailTemplateRenderer
         var encoded = HtmlEncoder.Default.Encode(url);
         return new TemplateValue(url, $"<a href=\"{encoded}\">{HtmlEncoder.Default.Encode(label)}</a>", IsLink: true);
     }
+
+    private static TemplateValue Number(int? value) => Value(value?.ToString(CultureInfo.InvariantCulture));
 
     private static TemplateValue Value(string? value)
     {

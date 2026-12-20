@@ -50,6 +50,27 @@ async function main() {
     for (const item of expected) await field(item.key).locator('[data-template-toggle]').click();
     assert.equal(await field('staff_weekly_summary').locator('.settings-template-event').innerText(),
       'Sent weekly to staff who sign up. The summary covers one library or all libraries, depending on access.');
+    const weekly = field('staff_weekly_summary');
+    const preview = await weekly.locator('.settings-template-preview-body').textContent();
+    assert.match(preview, /Suggestions awaiting review: 1\nAssigned to you: 1\nUnassigned: 0\nAge of oldest suggestion \(days\): 12/);
+    assert.match(preview, /Open additional-copy tasks: 1\nAssigned to you: 0\nUnassigned: 1\nAge of oldest task \(days\): 0/);
+    const triggers = await weekly.locator('.template-placeholder-trigger').all();
+    assert.equal(triggers.length, 2);
+    for (const trigger of triggers) {
+      await trigger.press('Enter');
+      const picker = weekly.locator('.template-placeholder-picker:visible');
+      for (const key of ['unassignedSubmissionCount', 'unassignedAdditionalCopyCount', 'oldestSubmissionDays',
+        'oldestAdditionalCopyDays', 'myAssignedSubmissionCount', 'myAssignedAdditionalCopyCount']) {
+        const token = picker.locator('[data-placeholder-key="' + key + '"]');
+        assert.equal(await token.isVisible(), true, scope + ' ' + key);
+        assert.match(await token.locator('small').innerText(), /.+ Example: \d+$/);
+      }
+      for (const key of ['submissionItems', 'purchaseItems', 'additionalCopyItems']) {
+        assert.equal(await picker.locator('[data-placeholder-key="' + key + '"]').count(), 1, key);
+      }
+      await page.keyboard.press('Escape');
+      assert.equal(await trigger.getAttribute('aria-expanded'), 'false');
+    }
     for (const item of staffExpected) {
       const editor = field(item.key).locator('.settings-template-fields');
       const help = editor.getByText('Use {{recipientName}} to insert the staff member’s name.', { exact: true });

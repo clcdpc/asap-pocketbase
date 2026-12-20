@@ -66,13 +66,19 @@ async function flush() {
       requestUrl: ['Request or task URL', 'Link to this exact request or task.', 'https://staff.example.org/staff/?request=9007199254740993&stage=suggestion&scope=2'],
       periodStart: ['Period start', 'First business date in the summary.', '2026-11-05'],
       periodEnd: ['Period end', 'Last business date in the summary.', '2026-11-11'],
-      submissionCount: ['New submission count', 'Number of active suggestions.', '4'],
-      submissionItems: ['New submission samples', 'Recent suggestions with their own links.', '1. Example title — Example creator'],
-      purchaseCount: ['Purchase awaiting BIB count', 'Approved purchases without a BIB.', '2'],
-      purchaseItems: ['Purchase samples', 'Recent purchases with their own links.', '1. Example title — Example creator'],
-      additionalCopyCount: ['Additional-copy task count', 'Number of open additional-copy tasks.', '3'],
-      additionalCopyItems: ['Additional-copy samples', 'Recent tasks with their own links.', '1. Example title — Example creator'],
-      submissionQueueUrl: ['Submission queue URL', 'Queue for new suggestions.', 'https://staff.example.org/staff/?stage=submitted&scope=2'],
+      submissionCount: ['Active suggestion count', 'Number of active suggestions.', '1'],
+      myAssignedSubmissionCount: ['Suggestions assigned to you', 'Your active suggestions.', '1'],
+      unassignedSubmissionCount: ['Unassigned suggestions', 'Suggestions awaiting assignment.', '0'],
+      oldestSubmissionDays: ['Oldest suggestion (days)', 'Calendar days since creation.', '12'],
+      submissionItems: ['Suggestion samples', 'Recent suggestions with their own links.', '1. Example title'],
+      purchaseCount: ['Purchase awaiting BIB count', 'Approved purchases without a BIB.', '0'],
+      purchaseItems: ['Purchase samples', 'Recent purchases with their own links.', 'None'],
+      additionalCopyCount: ['Additional-copy task count', 'Number of open additional-copy tasks.', '1'],
+      myAssignedAdditionalCopyCount: ['Additional-copy tasks assigned to you', 'Your open tasks.', '0'],
+      unassignedAdditionalCopyCount: ['Unassigned additional-copy tasks', 'Tasks awaiting assignment.', '1'],
+      oldestAdditionalCopyDays: ['Oldest additional-copy task (days)', 'Calendar days since creation.', '0'],
+      additionalCopyItems: ['Additional-copy samples', 'Recent tasks with their own links.', '1. Example copy — 123456'],
+      submissionQueueUrl: ['Submission queue URL', 'Queue for active suggestions.', 'https://staff.example.org/staff/?stage=submitted&scope=2'],
       purchaseQueueUrl: ['Purchase queue URL', 'Queue for purchases awaiting BIBs.', 'https://staff.example.org/staff/?stage=purchased_waiting_for_bib&scope=2'],
       additionalCopiesQueueUrl: ['Additional-copies queue URL', 'Queue for additional-copy tasks.', 'https://staff.example.org/staff/?stage=additional_copies&scope=2']
     };
@@ -88,9 +94,10 @@ async function flush() {
       ['staff_additional_copy_assignment', 'Additional-copy task assigned', 'Sent when an additional-copy task is assigned to a staff member.',
         ['recipientName', 'actorName', 'assigneeName', 'libraryName', 'requestId', 'taskId', 'bibId', 'title', 'author', 'format', 'requestUrl']],
       ['staff_weekly_summary', 'Weekly action summary', 'Weekly summary description from the test catalog.',
-        ['recipientName', 'libraryName', 'periodStart', 'periodEnd', 'submissionCount', 'submissionItems',
-          'purchaseCount', 'purchaseItems', 'additionalCopyCount', 'additionalCopyItems', 'submissionQueueUrl',
-          'purchaseQueueUrl', 'additionalCopiesQueueUrl']]
+        ['recipientName', 'libraryName', 'periodStart', 'periodEnd', 'submissionCount', 'myAssignedSubmissionCount',
+          'unassignedSubmissionCount', 'oldestSubmissionDays', 'submissionItems', 'purchaseCount', 'purchaseItems',
+          'additionalCopyCount', 'myAssignedAdditionalCopyCount', 'unassignedAdditionalCopyCount', 'oldestAdditionalCopyDays',
+          'additionalCopyItems', 'submissionQueueUrl', 'purchaseQueueUrl', 'additionalCopiesQueueUrl']]
     ];
     const staffTemplateDefinitions = staffDefinitionSeeds.map(([templateKey, displayName, whenSent, keys]) => ({
       templateKey, displayName, whenSent,
@@ -108,7 +115,9 @@ async function flush() {
         : definition.templateKey === 'staff_new_patron_request'
           ? 'Hello {{recipientName}}. {{title}} at {{libraryName}}. {{requestUrl}}'
         : definition.templateKey === 'staff_weekly_summary'
-          ? '{{periodStart}}–{{periodEnd}}: {{submissionCount}}. {{submissionItems}} {{submissionQueueUrl}}'
+          ? '{{periodStart}}–{{periodEnd}}: {{submissionCount}}. {{submissionItems}} {{submissionQueueUrl}}\n' +
+            'Mine: {{myAssignedSubmissionCount}}/{{myAssignedAdditionalCopyCount}}. ' +
+            'Unassigned: {{unassignedSubmissionCount}}/{{unassignedAdditionalCopyCount}}. Ages: {{oldestSubmissionDays}}/{{oldestAdditionalCopyDays}}'
           : 'Hello {{recipientName}}. {{actorName}} — {{title}} {{requestUrl}}',
       enabled: true, isCustom: false
     }));
@@ -614,6 +623,8 @@ async function flush() {
     const staffCard = document.querySelector('[data-template-key="staff_title_assignment"]');
     assert.equal(document.querySelector('[data-template-key="staff_weekly_summary"] .settings-template-event').textContent,
       staffTemplateDefinitions.find(item => item.templateKey === 'staff_weekly_summary').whenSent);
+    assert.match(document.querySelector('[data-template-key="staff_weekly_summary"] .settings-template-preview-body').textContent,
+      /Mine: 1\/0\. Unassigned: 0\/1\. Ages: 12\/0$/);
     const staffBody = document.getElementById('email-staff-title-assignment-body');
     const staffToggle = staffCard.querySelector('[data-template-toggle]');
     staffToggle.click();
