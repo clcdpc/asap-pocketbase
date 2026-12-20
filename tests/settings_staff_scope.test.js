@@ -752,7 +752,16 @@ async function flush() {
       ['body', '\u0085', '\uFEFF', true, suppressed],
       ['subject', ' ', '\u0085', false, suppressed],
       ['body', 'System body', '\u0085', true, fallback],
-      ['subject', '\uFEFF', '\t', true, fallback]
+      ['subject', '\uFEFF', '\t', true, fallback],
+      ['body', 'System body', '\\n', false, fallback],
+      ['body', ' \\n\t\\n\u0085', null, false, suppressed],
+      ['subject', 'System subject', '\u001b', false, fallback],
+      ['subject', 'System subject', '\u009f', false, fallback],
+      ['subject', '\u001b \u007f\u009f', null, false, suppressed],
+      ['subject', '\u001b\uFEFF\u009f', null, true, fallback],
+      ['body', '\\n{{firstName}}\\n', null, true, fallback],
+      ['subject', '\\n', null, true, fallback],
+      ['body', '\u001b', null, true, fallback]
     ]) {
       systemRejection[field] = rejected[field] = text;
       libraryRejection[field] = override;
@@ -769,6 +778,26 @@ async function flush() {
       systemRejection[field] = rejected[field] = 'Content';
       libraryRejection[field] = null;
     }
+
+    libraryTimeoutOverrides[selection] = customRejection.id;
+    libraryRejection.body = '\\n';
+    for (const [body, outcome] of [['\\nUseful text\\n', fallback], [' \\n\t\\n', suppressed]]) {
+      rejected.body = body;
+      await controller.load({ silent: true });
+      assert.equal(selectedLabel(), 'Used rejection');
+      const expectedAction = 'Use system selection — ' + unavailable + outcome;
+      assert.equal(inheritedAction(), expectedAction);
+      assert.ok(workflowField(selection).querySelector('.settings-system-comparison').textContent.includes(expectedAction));
+      reset(selection);
+      assert.equal(rejectionTemplate.value, systemRejection.id);
+      assert.equal(selectedLabel(), unavailable + outcome);
+      assert.equal(rejectionTemplate.selectedOptions[0].disabled, true);
+    }
+    delete libraryTimeoutOverrides[selection];
+    systemTimeoutValues[selection] = null;
+    await controller.load({ silent: true });
+    assert.equal(rejectionTemplate.value, '');
+    assert.equal(selectedLabel(), suppressed);
 
     dom.window.close();
     console.log('Non-super-admin settings scope survives initial option population and save');

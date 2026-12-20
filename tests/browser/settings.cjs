@@ -1420,6 +1420,34 @@ async function verifyRejectionTemplatePicker(page, suffix, scope, saveSettings, 
   assert.equal(await picker.inputValue(), b);
   assert.deepEqual(unavailableOptions.at(-1), [b, unavailable, true]);
   assert.deepEqual(unavailableOptions.find(([value]) => value === custom), [custom, `${unavailable} (Template ${custom})`, false]);
+
+  // Return to the saved, enabled template before editing its Library override.
+  await page.reload({ waitUntil: 'networkidle' });
+  await ready(scope);
+  assert.deepEqual(await options(), accepted);
+  await templates.click();
+  await card('b').locator('[data-template-toggle]').click();
+  await card('b').locator('.template-body').fill('\\n');
+  const escaped = await saveSettings();
+  assert.deepEqual(escaped.workflow, {});
+  assert.deepEqual(escaped.templates, [{ templateKey: `rejection:audit_label_b_${suffix}`, sourceTemplateId: b, body: '\\n' }]);
+  assert.equal(await picker.inputValue(), b);
+  assert.deepEqual((await options()).at(-1), [b, unavailable, true]);
+
+  await page.locator('[data-template-key="rejected"] [data-template-toggle]').click();
+  await page.locator('#email-rejected-subject').fill('\u009f');
+  const controls = await saveSettings();
+  assert.deepEqual(controls.workflow, {});
+  assert.equal(controls.templates.length, 1);
+  assert.equal(controls.templates[0].templateKey, 'rejected');
+  assert.equal(controls.templates[0].subject, '\u009f');
+  assert.equal(controls.templates[0].body, undefined);
+  await page.reload({ waitUntil: 'networkidle' });
+  await ready(scope);
+  const suppressed = 'Default Rejected template unavailable — No email will be sent';
+  assert.equal(await picker.inputValue(), b);
+  assert.equal(await picker.locator('option').first().textContent(), suppressed);
+  assert.equal(await picker.locator('option:checked').textContent(), `Unavailable rejection template (${b}) — ${suppressed}`);
   await templates.click();
 }
 

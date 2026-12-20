@@ -173,6 +173,15 @@ public sealed partial class PatronJourneyTests
             Assert.AreEqual(0, report.RootElement.GetProperty("externalRequests").GetInt32());
             Assert.AreEqual(0, report.RootElement.GetProperty("pageErrors").GetArrayLength());
             using var after = await ReadSettingsDocumentAsync(client, libraryId.ToString());
+            var overrides = after.RootElement.GetProperty("stored").GetProperty("libraryOverride");
+            var templates = overrides.GetProperty("templates").EnumerateArray().ToArray();
+            var timeout = templates.Single(item => item.GetProperty("templateKey").GetString() == $"rejection:audit_label_b_{suffix}");
+            Assert.AreEqual("\\n", timeout.GetProperty("body").GetString());
+            Assert.AreEqual("Library limited hours", timeout.GetProperty("subject").GetString());
+            Assert.AreEqual(timeout.GetProperty("sourceTemplateId").GetString(),
+                overrides.GetProperty("workflow").GetProperty("outstandingTimeoutRejectionTemplateId").GetString());
+            Assert.AreEqual("\u009f", templates.Single(item => item.GetProperty("templateKey").GetString() == "rejected")
+                .GetProperty("subject").GetString());
             CollectionAssert.AreEqual(new[] { "bks", "ebk", "retired" }, after.RootElement.GetProperty("effective")
                 .GetProperty("workflow").GetProperty("excludedPromotionToms").Deserialize<string[]>());
             var formats = after.RootElement.GetProperty("stored").GetProperty("libraryOverride").GetProperty("formats");

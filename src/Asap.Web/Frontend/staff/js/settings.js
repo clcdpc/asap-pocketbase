@@ -2328,11 +2328,13 @@ export function createSettingsController({
     if (!select) return;
     const selected = clean(property(workflow, 'outstandingTimeoutRejectionTemplateId'));
     const inherited = isSystem() ? null : clean(inheritedScalar('workflow', 'outstandingTimeoutRejectionTemplateId'));
-    // EffectiveRejectionTemplate uses .NET whitespace for both inheritance and availability.
+    // Resolve overrides using the raw .NET whitespace rules in EffectiveRejectionTemplate.
     // JavaScript trim would discard U+FEFF and count U+0085 as content.
     const hasText = value => typeof value === 'string' && /\P{White_Space}/u.test(value);
-    const usable = templateEffectiveRows(data, organizationId(), hasText).filter(row =>
-      row.enabled !== false && hasText(row.subject) && hasText(row.body));
+    // Only after inheritance can EmailSubject or EmailBodyText turn an explicit value blank.
+    const usable = templateEffectiveRows(data, organizationId(), hasText).filter(({ enabled, subject, body }) =>
+      enabled !== false && typeof subject === 'string' && typeof body === 'string' &&
+      hasText(subject.replace(/\p{Control}/gu, '')) && hasText(body.replaceAll('\\n', '\n')));
     const useDefault = 'Use default Rejected template';
     const suppressed = 'Default Rejected template unavailable — No email will be sent';
     const useSystem = 'Use system selection';

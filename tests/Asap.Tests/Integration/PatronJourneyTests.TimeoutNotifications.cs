@@ -187,6 +187,8 @@ public sealed partial class PatronJourneyTests
     [DataRow("foreign", "Library fallback", "Default body")]
     [DataRow("wrong_kind", "Default subject", "Default body")]
     [DataRow("empty_render", "Default subject", "Default body")]
+    [DataRow("control_subject", "Default subject", "Default body")]
+    [DataRow("inherited_escaped_body", "Default subject", "Default body")]
     [DataRow("inherited_hidden", "Library fallback", "Default body")]
     [DataRow("blank", "Default subject", "Default body")]
     [DataRow("library_blank", "Library fallback", "Default body")]
@@ -201,7 +203,7 @@ public sealed partial class PatronJourneyTests
                 OrganizationId = selection == "foreign" ? 2 : LibraryScope.SystemOrganizationId,
                 IsCustom = selection == "foreign",
                 TemplateKey = selection == "wrong_kind" ? "other:timeout-notification-fixture" : TimeoutTemplateKey,
-                SubjectTemplate = "System subject {{title}}",
+                SubjectTemplate = selection == "control_subject" ? "\u001b \u009f" : "System subject {{title}}",
                 BodyTemplate = selection == "empty_render" ? "{{firstName}}" : "  System body {{title}}\r\n"
             };
             db.EmailTemplates.Add(source);
@@ -209,7 +211,8 @@ public sealed partial class PatronJourneyTests
             var system = await db.WorkflowSettings.SingleAsync(item => item.OrganizationId == 1);
             system.OutstandingTimeoutSendEmail = true;
             settings.OutstandingTimeoutSendEmail = selection.StartsWith("opt_out", StringComparison.Ordinal) ? false : null;
-            system.OutstandingTimeoutRejectionTemplateId = selection is "inherited" or "inherited_hidden" ? source.Id : null;
+            system.OutstandingTimeoutRejectionTemplateId = selection is "inherited" or "inherited_hidden" or "inherited_escaped_body"
+                ? source.Id : null;
             settings.OutstandingTimeoutRejectionTemplateId = selection is "blank" or "library_blank" or "opt_out_fallback" ||
                 system.OutstandingTimeoutRejectionTemplateId.HasValue ? null : source.Id;
             var rejected = await db.EmailTemplates.SingleAsync(item => item.OrganizationId == 1 && item.TemplateKey == "rejected");
@@ -223,13 +226,19 @@ public sealed partial class PatronJourneyTests
                     SubjectTemplate = "Library fallback {{title}}"
                 });
             }
-            if (selection is "override" or "override_id" or "blank_body_override" or "hidden" or "inherited_hidden")
+            if (selection is "override" or "override_id" or "blank_body_override" or "hidden" or
+                "inherited_hidden" or "inherited_escaped_body")
             {
                 var library = new EmailTemplate
                 {
                     OrganizationId = TimeoutNotificationLibrary, SourceTemplateId = source.Id, TemplateKey = TimeoutTemplateKey,
                     SubjectTemplate = selection == "override_id" ? null : "Library subject {{title}}",
-                    BodyTemplate = selection == "blank_body_override" ? " \t " : "  Library body {{title}}\r\n",
+                    BodyTemplate = selection switch
+                    {
+                        "blank_body_override" => " \t ",
+                        "inherited_escaped_body" => "\\n",
+                        _ => "  Library body {{title}}\r\n"
+                    },
                     IsHidden = selection is "hidden" or "inherited_hidden"
                 };
                 db.EmailTemplates.Add(library);
@@ -269,6 +278,8 @@ public sealed partial class PatronJourneyTests
     [DataRow(true, "library_hidden", "template_hidden")]
     [DataRow(false, "blank_body", "template_blank")]
     [DataRow(true, "blank_body", "template_blank")]
+    [DataRow(false, "escaped_body", "template_blank")]
+    [DataRow(true, "control_subject", "template_blank")]
     public Task TimeoutWithoutUsableDefaultClosesWithoutTransport(bool unusable, string scenario, string reason) =>
         WithTimeoutSuggestionAsync(async (db, settings, suggestion) =>
         {
@@ -296,6 +307,16 @@ public sealed partial class PatronJourneyTests
                     break;
                 case "blank_body":
                     rejected.BodyTemplate = " \t ";
+                    break;
+                case "escaped_body":
+                    rejected.BodyTemplate = " \\n\t\\n\u0085";
+                    break;
+                case "control_subject":
+                    db.EmailTemplates.Add(new EmailTemplate
+                    {
+                        OrganizationId = TimeoutNotificationLibrary, TemplateKey = "rejected",
+                        SourceTemplateId = rejected.Id, SubjectTemplate = "\u001b \u009f"
+                    });
                     break;
             }
             await db.SaveChangesAsync();
