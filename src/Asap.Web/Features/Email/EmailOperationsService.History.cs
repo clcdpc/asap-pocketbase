@@ -156,6 +156,7 @@ public sealed partial class EmailOperationsService
             .Select(item => new
             {
                 item.Id, item.OrganizationId, item.Status, item.DeliveryClass, item.RecipientAddressKind,
+                item.MessageKind,
                 OrganizationIsActive = context.Organizations.Any(org => org.Id == item.OrganizationId && org.IsActive),
                 OrganizationVersion = context.Organizations.Where(org => org.Id == item.OrganizationId)
                     .Select(org => org.RowVersion).First(),
@@ -182,7 +183,14 @@ public sealed partial class EmailOperationsService
             HistoryDeliveryMode(item.AttemptDeliveryMode, item.ProviderMessageId),
             HistoryTypes.Single(type => type.Value == item.DeliveryClass).Label,
             HistoryDetailLabel(item.LastErrorCode, item.SuppressionReason),
-            SearchableDetailLabels(item.LastErrorCode, item.SuppressionReason))).ToArray(),
+            SearchableDetailLabels(item.LastErrorCode, item.SuppressionReason),
+            (item.DeliveryClass, item.MessageKind, item.RecipientAddressKind) switch
+            {
+                ("staff_authorization_sensitive", "automatic_assignment", "automatic_assignment") or
+                ("staff_authorization_sensitive", "new_patron_request", "new_request") =>
+                    RequestEmailEvidence.MessageKinds[item.MessageKind],
+                _ => null
+            })).ToArray(),
             count, page, input.PageSize, input.Scope.ToTransportValue(), libraries.Take(500).ToArray(), libraries.Count > 500, HistoryTypes));
     }
 

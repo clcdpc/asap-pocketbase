@@ -36,6 +36,7 @@ public sealed class StaffEmailTemplateRendererTests
     [TestMethod]
     [DataRow(StaffEmailTemplateCatalog.TitleAssignment)]
     [DataRow(StaffEmailTemplateCatalog.NewPatronRequest)]
+    [DataRow(StaffEmailTemplateCatalog.AutomaticAssignment)]
     [DataRow(StaffEmailTemplateCatalog.PurchaseReminder)]
     public void RequestDefaultsRenderOnlyApplicableSearchesAfterTheScopedLink(string key)
     {
@@ -123,13 +124,18 @@ public sealed class StaffEmailTemplateRendererTests
 
     [TestMethod]
     [DataRow("staff_title_assignment", "submissionDate assignmentDate daysOpen autoHold leapBibUrl")]
-    [DataRow("staff_new_patron_request", "submissionDate autoHold")]
+    [DataRow("staff_new_patron_request", "submissionDate autoHold assignmentStatus")]
+    [DataRow("staff_automatic_assignment", "submissionDate")]
     [DataRow("staff_purchase_reminder", "submissionDate daysOpen leapBibUrl")]
     [DataRow("staff_additional_copy_assignment", "taskCreatedDate assignmentDate daysOpen leapBibUrl")]
     [DataRow("staff_additional_copy_reminder", "taskCreatedDate daysOpen leapBibUrl")]
     public void StaffItemFieldsAreOfferedAndValidatedOnlyForTheirOwnWorkflows(string key, string extra)
     {
         var expected = ("identifier publication researchLinks " + extra).Split(' ');
+        if (key == "staff_automatic_assignment")
+        {
+            Assert.AreEqual("actorName", StaffEmailTemplateCatalog.FindUnsupportedPlaceholder(key, "{{actorName}}"));
+        }
         foreach (var field in "identifier publication researchLinks submissionDate taskCreatedDate assignmentDate daysOpen autoHold leapBibUrl assignmentStatus".Split(' '))
         {
             var token = "{{" + field + "}}";

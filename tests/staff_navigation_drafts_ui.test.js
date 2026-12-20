@@ -7701,6 +7701,60 @@ for (const selector of ['#weekly-email', '#weekly-enabled', '#purchase-default',
 const submitProfile = ui => ui.get('#profile-form').dispatchEvent(
   new ui.dom.window.Event('submit', { cancelable: true }));
 
+for (const [preference, selector] of [
+  ['automaticAssignmentEmailEnabled', '#automatic-assignment-email-enabled'],
+  ['newPatronRequestEmailEnabled', '#new-patron-request-email-enabled']
+]) {
+  test(`Profile Keep editing during cached Queue review retains the version before a concurrent ${preference} opt-out`, () =>
+    fixture('?stage=suggestion', async ui => {
+      await until(() => ui.get('.grid-open'), 'Queue loaded');
+      ui.get('[data-view="profile"]').click();
+      await until(() => !ui.get('#profile-view').hidden, 'Profile opened');
+      const review = Promise.withResolvers(), save = Promise.withResolvers();
+      let reviewing = false;
+      ui.setStaff({ version: 'AAAAAAAAAAI=', [preference]: false });
+      ui.setApi(({ pathname }) => {
+        if (pathname.endsWith('/session') && !reviewing) {
+          reviewing = true;
+          return review.promise;
+        }
+        if (pathname.endsWith('/profile')) return save.promise;
+      });
+      require('./helpers/confirmation.cjs').answerConfirmations(ui.dom.window, () => null);
+      ui.get('[data-view="queue"]').click();
+      await until(() => reviewing, 'Session review pending');
+      assert.equal(ui.get(selector).checked, true);
+      ui.get('#purchase-default').click();
+      review.resolve(response(200, { authenticated: true, accessAllowed: true, staff: ui.readStaff(), antiforgeryToken: 'token' }));
+      await until(() => ui.get('#confirmation-dialog')?.open, 'New draft requires consent');
+      const keep = ui.get('#confirmation-dialog .secondary-button');
+      assert.equal(keep.textContent, 'Keep editing');
+      keep.click();
+      assert.equal(ui.params().get('stage'), 'profile');
+      assert.equal(ui.get(selector).checked, true);
+      assert.equal(ui.get('#purchase-default').checked, true);
+      assert.equal(protectedUnload(ui), true);
+      assert.equal(staffWrites(ui).length, 0);
+      ui.get('#profile-form button[type=submit]').click();
+      await until(() => staffWrites(ui).length, 'Profile submitted');
+      const writes = staffWrites(ui);
+      assert.deepEqual(writes.map(call => call.url), ['/api/asap/staff/profile']);
+      assert.deepEqual(JSON.parse(writes[0].init.body), {
+        version: 'AAAAAAAAAAE=', newPatronRequestEmailEnabled: true, automaticAssignmentEmailEnabled: true,
+        weeklyActionSummaryEmail: 'weekly@example.org', weeklyActionSummaryEnabled: true,
+        purchaseReminderDefault: true, additionalCopyReminderDefault: true, defaultMineUnclaimedFilter: false
+      });
+      save.resolve(response(409, { code: 'stale_version', message: 'The profile changed. Review the latest values before saving again.' }));
+      await until(() => /profile changed/.test(ui.get('#app-status').textContent), 'Conflict reviewed');
+      assert.equal(staffWrites(ui).length, 1);
+      assert.equal(ui.get(selector).checked, false);
+      assert.equal(ui.get('#purchase-default').checked, false);
+      assert.equal(protectedUnload(ui), false);
+    }, { role: 'staff', staff: { ...profileStaff, organizationName: 'Library A', tenantId: actorTenant,
+      authenticationEmail: 'staff@example.org', userPrincipalName: 'staff@example.org', version: 'AAAAAAAAAAE=',
+      newPatronRequestEmailEnabled: true, automaticAssignmentEmailEnabled: true } }));
+}
+
 test('Profile save is single-flight, guards navigation, and establishes the refreshed staff baseline', () =>
   fixture('?stage=suggestion&scope=2', async ui => {
     ui.get('[data-view="profile"]').click(); await settle();
@@ -7759,6 +7813,7 @@ test('stale Profile save prefers authoritative staff values and the current rowv
       ? response(400, { message: 'Stopped after version inspection' }) : undefined);
     submitProfile(ui); await settle();
     const posts = ui.calls.filter(call => call.url.endsWith('/profile'));
+    assert.equal(JSON.parse(posts[0].init.body).version, 'actor-v1');
     assert.equal(JSON.parse(posts[1].init.body).version, 'actor-v3');
   }, { staff: profileStaff }));
 

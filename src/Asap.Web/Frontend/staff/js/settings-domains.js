@@ -234,6 +234,7 @@ const BUILTIN_TEMPLATE_KEYS = new Set([
   'rejected',
   'staff_title_assignment',
   'staff_new_patron_request',
+  'staff_automatic_assignment',
   'staff_purchase_reminder',
   'staff_additional_copy_reminder',
   'staff_additional_copy_assignment',

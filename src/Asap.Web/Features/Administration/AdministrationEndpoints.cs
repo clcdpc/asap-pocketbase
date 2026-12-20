@@ -240,6 +240,7 @@ public static class AdministrationEndpoints
             AssignmentDate = notified,
             NotificationDate = notified,
             AutoHold = input.CompleteExample,
+            AssignmentStatus = input.CompleteExample ? "Auto-assigned to Casey Reed" : "Unclaimed",
             TrustedBibId = input.CompleteExample ? 123456 : null,
             LeapBibUrlPattern = StaffEmailTemplateCatalog.ExampleLeapPattern
         }));

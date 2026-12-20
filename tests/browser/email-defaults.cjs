@@ -240,7 +240,8 @@ async function main() {
   async function checkStaffItemPickers() {
     const additions = {
       staff_title_assignment: ['submissionDate', 'assignmentDate', 'daysOpen', 'autoHold', 'leapBibUrl'],
-      staff_new_patron_request: ['submissionDate', 'autoHold'],
+      staff_new_patron_request: ['submissionDate', 'autoHold', 'assignmentStatus'],
+      staff_automatic_assignment: ['submissionDate'],
       staff_purchase_reminder: ['submissionDate', 'daysOpen', 'leapBibUrl'],
       staff_additional_copy_assignment: ['taskCreatedDate', 'assignmentDate', 'daysOpen', 'leapBibUrl'],
       staff_additional_copy_reminder: ['taskCreatedDate', 'daysOpen', 'leapBibUrl']
@@ -263,10 +264,30 @@ async function main() {
       }
     }
   }
+  async function insertAssignmentStatus() {
+    const card = field('staff_new_patron_request');
+    for (const [index, selector] of ['input[type=text]', 'textarea'].entries()) {
+      const input = card.locator(selector);
+      const before = await input.inputValue();
+      await input.evaluate(node => node.setSelectionRange(node.value.length, node.value.length));
+      await card.locator('.template-placeholder-trigger').nth(index).press('Enter');
+      const picker = card.locator('.template-placeholder-picker:popover-open');
+      const steps = await picker.locator('button').evaluateAll(buttons =>
+        buttons.findIndex(button => button.dataset.placeholderKey === 'assignmentStatus'));
+      assert.ok(steps >= 0);
+      for (let i = 0; i < steps; i++) await page.keyboard.press('Tab');
+      assert.equal(await picker.locator('[data-placeholder-key="assignmentStatus"]').evaluate(node => node === document.activeElement), true);
+      await page.keyboard.press('Enter');
+      assert.equal(await input.inputValue(), before + '{{assignmentStatus}}');
+      assert.equal(await input.evaluate(node => node === document.activeElement), true);
+      await input.fill(before);
+    }
+  }
   try {
     await open('system');
     await checkPatronPickers();
     await checkStaffItemPickers();
+    await insertAssignmentStatus();
     await checkHoldPreview(true);
     for (const item of patronExpected) {
       assert.equal(await field(item.key).locator('input[type=text]').inputValue(), item.subject);
@@ -278,7 +299,7 @@ async function main() {
       assert.equal(await field(item.key).locator('input[type=text]').inputValue(), item.subject);
       assert.equal(await field(item.key).locator('textarea').inputValue(), item.body);
       const preview = await field(item.key).locator('.settings-template-preview-body').textContent();
-      if (['staff_title_assignment', 'staff_new_patron_request', 'staff_purchase_reminder'].includes(item.key)) {
+      if (['staff_title_assignment', 'staff_new_patron_request', 'staff_automatic_assignment', 'staff_purchase_reminder'].includes(item.key)) {
         assert.doesNotMatch(preview, /Search the catalog|catalog\.example\.org/);
         assert.match(preview, /Search Amazon: https:\/\/www\.amazon\.com\/s\?k=Example%20title/);
         assert.match(preview, /Search WorldCat: https:\/\/www\.worldcat\.org\/search\?q=Example%20title/);
@@ -412,9 +433,11 @@ async function main() {
     assert.deepEqual(inherited, overridden, 'A System edit must preserve the library override identity, version and sparse content.');
     await scan('library-desktop');
     await checkStaffItemPickers();
+    await insertAssignmentStatus();
     await checkResearchPickers();
     await page.setViewportSize({ width: 390, height: 844 });
     await checkResearchPickers();
+    await insertAssignmentStatus();
     const notice = field('staff_new_patron_request');
     const longTitle = 'X'.repeat(400);
     await notice.locator('textarea').fill('Hello {{recipientName}},\n\nTitle: {{title}} <' + longTitle +

@@ -71,6 +71,7 @@ public sealed class StaffBootstrapHostedService(
             OrganizationId = LibraryScope.SystemOrganizationId,
             IsActive = true,
             NewPatronRequestEmailEnabled = true,
+            AutomaticAssignmentEmailEnabled = true,
             LastLoginUtc = null
         });
         await context.SaveChangesAsync(cancellationToken);

@@ -85,7 +85,8 @@ public sealed partial class TitleRequestViewService
         foreach (var item in associated)
         {
             var row = item.Row;
-            var staffMessage = item.Kind is "assignment" or "purchase_reminder" or "additional_copy_reminder" or "additional_copy_assignment" ||
+            var staffMessage = item.Kind is "assignment" or "automatic_assignment" or "new_patron_request" or
+                "purchase_reminder" or "additional_copy_reminder" or "additional_copy_assignment" ||
                 row.DeliveryClass == "staff_authorization_sensitive";
             var canSeeRecipient = !staffMessage || row.RecipientStaffUserId is { } recipientId &&
                 (recipientId == staff.Id || staff.Role == StaffRole.SuperAdmin || staff.Role == StaffRole.Admin &&

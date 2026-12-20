@@ -229,6 +229,7 @@ public sealed partial class PatronJourneyTests
             Assert.IsTrue(mail.All(m => m.OrganizationId == Receiving && m.FromAddress == "receiver@example.org"));
             Assert.AreEqual("outside@example.org", mail.Single(m => m.MessageKind == "confirmation").ToAddress);
             var notification = mail.Single(m => m.RecipientStaffUserId == claimant.Id);
+            Assert.AreEqual("automatic_assignment", notification.MessageKind);
             Assert.AreEqual(Receiving, notification.AuthorizationOrganizationId);
             Assert.AreEqual("local596@example.org", notification.ToAddress);
             Assert.IsFalse(mail.Any(m => m.ToAddress == "home596@example.org"));

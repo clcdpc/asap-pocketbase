@@ -222,7 +222,8 @@ public sealed class StaffLifecycleService(
             Role = role,
             OrganizationId = organizationId,
             IsActive = true,
-            NewPatronRequestEmailEnabled = true
+            NewPatronRequestEmailEnabled = true,
+            AutomaticAssignmentEmailEnabled = true
         };
         context.StaffUsers.Add(user);
         await context.SaveChangesAsync(cancellationToken);

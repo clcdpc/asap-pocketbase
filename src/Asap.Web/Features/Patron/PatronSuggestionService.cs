@@ -94,7 +94,7 @@ internal sealed record SubmissionEmailResult(long? OutboxId, string Status);
 
 internal sealed record AutoClaimCandidate(long RuleId, long StaffUserId);
 
-internal sealed record LockedAutoClaimTarget(long StaffUserId, string DisplayName);
+internal sealed record LockedAutoClaimTarget(long StaffUserId, string? DisplayName);
 
 internal sealed class AutoClaimCandidateChangedException : Exception;
 

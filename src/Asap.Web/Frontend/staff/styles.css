@@ -419,7 +419,15 @@ td.gridjs-td, th.gridjs-th { min-width: 0; padding: 11px 12px; overflow-wrap: an
 #queue-empty { margin: 0; padding: 12px; }
 
 .profile-form { width: min(680px, 100%); padding: 22px; background: var(--surface); border: 1px solid var(--line); border-top: 3px solid var(--brand); }
-.profile-form > label:not(.check-field) { display: grid; gap: 5px; margin-bottom: 16px; font-weight: 700; }
+.profile-form fieldset { min-width: 0; margin: 0; padding: 0; border: 0; }
+.profile-form fieldset + fieldset { margin-top: 24px; }
+.profile-form legend { width: 100%; padding: 0 0 6px; margin-bottom: 10px; border-bottom: 1px solid var(--line); font-size: 1.125rem; font-weight: 700; }
+.profile-form label:not(.check-field) { display: grid; gap: 5px; margin-top: 16px; font-weight: 700; }
+.profile-form .check-field { font-weight: 700; padding: 6px 0 3px; }
+.profile-form .check-field input { flex: none; }
+.profile-form .check-field + small { display: block; margin: 0 0 8px 28px; }
+.profile-form p { margin: 0 0 6px; }
+#notification-explanation { margin-top: 16px; }
 .profile-form small { color: var(--muted); font-weight: 400; }
 .profile-account-info { margin-bottom: 16px; }
 .profile-account-info dl { margin: 0; }
