@@ -10,6 +10,8 @@ const source = { id: '91', version: 'v1', title: 'Title & café', libraryOrgId: 
 const research = { patronId: 41007, leapBibUrlPattern: 'https://example.org/bib/{{bibid}}',
   leapPatronUrlPattern: 'https://example.org/patron/{{patron-id}}', externalSearchProviders: [
     { label: 'Second', sortOrder: 2, urlTemplate: 'https://example.org/id?q={{identifier}}' },
+    { key: 'catalog_title_search', label: 'Catalog', sortOrder: 0,
+      urlTemplate: 'https://example.org/?title={{title}}&author={{author}}&id={{identifier}}' },
     { label: 'First', sortOrder: 1, urlTemplate: 'https://example.org/title?q={{title}}' },
     { label: 'Disabled', isEnabled: false, urlTemplate: 'https://example.org/' }
   ] };
@@ -636,7 +638,9 @@ async function setup(ui, initial = source, options = {}) {
       assert.doesNotMatch(row.textContent, /Catalog and research links/);
       for (const a of row.querySelectorAll('a')) { assert.equal(a.target, '_blank'); assert.equal(a.rel, 'noopener noreferrer'); }
       for (const [label, value, link] of [['Title', 'New & café', 'title?q=New%20%26%20caf%C3%A9'],
-        ['Identifier', 'x/y', 'id?q=x%2Fy'], ['BIB ID', '456', 'bib/456']]) {
+        ['Identifier', 'x/y', 'id?q=x%2Fy'], ['BIB ID', '456', 'bib/456'],
+        ['Identifier', '012345678X', 'id?q=012345678X'],
+        ['Author', " O'Brien & D’Arcy ", '?title=New%20%26%20caf%C3%A9&author=O%27Brien%20%26%20D%E2%80%99Arcy&id=012345678X']]) {
         const input = [...t.root.querySelectorAll('.edit-form label')].find(n => n.firstElementChild.textContent === label).querySelector('input');
         input.value = value; input.dispatchEvent(new ui.dom.window.Event('input', { bubbles: true }));
         assert.ok([...row.querySelectorAll('a')].some(a => a.href.endsWith(link)));
@@ -661,11 +665,21 @@ async function setup(ui, initial = source, options = {}) {
         .find(label => label.firstElementChild.textContent === 'Title').querySelector('input');
       titleInput.value = 'Unsaved title draft';
       titleInput.dispatchEvent(new ui.dom.window.Event('input', { bubbles: true }));
+      const author = [...t.root.querySelectorAll('.edit-form label')]
+        .find(label => label.firstElementChild.textContent === 'Author').querySelector('input');
+      author.value = 'Draft & Co';
+      author.dispatchEvent(new ui.dom.window.Event('input', { bubbles: true }));
       titleInput.focus();
       assert.equal(detailValue(t.root, 'Patron').querySelector('a'), null);
       assert.equal(detailValue(t.root, 'Barcode').querySelector('a'), null);
       const retainedNameText = detailValue(t.root, 'Patron').textContent;
       release(research); await settle();
+      assert.equal(t.root.querySelector('a[href*="author="]').href,
+        'https://example.org/?title=Unsaved%20title%20draft&author=Draft%20%26%20Co&id=a%2Fb');
+      author.value = ' ';
+      author.dispatchEvent(new ui.dom.window.Event('input', { bubbles: true }));
+      assert.deepEqual([...t.root.querySelectorAll('.polaris-edit-tools a')].map(a => a.textContent),
+        ['Open BIB in LEAP', 'First', 'Second']);
       assert.equal(detailValue(t.root, 'Patron').querySelector('a').href, 'https://example.org/patron/41007');
       assert.equal(detailValue(t.root, 'Barcode').querySelector('a').href, 'https://example.org/patron/41007');
       assert.equal(detailValue(t.root, 'Patron').textContent, retainedNameText);

@@ -147,6 +147,11 @@ public sealed partial class PatronJourneyTests
         await initialContext.SaveChangesAsync();
         try
         {
+            await ExecuteNonQueryAsync("""
+                INSERT INTO asap.ExternalSearchProviderOverride (LibraryOrganizationId, ExternalSearchProviderId, IsEnabled, Label, UrlTemplate)
+                SELECT @library, Id, 1, 'Local catalog', 'https://local.test/?id={{identifier}}'
+                FROM asap.ExternalSearchProvider WHERE ProviderKey = 'catalog_title_search';
+                """, ("@library", library));
             var root = Path.GetDirectoryName(TestArtifactPaths.FindRepositoryFile("Asap.sln"))!;
             var artifacts = Path.Combine(root, ".artifacts", "browser", $"email-defaults-{Guid.NewGuid():N}");
             Directory.CreateDirectory(artifacts);

@@ -32,6 +32,7 @@ export function createRequestEditor({ context, configuration, polarisLookup, ann
     if (!container || !request) return;
     renderResearchLinks(container, request, research, {
       title: editControls?.title.value,
+      author: editControls?.author.value,
       identifier: editControls?.identifier.value,
       bibId: editControls?.bib.value
     });
@@ -280,6 +281,7 @@ export function createRequestEditor({ context, configuration, polarisLookup, ann
       updateResearchLinks();
     });
     listen(title, 'input', updateResearchLinks);
+    listen(author, 'input', updateResearchLinks);
     listen(form, 'input', () => { editorDirty = true; });
     listen(form, 'change', () => { editorDirty = true; });
     const publication = selectWithHistorical(configuration.publicationOptions, request.publication);

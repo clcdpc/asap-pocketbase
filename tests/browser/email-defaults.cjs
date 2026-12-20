@@ -95,7 +95,8 @@ async function main() {
       assert.equal(await field(item.key).locator('textarea').inputValue(), item.body);
       const preview = await field(item.key).locator('.settings-template-preview-body').textContent();
       if (['staff_title_assignment', 'staff_new_patron_request'].includes(item.key)) {
-        assert.match(preview, /Search the catalog: https:\/\/catalog\.example\.org\/search\?q=Example%20title/);
+        assert.doesNotMatch(preview, /Search the catalog|catalog\.example\.org/);
+        assert.match(preview, /Search Amazon: https:\/\/www\.amazon\.com\/s\?k=Example%20title/);
         assert.match(preview, /Search WorldCat: https:\/\/www\.worldcat\.org\/search\?q=Example%20title/);
       }
       if (item.key === 'staff_title_assignment') assert.match(preview, /request=9007199254740993&stage=suggestion&scope=2/);
@@ -213,6 +214,12 @@ async function main() {
       assert.equal(await assignment.locator('input[type=text]').inputValue(), 'Library staff subject for {{recipientName}}');
       assert.equal(await assignment.locator('textarea').inputValue(),
         staffExpected.find(item => item.key === 'staff_title_assignment').body + '\nSystem body update after library pin');
+      const local = 'Local catalog: https://local.test/?id=012345678X';
+      assert.ok((await assignment.locator('.settings-template-preview-body').textContent()).includes(local));
+      await assignment.getByRole('button', { name: 'Preview email formats' }).click();
+      await assignment.locator('.settings-template-delivered-text').waitFor();
+      assert.ok((await assignment.locator('.settings-template-delivered-text').textContent()).includes(local));
+      assert.equal(await assignment.locator('.settings-template-delivered-html a').count(), 0);
     }
     const inherited = (await snapshot(library)).stored.templates.find(row => String(row.organizationId) === library);
     assert.deepEqual(inherited, overridden, 'A System edit must preserve the library override identity, version and sparse content.');
