@@ -437,14 +437,15 @@ public sealed partial class TitleRequestMutationService
             InvalidateIdentifierCheckState(request);
             await RemoveIdentifierTagsAsync(context, request.Id, cancellationToken);
         }
+        var rejectionKey = input.Action == "reject"
+            ? $"rejection:{request.Id}:{Convert.ToHexString(expectedVersion)}" : null;
         if (statusChanged)
         {
-            AddEvent(context, request, actor, "status_changed", $"Moved to {targetStatus}.", new
-            {
-                fromStatus = locked.OriginalStatus,
-                toStatus = targetStatus,
-                action = Clean(input.Action)
-            });
+            var fromStatus = locked.OriginalStatus;
+            var action = Clean(input.Action);
+            AddEvent(context, request, actor, "status_changed", $"Moved to {targetStatus}.", rejectionKey is null
+                ? new { fromStatus, toStatus = targetStatus, action }
+                : new { fromStatus, toStatus = targetStatus, action, rejectionKey });
         }
         if (input.Action == "edit")
         {
@@ -511,12 +512,12 @@ public sealed partial class TitleRequestMutationService
         {
             AddEvent(context, request, actor, "rejection_template_selected",
                 $"Selected rejection template: {rejectionTemplate!.Name}.",
-                new { templateId = rejectionTemplateId.Value.ToString(CultureInfo.InvariantCulture) });
+                new { templateId = rejectionTemplateId.Value.ToString(CultureInfo.InvariantCulture), rejectionKey });
         }
         else if (input.Action == "reject")
         {
             AddEvent(context, request, actor, "rejection_template_default",
-                "Used the default rejection email.");
+                "Used the default rejection email.", new { rejectionKey });
         }
         var previousAssignee = request.ClaimedByStaffUserId;
         var claimError = await ApplyActionClaimAsync(context, request, actor, locked.Staff,
@@ -595,7 +596,7 @@ public sealed partial class TitleRequestMutationService
         if (rejectionTemplate is not null)
         {
             var outbox = await AddRejectionEmailAsync(context, request, currentPatron, rejectionTemplate,
-                expectedVersion, transportConfigured, cancellationToken);
+                rejectionKey!, transportConfigured, cancellationToken);
             notificationStatus = outbox.Status == "pending" ? "queued" : "suppressed";
             notificationReason = outbox.SuppressionReason;
             if (outbox.Status == "pending")

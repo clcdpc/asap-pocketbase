@@ -194,9 +194,17 @@ async function verifyStaffAppearance({ page, baseURL, library, staffIds, scan, r
       await check('direct-detail-refresh', { surfaces: ['#request-dialog .dialog-header', '.request-save-footer'],
         controls: ['#request-dialog textarea'] }, false);
       await detail.getByRole('tab', { name: 'Activity', exact: true }).click();
+      const groups = detail.locator('.request-activity-group > summary');
+      assert.equal(await groups.count(), 4, 'Same-address summary-only operations remain separate.');
+      assert.equal(await detail.locator('.request-activity details[open]').count(), 0);
+      await check('email-activity-collapsed', { surfaces: ['.request-activity-group'],
+        text: ['.request-activity-group > summary > strong', '.activity-failed', '.activity-outcomes'] });
+      for (const summary of await detail.locator('.request-activity summary').all()) {
+        await summary.press('Space');
+      }
       await page.locator('.request-activity-email').first().waitFor();
       await check('email-activity', { surfaces: ['#request-dialog .dialog-header', '.request-activity-email', '.request-save-footer'],
-        text: ['.request-activity-email > strong', '.request-email-history-note'] });
+        text: ['.request-activity-email > strong', '.request-email-history-note', '.request-email-operation > summary > strong'] });
       await detail.getByRole('tab', { name: 'Details', exact: true }).click();
       const notes = detail.locator('.edit-form textarea[maxlength="10000"]');
       await notes.fill('Retained request appearance draft'); await notes.focus();

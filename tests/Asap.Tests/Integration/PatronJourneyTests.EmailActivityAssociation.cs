@@ -14,6 +14,113 @@ namespace Asap.Tests.Integration;
 public sealed partial class PatronJourneyTests
 {
     [TestMethod]
+    public async Task RequestEmailActivityKeepsIdenticalDecisionsDistinctAndLeavesUnlinkedHistorySeparate()
+    {
+        var token = TestContext.CancellationToken;
+        var actor = await ReadConfiguredSuperAdminAsync();
+        var (id, _, title) = await CreateActivityConfirmationAsync();
+        await using var context = await ActivityContexts().CreateDbContextAsync(token);
+        try
+        {
+            var mutation = factory!.Services.GetRequiredService<TitleRequestMutationService>();
+            var keys = new List<string>();
+            foreach (var action in new[] { "reject", "reopen", "silentClose", "reopen", "reject" })
+            {
+                var request = await context.TitleRequests.AsNoTracking().SingleAsync(row => row.Id == id, token);
+                if (action == "reject")
+                {
+                    keys.Add($"rejection:{id}:{Convert.ToHexString(request.RowVersion)}");
+                }
+                var command = new TitleRequestActionInput { Version = StaffVersion.Encode(request.RowVersion), Action = action }.ToCommand();
+                Assert.AreEqual("updated", (await mutation.ActionAsync(actor, id, command, token)).Code, action);
+            }
+
+            var events = await context.TitleRequestEvents.Where(row => row.TitleRequestId == id &&
+                (row.EventType == "status_changed" || row.EventType == "rejection_template_default")).OrderBy(row => row.Id).ToArrayAsync(token);
+            var mail = await context.EmailOutbox.Where(row => row.TitleRequestId == id && row.MessageKind == "rejection")
+                .OrderBy(row => row.Id).ToArrayAsync(token);
+            CollectionAssert.AreEqual(keys, mail.Select(row => row.BusinessKey).ToArray());
+            Assert.HasCount(7, events);
+            var detail = await ReadActivityDetailAsync(actor, id);
+            Assert.IsFalse(JsonSerializer.Serialize(detail).Contains($"rejection:{id}:", StringComparison.Ordinal));
+            CollectionAssert.AreEqual(new[] { "reject", "reopen", "silentClose", "reopen", "reject" },
+                detail.Activity.Where(entry => entry.EventType == "status_changed").Select(entry => entry.Action).ToArray());
+            for (var index = 0; index < 2; index++)
+            {
+                var pair = events.Skip(index * 5).Take(2).ToArray();
+                foreach (var item in pair)
+                {
+                    StringAssert.Contains(item.MetadataJson!, keys[index]);
+                }
+                var status = pair.Single(row => row.EventType == "status_changed").Id.ToString(CultureInfo.InvariantCulture);
+                var entries = detail.Activity.Where(entry => entry.Source == "request_event" &&
+                    pair.Any(row => row.Id.ToString(CultureInfo.InvariantCulture) == entry.Id) ||
+                    entry.Email?.OperationReference == mail[index].Id.ToString(CultureInfo.InvariantCulture)).ToArray();
+                Assert.HasCount(3, entries);
+                Assert.IsTrue(entries.All(entry => entry.ActionReference == status));
+            }
+
+            // Original historical metadata and a conflicting template link must never acquire a nearby email.
+            var choices = events.Where(row => row.EventType == "rejection_template_default").ToArray();
+            choices[0].MetadataJson = null;
+            choices[1].MetadataJson = JsonSerializer.Serialize(new { rejectionKey = keys[0] });
+            events[0].MetadataJson = """{"fromStatus":"suggestion","toStatus":"closed","action":"reject"}""";
+            await context.SaveChangesAsync(token);
+            var old = await ReadActivityDetailAsync(actor, id);
+            Assert.AreEqual(detail.Activity.Count, old.Activity.Count);
+            Assert.IsTrue(old.Activity.Where(entry => entry.EventType is "rejection_template_default" or "status_changed" ||
+                entry.Email?.MessageKind == "rejection").All(entry => entry.ActionReference is null));
+        }
+        finally
+        {
+            await DeletePostCommitSuggestionAsync(title, null);
+        }
+    }
+
+    [TestMethod]
+    public async Task RequestEmailActivityRequiresMatchingLiveDeliveryAndKeepsUnknownTransitionsPrivate()
+    {
+        var token = TestContext.CancellationToken;
+        var (id, outboxId, title) = await CreateActivityConfirmationAsync();
+        await using var context = await ActivityContexts().CreateDbContextAsync(token);
+        try
+        {
+            var mail = await context.EmailOutbox.SingleAsync(row => row.Id == outboxId, token);
+            var now = timeProvider!.GetUtcNow().UtcDateTime;
+            mail.Status = "sent";
+            mail.SentUtc = now;
+            mail.AttemptDeliveryMode = "postmark_sandbox";
+            mail.ProviderMessageId = "private-provider-id";
+            context.EmailDeliveryEvents.AddRange(
+                new EmailDeliveryEvent { EmailOutboxId = outboxId, EventType = "private-future-result", LocalEventKey = "future",
+                    ReceivedUtc = now, ReasonCode = "private-reason", TimestampKind = "private-timestamp" },
+                new EmailDeliveryEvent { EmailOutboxId = outboxId, EventType = "delivered", ProviderEventId = Guid.NewGuid().ToString(),
+                    ReceivedUtc = now, ProviderMessageId = mail.ProviderMessageId });
+            await context.SaveChangesAsync(token);
+            var actor = await ReadConfiguredSuperAdminAsync();
+            var detail = await ReadActivityDetailAsync(actor, id);
+            var reference = outboxId.ToString(CultureInfo.InvariantCulture);
+            CollectionAssert.AreEqual(new[] { "queued", "unknown" }, detail.Activity
+                .Where(entry => entry.Email?.OperationReference == reference).Select(entry => entry.Email!.Outcome).ToArray());
+            Assert.AreEqual("unknown", detail.Activity.Single(entry => entry.Email?.Outcome == "unknown").Email!.TimestampKind);
+            Assert.IsFalse(JsonSerializer.Serialize(detail).Contains("private-", StringComparison.Ordinal));
+            mail.AttemptDeliveryMode = "postmark";
+            mail.ProviderMessageId = "other";
+            await context.SaveChangesAsync(token);
+            Assert.IsFalse((await ReadActivityDetailAsync(actor, id)).Activity.Any(entry => entry.Email?.Outcome == "delivered"));
+            mail.ProviderMessageId = "private-provider-id";
+            await context.EmailDeliveryEvents.Where(row => row.EmailOutboxId == outboxId && row.LocalEventKey != null).ExecuteDeleteAsync(token);
+            await context.SaveChangesAsync(token);
+            var legacy = (await ReadActivityDetailAsync(actor, id)).Activity.Where(entry => entry.Email?.OperationReference == reference);
+            CollectionAssert.AreEquivalent(new[] { "recorded_sent", "delivered" }, legacy.Select(entry => entry.Email!.Outcome).ToArray());
+        }
+        finally
+        {
+            await DeletePostCommitSuggestionAsync(title, null);
+        }
+    }
+
+    [TestMethod]
     public async Task RequestEmailActivityAssociatesOnlyWholeKnownKeysVerifiedScopeAndExplicitCopySource()
     {
         // A datetime parameter would round this forward beyond the business

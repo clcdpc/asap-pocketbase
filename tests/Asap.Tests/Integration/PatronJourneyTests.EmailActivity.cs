@@ -35,6 +35,10 @@ public sealed partial class PatronJourneyTests
             Assert.AreEqual(scenario == "not_requested" ? "not_requested" : scenario == "requested" ? "queued" : "suppressed", accepted.NotificationStatus);
             var detail = await ReadActivityDetailAsync(actor, accepted.Id);
             Assert.IsTrue(detail.Activity.Any(item => item.Source == "request_event" && item.EventType == "created"));
+            var submitted = detail.Activity.Single(item => item.EventType == "created");
+            Assert.AreEqual(submitted.Id, submitted.ActionReference);
+            Assert.AreEqual("staff", submitted.ActorType);
+            Assert.IsFalse(detail.Activity.Any(item => item.EventType.StartsWith("claim_auto_", StringComparison.Ordinal)));
             var mail = detail.Activity.Where(item => item.Email is not null).ToArray();
             var confirmationMail = mail.Where(item => item.Email!.MessageKind == "confirmation").ToArray();
             if (scenario == "not_requested")

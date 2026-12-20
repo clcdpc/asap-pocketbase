@@ -6506,12 +6506,15 @@ test('request email activity uses guarded reference navigation and preserves the
     await until(() => ui.get('#request-dialog').open, `request detail is open: ${ui.get('#app-status').textContent}`);
     assert.ok(ui.get(`#request-${id}-activity-tab`), `Activity tab exists after detail load: ${ui.get('#app-status').textContent}`);
     const activityTab = ui.get(`#request-${id}-activity-tab`);
-    activityTab.click();
-    const link = ui.get(`[aria-label="Open email operation ${reference}"]`);
-    assert.ok(link);
     const notes = ui.get('.edit-form textarea[maxlength="10000"]');
     ui.edit('.edit-form textarea[maxlength="10000"]', 'Unsaved request note draft');
     assert.equal(protectedUnload(ui), true, 'The request Notes field owns a real unsaved draft.');
+    activityTab.click();
+    ui.get('.request-activity-group > summary').click();
+    ui.get('.request-email-operation > summary').click();
+    const link = ui.get(`[aria-label="Open email operation ${reference}"]`);
+    assert.ok(link);
+    assert.equal(link.closest('details:not([open])'), null);
     link.focus(); link.click();
     await until(() => ui.get('#confirmation-dialog .secondary-button'), 'dirty request departure asks for consent');
     const keepEditing = ui.get('#confirmation-dialog .secondary-button');
@@ -6519,6 +6522,7 @@ test('request email activity uses guarded reference navigation and preserves the
     keepEditing.click(); await settle();
     assert.equal(ui.get('#request-dialog').open, true);
     assert.equal(activityTab.getAttribute('aria-selected'), 'true', 'Cancel preserves the selected Activity tab.');
+    assert.equal(link.closest('details:not([open])'), null, 'Cancel leaves the reference reachable.');
     assert.equal(notes.value, 'Unsaved request note draft', 'Cancel retains the editable Notes draft.');
     assert.equal(ui.dom.window.document.activeElement, link, 'Cancel restores focus to the reference action.');
     assert.equal(ui.get('#operations-view').hidden, true);

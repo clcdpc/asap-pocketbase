@@ -511,6 +511,127 @@ async function setup(ui, initial = source, options = {}) {
   });
   await fixture(async ui => {
     const created = '2026-10-23T12:00:00.1234567Z';
+    const creation = '9007199254740995', close = '9007199254740997';
+    const event = (id, eventType, message, actionReference, action = null) => ({
+      id, eventType, message, actionReference, action, source: 'request_event', created, actorType: 'staff', actorName: 'Alex Smith'
+    });
+    const mail = (id, operationReference, outcome, actionReference = creation, messageKind = 'new_patron_request') => ({
+      id: String(id), source: 'email_event', eventType: 'email', created, actionReference, actorType: 'system',
+      email: { operationReference, messageKind, messageType: ({ new_patron_request: 'New patron purchase request notification',
+        automatic_assignment: 'Automatic assignment notification', rejection: 'Patron rejection notification' })[messageKind],
+        outcome, outcomeLabel: outcome.replaceAll('_', ' '), intendedRecipient: 'shared@example.org',
+        deliveryMode: 'postmark', timestampKind: 'transition', isRecordedSummary: false, operationsScope: '2' }
+    });
+    const first = '9007199254740992', second = '9007199254740993';
+    const activity = [
+      { ...event('1', 'claim_auto_assigned', 'Auto-claimed by Casey based on the format rule.', creation), actorType: 'system', actorName: 'system' },
+      event(creation, 'created', 'Created on behalf of a patron', creation),
+      mail(1, first, 'queued'), mail(2, second, 'queued'), mail(3, '3', 'queued'),
+      mail(4, first, 'claimed'), mail(5, second, 'claimed'), mail(6, first, 'send_intent'),
+      mail(7, second, 'failed_no_send'), mail(8, first, 'provider_accepted'),
+      mail(9, '4', 'suppressed', null, 'automatic_assignment'),
+      event('10', 'claim_auto_reassigned', 'Reassigned to Pat', null),
+      event('11', 'request_edited', 'Independent notes', null),
+      event(close, 'status_changed', 'Moved to closed.', close, 'reject'),
+      event('13', 'rejection_template_selected', 'Selected rejection template: Out of print.', close),
+      mail(14, '5', 'failed_no_send', close, 'rejection'), mail(15, '6', 'queued', null)
+    ];
+    const t = await setup(ui, { ...source, activity, claimedByDisplayName: 'Pat' });
+    try {
+      const top = () => [...t.root.querySelectorAll('.request-activity > ol > li')];
+      const leaf = id => t.root.querySelector('[data-activity-id="' + id + '"]');
+      const group = id => leaf(id).closest('.request-activity-group');
+      const header = id => group(id).querySelector('summary').textContent;
+      assert.equal(top().length, 7, 'Submission, subscribers, assignee notice, reassignment, edit, rejection and independent resend.');
+      assert.equal(t.root.querySelectorAll('.request-activity details[open]').length, 0);
+      assert.equal(t.root.querySelectorAll('.request-activity [data-activity-id]').length, activity.length);
+      assert.equal(t.root.querySelectorAll('.request-email-reference-link').length, 6);
+      assert.match(header('request_event:1'), /Alex Smith.*Casey/);
+      assert.doesNotMatch(header('request_event:1'), /Pat\b/);
+      assert.match(header('email_event:1'), /3 recipients/);
+      assert.match(header('email_event:1'), /1 accepted.*1 pending.*1 failed/i);
+      assert.equal(group('email_event:1').querySelector('.request-email-operation').dataset.operationReference, second);
+      assert.match(header('email_event:14'), /rejected and closed.*Out of print.*Alex Smith.*failed/i);
+      assert.match(header('email_event:9'), /Automatic assignment notification.*suppressed/i);
+      assert.equal(group('request_event:10'), null);
+      assert.equal(group('request_event:11'), null);
+      assert.notEqual(group('email_event:15'), group('email_event:1'));
+      const later = '2026-10-25T12:00:00.1111111Z';
+      const recovered = [...activity, mail(16, second, 'retry_queued'), mail(17, second, 'claimed'),
+        mail(18, second, 'send_intent'), { ...mail(19, second, 'provider_accepted'), created: '2026-10-22T12:00:00Z' },
+        { ...mail(20, first, 'delivered'), created: later }];
+      await t.show({ ...source, activity: Object.freeze(recovered.reverse()) });
+      assert.equal(top()[0].contains(leaf('email_event:1')), true);
+      assert.match(header('email_event:1'), /1 delivered/i);
+      assert.match(header('email_event:1'), /1 accepted/i);
+      assert.doesNotMatch(header('email_event:1'), /failed/i);
+      assert.deepEqual([...leaf('email_event:2').closest('.request-email-operation').querySelectorAll('[data-event-id]')]
+        .map(node => node.dataset.eventId), ['2', '5', '7', '16', '17', '18', '19']);
+      const receipt = mail(21, '5', 'delivered', close, 'rejection');
+      await t.show({ ...source, activity: [...recovered, { ...receipt, created: '2026-10-26T12:00:00Z' }] });
+      assert.equal(top()[0].contains(leaf('request_event:' + close)), true);
+      assert.equal(group('email_event:21').querySelector('summary time').dateTime, created);
+      assert.match(header('email_event:14'), /delivered/i);
+      assert.doesNotMatch(header('email_event:14'), /failed/i);
+    } finally { t.dispose(); }
+  });
+  await fixture(async ui => {
+    const created = '2026-10-23T12:00:00.1234567Z';
+    const row = (id, reference, outcome, summary = false) => ({
+      id, source: summary ? 'email_summary' : 'email_event', eventType: 'email', actorType: 'system', created,
+      email: { operationReference: reference, messageKind: 'rejection', messageType: 'Patron rejection notification',
+        outcome, outcomeLabel: outcome.replaceAll('_', ' '), intendedRecipient: 'shared@example.org',
+        deliveryMode: 'postmark', timestampKind: summary ? 'sent' : 'recorded',
+        isRecordedSummary: outcome.startsWith('recorded_'), operationsScope: '2' }
+    });
+    const activity = [row('14', '14', 'recorded_sent', true), row('1', '14', 'delivered'),
+      row('2', '2', 'recorded_failed', true), row('2', '3', 'recorded_failed'), row('3', '3', 'retry_queued'),
+      row('4', '3', 'claimed'), row('5', '3', 'send_intent'), row('6', '3', 'provider_accepted'),
+      row('7', '4', 'queued'), row('8', '4', 'future_unknown'),
+      row('9', null, 'queued'), row('10', null, 'failed_no_send'),
+      { id: '14', eventType: 'rejection_template_selected', source: 'request_event', actorType: 'staff',
+        actorName: 'A', message: 'Unlinked template', created },
+      { id: '15', eventType: 'status_changed', source: 'request_event', actorType: 'staff', action: 'silentClose',
+        actorName: 'A', message: 'Moved to closed.', created }];
+    const t = await setup(ui, { ...source, activity });
+    try {
+      const panel = t.root.querySelector('.request-activity');
+      const op = ref => panel.querySelector('[data-operation-reference="' + ref + '"]');
+      const header = ref => op(ref).closest('.request-activity-group').querySelector('summary').textContent;
+      assert.equal(panel.querySelectorAll(':scope > ol > li').length, 8);
+      assert.equal(panel.querySelectorAll('[data-activity-id]').length, 14);
+      assert.equal(panel.querySelectorAll('.request-email-reference-link').length, 4);
+      assert.match(header('14'), /1 recipient.*1 update · 1 recorded summary.*delivered/i);
+      assert.doesNotMatch(header('14'), /unconfirmed/i);
+      assert.match(header('2'), /1 recorded summary.*failed/i);
+      assert.equal(op('2').querySelectorAll('[data-activity-id]').length, 1, 'No invented attempts');
+      assert.match(header('3'), /5 updates.*accepted by Postmark/i);
+      assert.doesNotMatch(header('3'), /failed|retry queued/i);
+      assert.match(op('3').textContent, /recorded failed/);
+      assert.match(header('4'), /future unknown/);
+      assert.doesNotMatch(header('4'), /pending|accepted/i);
+      assert.match(panel.querySelector('[data-activity-id="request_event:15"]').textContent, /closed silently/i);
+      assert.equal(panel.querySelector('[data-activity-id="request_event:14"]').closest('details'), null);
+      assert.equal(panel.querySelectorAll('[data-operation-reference=""]').length, 2);
+      assert.equal(panel.querySelectorAll('[data-operation-reference=""] button').length, 0);
+      assert.match(header(''), /Recipient count unknown/i);
+      assert.doesNotMatch(header(''), /1 of 1/);
+      const creation = { id: '20', eventType: 'created', source: 'request_event', actorType: 'patron',
+        actionReference: '20', created };
+      await t.show({ ...source, activity: [creation, { id: '19', eventType: 'claim_auto_assigned',
+        source: 'request_event', actorType: 'system', message: 'Assigned to Al', created }] });
+      assert.equal(t.root.querySelectorAll('.request-activity > ol > li').length, 2);
+      assert.match(t.root.querySelector('.request-activity summary').textContent, /By patron.*No linked automatic assignment/);
+      assert.equal(t.root.querySelector('[data-activity-id="request_event:19"]').closest('details'), null);
+      const conflict = row('16', '17', 'failed_no_send');
+      conflict.email.operationsScope = '3';
+      await t.show({ ...source, activity: [row('17', '17', 'queued'), conflict] });
+      assert.equal(t.root.querySelectorAll('.request-activity > ol > li').length, 2, 'Conflicting scopes stay separate.');
+      assert.equal(t.root.querySelectorAll('.request-email-reference-link').length, 1);
+    } finally { t.dispose(); }
+  });
+  await fixture(async ui => {
+    const created = '2026-10-23T12:00:00.1234567Z';
     const activity = Object.freeze([
       Object.freeze({ id: '9007199254740993', source: 'email_event', eventType: 'email', created,
         email: Object.freeze({ operationReference: '9223372036854775807', messageType: 'Patron confirmation',
@@ -542,14 +663,15 @@ async function setup(ui, initial = source, options = {}) {
     ]);
     const t = await setup(ui, { ...source, notes: 'Saved note is not system history.', activity });
     try {
-      const rows = [...t.root.querySelectorAll('.request-activity li')];
+      const rows = [...t.root.querySelectorAll('.request-activity [data-activity-id]')];
+      const operation = row => row.closest('.request-email-operation');
       assert.deepEqual(rows.map(row => row.dataset.activityId), [
         'email_event:1', 'email_event:9007199254740993', 'email_event:9007199254740992',
         'email_summary:9007199254740993', 'request_event:9007199254740993',
         'email_event:bad', 'email_summary:5', 'request_event:2'
       ], 'SQL fractional ticks, ordinal source, then exact BigInt IDs define a stable reverse chronology.');
-      assert.equal(rows[1].querySelector('code').textContent, '9223372036854775807');
-      assert.equal(rows[1].querySelectorAll('.request-email-reference-link').length, 1);
+      assert.equal(operation(rows[1]).querySelector('code').textContent, '9223372036854775807');
+      assert.equal(operation(rows[1]).querySelectorAll('.request-email-reference-link').length, 1);
       assert.equal(rows[1].querySelector('.request-email-fields').textContent.includes('<svg onload=alert(2)> patron@example.org'), true);
       assert.equal(rows[1].querySelectorAll('img, svg').length, 0, 'Malicious API strings remain text.');
       assert.equal(rows[1].textContent.includes('R'.repeat(300)), true, 'Long recorded reasons remain available and wrap in the rendered content.');
@@ -564,25 +686,31 @@ async function setup(ui, initial = source, options = {}) {
       assert.match(rows[5].textContent, /Email type not recorded/);
       assert.match(rows[5].textContent, /Recorded time \(meaning unavailable\): Time not recorded/);
       assert.match(rows[5].textContent, /Delivery mode unknown/);
-      assert.equal(rows[5].querySelector('.request-email-reference-link'), null, 'Out-of-range canonical IDs cannot become an action.');
-      assert.equal(rows[6].querySelector('.request-email-reference-link'), null, 'Missing values never create a reference action.');
+      assert.equal(operation(rows[0]).querySelector('.request-email-reference-link'), null, 'Padded IDs cannot become an action.');
+      assert.equal(operation(rows[5]).querySelector('.request-email-reference-link'), null, 'Out-of-range canonical IDs cannot become an action.');
+      assert.equal(operation(rows[6]).querySelector('.request-email-reference-link'), null, 'Missing values never create a reference action.');
       const notes = t.root.querySelector('.edit-form textarea[maxlength="10000"]');
       assert.equal(notes.value, 'Saved note is not system history.');
       assert.equal(activity.length, 8, 'The frozen Activity array is retained.');
       assert.equal(activity[0].id, '9007199254740993', 'Rendering leaves frozen DTO input unchanged.');
-      rows[1].querySelector('.request-email-reference-link').click(); await settle();
+      const op = operation(rows[1]);
+      t.root.querySelector('#request-91-activity-tab').click();
+      op.closest('.request-activity-group').querySelector('summary').click();
+      op.querySelector('summary').click();
+      op.querySelector('.request-email-reference-link').click(); await settle();
       assert.equal(t.emailOperations.length, 1);
       assert.equal(t.emailOperations[0].operationReference, '9223372036854775807');
       assert.equal(t.emailOperations[0].operationsScope, '2');
       assert.equal(typeof t.emailOperations[0].isCurrent, 'function');
-      const oldButton = rows[1].querySelector('.request-email-reference-link');
+      const oldButton = op.querySelector('.request-email-reference-link');
       await t.show({ ...source, id: '91', notes: 'Saved note is not system history.', activity });
       oldButton.click(); await settle();
       assert.equal(t.emailOperations.length, 1, 'A detached previous detail reference cannot invoke navigation.');
     } finally { t.dispose(); }
   });
   for (const [role, organizationId, operationsScope, expectedLinks] of [
-    ['admin', 2, '2', 1], ['admin', 2, '3', 0], ['staff', 2, '2', 0], ['super_admin', 1, '2', 1]
+    ['admin', 2, '2', 1], ['admin', 2, '3', 0], ['staff', 2, '2', 0], ['super_admin', 1, '2', 1],
+    ['super_admin', 1, '3', 0]
   ]) await fixture(async ui => {
     const item = { id: '9223372036854775807', source: 'email_event', created: '2026-10-23T12:00:00Z',
       email: { operationReference: '9223372036854775807', messageType: 'Patron confirmation', outcomeLabel: 'Suppressed',
