@@ -191,7 +191,6 @@ SELECT Code, Label, SortOrder FROM @workflowTags AS seed
 WHERE NOT EXISTS (SELECT 1 FROM [asap].[WorkflowTag] WHERE Code = seed.Code);
 
 -- Refresh only a complete, byte-for-byte match to a previously shipped system row.
--- Hold placed is an editor default. The hold workflow composes its own plain-text notice.
 DECLARE @lf nchar(1) = NCHAR(10), @paragraph nchar(2) = NCHAR(10) + NCHAR(10);
 DECLARE @emailDefaults TABLE (
     TemplateKey nvarchar(100) PRIMARY KEY, DisplayName nvarchar(256), SortOrder int,
@@ -236,11 +235,12 @@ VALUES
         N'{{title}} by {{author}} in {{format}} format is now available in the catalog.' + @paragraph +
         N'We have placed a hold on card {{barcode}}. You will receive the usual pickup notice when the item is ready.' + @paragraph +
         N'Thank you for your suggestion.',
-     N'Hold placed for {{title}}',
+     N'Hold placed • Please wait for your pickup notice',
      N'Hello {{name}},' + @paragraph +
-        N'A hold has been placed on your card ({{barcode}}).' + @paragraph +
-        N'Title: {{title}} by {{author}}' + @lf + N'Format: {{format}}' + @paragraph +
-        N'Please wait for your pickup notice before visiting the library.'),
+        N'{{libraryName}} has confirmed your hold.' + @paragraph +
+        N'Please wait for your pickup notice before visiting the library.' + @paragraph +
+        N'{{title}} by {{author}}' + @lf + N'Format: {{format}}' + @lf +
+        N'Library card: {{maskedBarcode}}' + @lf + N'Request #{{requestId}}'),
     (N'rejected', N'Rejected', 50,
      N'Update on your suggestion: {{title}}',
      N'Hello {{name}},' + @paragraph +
@@ -333,6 +333,12 @@ FROM [asap].[EmailTemplate] AS t
 JOIN @emailDefaults AS d ON t.TemplateKey = d.TemplateKey
 CROSS APPLY (
     SELECT d.PriorSubject, d.PriorBody
+    UNION ALL
+    SELECT N'Hold placed for {{title}}', N'Hello {{name}},' + @paragraph +
+        N'A hold has been placed on your card ({{barcode}}).' + @paragraph +
+        N'Title: {{title}} by {{author}}' + @lf + N'Format: {{format}}' + @paragraph +
+        N'Please wait for your pickup notice before visiting the library.'
+    WHERE d.TemplateKey = N'hold_placed'
     UNION ALL
     SELECT N'Update on your suggestion: {{title}}', N'Hello {{name}},' + @paragraph +
         N'Thank you for suggesting this item for the collection.' + @paragraph +

@@ -1520,6 +1520,7 @@ async function runCampaign2Editor(page, axeSource, args, report, saveSettings, r
   const titleButton = () => page.locator('.template-placeholder-picker:popover-open [data-placeholder-key="title"]');
   const patronKeys = ['name', 'title', 'author', 'format', 'barcode', 'firstName', 'lastName'];
   const rejectionKeys = [...patronKeys, 'libraryName', 'requestId', 'submissionDate', 'patronPortalUrl'];
+  const holdKeys = [...rejectionKeys, 'maskedBarcode', 'pickupLocation'];
   const tokenKeys = () => page.locator('.template-placeholder-picker:popover-open [data-placeholder-key]')
     .evaluateAll(buttons => buttons.map(button => button.dataset.placeholderKey));
   const openPicker = async control => {
@@ -1711,7 +1712,7 @@ async function runCampaign2Editor(page, axeSource, args, report, saveSettings, r
   } else {
     await page.locator('#settings-nav-templates').click();
     const initial = await read('system');
-    assert.deepEqual([...initial.templatePlaceholders].sort(), [...rejectionKeys].sort(),
+    assert.deepEqual([...initial.templatePlaceholders].sort(), [...holdKeys].sort(),
       'The UI catalog must remain aligned with the actual patron renderer capability contract.');
     assert.equal(await page.locator('#settings-template-editor section[aria-labelledby="patron-email-templates-title"] [data-template-toggle][aria-expanded="false"]').count(), 7,
       'The five Patron built-in and two existing Additional cards start collapsed.');
@@ -1841,9 +1842,10 @@ async function runCampaign2Editor(page, axeSource, args, report, saveSettings, r
     await page.getByRole('button', { name: 'Edit sender identity' }).focus();
     await staleTitle.evaluate(button => button.click());
     assert.equal(await purchase.inputValue(), `{{title}}${purchaseBefore}`, 'An unrelated field clears insertion ownership.');
-    await openCard(page.locator('#email-hold-subject'));
-    assert.equal(await page.locator('#email-hold-subject').locator('xpath=..').locator('.template-placeholder-trigger').isDisabled(), true);
-    assert.match(await page.locator('[data-template-key="hold_placed"] .settings-template-preview-note').textContent(), /own plain-text notice/);
+    await openPicker(page.locator('#email-hold-subject'));
+    assert.deepEqual(await tokenKeys(), holdKeys);
+    await page.keyboard.press('Escape');
+    assert.doesNotMatch(await page.locator('[data-template-key="hold_placed"] .settings-template-preview-note').textContent(), /Editing preview only/);
     await purchase.fill(Array.from({ length: 50 }, (_, index) => `Line ${index} & é`).join('\n'));
     await selectRange(purchase, 0);
     const purchaseTrigger = purchase.locator('xpath=..').locator('.template-placeholder-trigger');

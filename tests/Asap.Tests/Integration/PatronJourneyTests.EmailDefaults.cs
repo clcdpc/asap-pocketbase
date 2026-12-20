@@ -46,6 +46,34 @@ public sealed partial class PatronJourneyTests
     }
 
     [TestMethod]
+    public async Task HoldPreviewRendersTheDraftWithSyntheticDataWithoutQueuing()
+    {
+        var actor = await ReadConfiguredSuperAdminAsync();
+        using var client = factory!.CreateClient();
+        AddTestingStaffHeaders(client, actor.Id, actor.EntraTenantId, actor.AuthenticationEmail);
+        client.DefaultRequestHeaders.Add("X-ASAP-Antiforgery", await ReadAntiforgeryTokenAsync(client));
+        var before = await ReadCountAsync("SELECT COUNT(*) FROM [asap].[EmailOutbox];");
+        var stock = BuiltInEmailTemplateExpectations.All.Single(item => item.Key == "hold_placed");
+        using var response = await client.PostAsJsonAsync("/api/asap/staff/settings/email-preview",
+            new { templateKey = stock.Key, subject = stock.Subject, body = stock.Body });
+        response.EnsureSuccessStatusCode();
+        var actual = await response.Content.ReadFromJsonAsync<RenderedEmailTemplate>();
+        Assert.AreEqual("Hold placed • Please wait for your pickup notice", actual!.Subject);
+        Assert.AreEqual("Hello Alex Reader,\n\nLibrary Two has confirmed your hold.\n\n" +
+            "Please wait for your pickup notice before visiting the library.\n\n" +
+            "Example title\nFormat: Video Game\nLibrary card: ••••0000\nRequest #9007199254740993", actual.BodyText);
+        Assert.AreEqual("Hello Alex Reader,<br><br>Library Two has confirmed your hold.<br><br>" +
+            "<strong>Please wait for your pickup notice before visiting the library.</strong><br><br>" +
+            "Example title<br>Format: Video Game<br>Library card: &#x2022;&#x2022;&#x2022;&#x2022;0000<br>Request #9007199254740993", actual.BodyHtml);
+        using var custom = await client.PostAsJsonAsync("/api/asap/staff/settings/email-preview",
+            new { templateKey = stock.Key, subject = "At {{pickupLocation}}", body = "<b>{{pickupLocation}}</b>" });
+        custom.EnsureSuccessStatusCode();
+        Assert.AreEqual(new RenderedEmailTemplate("At North Branch", "<b>North Branch</b>", "&lt;b&gt;North Branch&lt;/b&gt;"),
+            await custom.Content.ReadFromJsonAsync<RenderedEmailTemplate>());
+        Assert.AreEqual(before, await ReadCountAsync("SELECT COUNT(*) FROM [asap].[EmailOutbox];"));
+    }
+
+    [TestMethod]
     public async Task PatronActionSeededAndFallbackCopyAgreeWithoutAddingHoldDispatch()
     {
         const int library = 99082;

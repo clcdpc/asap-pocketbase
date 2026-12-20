@@ -17,8 +17,8 @@ internal static class BuiltInEmailTemplateExpectations
             "Hello {{name}},\n\nThe library has approved your suggestion for purchase.\n\nTitle: {{title}} by {{author}}\nFormat: {{format}}\n\nThe item is awaiting ordering and cataloging.", 20),
         new("already_owned", "Already owned", "Already owned or on order: {{title}}",
             "Hello {{name}},\n\nThank you for your suggestion. The library already owns this title or has it on order.\n\nTitle: {{title}} by {{author}}\nFormat: {{format}}", 30),
-        new("hold_placed", "Hold placed", "Hold placed for {{title}}",
-            "Hello {{name}},\n\nA hold has been placed on your card ({{barcode}}).\n\nTitle: {{title}} by {{author}}\nFormat: {{format}}\n\nPlease wait for your pickup notice before visiting the library.", 40),
+        new("hold_placed", "Hold placed", "Hold placed • Please wait for your pickup notice",
+            "Hello {{name}},\n\n{{libraryName}} has confirmed your hold.\n\nPlease wait for your pickup notice before visiting the library.\n\n{{title}} by {{author}}\nFormat: {{format}}\nLibrary card: {{maskedBarcode}}\nRequest #{{requestId}}", 40),
         new("rejected", "Rejected", "An update on your suggestion • Request #{{requestId}}",
             "Hello {{name}},\n\nThank you for suggesting this item to {{libraryName}}.\n\n{{title}} by {{author}}\nFormat: {{format}}\n\nWe’re unable to add it to the collection at this time. We’ve closed request #{{requestId}}.\n\nWe welcome your suggestions for future purchases.", 50)
     ];
