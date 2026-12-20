@@ -408,6 +408,11 @@ public sealed partial class PatronJourneyTests : PolarisProtocolTestSupport
         await SeedAdmissionAsync();
         try
         {
+            await ExecuteNonQueryAsync("""
+                INSERT INTO [asap].[PatronSettings] ([OrganizationId], [PageTitle], [LoginPrompt], [UpdatedUtc])
+                VALUES (59601, N'Receiving suggestions', N'Enter your Receiving card.', SYSUTCDATETIME()),
+                       (59602, N'Home suggestions', N'Enter your Home card.', SYSUTCDATETIME());
+                """);
             await RunPatronBrowserJourneyAsync(client);
             await using var db = await factory.Services.GetRequiredService<IDbContextFactory<AsapDbContext>>().CreateDbContextAsync();
             var accepted = await db.TitleRequests.SingleAsync(x => x.Barcode == LocalCard || x.Barcode == OutsideCard);
@@ -454,7 +459,7 @@ public sealed partial class PatronJourneyTests : PolarisProtocolTestSupport
         using (var report = JsonDocument.Parse(
                    await File.ReadAllTextAsync(Path.Combine(artifactDirectory, "browser-results.json"))))
         {
-            Assert.HasCount(16, report.RootElement.GetProperty("majorStates").EnumerateArray().ToArray());
+            Assert.HasCount(17, report.RootElement.GetProperty("majorStates").EnumerateArray().ToArray());
             Assert.HasCount(3, report.RootElement.GetProperty("authRaces").EnumerateArray().ToArray());
         }
 

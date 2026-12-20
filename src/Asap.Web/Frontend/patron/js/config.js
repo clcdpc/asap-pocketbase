@@ -76,6 +76,7 @@ export let publicationOptions = defaultPublicationOptions.slice();
 export let uiConfig = { ...defaultUiText };
 export let formatRules = normalizeFormatRules(defaultFormatRules, defaultFormatRules, formatKeys, fieldKeys);
 let uiConfigVersion = 0;
+let systemUiText = defaultUiText;
 
 export function captureUiConfigVersion() {
   return uiConfigVersion;
@@ -140,9 +141,19 @@ export function applySuccessConfig(config) {
   }
 }
 
+export function restoreSystemUiText() {
+  uiConfig = { ...defaultUiText };
+  applyLoadedUiText(systemUiText);
+}
+
 export async function loadInitialConfig() {
+  const generic = !selectedLibraryOrgId();
   try {
-    return await loadPatronConfig(getConfigUrl());
+    const config = await loadPatronConfig(getConfigUrl());
+    // Keep the public response separate from the mutable session configuration,
+    // even when a sign-in finishes before this request.
+    if (generic) systemUiText = config;
+    return config;
   } catch (err) {
     console.error('Failed to load config', err);
     return null;

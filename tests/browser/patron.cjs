@@ -215,6 +215,7 @@ async function runLibraryAdmission(browser, baseOrigin, artifactRoot, axeSource,
       assert.equal((await result.json()).effectiveLibraryOrgId, expected);
       await page.locator('#step-form').waitFor({ state: 'visible' });
     }
+    return result.request().postDataJSON();
   };
   try {
     await visit(59602);
@@ -242,7 +243,24 @@ async function runLibraryAdmission(browser, baseOrigin, artifactRoot, axeSource,
     await page.locator('#step-success').waitFor({ state: 'visible' });
     await scanMajorState(page, axeSource, artifactRoot, report, 'mobile', 'outside-accepted');
     await visit(null);
-    await login('local-admission', 59601);
+    const prompt = page.locator('#ui-login-prompt');
+    const systemTitle = await page.title();
+    const systemPrompt = await prompt.textContent();
+    assert.notEqual(systemTitle, 'Receiving suggestions');
+    assert.notEqual(systemPrompt, 'Enter your Receiving card.');
+    assert.equal(Object.hasOwn(await login('local-admission', 59601), 'libraryOrgId'), false);
+    assert.equal(await page.title(), 'Receiving suggestions');
+    assert.equal(await prompt.textContent(), 'Enter your Receiving card.');
+    await page.locator('#step-form .btn-logout').press('Enter');
+    await page.locator('#step-login').waitFor({ state: 'visible' });
+    assert.equal(await page.evaluate(() => document.activeElement.id), 'barcode');
+    assert.equal(await page.title(), systemTitle);
+    assert.equal(await page.locator('#main-title').textContent(), systemTitle);
+    assert.equal(await prompt.textContent(), systemPrompt);
+    await scanMajorState(page, axeSource, artifactRoot, report, 'mobile', 'generic-signout');
+    assert.equal(Object.hasOwn(await login('outside-admission', 59602), 'libraryOrgId'), false);
+    assert.equal(await page.title(), 'Home suggestions');
+    assert.equal(await prompt.textContent(), 'Enter your Home card.');
     assertCleanBrowser(traffic, errors, 'library admission');
   } finally {
     await context.close();
@@ -465,7 +483,7 @@ async function main() {
     await runSessionRestoreRace(browser, baseOrigin, artifactRoot, report, true);
     await runStartupRace(browser, baseOrigin, artifactRoot, report);
     await writeReport(artifactRoot, report);
-    assert.equal(report.majorStates.length, 16, 'Expected sixteen desktop/mobile journey states');
+    assert.equal(report.majorStates.length, 17, 'Expected seventeen desktop/mobile journey states');
     assert.equal(report.authRaces.length, 3, 'Expected three authentication ordering cases');
   } finally {
     await browser.close();

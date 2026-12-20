@@ -223,27 +223,22 @@ export function applyUiConfig() {
     const noteEl = byId('ui-note-text');
     if (noteEl) renderPatronText(noteEl, applyPatronTextPlaceholders(uiConfig.suggestionFormNote, uiConfig));
   }
-  if (uiConfig.loginNote) {
-    const noteEl = byId('ui-login-note-container');
-    if (noteEl) renderPatronText(noteEl, applyPatronTextPlaceholders(uiConfig.loginNote, uiConfig));
-  }
-  if (uiConfig.loginPrompt) {
-    const promptEl = byId('ui-login-prompt');
-    if (promptEl) renderPatronText(promptEl, applyPatronTextPlaceholders(uiConfig.loginPrompt, uiConfig));
-  }
+  const loginNote = byId('ui-login-note-container');
+  if (loginNote) renderPatronText(loginNote, applyPatronTextPlaceholders(uiConfig.loginNote, uiConfig));
+  const prompt = byId('ui-login-prompt');
+  if (prompt) renderPatronText(prompt, applyPatronTextPlaceholders(uiConfig.loginPrompt, uiConfig));
   if (uiConfig.noEmailMessage) {
     const msgEl = byId('no-email-msg');
     if (msgEl) renderPatronText(msgEl, applyPatronTextPlaceholders(uiConfig.noEmailMessage, uiConfig));
   }
 
-  if (uiConfig.logoUrl) {
-    if (navLogo) {
-      navLogo.src = uiConfig.logoUrl;
-      navLogo.classList.remove('hidden');
-    }
-    if (appIcon) appIcon.href = uiConfig.logoUrl;
+  if (navLogo) {
+    if (uiConfig.logoUrl) navLogo.src = uiConfig.logoUrl;
+    else navLogo.removeAttribute('src');
+    navLogo.classList.toggle('hidden', !uiConfig.logoUrl);
+    navLogo.alt = uiConfig.logoAlt || 'Library Logo';
   }
-  if (uiConfig.logoAlt && navLogo) navLogo.alt = uiConfig.logoAlt;
+  if (appIcon) appIcon.href = uiConfig.logoUrl || '/jpl.png';
 
   if (uiConfig.systemNotEnabled) {
     const errorDiv = byId('login-error');
