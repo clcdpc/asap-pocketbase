@@ -9,7 +9,8 @@ using Hangfire;
 namespace Asap.Web.Features.Administration;
 
 public sealed record AdministrationVersionInput(string? Version);
-public sealed record EmailTemplatePreviewInput(string TemplateKey, string Subject, string Body);
+public sealed record EmailTemplatePreviewInput(string TemplateKey, string Subject, string Body,
+    string? OrgId = null, bool CompleteExample = false);
 public sealed record EmailTestIntentInput(string? ConfigurationVersion, string? IntendedDeliveryMode);
 
 public static class AdministrationEndpoints
@@ -29,7 +30,7 @@ public static class AdministrationEndpoints
         endpoints.MapPost("/api/asap/staff/settings/reset", ResetSettingsAsync)
             .RequireAuthorization()
             .AddEndpointFilter<StaffAntiforgeryFilter>();
-        endpoints.MapPost("/api/asap/staff/settings/email-preview", PreviewEmail)
+        endpoints.MapPost("/api/asap/staff/settings/email-preview", PreviewEmailAsync)
             .RequireAuthorization()
             .AddEndpointFilter<StaffAntiforgeryFilter>();
         endpoints.MapPost("/api/asap/staff/settings/logo", SaveLogoAsync)
@@ -168,7 +169,8 @@ public static class AdministrationEndpoints
         }
     }
 
-    private static IResult PreviewEmail(HttpContext context, EmailTemplatePreviewInput input)
+    private static async Task<IResult> PreviewEmailAsync(HttpContext context, EmailTemplatePreviewInput input,
+        AdministrationService service, CancellationToken cancellationToken)
     {
         var actor = StaffAuthenticationEndpoints.RequireCurrentStaff(context);
         if (actor.Role is not (StaffRole.Admin or StaffRole.SuperAdmin))
@@ -180,8 +182,7 @@ public static class AdministrationEndpoints
             return Results.BadRequest();
         }
 
-        // Render the editor's effective draft against synthetic data, including a missing author.
-        // This operation does not load records, select recipients or create an outbox entry.
+        // Only settings come from storage. Patron and request values are synthetic.
         if (input.TemplateKey is "suggestion_submitted" or "purchase_approved" or "already_owned" or "rejected" or "hold_placed")
         {
             var patron = new PatronSnapshot(7, "00000000000000", null, "Alex", "Reader", null, null, 2, 2, "Library Two", null);
@@ -194,7 +195,8 @@ public static class AdministrationEndpoints
                         input.TemplateKey == "hold_placed" ? "North Branch" : null)
                     : null));
         }
-        if (StaffEmailTemplateCatalog.Find(input.TemplateKey) is null)
+        var definition = StaffEmailTemplateCatalog.Find(input.TemplateKey);
+        if (definition is null)
         {
             return Results.BadRequest();
         }
@@ -209,10 +211,25 @@ public static class AdministrationEndpoints
                 0, [], 1, [new(taskId, 2, "Example copy", null, "123456", true, "additional_copies")])));
         }
         var isTask = input.TemplateKey is StaffEmailTemplateCatalog.AdditionalCopyReminder or StaffEmailTemplateCatalog.AdditionalCopyAssignment;
+        var author = input.CompleteExample ? StaffEmailTemplateCatalog.ExampleAuthor : null;
+        IReadOnlyList<StaffResearchLink> researchLinks = [];
+        if (definition.Placeholders.Any(item => item.Key == "researchLinks"))
+        {
+            if (!LibraryScope.TryParse(input.OrgId, AdministrationSettingsBinding.DefaultScope(actor), out var scope))
+            {
+                return Results.BadRequest(new { code = "organization_invalid" });
+            }
+            var preview = await service.PreviewResearchLinksAsync(actor, scope, author, cancellationToken);
+            if (preview.Failure is not null)
+            {
+                return ToResult(preview.Failure);
+            }
+            researchLinks = preview.Links;
+        }
         return Results.Json(StaffEmailTemplateRenderer.RenderRequest(template, new StaffEmailRequestValues(
             2, staffUrl, "Casey Staff", "Morgan Staff", "Casey Staff", "Library Two", requestId, isTask ? taskId : null,
             input.TemplateKey == StaffEmailTemplateCatalog.PurchaseReminder ? RequestStatus.OutstandingPurchase : RequestStatus.Suggestion,
-            isTask ? "123456" : null, "Example title", null, "Print", StaffEmailTemplateCatalog.ExampleResearchLinks)));
+            isTask ? "123456" : null, StaffEmailTemplateCatalog.ExampleTitle, author, "Print", researchLinks)));
     }
 
     private static async Task<IResult> SaveLogoAsync(

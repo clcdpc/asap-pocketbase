@@ -667,7 +667,9 @@ export function createSettingsController({
   const placeholders = createEmailTemplatePlaceholders({
     root, panel: root.querySelector('#settings-templates'), listen,
     staffTemplateValue: (key, role, value) => builtinTemplateField(key, role, value).effective,
-    renderEmail: (body, signal) => authorizedJson('/api/asap/staff/settings/email-preview', { method: 'POST', body, signal }),
+    renderEmail: (body, signal) => authorizedJson('/api/asap/staff/settings/email-preview', {
+      method: 'POST', body: { ...body, orgId: state.scope }, signal
+    }),
     onReveal: () => activatePanel('templates'),
     onValidationError: (control, message) => {
       if (templateValidationTarget) templateValidationTarget = { control, message };

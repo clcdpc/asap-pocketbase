@@ -341,7 +341,7 @@ export function createEmailTemplatePlaceholders({ root, panel, listen, captureCo
       button.type = 'button';
       button.dataset.placeholderKey = item.key;
       button.setAttribute('aria-label', `Insert ${item.name} — {{${item.key}}}`);
-      const description = make('small', '', `${item.description} Example: ${item.example}`);
+      const description = make('small', '', item.example ? `${item.description} Example: ${item.example}` : item.description);
       description.id = `${entry.control.id}-${item.key}-description`;
       button.setAttribute('aria-describedby', description.id);
       button.append(make('span', '', item.name), make('code', '', `{{${item.key}}}`), description);
