@@ -340,9 +340,10 @@
           <div class="settings-toolbar">
             <label id="settings-scope-field" class="compact-field" hidden>
               <span>Settings scope</span>
-              <select id="settings-scope" aria-label="Settings scope"></select>
+              <select id="settings-scope" aria-label="Settings scope" aria-describedby="settings-scope-help"></select>
             </label>
             <span id="settings-library-scope" hidden></span>
+            <p id="settings-scope-help" class="field-help" aria-live="polite"></p>
             <button id="settings-cancel-loading" class="secondary-button" type="button" hidden>Cancel loading</button>
             <button id="settings-refresh" class="secondary-button" type="button" title="Reload settings" aria-label="Reload settings"><i class="fa fa-refresh" aria-hidden="true"></i></button>
             <button id="settings-reset-trigger" class="secondary-button settings-quiet-button" type="button" aria-haspopup="dialog" aria-controls="settings-reset-actions" hidden>Reset…</button>
@@ -469,6 +470,7 @@
               </div>
               <fieldset id="settings-sender" class="settings-fieldset">
                 <legend id="settings-sender-heading" data-settings-group="sender" tabindex="-1">Sender identity</legend>
+                <p id="sender-scope-help" class="field-help"></p>
                 <div class="settings-grid">
                   <label class="settings-field" data-setting-section="email" data-setting-key="fromAddress"><span>From email address</span><input id="email-from-address" type="email" autocomplete="email"></label>
                   <label class="settings-field" data-setting-section="email" data-setting-key="fromName"><span>From name</span><input id="email-from-name" type="text"></label>
@@ -516,6 +518,7 @@
                     <button id="staff-audit-history" class="secondary-button settings-quiet-button" type="button"><i class="fa fa-history" aria-hidden="true"></i> View staff audit history</button>
                   </div>
                 </div>
+                <p id="staff-roster-help" class="field-help"></p>
                 <fieldset id="staff-add-form" class="settings-staff-create" aria-labelledby="staff-add-heading" hidden disabled>
                 <h4 id="staff-add-heading">Add staff user</h4>
                 <div class="settings-grid settings-grid-three staff-access-form">
@@ -578,6 +581,7 @@
                     <summary>Patron code configuration <span id="patron-code-configuration-state"></span></summary>
                     <div class="settings-domain-block">
                       <p id="patron-code-policy-help" class="field-help">With at least one allowed code selected, this limits suggestions to patrons with an allowed code.</p>
+                      <p id="patron-codes-help" class="field-help"></p>
                       <label for="patron-code-picker" class="settings-field">Allowed patron-code IDs</label>
                       <div id="patron-codes-inherit-field"></div>
                       <p id="patron-code-picker-help" class="field-help">Type a description or numeric ID, then select a code. Saved IDs unavailable in Polaris remain selected until you remove them.</p>
@@ -670,6 +674,7 @@
                     <label class="settings-field" data-setting-section="workflow" data-setting-key="commonAuthorsMessage"><span>Common creators message</span><textarea id="common-authors-message" rows="2"></textarea></label>
                     <div class="settings-domain-block wide">
                       <div class="settings-domain-heading"><strong>Common creator list</strong><button id="add-common-creator" class="secondary-button" type="button"><i class="fa fa-plus" aria-hidden="true"></i> Add creator</button></div>
+                      <p id="common-creators-help" class="field-help"></p>
                       <div id="common-creators-inherit-field"></div>
                       <div id="common-creators-editor" class="settings-row-editor" aria-live="polite"></div>
                     </div>
@@ -678,6 +683,7 @@
               </fieldset>
               <fieldset class="settings-fieldset">
                 <legend data-settings-group="providers">External search providers</legend>
+                <p id="providers-scope-help" class="field-help"></p>
                 <div class="settings-heading-actions">
                   <p id="external-search-provider-help" class="field-help">
                     Use <code>{{title}}</code> for the request title in URL templates, <code>{{identifier}}</code> for the requested item’s ISBN/UPC,
@@ -817,6 +823,7 @@
                   <button id="add-publication-option" class="secondary-button" type="button"><i class="fa fa-plus" aria-hidden="true"></i> Add option</button>
                 </legend>
                 <div class="settings-domain-block">
+                  <p id="publication-options-help" class="field-help"></p>
                   <div id="publication-options-inherit-field"></div>
                   <div id="publication-options-editor" class="settings-row-editor" aria-live="polite"></div>
                 </div>
@@ -827,6 +834,7 @@
                   <button id="add-material-format" class="secondary-button" type="button"><i class="fa fa-plus" aria-hidden="true"></i> Add custom format</button>
                 </legend>
                 <div class="settings-domain-block">
+                  <p id="material-formats-help" class="field-help"></p>
                   <div id="material-formats-editor" class="settings-row-editor" aria-live="polite"></div>
                 </div>
               </fieldset>
@@ -836,6 +844,7 @@
                   <button id="add-custom-field" class="secondary-button" type="button"><i class="fa fa-plus" aria-hidden="true"></i> Add field</button>
                 </legend>
                 <div class="settings-domain-block">
+                  <p id="custom-fields-help" class="field-help"></p>
                   <div id="additional-fields-editor" class="settings-row-editor" aria-live="polite"></div>
                 </div>
               </fieldset>
@@ -855,6 +864,7 @@
                   <button id="add-auto-claim-rule" class="secondary-button" type="button"><i class="fa fa-plus" aria-hidden="true"></i> Add rule</button>
                 </legend>
                 <div class="settings-domain-block">
+                  <p id="auto-claim-rules-help" class="field-help"></p>
                   <div id="format-claim-rules-editor" class="settings-row-editor" aria-live="polite"></div>
                 </div>
               </fieldset>
@@ -908,7 +918,10 @@
                 </fieldset>
                   </div>
                   <div class="settings-domain-block">
-                    <div class="settings-domain-heading"><strong data-settings-group="additionalTemplates">Additional patron templates</strong><button id="add-email-template" class="secondary-button" type="button"><i class="fa fa-plus" aria-hidden="true"></i> Add template</button></div>
+                    <div class="settings-domain-heading"><strong data-settings-group="additionalTemplates">Additional rejection templates</strong><button id="add-email-template" class="secondary-button" type="button"><i class="fa fa-plus" aria-hidden="true"></i> Add template</button></div>
+                    <p class="field-help">Create additional email templates for common rejection reasons. Staff can select these when rejecting a suggestion, and administrators can use them for automatic rejections.</p>
+                    <p class="field-help">Templates added at System level are available across libraries. Templates added for a library are available only to that library.</p>
+                    <p class="field-help">Manual and automatic rejections support the same placeholders. Choose Insert placeholder in the template for field descriptions and examples.</p>
                     <div id="email-templates-editor" class="settings-row-editor" aria-live="polite"></div>
                   </div>
                 </section>
