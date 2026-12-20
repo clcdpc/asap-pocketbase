@@ -580,7 +580,9 @@ export function createEmailTemplatePlaceholders({ root, panel, listen, captureCo
   function contentError(owner, control, allowed) {
     const role = control.dataset.templateField;
     const value = allowed ? staffTemplateValue(owner.dataset.templateKey, role, control.value) : control.value;
-    if (!value.trim()) {
+    // .NET IsNullOrWhiteSpace counts U+0085 as whitespace and U+FEFF as content.
+    const blank = allowed ? /^\p{White_Space}*$/u.test(value) : !value.trim();
+    if (blank) {
       const label = role === 'body' ? 'Body' : 'Subject';
       return `${identity(owner).name}: ${label} is required.`;
     }
