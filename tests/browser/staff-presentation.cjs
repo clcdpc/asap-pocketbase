@@ -11,6 +11,7 @@ const settingsSpacingRecorder = require('./settings-spacing.cjs');
 const materialFormatsLayout = require('./material-formats-layout.cjs');
 const verifyCollectionBorders = require('./settings-collection-borders.cjs');
 const [baseURL, artifacts, staffId, tenantId, email] = process.argv.slice(2);
+const longStatus = 'Settings could not be loaded for this scope. Please refresh and retry. '.repeat(3).trim();
 
 async function verifyWorkspaceAlignment(page) {
   const { viewport, workspace, content } = await page.evaluate(() => {
@@ -34,6 +35,61 @@ async function verifyWorkspaceAlignment(page) {
     assert.ok(Math.abs(left - inset) < 1 && Math.abs(right - (viewport - inset)) < 1,
       `${width}px: ${selector} spans ${left}–${right}, expected ${inset}px inset on both sides`);
   }
+}
+
+async function verifyScopeGuidance(page, scope, state) {
+  const context = `${page.viewportSize().width}px/${scope}/${state}`;
+  const picker = page.getByRole('combobox', { name: 'Settings scope', exact: true });
+  const help = page.locator('#settings-scope-help');
+  assert.equal(await picker.inputValue(), scope, context);
+  assert.equal(await help.isVisible(), true, 'The current scope has persistent guidance.');
+  assert.equal(await help.innerText(), scope === 'system'
+    ? 'Configure shared settings and defaults for participating libraries. Individual libraries can customize supported settings.'
+    : 'Configure settings for this library. Changes override system defaults where supported. Library-specific items are managed separately.');
+  assert.equal(await page.locator('#settings-reset-trigger').isVisible(), scope !== 'system', context);
+  const box = await picker.boundingBox(), guidance = await help.boundingBox();
+  assert.ok(guidance.y >= box.y + box.height && guidance.x < box.x + box.width && box.x < guidance.x + guidance.width,
+    `${context}: guidance sits beneath the picker`);
+  for (const item of await page.locator('.settings-toolbar button:visible, #settings-message:visible').all()) {
+    const row = await item.boundingBox();
+    assert.ok(row.y >= guidance.y + guidance.height ||
+      (row.y < box.y + box.height && row.y + row.height <= guidance.y),
+      `${context}: ${await item.getAttribute('id')} must stay alongside the picker or follow its guidance`);
+  }
+}
+
+async function verifyScopeReload(page, scope) {
+  const refresh = page.locator('#settings-refresh');
+  const cancel = page.locator('#settings-cancel-loading');
+  const message = page.locator('#settings-message');
+  const viewport = page.viewportSize();
+  const check = async state => {
+    for (const width of [390, 760, 761, viewport.width]) {
+      await page.setViewportSize({ ...viewport, width });
+      await verifyScopeGuidance(page, scope, state);
+    }
+  };
+  const held = Promise.withResolvers();
+  await page.route(`**/api/asap/staff/settings?orgId=${scope}`, async route => {
+    await held.promise;
+    await route.fulfill({ status: 503, json: { message: longStatus } });
+  }, { times: 1 });
+  try {
+    await page.locator('#settings-scope').focus();
+    await page.keyboard.press('Tab');
+    assert.equal((await focusProof(refresh)).active, true);
+    await page.keyboard.press('Enter');
+    await cancel.waitFor();
+    assert.equal((await focusProof(cancel)).active, true);
+    assert.equal(await message.innerText(), 'Loading settings...');
+    await check('loading');
+  } finally { held.resolve(); }
+  await message.filter({ hasText: longStatus }).waitFor();
+  await check('rejected reload');
+  await refresh.click();
+  await page.locator('#settings-refresh:enabled').waitFor();
+  assert.equal(await message.textContent(), '');
+  await check('recovered');
 }
 
 async function verifyPolarisSettings(page, width, scope, scan, report) {
@@ -609,18 +665,12 @@ async function verifyPolarisSettings(page, width, scope, scan, report) {
           await discardSpacingDraft();
         };
         const measureSettingsHeader = async scope => {
-          const picker = page.getByRole('combobox', { name: 'Settings scope', exact: true });
-          const help = page.locator('#settings-scope-help');
-          assert.equal(await help.isVisible(), true, 'The current scope has persistent guidance.');
-          assert.equal(await help.innerText(), scope === 'system'
-            ? 'Configure shared settings and defaults for participating libraries. Individual libraries can customize supported settings.'
-            : 'Configure settings for this library. Changes override system defaults where supported. Library-specific items are managed separately.');
-          const box = await picker.boundingBox();
-          assert.ok((await help.boundingBox()).y >= box.y + box.height, 'Scope guidance follows the dropdown.');
+          await verifyScopeGuidance(page, scope, 'selected');
           const message = page.locator('#settings-message');
           const originalMessage = await message.evaluate(node => ({ text: node.textContent, className: node.className }));
           try {
             await message.evaluate(node => { node.textContent = ''; node.className = 'settings-message'; });
+            await verifyScopeGuidance(page, scope, 'empty');
             const compact = await page.evaluate(() => {
               const rect = node => {
                 const bounds = node.getBoundingClientRect();
@@ -636,6 +686,9 @@ async function verifyPolarisSettings(page, width, scope, scan, report) {
               return {
                 header: rect(header), gridRows: getComputedStyle(header).gridTemplateRows.trim().split(/\s+/).filter(Boolean),
                 title: rect(title), toolbar: rect(toolbar), status: rect(status), layout: rect(layout),
+                guidance: rect(document.getElementById('settings-scope-help')),
+                controlsBottom: Math.max(...[title, ...toolbar.querySelectorAll('button, select')]
+                  .filter(node => node.getClientRects().length).map(node => rect(node).bottom)),
                 titleToolbarOverlap: titleBounds.top < toolbarBounds.bottom && toolbarBounds.top < titleBounds.bottom,
                 summaryPresent: header.querySelector('#settings-context-summary') !== null,
                 headerText: header.textContent.trim(),
@@ -670,7 +723,10 @@ async function verifyPolarisSettings(page, width, scope, scan, report) {
             assert.ok(compact.scrollWidth <= compact.viewportWidth, `${width}px/${scope}: compact header has no horizontal overflow`);
             if (width > 760) {
               assert.equal(compact.gridRows.length, 1, `${width}px/${scope}: desktop header has one grid row`);
-              assert.ok(compact.header.height <= 50, `${width}px/${scope}: empty status leaves no reserved row (${compact.header.height}px)`);
+              const controlHeight = compact.controlsBottom - compact.header.top;
+              assert.ok(controlHeight <= 50, `${width}px/${scope}: empty status leaves no reserved row (${controlHeight}px)`);
+              assert.equal(compact.guidance.top - compact.controlsBottom, 8, 'Only the normal toolbar gap precedes the guidance.');
+              assert.equal(compact.guidance.bottom, compact.header.bottom, 'No blank row follows the guidance.');
               assert.equal(compact.titleToolbarOverlap, true, `${width}px/${scope}: title and toolbar share the desktop row`);
             } else {
               assert.equal(compact.gridRows.length, 2, `${width}px/${scope}: mobile stacks only title and toolbar`);
@@ -678,8 +734,8 @@ async function verifyPolarisSettings(page, width, scope, scan, report) {
               assert.ok(compact.toolbar.top >= compact.title.bottom, `${width}px/${scope}: toolbar follows the title`);
             }
 
-            const longStatus = 'Settings could not be loaded for this scope. Please refresh and retry. '.repeat(3).trim();
             await message.evaluate((node, text) => { node.className = 'settings-message error'; node.textContent = text; }, longStatus);
+            await verifyScopeGuidance(page, scope, 'long');
             const expanded = await page.evaluate(() => {
               const rect = node => {
                 const bounds = node.getBoundingClientRect();
@@ -718,6 +774,7 @@ async function verifyPolarisSettings(page, width, scope, scan, report) {
               assert.equal(expanded.titleToolbarOverlap, false, `${width}px/${scope}: wrapped status does not collide with the title`);
             }
             report.settingsHeaders.push({ width, scope, emptyHeight: compact.header.height,
+              emptyControlHeight: compact.controlsBottom - compact.header.top,
               longStatusHeight: expanded.header.height, emptyGridRows: compact.gridRows.length,
               longStatusGridRows: expanded.gridRows.length });
             await scan(`settings-header-long-${scope}`);
@@ -737,6 +794,7 @@ async function verifyPolarisSettings(page, width, scope, scan, report) {
           if (!persistent && width === 1280) {
             const writesBefore = apiWrites.length;
             const draftBefore = await draftStatus();
+            await verifyScopeReload(page, scope);
             await page.setViewportSize({ width: 768, height: 900 });
             assert.equal(await page.locator('.settings-save-bar').boundingBox(), null,
               `${scope}: clean Settings has no footer box at 768px`);
@@ -779,6 +837,7 @@ async function verifyPolarisSettings(page, width, scope, scan, report) {
                     await discardSpacingDraft();
                     await checkHelp();
                   }
+                  await verifyScopeGuidance(page, scope, state);
                   assert.equal(await page.getByRole('checkbox', { name: 'Let patrons decline automatic holds', exact: true }).isVisible(), true);
                 }
                 if (panel === 'smtp') {

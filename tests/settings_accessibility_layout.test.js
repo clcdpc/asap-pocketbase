@@ -49,7 +49,7 @@ const { JSDOM } = require('jsdom');
     assert.ok(header && !header.classList.contains('section-heading'));
     assert.deepStrictEqual([...header.querySelectorAll('[id]')].map(element => element.id), [
       'settings-title', 'settings-scope-field', 'settings-scope', 'settings-library-scope',
-      'settings-cancel-loading', 'settings-refresh', 'settings-reset-trigger', 'settings-message'
+      'settings-scope-help', 'settings-cancel-loading', 'settings-refresh', 'settings-reset-trigger', 'settings-message'
     ], 'the compact header keeps Cancel loading beside Reload and outside the editor lock');
     assert.strictEqual(header.querySelector('#settings-cancel-loading').hidden, true);
     assert.strictEqual(header.querySelector('#settings-context-summary'), null);
@@ -60,7 +60,10 @@ const { JSDOM } = require('jsdom');
     assert.strictEqual(document.querySelector('#settings-scope-field > span').textContent, 'Settings scope');
     assert.strictEqual(document.getElementById('settings-scope').getAttribute('aria-label'), 'Settings scope');
     assert.equal(document.getElementById('settings-scope').getAttribute('aria-describedby'), 'settings-scope-help');
-    assert.equal(header.nextElementSibling.id, 'settings-scope-help');
+    const scopeHelp = document.getElementById('settings-scope-help');
+    assert.equal(scopeHelp.getAttribute('aria-live'), 'polite');
+    assert.equal(scopeHelp.closest('label, [hidden]'), document.getElementById('settings-view'),
+      'Fixed library administrators keep the description when the scope picker is hidden.');
     assert.strictEqual(document.getElementById('settings-message').getAttribute('role'), 'status');
     assert.strictEqual(document.getElementById('settings-message').getAttribute('aria-live'), 'polite');
     const settingsSource = fs.readFileSync(path.join(frontendRoot, 'staff', 'js', 'settings.js'), 'utf8');

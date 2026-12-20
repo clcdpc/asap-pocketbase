@@ -527,16 +527,19 @@ td.gridjs-td, th.gridjs-th { min-width: 0; padding: 11px 12px; overflow-wrap: an
 .analytics-row > * { min-width: 0; overflow-wrap: anywhere; }
 .analytics-row strong { text-align: right; }
 
-.settings-header { display: grid; grid-template-columns: max-content minmax(0, 1fr); align-items: start; gap: 4px 20px; }
-#settings-scope-help { margin: 8px 0 12px; text-align: end; }
+.settings-header { display: grid; grid-template-columns: max-content minmax(0, 1fr); align-items: start; gap: 4px 20px; margin-bottom: 12px; }
 .settings-heading { min-width: 0; }
 .settings-heading h1 { margin: 0; font-size: 1.65rem; }
-.settings-toolbar { display: flex; align-items: center; justify-content: flex-end; flex-wrap: wrap; gap: 8px; min-width: 0; }
+.settings-toolbar { display: grid; grid-template-columns: minmax(0, 1fr) repeat(4, auto); align-items: center; justify-items: end; min-width: 0; container-type: inline-size; }
+.settings-toolbar > button { margin-inline-start: 8px; }
 .settings-toolbar .compact-field { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; min-width: 0; }
 .settings-toolbar select { width: 220px; max-width: 100%; min-width: 0; }
 #settings-library-scope { min-width: 0; color: var(--muted); overflow-wrap: anywhere; }
-.settings-toolbar .settings-message { flex: 0 1 400px; min-width: 0; max-width: 400px; margin: 0; color: var(--muted); font-size: .86rem; overflow-wrap: anywhere; }
-.settings-toolbar .settings-message:empty { flex: 0 0 0; width: 0; max-width: 0; }
+#settings-scope-help { grid-column: 1 / -1; grid-row: 2; margin: 8px 0 0; text-align: end; }
+.settings-toolbar .settings-message { min-width: 0; max-width: 400px; margin: 0 0 0 8px; color: var(--muted); font-size: .86rem; overflow-wrap: anywhere; }
+@container (max-width: 66rem) {
+  .settings-toolbar .settings-message { grid-column: 1 / -1; grid-row: 3; max-width: none; margin: 8px 0 0; }
+}
 .settings-message.error { color: var(--danger); font-weight: 700; }
 .settings-message.success { color: var(--success); font-weight: 700; }
 .settings-draft-blockers { margin-bottom: 12px; }
@@ -1258,8 +1261,10 @@ dialog::backdrop { background: rgba(20, 31, 39, .58); }
   .edit-form, .resolution-form { grid-template-columns: 1fr; }
   .edit-form .wide, .resolution-form .wide { grid-column: 1; }
   .settings-header { grid-template-columns: minmax(0, 1fr); gap: 8px; }
-  #settings-scope-help { text-align: start; }
-  .settings-toolbar { justify-content: flex-start; }
+  #settings-scope-help { flex-basis: 100%; margin: 0; text-align: start; }
+  .settings-toolbar { display: flex; flex-wrap: wrap; gap: 8px; }
+  .settings-toolbar > button, .settings-toolbar .settings-message { margin: 0; }
+  .settings-toolbar .settings-message:empty { position: absolute; }
   .settings-toolbar .compact-field { display: grid; flex: 1 1 240px; gap: 4px; }
   .settings-toolbar select { width: 100%; }
   .settings-layout { grid-template-columns: minmax(0, 1fr); gap: 12px; }
