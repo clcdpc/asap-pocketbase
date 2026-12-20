@@ -13,6 +13,7 @@ fixture(async ({ load, get }) => {
     subject: 'Library subject', body: 'Library body', version: 'override' };
   const settings = () => ({
     orgId: '2', version: 'v1', organization: library, autoClaimStaff: [],
+    customizations: { sectionsByLibrary: { 2: ['templates'] }, selectedGroups: ['templates'], selectedTemplateIds: ['18'] },
     stored: { systemSettings: { enabledLibraryOrgIds: [2], libraryOrgIds: [2] }, polaris: {},
       configuredSystem: { ...fields, templates: [source] }, libraryOverride: { ...fields, templates: [override] },
       templates: [source, override], providers: [], formats: [], customFields: [], formatRules: [], autoClaimRules: [], origins: [] },
@@ -23,8 +24,10 @@ fixture(async ({ load, get }) => {
   });
   const response = (body, status = 200) => ({ ok: status === 200, status, json: async () => body });
   const writes = [];
+  let requests = 0;
   let read = () => response(structuredClone(settings()));
   global.fetch = async (url, options = {}) => {
+    requests++;
     if (url.endsWith('/session')) return response({ authenticated: true, antiforgeryToken: 'token' });
     if (url.includes('/settings?orgId=2') || url.includes('/settings?orgId=system')) return read();
     if (url.endsWith('/organizations')) return response({ data: organizationCatalog([library]) });
@@ -253,6 +256,69 @@ fixture(async ({ load, get }) => {
   const draft = 'Résumé {{submissionCount}} {{x-y}}';
   read = () => response(structuredClone(settings()));
   source.body = 'First\r\n{{submissionItems}}';
+  assert.equal(await controller.load(), true);
+  const feedback = () => [message.textContent, status.textContent];
+  const ownership = role => card.querySelector('[data-template-status="' + role + '"] .settings-inheritance-status').textContent;
+  const beforeEdits = requests;
+  for (const [role, field] of [['subject', subject], ['body', body]]) {
+    reset(role);
+    const pending = message.textContent;
+    assert.match(pending, new RegExp(role + ': using the System value is pending'));
+    field.dispatchEvent(new Event('change', { bubbles: true }));
+    assert.deepEqual(feedback(), [pending, pending], 'A change event without an edit keeps the reset.');
+    edit(field, draft);
+    assert.deepEqual(feedback(), ['', ''], role);
+    assert.match(ownership(role), /Library setting.*Unsaved/);
+    assert.equal(controller.discardDraft(), true);
+    assert.equal(field.value, override[role]);
+    assert.deepEqual(feedback(), ['', '']);
+  }
+  reset('body');
+  edit(subject, draft);
+  assert.match(message.textContent, /body: using the System value is pending/);
+  assert.equal(status.textContent, message.textContent);
+  assert.equal(controller.discardDraft(), true);
+  assert.deepEqual(feedback(), ['', '']);
+  assert.equal(body.value, override.body);
+  assert.equal(controller.isDirty(), false);
+
+  // The chooser can describe Subject in the live region while the notice belongs to Body.
+  reset('subject');
+  reset('body');
+  const bodyNotice = message.textContent;
+  get('#settings-reset-trigger').click();
+  get('#settings-reset-individual').click();
+  get('[data-reset-choice="template:staff_weekly_summary:subject"]').click();
+  assert.match(status.textContent, /Subject.*reset is already pending/);
+  edit(subject, 'Temporary');
+  assert.deepEqual(feedback(), [bodyNotice, '']);
+  edit(subject, source.subject);
+  assert.match(ownership('subject'), /Library setting.*Matches system.*Unsaved/);
+  assert.match(ownership('body'), /Using system value.*Unsaved/);
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(requests, beforeEdits, 'Editing and staging resets must not issue requests.');
+  await saveTemplate({ ...lineage, subject: source.subject, body: null });
+
+  assert.equal(controller.discardDraft(), true);
+  reset('body');
+  announce('New shell feedback');
+  edit(body, draft);
+  assert.deepEqual(feedback(), ['', 'New shell feedback']);
+  reset('subject');
+  edit(body, '{{wrong}}');
+  save();
+  invalid(body, /{{wrong}}/);
+  edit(subject, draft);
+  invalid(body, /{{wrong}}/);
+  assert.deepEqual(feedback(), [error.textContent, error.textContent]);
+  assert.equal(controller.discardDraft(), true);
+  reset('subject');
+  reset('body');
+  edit(body, draft);
+  assert.deepEqual(feedback(), ['', '']);
+  assert.match(ownership('subject'), /Using system value.*Unsaved/);
+  await saveTemplate({ ...lineage, subject: null, body: draft });
+
   for (const [raw, display] of [['{{na\r\nïve}}', '{{naïve}}'], ['{{wr\rong}}', '{{wrong}}']]) {
     source.subject = raw;
     override.subject = 'Library';
@@ -315,6 +381,8 @@ fixture(async ({ load, get }) => {
   read = () => {
     const data = settings();
     data.orgId = 'system';
+    data.customizations.selectedGroups = [];
+    data.customizations.selectedTemplateIds = [];
     data.organization = null;
     data.stored.libraryOverride = null;
     data.stored.systemSettings.patronEmbedAllowedOrigins = [];

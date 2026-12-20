@@ -1636,23 +1636,59 @@ async function runCampaign2Editor(page, axeSource, args, report, saveSettings, r
       const pinned = 'Library {{submissionCount}}';
       await weeklySubject.fill(pinned);
       assert.deepEqual((await saveSettings()).templates, [{ ...lineage, subject: pinned }]);
-      assert.equal((await readOverride()).subject, pinned);
+      const pinnedRow = await readOverride();
+      assert.equal(pinnedRow.subject, pinned);
       await openCard(weeklySubject);
       assert.equal(await weeklySubject.inputValue(), pinned);
+
+      const resetField = async role => {
+        await weekly.locator(`[data-template-status="${role}"] .settings-use-system`).press('Enter');
+        const notice = await page.locator('#settings-message').textContent();
+        assert.match(notice, new RegExp(role + ': using the System value is pending'));
+        assert.equal(await page.locator('#app-status').textContent(), notice);
+      };
+      const checkPin = async (field, value) => {
+        await field.fill(value);
+        assert.equal(await page.locator('#settings-message').textContent(), '');
+        assert.equal(await page.locator('#app-status').textContent(), '');
+      };
+      const replacement = 'Pinned {{recipientName}}';
+      await resetField('subject');
+      await checkPin(weeklySubject, replacement);
+      await resetField('body');
+      const systemBody = await weeklyBody.inputValue();
+      assert.equal(systemBody, weeklySource.body.replace(/\r\n?/g, '\n'));
+      await checkPin(weeklyBody, 'Temporary edit');
+      await weeklyBody.fill(systemBody);
+      assert.equal(posts.length, 2);
+      assert.deepEqual(await readOverride(), pinnedRow);
+      assert.deepEqual((await saveSettings()).templates, [{ ...lineage, subject: replacement, body: systemBody }]);
+      const repinned = await readOverride();
+      assert.equal(repinned.subject, replacement);
+      assert.equal(repinned.body, systemBody);
+
+      await openCard(weeklyBody);
+      await resetField('body');
+      await checkPin(weeklyBody, validBody);
+      assert.equal(posts.length, 3);
+      assert.deepEqual((await saveSettings()).templates, [{ ...lineage, body: validBody }]);
+      assert.equal((await readOverride()).body, validBody);
+      await openCard(weeklySubject);
+      assert.equal(await weeklySubject.inputValue(), replacement);
       await weeklySubject.fill(originalSubject);
       await save.click();
       assert.match(await correction.textContent(), /unsupported placeholder {{naïve}}/);
-      assert.equal(posts.length, 2, 'Retyping the displayed System text proposes an invalid pin.');
+      assert.equal(posts.length, 4, 'Retyping the displayed System text proposes an invalid pin.');
       await weekly.locator('[data-template-status="subject"] .settings-use-system').press('Enter');
       assert.equal(await weeklySubject.inputValue(), originalSubject);
       assert.equal(await weeklySubject.getAttribute('aria-invalid'), null);
       assert.equal(await weeklySubject.getAttribute('aria-describedby'), subjectHelp);
       assert.equal(await correction.textContent(), '');
       assert.match(await page.locator('#settings-message').textContent(), /pending.*Save settings/);
-      assert.equal(posts.length, 2);
+      assert.equal(posts.length, 4);
       assert.deepEqual((await saveSettings()).templates, [{ ...lineage, subject: null }]);
       assert.equal((await readOverride()).subject, null);
-      assert.equal(posts.length, 3);
+      assert.equal(posts.length, 5);
     }
     const current = (await read(scope)).stored.configuredSystem.templates.find(item => item.id === weeklySource.id);
     assert.equal(current.subject, weeklySource.subject);
