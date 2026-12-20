@@ -36,11 +36,27 @@ public sealed class PatronEmailTemplateRendererTests
     }
 
     [TestMethod]
+    public void UnavailablePortalOmitsOnlyItsOwnLineAndNeverInterpretsPatronText()
+    {
+        var patron = new PatronSnapshot(7, "0007", null, null, null, null, null, 2, 2, "Library Two", null);
+        var template = new EffectiveEmailTemplate("rejected", "Request #{{requestId}}",
+            "Keep this sentence. Portal: {{patronPortalUrl}}\nPortal: {{patronPortalUrl}}\n" +
+            "Catalog & portal: {{patronPortalUrl}}\nPortal (online): {{patronPortalUrl}}\n" +
+            "See {{patronPortalUrl}} or call.\n{{format}}: {{patronPortalUrl}}\n{{title}}");
+        var mail = PatronEmailTemplateRenderer.Render(template, patron, "<{{patronPortalUrl}}>", null, "Print", "0007",
+            new PatronEmailRequestValues(2, "Library Two", true, "https://example.org/staff/?session=private",
+                9007199254740993, new DateOnly(2026, 11, 5)));
+        Assert.AreEqual("Keep this sentence. Portal: \nSee  or call.\nPrint: \n<{{patronPortalUrl}}>", mail.BodyText);
+        Assert.AreEqual("Keep this sentence. Portal: <br>See  or call.<br>Print: <br>&lt;{{patronPortalUrl}}&gt;", mail.BodyHtml);
+    }
+
+    [TestMethod]
     public void AdvertisedPlaceholdersAreResolvedByTheRenderer()
     {
         var placeholders = PatronEmailTemplateRenderer.SupportedPlaceholders;
         CollectionAssert.AreEquivalent(
-            new[] { "name", "firstName", "lastName", "title", "author", "format", "barcode" },
+            new[] { "name", "firstName", "lastName", "title", "author", "format", "barcode",
+                "libraryName", "requestId", "submissionDate", "patronPortalUrl" },
             placeholders.ToArray());
         var text = string.Join(" ", placeholders.Select(key => $"{{{{{key}}}}}"));
         var patron = new PatronSnapshot(7, "20000000000007", "reader@example.org", "Ada", "Reader",
@@ -48,7 +64,8 @@ public sealed class PatronEmailTemplateRendererTests
         var template = new EffectiveEmailTemplate("rejected", text, text + " {{unsupported}}");
 
         var rendered = PatronEmailTemplateRenderer.Render(template, patron,
-            "Book", "Author", "Print", patron.Barcode);
+            "Book", "Author", "Print", patron.Barcode,
+            new PatronEmailRequestValues(2, "Library Two", true, "https://example.org/staff/", 9007199254740993, new DateOnly(2026, 11, 5)));
 
         foreach (var key in placeholders)
         {
@@ -56,5 +73,7 @@ public sealed class PatronEmailTemplateRendererTests
             Assert.IsFalse(rendered.BodyText.Contains($"{{{{{key}}}}}", StringComparison.Ordinal));
         }
         StringAssert.Contains(rendered.BodyText, "{{unsupported}}");
+        StringAssert.Contains(rendered.Subject, "Library Two 9007199254740993 November 5, 2026 https://example.org/patron/?libraryOrgId=2");
+        StringAssert.Contains(rendered.BodyHtml, "<a href=\"https://example.org/patron/?libraryOrgId=2\">https://example.org/patron/?libraryOrgId=2</a>");
     }
 }

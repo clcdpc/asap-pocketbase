@@ -2780,6 +2780,7 @@ public sealed partial class PatronJourneyTests
         const long autoClaimStaffId = 9_007_199_254_740_993L;
         long originalStaffUserIdentity = 0;
         long timeoutTemplateId = 0;
+        long customTimeoutTemplateId = 0;
         var autoClaimFormatCode = string.Empty;
         var restoreStaffIdentitySql = string.Empty;
 
@@ -2916,9 +2917,20 @@ public sealed partial class PatronJourneyTests
                     IsCustom = false,
                     SortOrder = 9901
                 };
-                seed.EmailTemplates.Add(timeoutTemplate);
+                var customTimeoutTemplate = new EmailTemplate
+                {
+                    OrganizationId = 2,
+                    TemplateKey = timeoutTemplateKey + "_custom",
+                    DisplayName = "Use default Rejected template",
+                    SubjectTemplate = "Library subject",
+                    BodyTemplate = "\uFEFF",
+                    IsCustom = true,
+                    SortOrder = 9902
+                };
+                seed.EmailTemplates.AddRange(timeoutTemplate, customTimeoutTemplate);
                 await seed.SaveChangesAsync();
                 timeoutTemplateId = timeoutTemplate.Id;
+                customTimeoutTemplateId = customTimeoutTemplate.Id;
             }
 
             using var bootstrapClient = factory.CreateClient();
@@ -3123,6 +3135,9 @@ public sealed partial class PatronJourneyTests
             AddTestingStaffHeaders(client, actor.Id, actor.EntraTenantId, actor.AuthenticationEmail);
             client.DefaultRequestHeaders.Add("X-ASAP-Antiforgery", await ReadAntiforgeryTokenAsync(client));
             using var saved = await ReadSettingsDocumentAsync(client, "2");
+            var savedTemplate = saved.RootElement.GetProperty("stored").GetProperty("templates")
+                .EnumerateArray().Single(item => item.GetProperty("templateKey").GetString() == timeoutTemplateKey + "_custom");
+            Assert.AreEqual("\uFEFF", savedTemplate.GetProperty("body").GetString());
             var savedAutoClaimRule = saved.RootElement.GetProperty("stored").GetProperty("autoClaimRules")
                 .EnumerateArray().Single(item => item.GetProperty("staffUserId").GetString() ==
                     autoClaimStaffId.ToString(System.Globalization.CultureInfo.InvariantCulture));
@@ -3197,10 +3212,11 @@ public sealed partial class PatronJourneyTests
                 UPDATE [asap].[Organization] SET [IsActive] = @organizationActive WHERE [Id] = 2;
                 DELETE FROM [asap].[AdministrativeAudit] WHERE [Id] > @auditBefore;
                 DELETE FROM [asap].[Organization] WHERE [Id] IN (3, 4, 5, 6, 7) OR [Id] BETWEEN 81001 AND 81011;
-                DELETE FROM [asap].[EmailTemplate] WHERE [Id] = @timeoutTemplateId;
+                DELETE FROM [asap].[EmailTemplate] WHERE [Id] IN (@timeoutTemplateId, @customTimeoutTemplateId);
                 {restoreStaffIdentitySql}
                 """, ("@organizationActive", originalOrganizationActive), ("@auditBefore", auditBefore),
-                ("@staffId", autoClaimStaffId), ("@timeoutTemplateId", timeoutTemplateId), ("@dynamicKey", dynamicKey));
+                ("@staffId", autoClaimStaffId), ("@timeoutTemplateId", timeoutTemplateId),
+                ("@customTimeoutTemplateId", customTimeoutTemplateId), ("@dynamicKey", dynamicKey));
             await RestoreSystemOriginRowsAsync(originalOrigins);
             await RestorePatronCodeRowsAsync(1, originalSystemCodes);
             await RestorePatronCodeRowsAsync(2, originalCodes);

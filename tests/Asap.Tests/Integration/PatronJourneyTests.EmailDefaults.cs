@@ -1,4 +1,5 @@
 using System.Globalization;
+using System.Net.Http.Json;
 using System.Text.Json;
 using Asap.Tests.Email;
 using Asap.Web.Features.Email;
@@ -14,6 +15,36 @@ namespace Asap.Tests.Integration;
 
 public sealed partial class PatronJourneyTests
 {
+    [TestMethod]
+    public async Task RejectedPreviewRendersBothStockAndAdditionalDraftsWithSyntheticRequestData()
+    {
+        var actor = await ReadConfiguredSuperAdminAsync();
+        using var client = factory!.CreateClient();
+        AddTestingStaffHeaders(client, actor.Id, actor.EntraTenantId, actor.AuthenticationEmail);
+        client.DefaultRequestHeaders.Add("X-ASAP-Antiforgery", await ReadAntiforgeryTokenAsync(client));
+        var before = await ReadCountAsync("SELECT COUNT(*) FROM [asap].[EmailOutbox];");
+        var stock = BuiltInEmailTemplateExpectations.All.Single(item => item.Key == "rejected");
+        const string tokens = "{{name}} {{firstName}} {{lastName}} {{title}} by {{author}} {{format}} {{barcode}} " +
+            "{{libraryName}} #{{requestId}} {{submissionDate}} {{patronPortalUrl}}";
+        foreach (var (subject, body) in new[] { (stock.Subject, stock.Body), (tokens, "<&>\r\n" + tokens) })
+        {
+            using var response = await client.PostAsJsonAsync("/api/asap/staff/settings/email-preview",
+                new { templateKey = "rejected", subject, body });
+            response.EnsureSuccessStatusCode();
+            var actual = await response.Content.ReadFromJsonAsync<RenderedEmailTemplate>();
+            var patron = new PatronSnapshot(7, "00000000000000", null, "Alex", "Reader", null, null, 2, 2, "Library Two", null);
+            var delivery = PatronEmailTemplateRenderer.Render(new EffectiveEmailTemplate("rejected", subject, body),
+                patron, "Example title", null, "Video Game", patron.Barcode,
+                new PatronEmailRequestValues(2, "Library Two", true, "https://example.org/staff/",
+                    9007199254740993, new DateOnly(2026, 11, 5)));
+            Assert.AreEqual(delivery, actual);
+            Assert.IsFalse(delivery.BodyText.Contains("{{", StringComparison.Ordinal));
+            StringAssert.Contains(delivery.Subject, "#9007199254740993");
+            StringAssert.Contains(delivery.BodyText, "Library Two");
+        }
+        Assert.AreEqual(before, await ReadCountAsync("SELECT COUNT(*) FROM [asap].[EmailOutbox];"));
+    }
+
     [TestMethod]
     public async Task PatronActionSeededAndFallbackCopyAgreeWithoutAddingHoldDispatch()
     {
@@ -87,7 +118,9 @@ public sealed partial class PatronJourneyTests
                     var patron = await provider.RefreshAsync(barcode, library, CancellationToken.None);
                     var rendered = PatronEmailTemplateRenderer.Render(
                         new EffectiveEmailTemplate(key, expected.Subject, expected.Body), patron,
-                        request.Title, request.Author, format.Label, barcode);
+                        request.Title, request.Author, format.Label, barcode,
+                        key == "rejected" ? new PatronEmailRequestValues(library, "Default action email library", true, null,
+                            request.Id, DateOnly.FromDateTime(request.CreatedUtc)) : null);
                     Assert.AreEqual(rendered.Subject, mail.Subject, key + fallback);
                     Assert.AreEqual(rendered.BodyText, mail.BodyText, key + fallback);
                     Assert.AreEqual(rendered.BodyHtml, mail.BodyHtml, key + fallback);

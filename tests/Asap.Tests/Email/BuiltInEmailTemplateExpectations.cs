@@ -19,8 +19,8 @@ internal static class BuiltInEmailTemplateExpectations
             "Hello {{name}},\n\nThank you for your suggestion. The library already owns this title or has it on order.\n\nTitle: {{title}} by {{author}}\nFormat: {{format}}", 30),
         new("hold_placed", "Hold placed", "Hold placed for {{title}}",
             "Hello {{name}},\n\nA hold has been placed on your card ({{barcode}}).\n\nTitle: {{title}} by {{author}}\nFormat: {{format}}\n\nPlease wait for your pickup notice before visiting the library.", 40),
-        new("rejected", "Rejected", "Update on your suggestion: {{title}}",
-            "Hello {{name}},\n\nThank you for suggesting this item for the collection.\n\nTitle: {{title}} by {{author}}\nFormat: {{format}}\n\nAfter review, we are unable to add it at this time. We appreciate your suggestion.", 50)
+        new("rejected", "Rejected", "An update on your suggestion • Request #{{requestId}}",
+            "Hello {{name}},\n\nThank you for suggesting this item to {{libraryName}}.\n\n{{title}} by {{author}}\nFormat: {{format}}\n\nWe’re unable to add it to the collection at this time. We’ve closed request #{{requestId}}.\n\nWe welcome your suggestions for future purchases.", 50)
     ];
 
     internal static readonly Template[] Staff =
