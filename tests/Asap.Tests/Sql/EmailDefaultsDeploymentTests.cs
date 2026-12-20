@@ -65,27 +65,34 @@ public sealed partial class EmailDefaultsDeploymentTests
             Assert.IsFalse(row.Hidden);
             Assert.IsFalse(row.Custom);
             var template = new EffectiveEmailTemplate(row.Key, row.Subject!, row.Body!);
+            var request = new PatronEmailRequestValues(2, "Library Two", true, null, 9007199254740993, new DateOnly(2026, 11, 5));
             var rendered = PatronEmailTemplateRenderer.Render(template, patron,
-                "Sample <Title>", "Writer & Editor", "Print", patron.Barcode);
+                "Sample <Title>", "Writer & Editor", "Print", patron.Barcode, request);
             string ReplaceTokens(string text, bool escape)
             {
                 foreach (var (token, value) in new[]
                 {
                     ("name", "Ada Reader"), ("title", "Sample <Title>"),
-                    ("author", "Writer & Editor"), ("format", "Print"), ("barcode", patron.Barcode)
+                    ("author", "Writer & Editor"), ("format", "Print"), ("barcode", patron.Barcode),
+                    ("requestId", "9007199254740993"), ("libraryName", "Library Two"), ("maskedBarcode", "••••0007")
                 })
                 {
                     text = text.Replace("{{" + token + "}}", escape ? HtmlEncoder.Default.Encode(value) : value,
                         StringComparison.Ordinal);
                 }
-                return text;
+                return escape ? text.Replace("’", "&#x2019;", StringComparison.Ordinal) : text;
             }
             Assert.AreEqual(ReplaceTokens(expected.Subject, false), rendered.Subject, row.Key);
             Assert.AreEqual(ReplaceTokens(expected.Body, false), rendered.BodyText, row.Key);
-            Assert.AreEqual(ReplaceTokens(expected.Body, true).Replace("\n", "<br>", StringComparison.Ordinal),
-                rendered.BodyHtml, row.Key);
+            var expectedHtml = ReplaceTokens(expected.Body, true).Replace("\n", "<br>", StringComparison.Ordinal);
+            if (row.Key == "hold_placed")
+            {
+                const string reminder = "Please wait for your pickup notice before visiting the library.";
+                expectedHtml = expectedHtml.Replace(reminder, $"<strong>{reminder}</strong>", StringComparison.Ordinal);
+            }
+            Assert.AreEqual(expectedHtml, rendered.BodyHtml, row.Key);
             var missingAuthor = PatronEmailTemplateRenderer.Render(template, patron,
-                "Sample", null, "Print", patron.Barcode);
+                "Sample", null, "Print", patron.Barcode, request);
             Assert.IsFalse(missingAuthor.BodyText.Contains(" by ", StringComparison.Ordinal), row.Key);
             Assert.IsFalse(missingAuthor.BodyText.Contains("{{", StringComparison.Ordinal), row.Key);
         }
@@ -135,6 +142,118 @@ public sealed partial class EmailDefaultsDeploymentTests
         CollectionAssert.AreEqual(initial, await ReadTemplatesAsync(), "Repeat deployment must preserve IDs, versions and all copy.");
         Deploy();
         CollectionAssert.AreEqual(initial, await ReadTemplatesAsync());
+    }
+
+    [TestMethod]
+    public async Task HoldUpgradeReplacesBothFullCardDefaultsOnlyAsIntactSystemPairs()
+    {
+        const string subject = "Hold placed for {{title}}";
+        const string first = "Hello {{name}},\n\n{{title}} by {{author}} in {{format}} format is now available in the catalog.\n\n" +
+            "We have placed a hold on card {{barcode}}. You will receive the usual pickup notice when the item is ready.\n\n" +
+            "Thank you for your suggestion.";
+        const string second = "Hello {{name}},\n\nA hold has been placed on your card ({{barcode}}).\n\n" +
+            "Title: {{title}} by {{author}}\nFormat: {{format}}\n\nPlease wait for your pickup notice before visiting the library.";
+        var expected = BuiltInEmailTemplateExpectations.All.Single(row => row.Key == "hold_placed");
+        var stock = (await ReadTemplatesAsync()).Single(row => row.Key == "hold_placed");
+        await using var connection = new SqlConnection(target);
+        await connection.OpenAsync();
+        await using var seed = new SqlCommand("""
+            INSERT INTO asap.Organization (Id, DisplayName, OrganizationCodeId, ParentOrganizationId, IsActive)
+            VALUES (2, N'Hold upgrade', 2, 1, 1), (3, N'Hold pin', 2, 1, 1);
+            INSERT INTO asap.EmailTemplate
+                (OrganizationId, SourceTemplateId, TemplateKey, SortOrder, SubjectTemplate, BodyTemplate, IsCustom, IsHidden)
+            VALUES (2, @id, N'hold_placed', 40, @subject, NULL, 0, 0),
+                   (3, @id, N'hold_placed', 40, @subject, @body, 0, 0);
+            """, connection);
+        seed.Parameters.AddWithValue("@id", stock.Id);
+        seed.Parameters.AddWithValue("@subject", subject);
+        seed.Parameters.AddWithValue("@body", second);
+        await seed.ExecuteNonQueryAsync();
+        var library = (await ReadTemplatesAsync()).Where(row => row.OrganizationId != 1).ToArray();
+        foreach (var (subjectText, body, hidden, upgrade) in new[]
+        {
+            (subject + " ", first, false, false), (subject, second + " ", false, false),
+            ("Custom", second, false, false), (subject, "Custom", false, false),
+            (subject, second, true, false), (subject, first, false, true), (subject, second, false, true)
+        })
+        {
+            await using var update = new SqlCommand("""
+                UPDATE asap.EmailTemplate SET SubjectTemplate = @subject, BodyTemplate = @body, IsHidden = @hidden WHERE Id = @id;
+                """, connection);
+            update.Parameters.AddWithValue("@id", stock.Id);
+            update.Parameters.AddWithValue("@subject", subjectText);
+            update.Parameters.AddWithValue("@body", body);
+            update.Parameters.AddWithValue("@hidden", hidden);
+            await update.ExecuteNonQueryAsync();
+            var before = (await ReadTemplatesAsync()).Single(row => row.Id == stock.Id);
+            Deploy();
+            var after = await ReadTemplatesAsync();
+            var result = after.Single(row => row.Id == stock.Id);
+            Assert.AreEqual(upgrade ? stock with { Subject = expected.Subject, Body = expected.Body, Version = result.Version } : before, result);
+            CollectionAssert.AreEqual(library, after.Where(row => row.OrganizationId != 1).ToArray());
+        }
+        var once = await ReadTemplatesAsync();
+        Deploy();
+        CollectionAssert.AreEqual(once, await ReadTemplatesAsync());
+    }
+
+    [TestMethod]
+    public async Task RejectedUpgradeRecognizesOnlyExactShippedPairsAndPreservesOverrides()
+    {
+        const string subject = "Update on your suggestion: {{title}}";
+        const string first = "Hello {{name}},\n\nThank you for suggesting {{title}} by {{author}} in {{format}} format.\n\n" +
+            "After review, we are not able to add this item to the collection at this time. We appreciate you taking the time to share your suggestion with us.\n\n" +
+            "Thank you for helping us build a collection that reflects our community.";
+        const string second = "Hello {{name}},\n\nThank you for suggesting this item for the collection.\n\nTitle: {{title}} by {{author}}\nFormat: {{format}}\n\n" +
+            "After review, we are unable to add it at this time. We appreciate your suggestion.";
+        var current = BuiltInEmailTemplateExpectations.All.Single(row => row.Key == "rejected");
+        var stock = (await ReadTemplatesAsync()).Single(row => row.Key == "rejected");
+        await using var connection = new SqlConnection(target);
+        await connection.OpenAsync();
+        await using var seed = new SqlCommand("""
+            INSERT INTO asap.Organization (Id, DisplayName, OrganizationCodeId, ParentOrganizationId, IsActive)
+            VALUES (2, N'Rejection upgrade', 2, 1, 1);
+            INSERT INTO asap.EmailTemplate
+                (OrganizationId, SourceTemplateId, TemplateKey, SortOrder, SubjectTemplate, BodyTemplate, IsCustom, IsHidden)
+            VALUES (2, @id, N'rejected', 50, NULL, @body, 0, 0),
+                   (2, NULL, N'rejection:custom', 51, @subject, @body, 1, 0);
+            INSERT INTO asap.WorkflowSettings (OrganizationId, OutstandingTimeoutRejectionTemplateId, UpdatedUtc)
+            SELECT 2, Id, SYSUTCDATETIME() FROM asap.EmailTemplate WHERE OrganizationId = 2 AND IsCustom = 1;
+            """, connection);
+        seed.Parameters.AddWithValue("@id", stock.Id);
+        seed.Parameters.AddWithValue("@subject", subject);
+        seed.Parameters.AddWithValue("@body", second);
+        await seed.ExecuteNonQueryAsync();
+        var library = (await ReadTemplatesAsync()).Where(row => row.OrganizationId == 2).ToArray();
+        foreach (var (subjectText, body, hidden, upgrade) in new[]
+        {
+            (subject, first, false, true), (subject, second, false, true),
+            (subject + " ", second, false, false), (subject, first + " ", false, false),
+            ("Custom", first, false, false), (subject, "Custom", false, false),
+            (subject, second, true, false)
+        })
+        {
+            await using var update = new SqlCommand("""
+                UPDATE asap.EmailTemplate SET SubjectTemplate = @subject, BodyTemplate = @body, IsHidden = @hidden WHERE Id = @id;
+                """, connection);
+            update.Parameters.AddWithValue("@id", stock.Id);
+            update.Parameters.AddWithValue("@subject", subjectText);
+            update.Parameters.AddWithValue("@body", body);
+            update.Parameters.AddWithValue("@hidden", hidden);
+            await update.ExecuteNonQueryAsync();
+            var before = (await ReadTemplatesAsync()).Single(row => row.Id == stock.Id);
+            Deploy();
+            var after = await ReadTemplatesAsync();
+            var result = after.Single(row => row.Id == stock.Id);
+            Assert.AreEqual(upgrade ? stock with { Subject = current.Subject, Body = current.Body, Version = result.Version } : before, result);
+            CollectionAssert.AreEqual(library, after.Where(row => row.OrganizationId == 2).ToArray());
+        }
+        await using var selected = new SqlCommand(
+            "SELECT OutstandingTimeoutRejectionTemplateId FROM asap.WorkflowSettings WHERE OrganizationId = 2", connection);
+        Assert.AreEqual(library.Single(item => item.Custom).Id, (long)(await selected.ExecuteScalarAsync())!);
+        var once = await ReadTemplatesAsync();
+        Deploy();
+        CollectionAssert.AreEqual(once, await ReadTemplatesAsync());
     }
 
     [TestMethod]

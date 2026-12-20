@@ -51,7 +51,7 @@ public sealed class StaffEmailTemplateRendererTests
             new(5, "blank", true, "Empty URL", " ", 40),
             new(6, "empty-label", true, " ", "https://empty.test/", 50)
         };
-        var links = StaffSearchProvider.Resolve(providers, title, null);
+        var links = StaffSearchProvider.Resolve(providers, title, null, null);
         var pathTitle = encoded.Replace("%27", "'");
         var catalog = $"https://catalog.test/t/{pathTitle}#Caf%C3%A9%20books|{pathTitle}|%7C";
         var local = "https://local.test/?q=" + encoded;
@@ -66,8 +66,30 @@ public sealed class StaffEmailTemplateRendererTests
         var empty = StaffEmailTemplateRenderer.RenderRequest(template, request with { ResearchLinks = [] });
         StringAssert.Contains(empty.BodyText, $"Title: {title}\nFormat: Print");
         Assert.IsFalse(empty.BodyHtml.Contains(" · "));
-        var withIdentifier = StaffSearchProvider.Resolve(providers, title, " A/B ");
+        var withIdentifier = StaffSearchProvider.Resolve(providers, title, " A/B ", null);
         Assert.AreEqual(new StaffResearchLink("Both", $"https://both.test/?title={encoded}&id=A%2FB"), withIdentifier[1]);
+    }
+
+    [TestMethod]
+    public void ResearchLinksTrimEachItemFieldAndOmitOnlyIncompleteSearches()
+    {
+        EffectiveExternalSearchProvider[] providers =
+        [
+            new(1, "catalog_title_search", true, "Catalog", "https://catalog.test/?q={{title}}&id={{identifier}}&by={{author}}", 0),
+            new(2, "by", true, "By", "https://search.test/?by={{author}}", 1),
+            new(3, "id", true, "ID", "https://search.test/?id={{identifier}}", 2),
+            new(4, "title", true, "Title", "https://search.test/?q={{title}}", 3)
+        ];
+        const string title = " Example title ", identifier = " 012345678X ", author = " O'Brien & D’Arcy ";
+        var catalog = new StaffResearchLink("Catalog", "https://catalog.test/?q=Example%20title&id=012345678X&by=O%27Brien%20%26%20D%E2%80%99Arcy");
+        var by = new StaffResearchLink("By", "https://search.test/?by=O%27Brien%20%26%20D%E2%80%99Arcy");
+        var id = new StaffResearchLink("ID", "https://search.test/?id=012345678X");
+        var book = new StaffResearchLink("Title", "https://search.test/?q=Example%20title");
+        CollectionAssert.AreEqual(new[] { catalog, by, id, book }, StaffSearchProvider.Resolve(providers, title, identifier, author).ToArray());
+        CollectionAssert.AreEqual(new[] { id, book }, StaffSearchProvider.Resolve(providers, title, identifier, " ").ToArray());
+        CollectionAssert.AreEqual(new[] { id, book }, StaffSearchProvider.Resolve(providers, title, identifier, "\u0085").ToArray());
+        CollectionAssert.AreEqual(new[] { by, id }, StaffSearchProvider.Resolve(providers, "", identifier, author).ToArray());
+        CollectionAssert.AreEqual(new[] { by, book }, StaffSearchProvider.Resolve(providers, title, null, author).ToArray());
     }
 
     [TestMethod]
@@ -76,13 +98,16 @@ public sealed class StaffEmailTemplateRendererTests
         string[] invalid = ["javascript:{{title}}", "https://user:pass@host.test/{{title}}",
             "https://{{title}}.test/path", "https:///x", "https://[broken/path", "https://site.test/\\x",
             "http://192.168.1.300/search?q={{title}}", "https://catalog.123/?q={{title}}",
-            "https://site.test/?q={{patronId}}", "https://site.test/?q={{title}", "https://site.test/\tx"];
+            "https://site.test/?q={{patronId}}", "https://site.test/?q={{title}", "https://site.test/\tx",
+            "https://{{author}}.test/", "https://site.test/{{author}}/{{barcode}}"];
         var providers = invalid.Select((url, i) => new EffectiveExternalSearchProvider(i, "bad", true, "Bad", url, i))
-            .Append(new(20, "catalog_title_search", true, "BIB", "https://bad.test/bib/123", 20))
-            .Append(new(21, "catalog_title_search", true, "Both", "https://bad.test/{{title}}/{{identifier}}", 21))
+            .Append(new(20, "catalog_title_search", true, "Static", "https://catalog.test/bib/123", 20))
+            .Append(new(21, "catalog_title_search", true, "Both", "https://catalog.test/{{title}}/{{identifier}}", 21))
             .Append(new(22, "title", true, "Title", "https://192.0.2.1/?q={{title}}", 22));
-        CollectionAssert.AreEqual(new[] { new StaffResearchLink("Title", "https://192.0.2.1/?q=Book") },
-            StaffSearchProvider.Resolve(providers, "Book", "123").ToArray());
+        CollectionAssert.AreEqual(new[] { new StaffResearchLink("Static", "https://catalog.test/bib/123"),
+            new StaffResearchLink("Both", "https://catalog.test/Book/123"),
+            new StaffResearchLink("Title", "https://192.0.2.1/?q=Book") },
+            StaffSearchProvider.Resolve(providers, "Book", "123", "Someone").ToArray());
         Assert.AreEqual("researchLinks", StaffEmailTemplateCatalog.FindUnsupportedPlaceholder(
             StaffEmailTemplateCatalog.PurchaseReminder, "{{researchLinks}}"));
     }

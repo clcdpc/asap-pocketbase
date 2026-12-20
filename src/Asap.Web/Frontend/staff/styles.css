@@ -565,12 +565,25 @@ td.gridjs-td, th.gridjs-th { min-width: 0; padding: 11px 12px; overflow-wrap: an
 .settings-overview li > div { flex: 1 1 14rem; min-width: 0; overflow-wrap: anywhere; }
 .settings-overview p { margin: 4px 0 0; color: var(--muted); }
 .settings-overview button { margin-inline-start: auto; max-width: 100%; }
-.settings-fieldset { min-width: 0; margin: 0 0 16px; padding: 16px; background: var(--surface); border: 1px solid var(--line); border-top: 3px solid var(--brand); }
+.settings-fieldset { --section-border: 3px solid var(--brand); min-width: 0; margin: 0 0 16px; padding: 16px; background: var(--surface); border: 1px solid var(--line); border-top: var(--section-border); }
 .settings-fieldset legend { width: auto; max-width: 100%; padding: 0 7px; color: var(--ink); font-weight: 800; }
 .settings-fieldset legend:has(.settings-customized) { overflow-wrap: anywhere; }
 .settings-fieldset:disabled { background: var(--soft); }
 .settings-collection { padding-block-start: 8px; }
-.settings-collection > .settings-collection-legend { box-sizing: border-box; width: 100%; }
+/* Only a visible action needs a full-width legend. Wrap its text and the
+   heading around a flexible continuation of the native fieldset border. */
+.settings-collection > .settings-collection-legend:has(> button:not([hidden])) {
+  width: 100%;
+  flex-wrap: nowrap;
+  column-gap: 7px;
+  overflow-wrap: anywhere;
+}
+.settings-collection-legend:has(> button:not([hidden]))::before {
+  content: "";
+  flex: 1 0 12px;
+  border-top: var(--section-border);
+}
+.settings-collection-legend > [data-settings-owned-group] { order: -1; }
 .settings-domain-block > [id$="-inherit-field"]:empty { display: none; }
 .settings-managed-summary { margin: 0 0 16px; }
 .settings-managed-summary h3 { margin: 0; font-size: 1rem; }
@@ -947,7 +960,7 @@ td.gridjs-td, th.gridjs-th { min-width: 0; padding: 11px 12px; overflow-wrap: an
 .template-placeholder-picker > button { box-sizing: border-box; display: flex; flex-wrap: wrap; align-items: baseline; gap: 3px 10px; width: 100%; min-height: 44px; padding: 8px; text-align: left; color: var(--ink); background: transparent; border: 0; border-radius: 3px; cursor: pointer; }
 .template-placeholder-picker > button:hover { background: var(--soft); }
 .template-placeholder-picker code { overflow-wrap: anywhere; }
-.template-placeholder-picker small { flex-basis: 100%; color: var(--muted); }
+.template-placeholder-picker small { flex-basis: 100%; overflow-wrap: anywhere; color: var(--muted); }
 @container (min-width: 48rem) {
   .settings-template-layout { grid-template-columns: minmax(0, 1.65fr) minmax(0, 1fr); }
   .settings-template-admin { grid-template-columns: repeat(2, minmax(0, 1fr)); }

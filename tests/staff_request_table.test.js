@@ -162,6 +162,12 @@ async function until(predicate, message) {
     data[0].identifier = '2';
     data[1].identifier = '10';
     data[2].identifier = '000-123';
+    data[2].author = " O'Brien & D’Arcy ";
+    data[1].author = null;
+    for (const item of [data[1], data[2]]) {
+      item.research.externalSearchProviders.push({ key: 'catalog_title_search', label: 'Catalog', sortOrder: 3,
+        urlTemplate: 'https://lookup.example.test/?q={{title}}&author={{author}}&id={{identifier}}' });
+    }
     data[3].identifier = null;
     data[3].research.externalSearchProviders = [data[3].research.externalSearchProviders[0]];
     data[0].bibid = 123;
@@ -194,6 +200,10 @@ async function until(predicate, message) {
     const anchors = [...providerLine.querySelectorAll('a')];
     assert.deepEqual(anchors.map(a => a.textContent.trim()), ['Title search', 'Lookup <ID>']);
     assert.equal(anchors[1].href, 'https://lookup.example.test/2');
+    const providerUrls = row => [...row.querySelectorAll('.request-provider-links a')].map(link => link.href);
+    assert.deepEqual(providerUrls(rows()[1]), ['https://lookup.example.test/?q=Title%2053', 'https://lookup.example.test/10']);
+    assert.deepEqual(providerUrls(rows()[2]), ['https://lookup.example.test/?q=Title%2052', 'https://lookup.example.test/000-123',
+      'https://lookup.example.test/?q=Title%2052&author=O%27Brien%20%26%20D%E2%80%99Arcy&id=000-123']);
     for (const anchor of anchors) {
       assert.equal(anchor.target, '_blank');
       assert.equal(anchor.rel, 'noopener noreferrer');

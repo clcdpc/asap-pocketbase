@@ -36,7 +36,9 @@ const { JSDOM } = require('jsdom');
       'http://search.example.test/?q=A%20%26%20B');
     assert.equal(researchUrl('https://user:secret@search.example.test/?q={{title}}', { title: 'Book' }), '');
     assert.equal(researchUrl('javascript:alert(1)', { bibid: '9001' }), '');
-    assert.equal(researchUrl('https://search.example.test/?q={{author}}', { author: 'Someone' }), '');
+    assert.equal(researchUrl('https://search.example.test/?q={{author}}', { author: 'Someone' }),
+      'https://search.example.test/?q=Someone');
+    assert.equal(researchRecordUrl({ leapBibUrlPattern: 'https://leap.test/{{bibid}}/{{author}}' }, 'bib', 7), '');
     assert.equal(researchUrl('https://leap.example.test/bib/', { bibid: '9001' }, 'bibid'), '');
     assert.equal(researchUrl('https:leap.example.test/bib/{{bibid}}', { bibid: 9001 }, 'bibid'), '');
     assert.equal(researchUrl('https:///leap.example.test/bib/{{bibid}}', { bibid: 9001 }, 'bibid'), '');
@@ -78,7 +80,7 @@ const { JSDOM } = require('jsdom');
     const sources = { externalSearchProviders: [
       provider('Both', 'q={{title}}&id={{identifier}}', 2), provider('Title', 'q={{title}}'),
       provider('Identifier', 'id={{identifier}}'), provider('   ', 'q={{title}}'),
-      ...['{{patron-id}}', '{{patronId}}', '{{bibid}}', '{{barcode}}', '{{email}}', '{{author}}',
+      ...['{{patron-id}}', '{{patronId}}', '{{bibid}}', '{{barcode}}', '{{email}}', '{{Author}}',
         '{{title}', '{title}}', '{{title}}}'].map(token => provider('Invalid', 'q=' + token)),
       { label: 'Credentials', urlTemplate: 'https://user:pass@example.test/{{title}}' },
       { label: 'Scheme', urlTemplate: 'file:///{{identifier}}' }
@@ -94,6 +96,26 @@ const { JSDOM } = require('jsdom');
       assert.deepEqual(anchors.map(a => a.textContent), labels);
       assert.deepEqual(anchors.map(a => a.href), externalResearchLinks(saved, sources, draft).map(link => link.url));
     }
+    const book = { title: ' Example title ', author: " O'Brien & D’Arcy ", identifier: ' 012345678X ', patronId: 7001 };
+    const author = "O'Brien%20%26%20D%E2%80%99Arcy", queryAuthor = 'O%27Brien%20%26%20D%E2%80%99Arcy';
+    const searches = { externalSearchProviders: [
+      { key: 'catalog_title_search', label: 'Catalog', sortOrder: 0,
+        urlTemplate: 'https://catalog.test/{{author}}?q={{title}}&id={{identifier}}&by={{author}}#{{author}}' },
+      provider('By', 'by={{author}}'), provider('ID', 'id={{identifier}}'), provider('Title', 'q={{title}}'),
+      provider('Private', 'a={{author}}&p={{patronId}}'),
+      { label: 'Variable host', urlTemplate: 'https://{{identifier}}.test/?q={{title}}' }
+    ] };
+    const expected = [
+      { label: 'Catalog', url: `https://catalog.test/${author}?q=Example%20title&id=012345678X&by=${queryAuthor}#${author}` },
+      { label: 'By', url: 'https://search.example.test/?by=' + queryAuthor },
+      { label: 'ID', url: 'https://search.example.test/?id=012345678X' },
+      { label: 'Title', url: 'https://search.example.test/?q=Example%20title' }
+    ];
+    assert.deepEqual(externalResearchLinks(book, searches), expected);
+    assert.deepEqual(externalResearchLinks(book, searches, { author: '  ' }), expected.slice(2));
+    assert.deepEqual(externalResearchLinks(book, searches, { author: '\u0085' }), expected.slice(2));
+    assert.deepEqual(externalResearchLinks(book, searches, { title: '' }), expected.slice(1, 3));
+    assert.deepEqual(externalResearchLinks(book, searches, { identifier: '' }), [expected[1], expected[3]]);
     renderResearchLinks(links, request, {
       leapBibUrlPattern: 'https://leap.example.test/bib/{{bibid}}',
       leapPatronUrlPattern: 'https://leap.example.test/patron/{{patronId}}',
@@ -103,7 +125,7 @@ const { JSDOM } = require('jsdom');
         { sortOrder: 10, label: 'Title source', urlTemplate: 'https://search.example.test/?q={{title}}' },
         { sortOrder: 20, label: 'Disabled source', isEnabled: false,
           urlTemplate: 'https://search.example.test/?q={{title}}' },
-        { sortOrder: 40, label: 'Unsupported source', urlTemplate: 'https://search.example.test/?q={{author}}' }
+        { sortOrder: 40, label: 'Missing author', urlTemplate: 'https://search.example.test/?q={{author}}' }
       ]
     });
     assert.deepEqual([...links.querySelectorAll('a')].map(link => link.textContent),

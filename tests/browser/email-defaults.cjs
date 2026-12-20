@@ -20,7 +20,7 @@ async function main() {
   const browser = await chromium.launch({ headless: true,
     ...(process.env.ASAP_TEST_CHROMIUM_EXECUTABLE_PATH
       ? { executablePath: process.env.ASAP_TEST_CHROMIUM_EXECUTABLE_PATH } : {}) });
-  const report = { externalRequests: [], pageErrors: [], scans: [], saves: 0 };
+  const report = { externalRequests: [], pageErrors: [], scans: [], pickers: [], saves: 0 };
   const context = await browser.newContext({ viewport: { width: 1280, height: 900 }, extraHTTPHeaders: {
     'X-ASAP-Test-Staff-Id': staffId, 'X-ASAP-Test-Tenant-Id': tenantId, 'X-ASAP-Test-Staff-Email': email
   } });
@@ -88,6 +88,41 @@ async function main() {
     await page.locator('#settings-message').filter({ hasText: /^Settings saved\./ }).waitFor();
     report.saves++;
   }
+  async function checkHoldPreview(system) {
+    const hold = field('hold_placed');
+    const body = hold.locator('textarea');
+    const draft = await body.inputValue();
+    const render = hold.getByRole('button', { name: 'Preview email formats' });
+    const html = hold.locator('.settings-template-delivered-html');
+    const plain = hold.locator('.settings-template-delivered-text');
+    const reminder = 'Please wait for your pickup notice before visiting the library.';
+    const expectedBody = 'Hello Alex Reader,\n\nLibrary Two has confirmed your hold.\n\n' + reminder +
+      '\n\nExample title\nFormat: Video Game\nLibrary card: ••••0000\nRequest #9007199254740993' +
+      (system ? '' : '\n\nAlex Reader');
+    await render.click();
+    await plain.waitFor();
+    assert.equal(await plain.textContent(), expectedBody);
+    assert.equal(await html.textContent(), expectedBody.replaceAll('\n', ''));
+    assert.equal(await html.locator('strong').textContent(), reminder);
+    if (system) {
+      assert.doesNotMatch(await hold.locator('.settings-template-preview').innerText(), /00000000000000|North Branch/);
+    }
+    await body.fill('Confirmed at ');
+    const insert = hold.locator('.template-placeholder-trigger').nth(1);
+    await insert.focus();
+    await insert.press('Enter');
+    const picker = hold.locator('.template-placeholder-picker:popover-open');
+    assert.match(await picker.locator('[data-placeholder-key="maskedBarcode"]').innerText(), /recommended/i);
+    await picker.locator('[data-placeholder-key="pickupLocation"]').press('Enter');
+    assert.equal(await body.inputValue(), 'Confirmed at {{pickupLocation}}');
+    assert.equal(await hold.locator('.settings-template-preview-body').textContent(), 'Confirmed at North Branch');
+    await render.click();
+    await plain.waitFor();
+    assert.equal(await plain.textContent(), 'Confirmed at North Branch');
+    assert.equal(await html.textContent(), 'Confirmed at North Branch');
+    assert.equal(await html.locator('strong').count(), 0);
+    await body.fill(draft);
+  }
   async function scan(name) {
     await page.evaluate(axe);
     const violations = await page.evaluate(async () => (await axe.run()).violations
@@ -103,8 +138,47 @@ async function main() {
     assert.ok(layout.scrollWidth <= layout.width, `Horizontal overflow: ${name}`);
     assert.equal(layout.imagesLoaded, true, `Missing image: ${name}`);
   }
+  async function checkResearchPickers() {
+    for (const key of ['staff_title_assignment', 'staff_new_patron_request']) {
+      const card = field(key);
+      const body = card.locator('textarea');
+      const before = await body.inputValue();
+      await body.evaluate(node => node.setSelectionRange(node.value.length, node.value.length));
+      const trigger = card.locator('.template-placeholder-trigger').nth(1);
+      const picker = card.locator('.template-placeholder-picker:popover-open');
+      const option = picker.locator('[data-placeholder-key="researchLinks"]');
+      const focused = node => node === document.activeElement;
+      async function openResearch() {
+        await trigger.press('Enter');
+        const index = await picker.locator('button').evaluateAll(buttons =>
+          buttons.findIndex(button => button.dataset.placeholderKey === 'researchLinks'));
+        assert.ok(index >= 0);
+        for (let i = 0; i < index; i++) await page.keyboard.press('Tab');
+        assert.equal(await option.evaluate(focused), true);
+      }
+      await trigger.scrollIntoViewIfNeeded();
+      await openResearch();
+      const description = await option.locator('small').textContent();
+      assert.ok(description.includes('Title and author: https://example.com/search?title=Example%20title&author=O%27Brien%20%26%20D%E2%80%99Arcy'));
+      assert.ok(description.includes('Local catalog: https://local.test/?id=012345678X'));
+      const widths = node => ({ client: node.clientWidth, scroll: node.scrollWidth });
+      const width = page.viewportSize().width;
+      report.pickers.push({ key, width, menu: await picker.evaluate(widths), option: await option.evaluate(widths) });
+      await scan(`${key}-picker-${width}`);
+      await page.keyboard.press('Escape');
+      assert.equal(await trigger.evaluate(focused), true);
+      assert.equal(await trigger.getAttribute('aria-expanded'), 'false');
+      assert.equal(await body.inputValue(), before);
+      await openResearch();
+      await page.keyboard.press('Enter');
+      assert.equal(await body.evaluate(focused), true);
+      assert.equal(await body.inputValue(), before + '{{researchLinks}}');
+      await body.fill(before);
+    }
+  }
   try {
     await open('system');
+    await checkHoldPreview(true);
     for (const item of patronExpected) {
       assert.equal(await field(item.key).locator('input[type=text]').inputValue(), item.subject);
       assert.equal(await field(item.key).locator('textarea').inputValue(), item.body);
@@ -116,7 +190,8 @@ async function main() {
       assert.equal(await field(item.key).locator('textarea').inputValue(), item.body);
       const preview = await field(item.key).locator('.settings-template-preview-body').textContent();
       if (['staff_title_assignment', 'staff_new_patron_request'].includes(item.key)) {
-        assert.match(preview, /Search the catalog: https:\/\/catalog\.example\.org\/search\?q=Example%20title/);
+        assert.doesNotMatch(preview, /Search the catalog|catalog\.example\.org/);
+        assert.match(preview, /Search Amazon: https:\/\/www\.amazon\.com\/s\?k=Example%20title/);
         assert.match(preview, /Search WorldCat: https:\/\/www\.worldcat\.org\/search\?q=Example%20title/);
       }
       if (item.key === 'staff_title_assignment') assert.match(preview, /request=9007199254740993&stage=suggestion&scope=2/);
@@ -181,6 +256,7 @@ async function main() {
     }
     await scan('system-desktop');
     await open(library);
+    await checkHoldPreview(false);
     for (const item of patronExpected) {
       assert.equal(await field(item.key).locator('input[type=text]').inputValue(), item.subject + ' {{barcode}}');
       assert.equal(await field(item.key).locator('textarea').inputValue(), item.body + '\n\n{{firstName}} {{lastName}}');
@@ -234,11 +310,19 @@ async function main() {
       assert.equal(await assignment.locator('input[type=text]').inputValue(), 'Library staff subject for {{recipientName}}');
       assert.equal(await assignment.locator('textarea').inputValue(),
         staffExpected.find(item => item.key === 'staff_title_assignment').body + '\nSystem body update after library pin');
+      const local = 'Local catalog: https://local.test/?id=012345678X';
+      assert.ok((await assignment.locator('.settings-template-preview-body').textContent()).includes(local));
+      await assignment.getByRole('button', { name: 'Preview email formats' }).click();
+      await assignment.locator('.settings-template-delivered-text').waitFor();
+      assert.ok((await assignment.locator('.settings-template-delivered-text').textContent()).includes(local));
+      assert.equal(await assignment.locator('.settings-template-delivered-html a').count(), 0);
     }
     const inherited = (await snapshot(library)).stored.templates.find(row => String(row.organizationId) === library);
     assert.deepEqual(inherited, overridden, 'A System edit must preserve the library override identity, version and sparse content.');
     await scan('library-desktop');
+    await checkResearchPickers();
     await page.setViewportSize({ width: 390, height: 844 });
+    await checkResearchPickers();
     const notice = field('staff_new_patron_request');
     const longTitle = 'X'.repeat(400);
     await notice.locator('textarea').fill('Hello {{recipientName}},\n\nTitle: {{title}} <' + longTitle +
@@ -255,6 +339,8 @@ async function main() {
     assert.deepEqual(report.externalRequests, []);
     assert.deepEqual(report.pageErrors, []);
     assert.equal(report.saves, 3);
+    assert.deepEqual(report.pickers.filter(({ menu, option }) =>
+      menu.scroll > menu.client || option.scroll > option.client), [], 'Research examples must fit the open picker.');
   } finally {
     await fs.writeFile(path.join(artifacts, 'email-defaults-report.json'), JSON.stringify(report, null, 2));
     await context.close();

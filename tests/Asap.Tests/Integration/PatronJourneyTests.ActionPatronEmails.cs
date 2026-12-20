@@ -191,6 +191,8 @@ public sealed partial class PatronJourneyTests
             .SingleAsync(item => item.Id == purchase.Id)).Status);
         Assert.AreEqual("pending_hold", (await verify.TitleRequests.AsNoTracking()
             .SingleAsync(item => item.Id == purchaseWithBib.Id)).Status);
+        Assert.IsFalse(await verify.EmailOutbox.AnyAsync(item => item.TitleRequestId == purchaseWithBib.Id &&
+            item.MessageKind == "hold_placed"));
         Assert.IsFalse(await verify.EmailOutbox.AnyAsync(item => item.BusinessKey != null &&
             item.BusinessKey.StartsWith($"staff-patron-action:purchase_approved:{purchaseWithBib.Id}:")));
         var owned = await verify.EmailOutbox.AsNoTracking().SingleAsync(item =>

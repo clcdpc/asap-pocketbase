@@ -70,6 +70,9 @@ public static partial class StaffEmailTemplateCatalog
     public const string AdditionalCopyAssignment = "staff_additional_copy_assignment";
     public const string NewPatronRequest = "staff_new_patron_request";
     public const string WeeklySummary = "staff_weekly_summary";
+    internal const string ExampleTitle = "Example title";
+    internal const string ExampleAuthor = "O'Brien & D’Arcy";
+    internal const string ExampleIdentifier = "012345678X";
 
     private static readonly StaffEmailPlaceholderDefinition[] RequestPlaceholders =
     [
@@ -79,21 +82,17 @@ public static partial class StaffEmailTemplateCatalog
         new("libraryName", "Library name", "Name of the library that owns this request or task.", "Library Two"),
         new("requestId", "Title request ID", "Title request ID, preserved as text. Empty for messages without a linked title request.", "9007199254740993"),
         new("bibId", "BIB ID", "Polaris BIB ID when one is available.", "123456"),
-        new("title", "Requested title", "Title or task title.", "Example title"),
-        new("author", "Author or creator", "Author or creator when one is available; otherwise empty.", "Example creator"),
+        new("title", "Requested title", "Title or task title.", ExampleTitle),
+        new("author", "Author or creator", "Author or creator when one is available; otherwise empty.", ExampleAuthor),
         new("format", "Material format", "Material-format label when one is available; otherwise empty.", "Print")
     ];
 
     private static readonly StaffEmailPlaceholderDefinition TaskIdPlaceholder =
         new("taskId", "Additional-copy task ID", "Additional-copy task ID, preserved as text.", "9007199254740994");
 
-    internal static IReadOnlyList<StaffResearchLink> ExampleResearchLinks { get; } =
-        [new("Search the catalog", "https://catalog.example.org/search?q=Example%20title"),
-         new("Search WorldCat", "https://www.worldcat.org/search?q=Example%20title")];
-
+    // Settings supplies this example from the selected scope's enabled providers.
     private static readonly StaffEmailPlaceholderDefinition ResearchLinksPlaceholder =
-        new("researchLinks", "Catalog and research links", "Available searches for this title at the request's library. Insert on its own line to omit it when empty.",
-            string.Join("\n", ExampleResearchLinks.Select(link => $"{link.Label}: {link.Url}")));
+        new("researchLinks", "Catalog and research links", "Available searches for this title at the request's library. Insert on its own line to omit it when empty.", "");
 
     private static readonly StaffEmailPlaceholderDefinition[] TitleAssignmentPlaceholders =
         RequestPlaceholders.Concat([ResearchLinksPlaceholder, RequestUrlPlaceholder("suggestion", "9007199254740993")]).ToArray();
@@ -374,8 +373,11 @@ public static partial class StaffEmailTemplateRenderer
         return builder.ToString();
     }
 
+    internal static string ResearchLinksText(IReadOnlyList<StaffResearchLink> links) =>
+        string.Join("\n", links.Select(link => $"{link.Label}: {link.Url}"));
+
     private static TemplateValue ResearchLinks(IReadOnlyList<StaffResearchLink> links) =>
-        new(string.Join("\n", links.Select(link => $"{link.Label}: {link.Url}")),
+        new(ResearchLinksText(links),
             string.Join(" · ", links.Select(link => Link(link.Url, link.Label).Html)));
 
     private static TemplateValue Link(string? url, string label)

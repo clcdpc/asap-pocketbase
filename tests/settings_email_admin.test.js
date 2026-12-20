@@ -61,6 +61,7 @@ async function flush() {
       bibId: ['BIB ID', 'Polaris BIB ID when present.', '123456'],
       title: ['Requested title', 'Title or task title.', 'Example title'],
       author: ['Author or creator', 'Author or creator when available.', 'Example creator'],
+      researchLinks: ['Catalog and research links', 'Available searches.', ''],
       format: ['Material format', 'Material format when available.', 'Print'],
       requestUrl: ['Request or task URL', 'Link to this exact request or task.', 'https://staff.example.org/staff/?request=9007199254740993&stage=suggestion&scope=2'],
       periodStart: ['Period start', 'First business date in the summary.', '2026-11-05'],
@@ -83,7 +84,7 @@ async function flush() {
     };
     const staffDefinitionSeeds = [
       ['staff_title_assignment', 'Title request assigned', 'Sent when a title request is assigned to a staff member.',
-        ['recipientName', 'actorName', 'assigneeName', 'libraryName', 'requestId', 'bibId', 'title', 'author', 'format', 'requestUrl']],
+        ['recipientName', 'actorName', 'assigneeName', 'libraryName', 'requestId', 'bibId', 'title', 'author', 'format', 'researchLinks', 'requestUrl']],
       ['staff_new_patron_request', 'New patron purchase request', 'Sent to subscribed staff who can view a newly submitted patron purchase request.',
         ['recipientName', 'libraryName', 'requestId', 'title', 'author', 'format', 'requestUrl']],
       ['staff_purchase_reminder', 'Purchase reminder', 'Sent when staff request a reminder while recording a purchase.',
@@ -555,8 +556,8 @@ async function flush() {
       assert.strictEqual(fieldPopup.querySelector('details, summary, dl'), null);
       assert.doesNotMatch(fieldPopup.textContent, /What (each placeholder|this) means/);
       assert.deepStrictEqual([...fieldPopup.querySelectorAll('[data-placeholder-key]')]
-        .map(button => button.dataset.placeholderKey), ['title']);
-      const button = fieldPopup.querySelector('button');
+        .map(button => button.dataset.placeholderKey), ['name', 'title']);
+      const button = fieldPopup.querySelector('[data-placeholder-key="title"]');
       assert.strictEqual(button.getAttribute('aria-label'), 'Insert Requested title — {{title}}');
       assert.strictEqual(button.querySelector('span').textContent, 'Requested title');
       assert.strictEqual(button.querySelector('code').textContent, '{{title}}');
@@ -643,6 +644,8 @@ async function flush() {
     assert.strictEqual(offeredStaffKeys.includes('name'), false);
     assert.strictEqual(offeredStaffKeys.includes('barcode'), false);
     assert.strictEqual(offeredStaffKeys.includes('taskId'), false);
+    assert.equal(staffPicker.querySelector('[data-placeholder-key="researchLinks"] small').textContent,
+      'Available searches.', 'No example suffix when the scope has no usable providers.');
     staffBody.focus();
     staffBody.setSelectionRange(0, 0);
     staffBodyTrigger.click();

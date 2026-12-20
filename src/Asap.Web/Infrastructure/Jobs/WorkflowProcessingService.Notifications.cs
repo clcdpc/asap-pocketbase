@@ -537,21 +537,37 @@ public sealed partial class WorkflowProcessingService
         {
             suppression = "recipient_domain_not_allowed";
         }
-        else if (readiness is null)
+        var (selected, fallback) = await EffectiveRejectionTemplate.LoadForTimeoutAsync(context,
+            settings.OutstandingTimeoutRejectionTemplateId, request.LibraryOrganizationId, cancellationToken);
+        RenderedEmailTemplate? rendered = null;
+        foreach (var template in new[] { selected, fallback })
+        {
+            if (template is not { IsHidden: false, Subject: not null, Body: not null })
+            {
+                continue;
+            }
+            var candidate = await PatronEmailTemplateRenderer.RenderRequestAsync(context,
+                new EffectiveEmailTemplate("rejected", template.Subject, template.Body),
+                request, null, businessTimeZone, cancellationToken);
+            if (!string.IsNullOrWhiteSpace(candidate.Subject) && !string.IsNullOrWhiteSpace(candidate.BodyText))
+            {
+                rendered = candidate;
+                break;
+            }
+        }
+        if (rendered is null)
+        {
+            suppression ??= fallback is null ? "template_unavailable" : fallback.IsHidden ? "template_hidden" : "template_blank";
+        }
+        if (suppression is null && readiness is null)
         {
             return null;
         }
-        else if (!readiness.IsConfigured)
+        if (suppression is null && readiness?.IsConfigured != true)
         {
             suppression = "mail_not_configured";
         }
 
-        var template = settings.OutstandingTimeoutRejectionTemplateId is long templateId
-            ? await EffectiveRejectionTemplate.LoadUsableAsync(context, templateId, request.LibraryOrganizationId, cancellationToken)
-            : null;
-        var subject = template?.Subject?.Replace("{{title}}", request.Title, StringComparison.Ordinal) ?? $"Suggestion update: {request.Title}";
-        var body = template?.Body?.Replace("{{title}}", request.Title, StringComparison.Ordinal)
-            ?? $"The review period has ended. Your suggestion was closed without being selected for purchase.\n\nTitle: {request.Title}";
         var outbox = new EmailOutbox
         {
             OrganizationId = request.LibraryOrganizationId,
@@ -562,8 +578,9 @@ public sealed partial class WorkflowProcessingService
             ToAddress = request.Email,
             FromAddress = fromAddress,
             FromName = fromName,
-            Subject = EmailSubject.ToSingleLine(subject),
-            BodyText = body,
+            Subject = rendered?.Subject,
+            BodyText = rendered?.BodyText,
+            BodyHtml = rendered?.BodyHtml,
             Status = suppression is null ? "pending" : "suppressed",
             SuppressionReason = suppression,
             NextAttemptUtc = suppression is null ? UtcNow() : null,
