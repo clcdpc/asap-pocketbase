@@ -259,7 +259,8 @@ public sealed partial class PatronJourneyTests
             {
                 LibraryOrganizationId = scope, Barcode = "period-boundary", Title = "Period boundary",
                 MaterialFormatId = await seed.MaterialFormats.Where(item => item.Code == "book").Select(item => item.Id).SingleAsync(),
-                Status = "suggestion", CreatedUtc = occurredUtc, UpdatedUtc = occurredUtc
+                Status = "suggestion", CreatedUtc = occurredUtc, UpdatedUtc = occurredUtc,
+                ClaimedByStaffUserId = first.Id, ClaimedByDisplayName = "Scheduled staff", ClaimedAtUtc = occurredUtc, ClaimType = "manual"
             };
             seed.TitleRequests.Add(request);
             await seed.SaveChangesAsync();
@@ -361,6 +362,12 @@ public sealed partial class PatronJourneyTests
             {
                 Assert.AreEqual($"weekly-summary:{row.RecipientStaffUserId}:20300311-20300318", row.BusinessKey);
                 Assert.AreEqual("pending", row.Status);
+                var assigned = row.RecipientStaffUserId == first.Id ? 1 : 0;
+                StringAssert.Contains(row.BodyText!, "Week ending 2030-03-17");
+                StringAssert.Contains(row.BodyText!, $"Suggestions awaiting review: 1\nAssigned to you: {assigned}\nUnassigned: 0\nAge of oldest suggestion (days): 0\n");
+                StringAssert.Contains(row.BodyHtml!, $"Suggestions awaiting review: 1<br>Assigned to you: {assigned}<br>Unassigned: 0<br>Age of oldest suggestion (days): 0<br>");
+                StringAssert.Contains(row.BodyText!, "Open additional-copy tasks: 0\nAssigned to you: 0\nUnassigned: 0\nView additional-copy tasks: ");
+                StringAssert.Contains(row.BodyHtml!, "Open additional-copy tasks: 0<br>Assigned to you: 0<br>Unassigned: 0<br><a href=");
                 var expectedCreatedUtc = scenario == "shutdown" && row.RecipientStaffUserId == second.Id ? nextDay.AddDays(1) : nextDay;
                 Assert.AreEqual(expectedCreatedUtc, row.CreatedUtc, "Audit timestamps use execution time; reporting identity uses occurrence time.");
             }

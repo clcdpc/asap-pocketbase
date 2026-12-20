@@ -351,7 +351,8 @@ async function verifyEmailTemplateCards({ page, scan, report }) {
     assert.equal(await page.locator('#settings-message').textContent(), '', 'Correcting Subject clears its matching Settings validation notice.');
     assert.equal(await page.locator('#app-status').textContent(), '', 'Correcting Subject clears its matching shell validation notice.');
     for (const role of ['subject', 'body']) {
-      await verifyFieldPicker(added.locator(`.template-${role}`), ['title'], `email-template-additional-${role}-forced-colors`);
+      await verifyFieldPicker(added.locator(`.template-${role}`),
+        [...keys, 'libraryName', 'requestId', 'submissionDate', 'patronPortalUrl'], `email-template-additional-${role}-forced-colors`);
     }
     for (const [name, width, height] of [['email-template-additional-desktop', 1280, 900], ['email-template-additional-mobile', 390, 844]]) {
       await page.setViewportSize({ width, height });

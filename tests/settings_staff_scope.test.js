@@ -56,9 +56,17 @@ let libraryCommonAuthorText = {
   commonAuthorsMessage: 'Library creator message'
 };
 
+const systemRejection = { id: '9007199254740995', organizationId: '1', templateKey: 'rejection:inherited',
+  displayName: 'System choice', subject: 'System subject', body: 'System body', enabled: true, isCustom: false };
+const libraryRejection = { ...systemRejection, id: '9007199254740996', sourceTemplateId: systemRejection.id,
+  organizationId: '2', displayName: 'Local name', subject: null, body: 'Local body' };
+const customRejection = { id: '9007199254740993', organizationId: '2', templateKey: 'rejection:used',
+  displayName: 'Used rejection', subject: 'Subject', body: 'Body', enabled: true, isCustom: true };
+const rejected = { id: '901', organizationId: '1', templateKey: 'rejected', displayName: 'Rejected',
+  subject: 'Rejected', body: 'Default body', enabled: true, isCustom: false };
+
 function settingsData(librarySetsExist = false) {
-  const templates = [{ id: '9007199254740993', organizationId: '2', templateKey: 'rejection:used',
-    displayName: 'Used rejection', subject: 'Subject', body: 'Body', enabled: true, isCustom: true }];
+  const templates = [customRejection, libraryRejection];
   const emptySet = { exists: false, values: [] };
   const librarySet = { exists: librarySetsExist, values: [] };
   return {
@@ -78,7 +86,7 @@ function settingsData(librarySetsExist = false) {
         allowedPatronCodeIds: emptySet,
         providers: [],
         formats: [],
-        templates: [],
+        templates: [rejected, systemRejection],
         branding: { hasLogo: false, altText: 'System alt' }
       },
       libraryOverride: {
@@ -114,7 +122,7 @@ function settingsData(librarySetsExist = false) {
       formats: [],
       formatRules: [],
       customFields: [],
-      templates,
+      templates: [rejected, systemRejection, ...templates],
       autoClaimRules: [],
       branding: { hasLogo: false, altText: null }
     },
@@ -326,6 +334,7 @@ async function flush() {
     const outstandingDays = timeout('outstanding-timeout-days');
     const sendRejectionEmail = timeout('outstanding-timeout-send-email');
     const rejectionTemplate = timeout('outstanding-timeout-rejection-template-id');
+    assert.equal(rejectionTemplate.options[0].textContent, 'Use default Rejected template');
     assert.equal(outstandingEnabled.checked, false);
     assert.equal(outstandingDays.value, '45');
     assert.equal(outstandingDays.disabled, true);
@@ -659,13 +668,32 @@ async function flush() {
     assert.equal(controller.isDirty(), false);
 
     const acceptedReference = rejectionTemplate.value;
+    systemTimeoutValues.outstandingTimeoutRejectionTemplateId = systemRejection.id;
+    await controller.load({ silent: true });
+    controller.activatePanel('workflow');
+    assert.equal(rejectionTemplate.options[0].textContent, 'Use system selection — Local name');
+    assert.match(rejectionTemplate.closest('[data-setting-key]').querySelector('.settings-system-comparison').textContent,
+      /Use system selection — Local name/);
+    reset('outstandingTimeoutRejectionTemplateId');
+    assert.equal(rejectionTemplate.selectedOptions[0].textContent, 'Local name');
+    assert.equal(rejectionTemplate.value, systemRejection.id);
+    libraryRejection.enabled = false;
+    await controller.load({ silent: true });
+    reset('outstandingTimeoutRejectionTemplateId');
+    assert.match(rejectionTemplate.selectedOptions[0].textContent, /Unavailable rejection template .*Use default Rejected template/);
+    rejected.enabled = false;
+    await controller.load({ silent: true });
+    reset('outstandingTimeoutRejectionTemplateId');
+    assert.match(rejectionTemplate.selectedOptions[0].textContent, /No email will be sent/);
+    rejected.enabled = true;
+    libraryRejection.enabled = true;
     systemTimeoutValues.outstandingTimeoutRejectionTemplateId = '9007199254740997';
     await controller.load({ silent: true });
     controller.activatePanel('workflow');
     reset('outstandingTimeoutRejectionTemplateId');
     assert.equal(rejectionTemplate.value, '9007199254740997',
       'A pending reset preserves the inherited reference even when its template is unavailable.');
-    assert.match(rejectionTemplate.selectedOptions[0].textContent, /Unavailable rejection template/);
+    assert.match(rejectionTemplate.selectedOptions[0].textContent, /Unavailable rejection template .*Use default Rejected template/);
     assert.equal(controller.isDirty(), true);
     systemTimeoutValues.outstandingTimeoutRejectionTemplateId = null;
     await controller.load({ silent: true });
@@ -673,6 +701,103 @@ async function flush() {
     assert.equal(controller.isDirty(), false);
     assert.doesNotMatch(document.getElementById('settings-message').textContent, /using the System value is pending/,
       'Accepted Discard/reload retires the pending-reset announcement.');
+
+    const selection = 'outstandingTimeoutRejectionTemplateId';
+    const fallback = 'Use default Rejected template';
+    const suppressed = 'Default Rejected template unavailable — No email will be sent';
+    const selectedLabel = () => rejectionTemplate.selectedOptions[0].textContent;
+    const inheritedAction = () => rejectionTemplate.options[0].textContent;
+    systemTimeoutValues[selection] = systemRejection.id;
+    libraryRejection.displayName = fallback;
+    customRejection.displayName = suppressed;
+    await controller.load({ silent: true });
+    const qualified = 'Use default Rejected template (Template 9007199254740995)';
+    const action = 'Use system selection — ' + qualified;
+    assert.equal(inheritedAction(), action);
+    assert.ok(workflowField(selection).querySelector('.settings-system-comparison').textContent.includes(action));
+    assert.equal([...rejectionTemplate.options].find(option => option.value === systemRejection.id).textContent, qualified);
+    assert.equal(selectedLabel(), suppressed + ' (Template 9007199254740993)');
+    reset(selection);
+    assert.equal(rejectionTemplate.value, systemRejection.id);
+    assert.equal(selectedLabel(), qualified);
+    libraryTimeoutOverrides[selection] = libraryRejection.id;
+    customRejection.displayName = action;
+    await controller.load({ silent: true });
+    assert.equal(rejectionTemplate.value, libraryRejection.id, 'Preserve an accepted override-row reference.');
+    assert.equal(selectedLabel(), qualified);
+    assert.equal(inheritedAction(), action);
+    assert.equal([...rejectionTemplate.options].find(option => option.value === customRejection.id).textContent,
+      action + ' (Template 9007199254740993)', 'A literal alias of the qualified reset action stays distinct.');
+
+    delete libraryTimeoutOverrides[selection];
+    await controller.load({ silent: true });
+    assert.equal(rejectionTemplate.value, systemRejection.id);
+    assert.equal(selectedLabel(), qualified);
+    assert.equal(inheritedAction(), action);
+    libraryRejection.displayName = '\u0085';
+    libraryRejection.subject = '\u0085';
+    customRejection.displayName = 'System choice';
+    await controller.load({ silent: true });
+    assert.equal(selectedLabel(), 'System choice (System subject)');
+    assert.equal(inheritedAction(), 'Use system selection — System choice (System subject)');
+
+    libraryRejection.displayName = 'Local name';
+    customRejection.displayName = 'Used rejection';
+    libraryRejection.subject = null;
+    libraryRejection.body = null;
+    const unavailable = 'Unavailable rejection template (9007199254740995) — ';
+    for (const [field, text, override, usable, fallbackAction] of [
+      ['body', '\uFEFF', null, true, fallback],
+      ['subject', '\u0085', null, false, suppressed],
+      ['body', '\u0085', '\uFEFF', true, suppressed],
+      ['subject', ' ', '\u0085', false, suppressed],
+      ['body', 'System body', '\u0085', true, fallback],
+      ['subject', '\uFEFF', '\t', true, fallback],
+      ['body', 'System body', '\\n', false, fallback],
+      ['body', ' \\n\t\\n\u0085', null, false, suppressed],
+      ['subject', 'System subject', '\u001b', false, fallback],
+      ['subject', 'System subject', '\u009f', false, fallback],
+      ['subject', '\u001b \u007f\u009f', null, false, suppressed],
+      ['subject', '\u001b\uFEFF\u009f', null, true, fallback],
+      ['body', '\\n{{firstName}}\\n', null, true, fallback],
+      ['subject', '\\n', null, true, fallback],
+      ['body', '\u001b', null, true, fallback]
+    ]) {
+      systemRejection[field] = rejected[field] = text;
+      libraryRejection[field] = override;
+      await controller.load({ silent: true });
+      assert.equal(rejectionTemplate.value, systemRejection.id);
+      const expected = usable ? 'Local name' : unavailable + fallbackAction;
+      assert.equal(selectedLabel(), expected);
+      assert.equal(inheritedAction(), 'Use system selection — ' + expected);
+      assert.equal(rejectionTemplate.selectedOptions[0].disabled, !usable);
+      libraryRejection.enabled = false;
+      await controller.load({ silent: true });
+      assert.equal(selectedLabel(), unavailable + fallbackAction);
+      libraryRejection.enabled = true;
+      systemRejection[field] = rejected[field] = 'Content';
+      libraryRejection[field] = null;
+    }
+
+    libraryTimeoutOverrides[selection] = customRejection.id;
+    libraryRejection.body = '\\n';
+    for (const [body, outcome] of [['\\nUseful text\\n', fallback], [' \\n\t\\n', suppressed]]) {
+      rejected.body = body;
+      await controller.load({ silent: true });
+      assert.equal(selectedLabel(), 'Used rejection');
+      const expectedAction = 'Use system selection — ' + unavailable + outcome;
+      assert.equal(inheritedAction(), expectedAction);
+      assert.ok(workflowField(selection).querySelector('.settings-system-comparison').textContent.includes(expectedAction));
+      reset(selection);
+      assert.equal(rejectionTemplate.value, systemRejection.id);
+      assert.equal(selectedLabel(), unavailable + outcome);
+      assert.equal(rejectionTemplate.selectedOptions[0].disabled, true);
+    }
+    delete libraryTimeoutOverrides[selection];
+    systemTimeoutValues[selection] = null;
+    await controller.load({ silent: true });
+    assert.equal(rejectionTemplate.value, '');
+    assert.equal(selectedLabel(), suppressed);
 
     dom.window.close();
     console.log('Non-super-admin settings scope survives initial option population and save');

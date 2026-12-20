@@ -17,10 +17,10 @@ internal static class BuiltInEmailTemplateExpectations
             "Hello {{name}},\n\nThe library has approved your suggestion for purchase.\n\nTitle: {{title}} by {{author}}\nFormat: {{format}}\n\nThe item is awaiting ordering and cataloging.", 20),
         new("already_owned", "Already owned", "Already owned or on order: {{title}}",
             "Hello {{name}},\n\nThank you for your suggestion. The library already owns this title or has it on order.\n\nTitle: {{title}} by {{author}}\nFormat: {{format}}", 30),
-        new("hold_placed", "Hold placed", "Hold placed for {{title}}",
-            "Hello {{name}},\n\nA hold has been placed on your card ({{barcode}}).\n\nTitle: {{title}} by {{author}}\nFormat: {{format}}\n\nPlease wait for your pickup notice before visiting the library.", 40),
-        new("rejected", "Rejected", "Update on your suggestion: {{title}}",
-            "Hello {{name}},\n\nThank you for suggesting this item for the collection.\n\nTitle: {{title}} by {{author}}\nFormat: {{format}}\n\nAfter review, we are unable to add it at this time. We appreciate your suggestion.", 50)
+        new("hold_placed", "Hold placed", "Hold placed • Please wait for your pickup notice",
+            "Hello {{name}},\n\n{{libraryName}} has confirmed your hold.\n\nPlease wait for your pickup notice before visiting the library.\n\n{{title}} by {{author}}\nFormat: {{format}}\nLibrary card: {{maskedBarcode}}\nRequest #{{requestId}}", 40),
+        new("rejected", "Rejected", "An update on your suggestion • Request #{{requestId}}",
+            "Hello {{name}},\n\nThank you for suggesting this item to {{libraryName}}.\n\n{{title}} by {{author}}\nFormat: {{format}}\n\nWe’re unable to add it to the collection at this time. We’ve closed request #{{requestId}}.\n\nWe welcome your suggestions for future purchases.", 50)
     ];
 
     internal static readonly Template[] Staff =
@@ -35,7 +35,20 @@ internal static class BuiltInEmailTemplateExpectations
             "Hello {{recipientName}},\n\nAn additional-copy task at {{libraryName}} has been assigned to you.\n\nAssigned by: {{actorName}}\nAssignee: {{assigneeName}}\n\nTitle: {{title}}\nAuthor / creator: {{author}}\nFormat: {{format}}\nBIB: {{bibId}}\nTask ID: {{taskId}}\nRequest ID: {{requestId}}\n\nView additional-copy task in ASAP: {{requestUrl}}", 90),
         new("staff_new_patron_request", "New patron purchase request", "New purchase request — {{title}}",
             "Hello {{recipientName}},\n\nA patron submitted a new purchase request to {{libraryName}}.\n\nTitle: {{title}}\nAuthor / creator: {{author}}\n{{researchLinks}}\nFormat: {{format}}\nRequest ID: {{requestId}}\n\nView request in ASAP: {{requestUrl}}", 65),
-        new("staff_weekly_summary", "Weekly action summary", "Weekly ASAP summary: {{submissionCount}} new, {{purchaseCount}} awaiting BIBs, {{additionalCopyCount}} additional copies",
-            "Hello {{recipientName}},\n\nHere is the weekly action summary for {{libraryName}}.\nBusiness period: {{periodStart}} through {{periodEnd}}\n\nNew submissions\nActive requests: {{submissionCount}}\nRecent items (up to five):\n{{submissionItems}}\nView new submissions: {{submissionQueueUrl}}\n\nPurchases awaiting BIBs\nActive requests: {{purchaseCount}}\nRecent items (up to five):\n{{purchaseItems}}\nView purchases awaiting BIBs: {{purchaseQueueUrl}}\n\nAdditional copies\nOpen tasks: {{additionalCopyCount}}\nRecent items (up to five):\n{{additionalCopyItems}}\nView Additional copies: {{additionalCopiesQueueUrl}}", 100)
+        new("staff_weekly_summary", "Weekly action summary", "ASAP weekly summary • {{libraryName}}",
+            "Hello {{recipientName}},\n\nWeek ending {{periodEnd}} • {{libraryName}}\nThese counts include open items from earlier weeks.\n\n" +
+            "Suggestions awaiting review: {{submissionCount}}\nAssigned to you: {{myAssignedSubmissionCount}}\nUnassigned: {{unassignedSubmissionCount}}\n" +
+            "Age of oldest suggestion (days): {{oldestSubmissionDays}}\nView suggestions: {{submissionQueueUrl}}\n\n" +
+            "Purchases awaiting BIBs: {{purchaseCount}}\nView purchases: {{purchaseQueueUrl}}\n\n" +
+            "Open additional-copy tasks: {{additionalCopyCount}}\nAssigned to you: {{myAssignedAdditionalCopyCount}}\nUnassigned: {{unassignedAdditionalCopyCount}}\n" +
+            "Age of oldest task (days): {{oldestAdditionalCopyDays}}\nView additional-copy tasks: {{additionalCopiesQueueUrl}}", 100)
     ];
+
+    internal const string PreviousWeeklySubject =
+        "Weekly ASAP summary: {{submissionCount}} new, {{purchaseCount}} awaiting BIBs, {{additionalCopyCount}} additional copies";
+    internal const string PreviousWeeklyBody =
+        "Hello {{recipientName}},\n\nHere is the weekly action summary for {{libraryName}}.\nBusiness period: {{periodStart}} through {{periodEnd}}\n\n" +
+        "New submissions\nActive requests: {{submissionCount}}\nRecent items (up to five):\n{{submissionItems}}\nView new submissions: {{submissionQueueUrl}}\n\n" +
+        "Purchases awaiting BIBs\nActive requests: {{purchaseCount}}\nRecent items (up to five):\n{{purchaseItems}}\nView purchases awaiting BIBs: {{purchaseQueueUrl}}\n\n" +
+        "Additional copies\nOpen tasks: {{additionalCopyCount}}\nRecent items (up to five):\n{{additionalCopyItems}}\nView Additional copies: {{additionalCopiesQueueUrl}}";
 }

@@ -12,6 +12,257 @@ namespace Asap.Tests.Integration;
 public sealed partial class PatronJourneyTests
 {
     [TestMethod]
+    [DataRow(StaffEmailTemplateCatalog.TitleAssignment, "Review this suggestion")]
+    [DataRow(StaffEmailTemplateCatalog.NewPatronRequest, "Review suggestion in ASAP")]
+    [DataRow(StaffEmailTemplateCatalog.PurchaseReminder, "Open purchase in ASAP")]
+    [DataRow(StaffEmailTemplateCatalog.AdditionalCopyReminder, "Open task in ASAP")]
+    [DataRow(StaffEmailTemplateCatalog.AdditionalCopyAssignment, "Open task in ASAP")]
+    [DataRow(StaffEmailTemplateCatalog.WeeklySummary, "View suggestions")]
+    public async Task StaffEmailPreviewsMatchDeliveryRenderingForSystemAndLibraryLabels(string key, string label)
+    {
+        var actor = await ReadConfiguredSuperAdminAsync();
+        using var client = factory!.CreateClient();
+        AddTestingStaffHeaders(client, actor.Id, actor.EntraTenantId, actor.AuthenticationEmail);
+        client.DefaultRequestHeaders.Add("X-ASAP-Antiforgery", await ReadAntiforgeryTokenAsync(client));
+
+        var weekly = key == StaffEmailTemplateCatalog.WeeklySummary;
+        string Body(string wording) => weekly
+            ? "Orders: {{purchaseCount}}. Suggestions: {{submissionCount}}/{{myAssignedSubmissionCount}}/{{unassignedSubmissionCount}}/{{oldestSubmissionDays}}. " +
+                "Tasks: {{additionalCopyCount}}/{{myAssignedAdditionalCopyCount}}/{{unassignedAdditionalCopyCount}}/{{oldestAdditionalCopyDays}}\n" +
+                wording + ": {{submissionQueueUrl}}"
+            : "Written by: {{author}}\nMedia: {{format}}\n" + wording + ": {{requestUrl}}";
+        var libraryLabel = "Library & staff: " + label;
+        await using var context = await factory.Services.GetRequiredService<IDbContextFactory<AsapDbContext>>().CreateDbContextAsync();
+        await using var transaction = await context.Database.BeginTransactionAsync();
+        var system = await context.EmailTemplates.SingleAsync(item => item.OrganizationId == 1 && item.TemplateKey == key);
+        system.SubjectTemplate = "Notice for {{recipientName}}";
+        system.BodyTemplate = Body(label);
+        context.EmailTemplates.Add(new EmailTemplate
+        {
+            OrganizationId = 2, SourceTemplateId = system.Id, TemplateKey = key, BodyTemplate = Body(libraryLabel)
+        });
+        await context.SaveChangesAsync();
+        var systemTemplate = await StaffEmailTemplateCatalog.LoadEffectiveAsync(context, 1, key, CancellationToken.None);
+        var libraryTemplate = await StaffEmailTemplateCatalog.LoadEffectiveAsync(context, 2, key, CancellationToken.None);
+        await transaction.RollbackAsync();
+
+        const string staffUrl = "https://staff.example.org/staff/";
+        const string requestId = "9007199254740993", taskId = "9007199254740994";
+        var task = key is StaffEmailTemplateCatalog.AdditionalCopyAssignment or StaffEmailTemplateCatalog.AdditionalCopyReminder;
+        var stage = key == StaffEmailTemplateCatalog.PurchaseReminder ? "outstanding_purchase" : "suggestion";
+        foreach (var (template, wording, orgId) in new[] { (systemTemplate, label, "system"), (libraryTemplate, libraryLabel, "2") })
+        {
+            Assert.IsNotNull(template);
+            Assert.AreEqual(Body(wording), template.Body);
+            var delivery = weekly
+                ? StaffEmailTemplateRenderer.RenderWeekly(template, new StaffEmailWeeklyValues(
+                    2, staffUrl, "Casey Staff", "Library Two", new DateTime(2026, 11, 5), new DateTime(2026, 11, 12),
+                    1, [new(requestId, 2, "Example title", null, null, false, "suggestion")],
+                    0, [], 1, [new(taskId, 2, "Example copy", null, "123456", true, "additional_copies")],
+                    new(1, 0, 12), new(0, 1, 0)))
+                : StaffEmailTemplateRenderer.RenderRequest(template, new StaffEmailRequestValues(
+                    2, staffUrl, "Casey Staff", "Morgan Staff", "Casey Staff", "Library Two", requestId,
+                    task ? taskId : null, stage, task ? "123456" : null, "Example title", null, "Print"));
+            var url = weekly ? staffUrl + "?stage=submitted&scope=2"
+                : task ? staffUrl + "?request=9007199254740994&stage=additional_copies&scope=2"
+                : staffUrl + "?request=9007199254740993&stage=" + stage + "&scope=2";
+            var detail = weekly ? "Orders: 0. Suggestions: 1/1/0/12. Tasks: 1/0/1/0" : "Media: Print";
+            Assert.AreEqual("Notice for Casey Staff", delivery.Subject);
+            Assert.AreEqual($"{detail}\n{wording}: {url}", delivery.BodyText);
+            Assert.AreEqual($"{detail}<br><a href=\"{url.Replace("&", "&amp;")}\">{wording.Replace("&", "&amp;")}</a>", delivery.BodyHtml);
+
+            using var response = await client.PostAsJsonAsync("/api/asap/staff/settings/email-preview",
+                new { template.TemplateKey, template.Subject, template.Body, orgId });
+            response.EnsureSuccessStatusCode();
+            Assert.AreEqual(delivery, await response.Content.ReadFromJsonAsync<RenderedEmailTemplate>());
+        }
+    }
+
+    [TestMethod]
+    public async Task StaffTemplateRequiredContentRejectsWhitespaceAndPersistsExactNonblankTextInBothScopes()
+    {
+        var actor = await ReadConfiguredSuperAdminAsync();
+        using var client = factory!.CreateClient();
+        AddTestingStaffHeaders(client, actor.Id, actor.EntraTenantId, actor.AuthenticationEmail);
+        client.DefaultRequestHeaders.Add("X-ASAP-Antiforgery", await ReadAntiforgeryTokenAsync(client));
+        var token = TestContext.CancellationToken;
+        await using var context = await factory.Services.GetRequiredService<IDbContextFactory<AsapDbContext>>()
+            .CreateDbContextAsync(token);
+        const string key = StaffEmailTemplateCatalog.WeeklySummary;
+        var templates = context.EmailTemplates.AsNoTracking().Where(item => item.TemplateKey == key);
+        var system = await templates.SingleAsync(item => item.OrganizationId == 1, token);
+        var libraryId = await ReserveSettingsCourseLibraryIdAsync();
+        var auditBefore = await ReadAuditHighWatermarkAsync();
+        await UpsertTestOrganizationAsync(libraryId, "Staff template content", "STC");
+        try
+        {
+            foreach (var org in new[] { 1, libraryId })
+            {
+                var scope = org == 1 ? "system" : org.ToString(System.Globalization.CultureInfo.InvariantCulture);
+                var sourceId = org == 1 ? (long?)null : system.Id;
+                foreach (var (subject, body, valid) in new[]
+                {
+                    ("A", "\uFEFF", true), ("\u0085", "A", false), ("A", "\u0085", false),
+                    ("\u00A0", "A", false), ("A", "\u00A0", false), ("\uFEFF", "A", true),
+                    (" \u0085\uFEFF\u00A0 ", "\r\n\uFEFF\r\n", true)
+                })
+                {
+                    using var current = await ReadSettingsDocumentAsync(client, scope);
+                    var previous = await templates.SingleOrDefaultAsync(item => item.OrganizationId == org, token);
+                    using var response = await client.PostAsJsonAsync("/api/asap/staff/settings", new
+                    {
+                        orgId = scope,
+                        version = current.RootElement.GetProperty("version").GetString(),
+                        templates = new[] { new { templateKey = key, sourceTemplateId = sourceId, subject, body } }
+                    }, token);
+                    using var result = JsonDocument.Parse(await response.Content.ReadAsStringAsync(token));
+                    var stored = await templates.SingleAsync(item => item.OrganizationId == org, token);
+                    if (!valid)
+                    {
+                        Assert.AreEqual(HttpStatusCode.BadRequest, response.StatusCode);
+                        Assert.AreEqual("settings_invalid", result.RootElement.GetProperty("code").GetString());
+                        StringAssert.Contains(result.RootElement.GetProperty("message").GetString()!, org == 1
+                            ? "requires both subject and body content" : "subject and body are required");
+                        CollectionAssert.AreEqual(previous!.RowVersion, stored.RowVersion);
+                        continue;
+                    }
+
+                    Assert.AreEqual(HttpStatusCode.OK, response.StatusCode, result.RootElement.ToString());
+                    Assert.AreEqual("saved", result.RootElement.GetProperty("code").GetString());
+                    Assert.AreEqual(sourceId, stored.SourceTemplateId);
+                    Assert.AreEqual(subject, stored.SubjectTemplate);
+                    Assert.AreEqual(body, stored.BodyTemplate);
+                }
+            }
+        }
+        finally
+        {
+            await ExecuteNonQueryAsync("""
+                DELETE FROM [asap].[AdministrativeAudit] WHERE [Id] > @auditBefore;
+                DELETE FROM [asap].[EmailTemplate] WHERE [OrganizationId] = @library;
+                DELETE FROM [asap].[Organization] WHERE [Id] = @library;
+                UPDATE [asap].[EmailTemplate] SET [SubjectTemplate] = @subject, [BodyTemplate] = @body WHERE [Id] = @id;
+                """, ("@auditBefore", auditBefore), ("@library", libraryId), ("@id", system.Id),
+                ("@subject", system.SubjectTemplate!), ("@body", system.BodyTemplate!));
+        }
+    }
+
+    [TestMethod]
+    public async Task CatalogAndOrdinaryProviderPatternsRoundTripAndPreviewInTheirSettingsScope()
+    {
+        const string endpoint = "/api/asap/staff/settings/email-preview";
+        const string author = "O'Brien & D’Arcy";
+        const string pathAuthor = "O'Brien%20%26%20D%E2%80%99Arcy";
+        const string queryAuthor = "O%27Brien%20%26%20D%E2%80%99Arcy";
+        const string body = "Title: {{title}}\nAuthor: {{author}}\n{{researchLinks}}";
+        var super = await ReadConfiguredSuperAdminAsync();
+        using var client = factory!.CreateClient();
+        AddTestingStaffHeaders(client, super.Id, super.EntraTenantId, super.AuthenticationEmail);
+        client.DefaultRequestHeaders.Add("X-ASAP-Antiforgery", await ReadAntiforgeryTokenAsync(client));
+        var admin = await CreateCorrectiveStaffAsync(super, StaffRole.Admin, 2);
+        using var libraryClient = factory.CreateClient();
+        AddTestingStaffHeaders(libraryClient, admin.Id, super.EntraTenantId, admin.NormalizedUserPrincipalName!);
+        libraryClient.DefaultRequestHeaders.Add("X-ASAP-Antiforgery", await ReadAntiforgeryTokenAsync(libraryClient));
+        var libraryId = await ReserveSettingsCourseLibraryIdAsync();
+        var scope = libraryId.ToString(System.Globalization.CultureInfo.InvariantCulture);
+        var auditBefore = await ReadAuditHighWatermarkAsync();
+        await UpsertTestOrganizationAsync(libraryId, "Catalog provider test", "CPT");
+        await using var db = await ActivityContexts().CreateDbContextAsync(TestContext.CancellationToken);
+        var original = await db.ExternalSearchProviders.AsNoTracking().ToListAsync(TestContext.CancellationToken);
+        var catalog = original.Single(item => item.ProviderKey == "catalog_title_search");
+        var edition = original.Single(item => item.ProviderKey == "external_search_1");
+        try
+        {
+            await ExecuteNonQueryAsync("UPDATE asap.ExternalSearchProvider SET IsEnabled = 0;");
+            using var empty = await ReadSettingsDocumentAsync(client, "system");
+            Assert.AreEqual("", ResearchExample(empty));
+            await CheckPreviewAsync("system", false, []);
+            foreach (var orgId in new[] { "system", scope })
+            {
+                if (orgId == scope)
+                {
+                    await CheckPreviewAsync(scope, false, [new("ISBN", "https://system.test/isbn/012345678X")]);
+                }
+                var host = orgId == "system" ? "https://system.test/" : "https://local.test/";
+                foreach (var (pattern, expected, needsAuthor) in new[]
+                {
+                    ("?q={{title}}", "?q=Example%20title", false),
+                    ("?id={{identifier}}", "?id=012345678X", false),
+                    ("?by={{author}}", "?by=" + queryAuthor, true),
+                    ("{{author}}?q={{title}}&id={{identifier}}&by={{author}}#{{author}}",
+                        pathAuthor + "?q=Example%20title&id=012345678X&by=" + queryAuthor + "#" + pathAuthor, true)
+                })
+                {
+                    using var before = await ReadSettingsDocumentAsync(client, orgId);
+                    using var saved = await SaveSettingsDocumentAsync(client, before.RootElement, orgId, new Dictionary<string, object?>
+                    {
+                        ["providers"] = new[]
+                        {
+                            new { id = catalog.Id.ToString(), isEnabled = true, label = catalog.Label, urlTemplate = host + pattern },
+                            new { id = edition.Id.ToString(), isEnabled = true, label = "ISBN", urlTemplate = host + "isbn/{{identifier}}" }
+                        }
+                    });
+                    using var reopened = await ReadSettingsDocumentAsync(client, orgId);
+                    var row = reopened.RootElement.GetProperty("effective").GetProperty("externalSearchProviders").EnumerateArray()
+                        .Single(item => item.GetProperty("key").GetString() == catalog.ProviderKey);
+                    Assert.AreEqual(catalog.Id.ToString(), row.GetProperty("id").GetString());
+                    Assert.AreEqual(catalog.SortOrder, row.GetProperty("sortOrder").GetInt32());
+                    Assert.AreEqual(host + pattern, row.GetProperty("urlTemplate").GetString());
+                    Assert.AreEqual(orgId == scope, row.GetProperty("overridden").GetBoolean());
+                    var search = new StaffResearchLink("Search the catalog", host + expected);
+                    var isbn = new StaffResearchLink("ISBN", host + "isbn/012345678X");
+                    Assert.AreEqual($"Search the catalog: {search.Url}\nISBN: {isbn.Url}", ResearchExample(reopened));
+                    await CheckPreviewAsync(orgId, true, [search, isbn]);
+                    await CheckPreviewAsync(orgId, false, needsAuthor ? [isbn] : [search, isbn]);
+                }
+            }
+            await CheckPreviewAsync("system", false, [new("ISBN", "https://system.test/isbn/012345678X")]);
+            using var own = await libraryClient.PostAsJsonAsync(endpoint,
+                new { templateKey = StaffEmailTemplateCatalog.TitleAssignment, subject = "Allowed", body }, TestContext.CancellationToken);
+            own.EnsureSuccessStatusCode();
+            foreach (var orgId in new[] { "system", scope })
+            {
+                using var denied = await libraryClient.PostAsJsonAsync(endpoint,
+                    new { templateKey = StaffEmailTemplateCatalog.TitleAssignment, subject = "Denied", body, orgId }, TestContext.CancellationToken);
+                Assert.AreEqual(HttpStatusCode.Forbidden, denied.StatusCode);
+            }
+        }
+        finally
+        {
+            await DeactivateCorrectiveStaffAsync(admin.Id);
+            await ExecuteNonQueryAsync("DELETE FROM asap.AdministrativeAudit WHERE Id > @before;", ("@before", auditBefore));
+            await CleanupScalarSettingsTestDataAsync(libraryId, "", "");
+            foreach (var item in await db.ExternalSearchProviders.ToListAsync())
+            {
+                var saved = original.Single(row => row.Id == item.Id);
+                item.IsEnabled = saved.IsEnabled;
+                item.Label = saved.Label;
+                item.UrlTemplate = saved.UrlTemplate;
+            }
+            await db.SaveChangesAsync();
+        }
+
+        static string? ResearchExample(JsonDocument settings) => settings.RootElement.GetProperty("staffTemplateDefinitions").EnumerateArray()
+            .Single(item => item.GetProperty("templateKey").GetString() == StaffEmailTemplateCatalog.TitleAssignment)
+            .GetProperty("placeholders").EnumerateArray().Single(item => item.GetProperty("key").GetString() == "researchLinks")
+            .GetProperty("example").GetString();
+
+        async Task CheckPreviewAsync(string orgId, bool completeExample, StaffResearchLink[] links)
+        {
+            foreach (var key in new[] { StaffEmailTemplateCatalog.NewPatronRequest, StaffEmailTemplateCatalog.TitleAssignment })
+            {
+                var template = new EffectiveStaffEmailTemplate(key, "Preview", body, false);
+                var delivery = StaffEmailTemplateRenderer.RenderRequest(template, new StaffEmailRequestValues(
+                    2, null, null, null, null, null, null, null, null, null, "Example title", completeExample ? author : null, "Print", links));
+                using var response = await client.PostAsJsonAsync(endpoint,
+                    new { template.TemplateKey, template.Subject, template.Body, orgId, completeExample }, TestContext.CancellationToken);
+                response.EnsureSuccessStatusCode();
+                Assert.AreEqual(delivery, await response.Content.ReadFromJsonAsync<RenderedEmailTemplate>(TestContext.CancellationToken));
+            }
+        }
+    }
+
+    [TestMethod]
     public async Task StaffEmailTemplatesUseLibraryOverridesAndRejectInvalidOrUnauthorizedWrites()
     {
         var actor = await ReadConfiguredSuperAdminAsync();
@@ -65,8 +316,7 @@ public sealed partial class PatronJourneyTests
                     new { templateKey = key, subject = "Preview", body = "Title: {{title}}\n{{researchLinks}}" });
                 response.EnsureSuccessStatusCode();
                 using var preview = JsonDocument.Parse(await response.Content.ReadAsStringAsync());
-                StringAssert.Contains(preview.RootElement.GetProperty("bodyText").GetString()!,
-                    "Search the catalog: https://catalog.example.org/search?q=Example%20title");
+                Assert.IsFalse(preview.RootElement.GetProperty("bodyText").GetString()!.Contains("catalog.example.org"));
                 StringAssert.Contains(preview.RootElement.GetProperty("bodyHtml").GetString()!,
                     "<a href=\"https://www.worldcat.org/search?q=Example%20title\">Search WorldCat</a>");
             }

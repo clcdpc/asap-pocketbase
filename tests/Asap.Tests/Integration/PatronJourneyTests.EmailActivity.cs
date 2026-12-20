@@ -119,12 +119,15 @@ public sealed partial class PatronJourneyTests
             await ExecuteNonQueryAsync("""
                 INSERT INTO asap.ExternalSearchProviderOverride (LibraryOrganizationId, ExternalSearchProviderId, IsEnabled, Label, UrlTemplate)
                 SELECT library.Id, provider.Id, 1, library.Label, library.UrlTemplate
-                FROM (VALUES (2, 'Search the local collection', 'https://local.example.org/search?q={{title}}'),
+                FROM (VALUES (2, 'Search the local collection', 'https://local.example.org/search?q={{title}}&by={{author}}&id={{identifier}}'),
                              (@foreign, NULL, 'https://foreign.example.org/titles?q={{title}}')) library(Id, Label, UrlTemplate)
                 CROSS JOIN asap.ExternalSearchProvider provider WHERE provider.ProviderKey = 'catalog_title_search';
                 """, ("@foreign", foreignLibraryId));
             var accepted = await service.CreateForStaffAsync(actor, 2,
-                ActivitySuggestion(patron.Barcode, title, confirmation: false), CancellationToken.None);
+                ActivitySuggestion(patron.Barcode, title, confirmation: false) with
+                {
+                    Author = "O'Brien & D’Arcy", Identifier = "012345678X"
+                }, CancellationToken.None);
             Assert.AreEqual("not_requested", accepted.NotificationStatus,
                 "Staff notifications do not change the optional patron-confirmation result.");
 
@@ -135,10 +138,11 @@ public sealed partial class PatronJourneyTests
             var request = await context.TitleRequests.AsNoTracking().SingleAsync(item => item.Id == accepted.Id);
             var persistedTitle = request.Title;
             var encodedTitle = Uri.EscapeDataString(persistedTitle);
-            var catalogUrl = $"https://local.example.org/search?q={encodedTitle}";
+            var catalogUrl = $"https://local.example.org/search?q={encodedTitle}&by=O%27Brien%20%26%20D%E2%80%99Arcy&id=012345678X";
+            var catalogAnchor = $"<a href=\"{catalogUrl.Replace("&", "&amp;")}\">Search the local collection</a>";
             var foreignProviders = await PatronConfigurationService.LoadExternalSearchProvidersAsync(context,
                 [foreignLibraryId], TestContext.CancellationToken);
-            Assert.IsTrue(StaffSearchProvider.Resolve(foreignProviders[foreignLibraryId], persistedTitle, null)
+            Assert.IsTrue(StaffSearchProvider.Resolve(foreignProviders[foreignLibraryId], persistedTitle, request.Identifier, request.Author)
                 .Contains(new StaffResearchLink("Search the catalog", $"https://foreign.example.org/titles?q={encodedTitle}")));
             foreach (var recipient in new[] { super.Id, submitter.Id, subscribed.Id })
             {
@@ -156,9 +160,9 @@ public sealed partial class PatronJourneyTests
                 StringAssert.Contains(row.BodyHtml!, "<br><br>Title:");
                 StringAssert.Contains(row.BodyText!, persistedTitle);
                 StringAssert.Contains(row.BodyText!, $"Search the local collection: {catalogUrl}");
-                StringAssert.Contains(row.BodyHtml!, $"<a href=\"{catalogUrl}\">Search the local collection</a>");
+                StringAssert.Contains(row.BodyHtml!, catalogAnchor);
                 Assert.IsFalse(row.BodyText.Contains("foreign.example.org", StringComparison.Ordinal));
-                StringAssert.Contains(row.BodyText!, "Activity Author");
+                StringAssert.Contains(row.BodyText!, "O'Brien & D’Arcy");
                 StringAssert.Contains(row.BodyText!, "Test Library");
                 Assert.IsFalse(row.BodyText!.Contains("Post Commit", StringComparison.Ordinal));
                 Assert.IsFalse(row.BodyText.Contains(patron.Barcode, StringComparison.Ordinal));
@@ -196,7 +200,7 @@ public sealed partial class PatronJourneyTests
             Assert.AreEqual("updated", assignment.Code);
             var assignedMail = await context.EmailOutbox.AsNoTracking().SingleAsync(item => item.Id == assignment.DispatchOutboxIds!.Single());
             Assert.AreEqual(super.Id, assignedMail.RecipientStaffUserId);
-            StringAssert.Contains(assignedMail.BodyHtml!, $"<a href=\"{catalogUrl}\">Search the local collection</a>");
+            StringAssert.Contains(assignedMail.BodyHtml!, catalogAnchor);
             StringAssert.Contains(assignedMail.BodyText!, $"Search the local collection: {catalogUrl}");
         }
         finally
@@ -339,7 +343,8 @@ public sealed partial class PatronJourneyTests
         var patron = AddPostCommitCancellationPatron();
         var templateKey = StaffEmailTemplateCatalog.NewPatronRequest;
         const string testSubject = "Request {{title}} for {{recipientName}}";
-        const string testBody = "{{recipientName}}: {{title}} by {{author}} in {{format}} at {{libraryName}} #{{requestId}} {{requestUrl}}";
+        const string testBody = "{{recipientName}}: {{title}} by {{author}} in {{format}} at {{libraryName}} #{{requestId}} {{requestUrl}}" +
+            "\nWritten by: {{author}}\nReview this suggestion: {{requestUrl}}\nEnd";
         var titles = new List<string>();
         long? libraryTemplateId;
         string? originalStaffUrl;
@@ -409,25 +414,29 @@ public sealed partial class PatronJourneyTests
                     .Where(item => item.Id == accepted.Id).Select(item => item.Title).SingleAsync();
                 var bodyText = outbox.BodyText!;
                 var bodyHtml = outbox.BodyHtml!;
-                var requestUrl = $"https://trusted.example.org/staff/?request={accepted.Id.ToString(CultureInfo.InvariantCulture)}&stage=suggestion&scope=2";
+                var requestId = accepted.Id.ToString(CultureInfo.InvariantCulture);
+                var requestUrl = $"https://trusted.example.org/staff/?request={requestId}&stage=suggestion&scope=2";
                 Assert.AreEqual("pending", outbox.Status,
                     "An unavailable absolute staff link cannot suppress an otherwise deliverable request message.");
                 Assert.AreEqual("new_request", outbox.RecipientAddressKind);
                 Assert.AreEqual($"new-patron-request:{accepted.Id}:{submitter.Id}", outbox.BusinessKey);
                 Assert.AreEqual($"Request {persistedTitle} for {submitter.DisplayName}", outbox.Subject);
                 StringAssert.Contains(bodyText, persistedTitle);
-                StringAssert.Contains(bodyText, "Activity Author");
+                StringAssert.Contains(bodyText, " by Activity Author in ");
                 StringAssert.Contains(bodyText, "Test Library");
-                StringAssert.Contains(bodyText, accepted.Id.ToString(CultureInfo.InvariantCulture));
                 if (hasRequestLink)
                 {
-                    StringAssert.Contains(bodyText, requestUrl);
-                    StringAssert.Contains(bodyHtml, "request=" + accepted.Id.ToString(CultureInfo.InvariantCulture));
-                    StringAssert.Contains(bodyHtml, "scope=2");
+                    var anchor = $"<a href=\"{requestUrl.Replace("&", "&amp;")}\">";
+                    StringAssert.EndsWith(bodyText, $"#{requestId} {requestUrl}\nWritten by: Activity Author\n" +
+                        $"Review this suggestion: {requestUrl}\nEnd");
+                    StringAssert.EndsWith(bodyHtml, $"#{requestId} {anchor}View request in ASAP</a><br>Written by: Activity Author<br>" +
+                        $"{anchor}Review this suggestion</a><br>End");
                 }
                 else
                 {
                     Assert.IsFalse(bodyText.Contains("https://", StringComparison.OrdinalIgnoreCase));
+                    StringAssert.EndsWith(bodyText, $"#{requestId} \nWritten by: Activity Author\nEnd");
+                    StringAssert.EndsWith(bodyHtml, $"#{requestId} <br>Written by: Activity Author<br>End");
                 }
                 Assert.IsFalse(bodyText.Contains("{{requestUrl}}", StringComparison.Ordinal));
                 StringAssert.Contains(bodyHtml, System.Text.Encodings.Web.HtmlEncoder.Default.Encode(persistedTitle));
