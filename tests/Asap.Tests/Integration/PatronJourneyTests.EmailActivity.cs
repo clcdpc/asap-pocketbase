@@ -914,31 +914,36 @@ public sealed partial class PatronJourneyTests
     [TestMethod]
     public async Task RequestEmailInitialEvidenceFailureRollsBackRequestAndOutboxTogether()
     {
+        var token = TestContext.CancellationToken;
         var patron = AddPostCommitCancellationPatron();
-        var title = $"Email Activity rollback {Guid.NewGuid():N}";
+        var title = $"Email Activity Rollback 1{Guid.NewGuid():N}";
         var trigger = $"ActivityInitialFailure_{Guid.NewGuid():N}";
         var dispatch = new RecordingOutboxDispatcher();
+        var actor = await ReadConfiguredSuperAdminAsync();
+        var service = CreatePostCommitSuggestionService(patron.Provider, dispatch);
+        await using var context = await ActivityContexts().CreateDbContextAsync(token);
+        var outboxIds = context.EmailOutbox.OrderBy(item => item.Id).Select(item => item.Id);
+        var eventIds = context.EmailDeliveryEvents.OrderBy(item => item.Id).Select(item => item.Id);
+        var outboxBefore = await outboxIds.ToArrayAsync(token);
+        var eventsBefore = await eventIds.ToArrayAsync(token);
         try
         {
             await ExecuteNonQueryAsync($"""
                 CREATE TRIGGER [asap].[{trigger}] ON [asap].[EmailDeliveryEvent] AFTER INSERT AS
-                IF EXISTS (SELECT 1 FROM inserted WHERE [LocalEventKey] = N'initial')
+                IF EXISTS
+                (
+                    SELECT 1 FROM inserted AS event
+                    INNER JOIN [asap].[EmailOutbox] AS outbox ON outbox.[Id] = event.[EmailOutboxId]
+                    WHERE outbox.[MessageKind] = N'confirmation' AND event.[LocalEventKey] = N'initial'
+                )
                     THROW 51248, 'Injected initial evidence failure.', 1;
                 """);
-            Exception? failure = null;
-            try
-            {
-                await CreatePostCommitSuggestionService(patron.Provider, dispatch).CreateForStaffAsync(await ReadConfiguredSuperAdminAsync(), 2,
-                    ActivitySuggestion(patron.Barcode, title, true), CancellationToken.None);
-            }
-            catch (Exception exception)
-            {
-                failure = exception;
-            }
-            Assert.IsNotNull(failure);
-            await using var context = await ActivityContexts().CreateDbContextAsync();
-            Assert.IsFalse(await context.TitleRequests.AnyAsync(item => item.Title == title));
-            Assert.IsFalse(await context.EmailOutbox.AnyAsync(item => item.ToAddress == "patron@example.org" && item.Subject != null && item.Subject.Contains(title)));
+            var failure = await Assert.ThrowsAsync<SqlException>(() => service.CreateForStaffAsync(actor, 2,
+                ActivitySuggestion(patron.Barcode, title, confirmation: true), token));
+            Assert.AreEqual(51248, failure.Number);
+            Assert.IsFalse(await context.TitleRequests.AnyAsync(item => item.Title == title, token));
+            CollectionAssert.AreEqual(outboxBefore, await outboxIds.ToArrayAsync(token));
+            CollectionAssert.AreEqual(eventsBefore, await eventIds.ToArrayAsync(token));
             Assert.AreEqual(0, dispatch.EnqueuedIds.Count);
         }
         finally
