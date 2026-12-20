@@ -9,6 +9,7 @@ const { providerGeometry, openPatronCodeConfiguration } = require('../acceptance
 const { settingsLayout, assertBoundedSettings, focusProof } = require('./settings-accessibility.cjs');
 const settingsSpacingRecorder = require('./settings-spacing.cjs');
 const materialFormatsLayout = require('./material-formats-layout.cjs');
+const verifyCollectionBorders = require('./settings-collection-borders.cjs');
 const [baseURL, artifacts, staffId, tenantId, email] = process.argv.slice(2);
 
 async function verifyWorkspaceAlignment(page) {
@@ -814,6 +815,9 @@ async function verifyPolarisSettings(page, width, scope, scan, report) {
                   await page.locator('#staff-add-cancel').click();
                 }
                 if (panel === 'patron') {
+                  if (['desktop', '390'].includes(config.name)) {
+                    await verifyCollectionBorders(page, artifacts, state, scope === 'system');
+                  }
                   assert.equal(await page.locator('#patron-public-links').isVisible(), scope !== 'system',
                     `${state}: only the active library has authoritative public links`);
                   if (scope !== 'system' && config.name === 'desktop') {
@@ -856,6 +860,13 @@ async function verifyPolarisSettings(page, width, scope, scan, report) {
                     for (const button of ['#add-publication-option', '#add-material-format', '#add-custom-field', '#add-auto-claim-rule']) {
                       await page.locator(button).click();
                     }
+                    const addRule = page.locator('#add-format-rule');
+                    assert.equal(await addRule.isEnabled(), true, 'A new format makes Add rule available.');
+                    await addRule.focus();
+                    await page.keyboard.press('Tab');
+                    await page.keyboard.press('Shift+Tab');
+                    const focus = await focusProof(addRule);
+                    assert.ok(focus.active && focus.focusVisible && focus.outlineWidth >= 2 && focus.unobscured, state);
                     await auditSpacing(`${state}-rows-added`);
                     const publications = page.locator('#publication-options-editor [data-domain-row]');
                     const formats = page.locator('#material-formats-editor > [data-domain-row]');
