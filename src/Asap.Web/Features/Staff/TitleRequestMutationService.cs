@@ -49,8 +49,12 @@ public sealed partial class TitleRequestMutationService(
     IIdentifierLookupDispatcher identifierLookupDispatcher,
     ILogger<TitleRequestMutationService> logger,
     StaffEligibilityService staffEligibility,
-    TimeProvider timeProvider)
+    TimeProvider timeProvider,
+    ExternalConfiguration configuration)
 {
+    private readonly TimeZoneInfo businessTimeZone = TimeZoneInfo.FindSystemTimeZoneById(
+        configuration.Application.BusinessTimeZone!);
+
     private sealed record ActionClaimRuleSnapshot(long FormatId, long? RuleId, long? StaffUserId);
     private const string InterruptedIdentifierResult =
         "Identifier processing was not completed before this request left suggestions.";
@@ -1067,20 +1071,11 @@ public sealed partial class TitleRequestMutationService(
         bool transportConfigured,
         CancellationToken cancellationToken)
     {
-        var formatLabel = await context.MaterialFormats.AsNoTracking()
-            .Where(item => item.Id == request.MaterialFormatId)
-            .Select(item => item.Label)
-            .SingleAsync(cancellationToken);
         var notificationOperation = await LatestSuccessfulHoldForNotificationAsync(context, request.Id, cancellationToken);
         var identitySuppression = PatronNotificationIdentity.SuppressionReason(currentPatron, request, notificationOperation);
-        var patron = identitySuppression is null ? currentPatron! : new PatronSnapshot(0, request.Barcode, null,
-            request.NameFirst, request.NameLast, request.PatronCodeId,
-            request.PatronCodeDescription, request.PatronOrganizationId ?? 0,
-            request.LibraryOrganizationId, request.LibraryNameSnapshot ?? string.Empty,
-            request.PreferredPickupBranchId);
-        var rendered = PatronEmailTemplateRenderer.Render(
-            new EffectiveEmailTemplate("rejected", template.Subject, template.Body),
-            patron, request.Title, request.Author, formatLabel, request.Barcode);
+        var rendered = await PatronEmailTemplateRenderer.RenderRequestAsync(context,
+            new EffectiveEmailTemplate("rejected", template.Subject, template.Body), request,
+            identitySuppression is null ? currentPatron : null, businessTimeZone, cancellationToken);
         var system = await context.EmailSettings.AsNoTracking()
             .SingleOrDefaultAsync(item => item.OrganizationId == LibraryScope.SystemOrganizationId, cancellationToken);
         var library = await context.EmailSettings.AsNoTracking()

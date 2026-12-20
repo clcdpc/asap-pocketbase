@@ -67,10 +67,9 @@ const staffPlaceholderPattern = new RegExp('{{([' +
   ']+)}}', 'g');
 
 
-// Patron-renderer contexts use these seven case-sensitive tokens. Named
-// rejection templates also serve timeout mail, whose shared capability is title.
+// Both rejection workflows use the same case-sensitive patron placeholders.
 // Hold placement currently uses fixed content, not the configured hold template.
-export const PLACEHOLDERS = [
+const PATRON_PLACEHOLDERS = [
   { key: 'name', name: 'Patron name', description: 'Patron’s full name; Library Patron when unavailable.', example: 'Alex Reader' },
   { key: 'title', name: 'Requested title', description: 'Requested title.', example: 'Example title' },
   { key: 'author', name: 'Author or creator', description: 'Request author or creator; may be blank.', example: 'Example creator' },
@@ -78,6 +77,13 @@ export const PLACEHOLDERS = [
   { key: 'barcode', name: 'Library card barcode', description: 'Library-card barcode; use only when needed.', example: '00000000000000' },
   { key: 'firstName', name: 'Patron first name', description: 'Patron’s first name, when available.', example: 'Alex' },
   { key: 'lastName', name: 'Patron last name', description: 'Patron’s last name, when available.', example: 'Reader' }
+];
+export const PLACEHOLDERS = [
+  ...PATRON_PLACEHOLDERS,
+  { key: 'libraryName', name: 'Handling library', description: 'Library handling the suggestion.', example: 'Library Two' },
+  { key: 'requestId', name: 'Request ID', description: 'Original suggestion number.', example: '9007199254740993' },
+  { key: 'submissionDate', name: 'Submission date', description: 'Original local submission date.', example: 'November 5, 2026' },
+  { key: 'patronPortalUrl', name: 'Suggestion portal', description: 'Public suggestion portal for the handling library, when available.', example: 'https://example.org/patron/?libraryOrgId=2' }
 ];
 const PATRON_CONTEXTS = new Set(['suggestion_submitted', 'purchase_approved', 'already_owned', 'rejected']);
 const EVENTS = {
@@ -125,8 +131,9 @@ export function templateLabelSuffixes(templates) {
 export function supportedPlaceholderKeys(templateKey, usage, staffDefinitions = []) {
   const staffTemplate = staffDefinitions.find(item => item?.templateKey === templateKey);
   if (usage === 'builtin' && staffTemplate) return (staffTemplate.placeholders || []).map(item => item.key);
-  if (usage === 'builtin' && PATRON_CONTEXTS.has(templateKey)) return PLACEHOLDERS.map(item => item.key);
-  if (usage === 'additional' && /^rejection:/i.test(templateKey || '')) return ['title'];
+  if (usage === 'builtin' && templateKey === 'rejected' ||
+      usage === 'additional' && /^rejection:/i.test(templateKey || '')) return PLACEHOLDERS.map(item => item.key);
+  if (usage === 'builtin' && PATRON_CONTEXTS.has(templateKey)) return PATRON_PLACEHOLDERS.map(item => item.key);
   return [];
 }
 
@@ -286,9 +293,9 @@ export function createEmailTemplatePlaceholders({ root, panel, listen, captureCo
     };
     card.subjectExcerpt.textContent = `Subject: ${excerpt(subject)}`;
     card.previewSubject.textContent = exampleTemplateText(subject, target.key, target.usage, advertised, [...staffDefinitions.values()]);
-    const exampleBody = target.usage === 'builtin' && target.key !== 'hold_placed' ? body.replaceAll('\\n', '\n') : body;
-    card.previewBody.textContent = exampleTemplateText(exampleBody, target.key, target.usage, advertised, [...staffDefinitions.values()]);
     const namedRejection = target.usage === 'additional' && /^rejection:/i.test(target.key);
+    const exampleBody = namedRejection || target.usage === 'builtin' && target.key !== 'hold_placed' ? body.replaceAll('\\n', '\n') : body;
+    card.previewBody.textContent = exampleTemplateText(exampleBody, target.key, target.usage, advertised, [...staffDefinitions.values()]);
     card.renderButton.hidden = !renderEmail || !(namedRejection ||
       target.usage === 'builtin' && (definitionFor(card) || PATRON_CONTEXTS.has(target.key)));
     card.renderButton.textContent = namedRejection ? 'Preview rejection email formats' : 'Preview email formats';
@@ -307,8 +314,8 @@ export function createEmailTemplatePlaceholders({ root, panel, listen, captureCo
       ? 'Editing preview only. The hold workflow composes its own plain-text notice with the pickup location when available.'
       : !keys.length
       ? 'Editing preview only. Placeholder support and a sending path are not verified for this configured template. Unresolved placeholders remain literal. No email sent.'
-      : target.usage === 'additional'
-        ? 'The editing example shows {{title}}, which works for all rejections, including timeouts. A review timeout sends plain text and substitutes only the title. No email sent.'
+      : namedRejection || target.key === 'rejected'
+        ? 'All listed placeholders work in the subject and body for manual and automatic rejections, including timeouts. No email sent.'
         : 'Example only, using synthetic data. Unresolved placeholders remain literal; actual values may be blank. No email sent.';
     for (const entry of card.entries) {
       entry.trigger.disabled = !editable(entry) || !keys.length;

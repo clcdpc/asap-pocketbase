@@ -51,7 +51,7 @@ public sealed partial class PatronJourneyTests
                        (1, N'rejection:audit_label_a_' + @suffix, N'Timeout notice', N'Closed', N'Closure body', 0, 0, 9904),
                        (1, N'rejection:audit_label_b_' + @suffix, N'Timeout notice', N'Limited hours', N'Limited hours body', 0, 0, 9905),
                        (1, N'rejection:audit_label_alias_' + @suffix, N'Timeout notice (Closed)', N'Closed', N'Alias body', 0, 0, 9906),
-                       (@org, N'rejection:audit_label_custom_' + @suffix, N'Use no rejection template', N'Library subject', N'Library-owned body', 0, 1, 9907);
+                       (@org, N'rejection:audit_label_custom_' + @suffix, N'Use default Rejected template', N'Library subject', N'Library-owned body', 0, 1, 9907);
                 INSERT INTO [asap].[EmailTemplate]
                     ([OrganizationId], [TemplateKey], [SourceTemplateId], [SubjectTemplate], [BodyTemplate], [IsHidden], [IsCustom], [SortOrder])
                 SELECT @org, [TemplateKey], [Id],

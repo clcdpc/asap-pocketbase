@@ -1,4 +1,5 @@
 using Asap.Web.Features.Email;
+using Asap.Web.Features.Staff;
 using Asap.Web.Infrastructure.Data;
 using Asap.Web.Infrastructure.Jobs;
 using Asap.Web.Infrastructure.Security;
@@ -165,11 +166,16 @@ public sealed partial class PatronJourneyTests
         });
 
     [TestMethod]
-    public async Task MissingTimeoutTemplateReferenceIsUnavailable()
+    public async Task MissingTimeoutTemplateReferenceUsesRejected()
     {
         // The workflow foreign key prevents storing a dangling ID in an outbox journey.
         await using var db = await factory!.Services.GetRequiredService<IDbContextFactory<AsapDbContext>>().CreateDbContextAsync();
-        Assert.IsNull(await EffectiveRejectionTemplate.LoadUsableAsync(db, -1, TimeoutNotificationLibrary, CancellationToken.None));
+        var (selected, fallback) = await EffectiveRejectionTemplate.LoadForTimeoutAsync(db, -1, TimeoutNotificationLibrary, CancellationToken.None);
+        Assert.IsNull(selected);
+        var expected = await db.EmailTemplates.SingleAsync(item => item.OrganizationId == 1 && item.TemplateKey == "rejected");
+        Assert.AreEqual(expected.Id, fallback?.ReferenceId);
+        Assert.AreEqual(expected.SubjectTemplate, fallback?.Subject);
+        Assert.AreEqual(expected.BodyTemplate, fallback?.Body);
     }
 
     [TestMethod]
@@ -177,9 +183,16 @@ public sealed partial class PatronJourneyTests
     [DataRow("override", "Library subject", "Library body")]
     [DataRow("override_id", "System subject", "Library body")]
     [DataRow("blank_body_override", "Library subject", "System body")]
-    [DataRow("hidden", null, null)]
-    [DataRow("foreign", null, null)]
-    [DataRow("wrong_kind", null, null)]
+    [DataRow("hidden", "Default subject", "Default body")]
+    [DataRow("foreign", "Library fallback", "Default body")]
+    [DataRow("wrong_kind", "Default subject", "Default body")]
+    [DataRow("empty_render", "Default subject", "Default body")]
+    [DataRow("inherited_hidden", "Library fallback", "Default body")]
+    [DataRow("blank", "Default subject", "Default body")]
+    [DataRow("library_blank", "Library fallback", "Default body")]
+    [DataRow("inherited", "System subject", "System body")]
+    [DataRow("opt_out", null, null)]
+    [DataRow("opt_out_fallback", null, null)]
     public Task TimeoutOutboxUsesOwningLibraryRejectionTemplate(string selection, string? subject, string? body) =>
         WithTimeoutSuggestionAsync(async (db, settings, suggestion) =>
         {
@@ -189,19 +202,35 @@ public sealed partial class PatronJourneyTests
                 IsCustom = selection == "foreign",
                 TemplateKey = selection == "wrong_kind" ? "other:timeout-notification-fixture" : TimeoutTemplateKey,
                 SubjectTemplate = "System subject {{title}}",
-                BodyTemplate = "  System body {{title}}\r\n"
+                BodyTemplate = selection == "empty_render" ? "{{firstName}}" : "  System body {{title}}\r\n"
             };
             db.EmailTemplates.Add(source);
             await db.SaveChangesAsync();
-            settings.OutstandingTimeoutRejectionTemplateId = source.Id;
-            if (selection is "override" or "override_id" or "blank_body_override" or "hidden")
+            var system = await db.WorkflowSettings.SingleAsync(item => item.OrganizationId == 1);
+            system.OutstandingTimeoutSendEmail = true;
+            settings.OutstandingTimeoutSendEmail = selection.StartsWith("opt_out", StringComparison.Ordinal) ? false : null;
+            system.OutstandingTimeoutRejectionTemplateId = selection is "inherited" or "inherited_hidden" ? source.Id : null;
+            settings.OutstandingTimeoutRejectionTemplateId = selection is "blank" or "library_blank" or "opt_out_fallback" ||
+                system.OutstandingTimeoutRejectionTemplateId.HasValue ? null : source.Id;
+            var rejected = await db.EmailTemplates.SingleAsync(item => item.OrganizationId == 1 && item.TemplateKey == "rejected");
+            rejected.SubjectTemplate = "Default subject {{title}}";
+            rejected.BodyTemplate = "  Default body {{title}}\r\n";
+            if (selection is "foreign" or "inherited_hidden" or "library_blank")
+            {
+                db.EmailTemplates.Add(new EmailTemplate
+                {
+                    OrganizationId = TimeoutNotificationLibrary, SourceTemplateId = rejected.Id, TemplateKey = "rejected",
+                    SubjectTemplate = "Library fallback {{title}}"
+                });
+            }
+            if (selection is "override" or "override_id" or "blank_body_override" or "hidden" or "inherited_hidden")
             {
                 var library = new EmailTemplate
                 {
                     OrganizationId = TimeoutNotificationLibrary, SourceTemplateId = source.Id, TemplateKey = TimeoutTemplateKey,
                     SubjectTemplate = selection == "override_id" ? null : "Library subject {{title}}",
                     BodyTemplate = selection == "blank_body_override" ? " \t " : "  Library body {{title}}\r\n",
-                    IsHidden = selection == "hidden"
+                    IsHidden = selection is "hidden" or "inherited_hidden"
                 };
                 db.EmailTemplates.Add(library);
                 await db.SaveChangesAsync();
@@ -213,18 +242,157 @@ public sealed partial class PatronJourneyTests
             await db.SaveChangesAsync();
             var service = factory!.Services.GetRequiredService<WorkflowProcessingService>();
             Assert.AreEqual("completed", (await service.ProcessWorkflowAsync(TimeoutNotificationLibrary)).Code);
+            Assert.AreEqual("completed", (await service.ProcessWorkflowAsync(TimeoutNotificationLibrary)).Code);
             await db.Entry(suggestion).ReloadAsync();
             Assert.AreEqual("closed", suggestion.Status);
             Assert.AreEqual("rejected", suggestion.CloseReason);
             Assert.AreEqual(1, await db.TitleRequestEvents.CountAsync(item =>
                 item.TitleRequestId == suggestion.Id && item.EventType == "timeout_closed"));
-            var mail = await db.EmailOutbox.SingleAsync(item => item.TitleRequestId == suggestion.Id);
+            var mail = await db.EmailOutbox.SingleOrDefaultAsync(item => item.TitleRequestId == suggestion.Id);
+            if (subject is null)
+            {
+                Assert.IsNull(mail);
+                return;
+            }
+            Assert.IsNotNull(mail);
             Assert.AreEqual("pending", mail.Status);
-            Assert.AreEqual($"{subject ?? "Suggestion update:"} {suggestion.Title}", mail.Subject);
-            Assert.AreEqual(body is null
-                ? $"The review period has ended. Your suggestion was closed without being selected for purchase.\n\nTitle: {suggestion.Title}"
-                : $"  {body} {suggestion.Title}\r\n", mail.BodyText);
+            Assert.AreEqual($"{subject} {suggestion.Title}", mail.Subject);
+            Assert.AreEqual($"  {body} {suggestion.Title}\n", mail.BodyText);
+            Assert.AreEqual($"  {body} {suggestion.Title}<br>", mail.BodyHtml);
             await AssertRequestMailEvidenceAsync(mail, suggestion.Id, "timeout");
+        });
+
+    [TestMethod]
+    [DataRow(false, "missing", "template_unavailable")]
+    [DataRow(true, "missing", "template_unavailable")]
+    [DataRow(false, "system_hidden", "template_hidden")]
+    [DataRow(true, "library_hidden", "template_hidden")]
+    [DataRow(false, "blank_body", "template_blank")]
+    [DataRow(true, "blank_body", "template_blank")]
+    public Task TimeoutWithoutUsableDefaultClosesWithoutTransport(bool unusable, string scenario, string reason) =>
+        WithTimeoutSuggestionAsync(async (db, settings, suggestion) =>
+        {
+            var rejected = await db.EmailTemplates.SingleAsync(item => item.OrganizationId == 1 && item.TemplateKey == "rejected");
+            if (unusable)
+            {
+                settings.OutstandingTimeoutRejectionTemplateId = await db.EmailTemplates
+                    .Where(item => item.OrganizationId == 1 && item.TemplateKey == "purchase_approved")
+                    .Select(item => item.Id).SingleAsync();
+            }
+            switch (scenario)
+            {
+                case "missing":
+                    rejected.TemplateKey = "other:absent-default";
+                    break;
+                case "system_hidden":
+                    rejected.IsHidden = true;
+                    break;
+                case "library_hidden":
+                    db.EmailTemplates.Add(new EmailTemplate
+                    {
+                        OrganizationId = TimeoutNotificationLibrary, TemplateKey = "rejected",
+                        SourceTemplateId = rejected.Id, IsHidden = true
+                    });
+                    break;
+                case "blank_body":
+                    rejected.BodyTemplate = " \t ";
+                    break;
+            }
+            await db.SaveChangesAsync();
+            var sender = new TimeoutReadinessProbe(_ => throw new EmailOperationalException("Fixture outage."));
+            var service = ActivatorUtilities.CreateInstance<WorkflowProcessingService>(factory!.Services, sender);
+            Assert.AreEqual("completed", (await service.ProcessWorkflowAsync(TimeoutNotificationLibrary)).Code);
+            Assert.AreEqual(0, sender.Calls);
+            await db.Entry(suggestion).ReloadAsync();
+            Assert.AreEqual("closed", suggestion.Status);
+            Assert.AreEqual("rejected", suggestion.CloseReason);
+            var mail = await db.EmailOutbox.SingleAsync(item => item.TitleRequestId == suggestion.Id);
+            Assert.AreEqual("suppressed", mail.Status);
+            Assert.AreEqual(reason, mail.SuppressionReason);
+            Assert.IsNull(mail.Subject);
+            Assert.IsNull(mail.BodyText);
+            Assert.IsNull(mail.BodyHtml);
+            await AssertRequestMailEvidenceAsync(mail, suggestion.Id, "timeout");
+        });
+
+    [TestMethod]
+    [DataRow(false, false)]
+    [DataRow(false, true)]
+    [DataRow(true, false)]
+    [DataRow(true, true)]
+    public Task ManualAndTimeoutRejectionsQueueTheSameMessage(bool additional, bool sparse) =>
+        WithTimeoutSuggestionAsync(async (db, settings, suggestion) =>
+        {
+            const string tokens = "{{name}} {{firstName}} {{lastName}} {{title}} by {{author}} {{format}} {{barcode}} " +
+                "{{libraryName}} #{{requestId}} {{submissionDate}}";
+            var defaultTemplate = await db.EmailTemplates.SingleAsync(item => item.OrganizationId == 1 && item.TemplateKey == "rejected");
+            defaultTemplate.IsHidden = additional;
+            if (additional)
+            {
+                var systemChoice = new EmailTemplate
+                {
+                    OrganizationId = 1, TemplateKey = TimeoutTemplateKey,
+                    SubjectTemplate = "System selection", BodyTemplate = "System body"
+                };
+                db.EmailTemplates.Add(systemChoice);
+                await db.SaveChangesAsync();
+                var workflow = await db.WorkflowSettings.SingleAsync(item => item.OrganizationId == 1);
+                workflow.OutstandingTimeoutRejectionTemplateId = systemChoice.Id;
+            }
+            var template = new EmailTemplate
+            {
+                OrganizationId = TimeoutNotificationLibrary, IsCustom = additional,
+                TemplateKey = additional ? TimeoutTemplateKey : "rejected",
+                SourceTemplateId = additional ? null : defaultTemplate.Id,
+                SubjectTemplate = "Subject\r\n" + tokens + " {{patronPortalUrl}}",
+                BodyTemplate = "Body <&>\\n" + tokens + "\r\nPortal: {{patronPortalUrl}}\r\nEnd"
+            };
+            db.EmailTemplates.Add(template);
+            var system = await db.SystemSettings.SingleAsync(item => item.OrganizationId == 1);
+            system.StaffApplicationUrl = sparse ? null : "https://example.org/staff/";
+            var submitted = new DateTime(2025, 5, 2, 1, 30, 0, DateTimeKind.Utc);
+            suggestion.NameFirst = "Current";
+            suggestion.NameLast = "Patron";
+            suggestion.Title = "Title <A> & B";
+            suggestion.Author = sparse ? null : "Writer";
+            suggestion.PatronOrganizationId = 101;
+            suggestion.LibraryNameSnapshot = "Unrelated snapshot";
+            suggestion.CreatedUtc = submitted;
+            suggestion.PatronIdSnapshot = 991;
+            await db.SaveChangesAsync();
+            settings.OutstandingTimeoutRejectionTemplateId = additional ? template.Id : null;
+            var manual = (TitleRequest)db.Entry(suggestion).CurrentValues.ToObject();
+            manual.Id = 0;
+            db.TitleRequests.Add(manual);
+            await db.SaveChangesAsync();
+
+            var provider = new ActionPatronEmailProvider();
+            provider.PatronIds[manual.Barcode] = 991;
+            var mutations = CreatePostCommitTitleMutationService(patronProvider: provider);
+            var result = await mutations.ActionAsync(await ReadConfiguredSuperAdminAsync(), manual.Id,
+                new TitleRequestActionInput
+                {
+                    Version = Convert.ToBase64String(manual.RowVersion), Action = "reject",
+                    RejectionTemplateId = settings.OutstandingTimeoutRejectionTemplateId?.ToString()
+                }.ToCommand(), CancellationToken.None);
+            Assert.AreEqual("updated", result.Code);
+            var service = factory!.Services.GetRequiredService<WorkflowProcessingService>();
+            Assert.AreEqual("completed", (await service.ProcessWorkflowAsync(TimeoutNotificationLibrary)).Code);
+            var expectedTokens = "Current Patron Current Patron Title <A> & B" + (sparse ? "" : " by Writer") +
+                " Book timeout-suggestion-fixture Timeout notification library #";
+            const string portal = "https://example.org/patron/?libraryOrgId=99280";
+            foreach (var request in new[] { manual, suggestion })
+            {
+                var mail = await db.EmailOutbox.SingleAsync(item => item.TitleRequestId == request.Id);
+                Assert.AreEqual("pending", mail.Status);
+                Assert.AreEqual(request == manual ? "current-patron@example.org" : suggestion.Email, mail.ToAddress);
+                var values = expectedTokens + request.Id + " May 1, 2025";
+                Assert.AreEqual("Subject " + values + (sparse ? "" : " " + portal), mail.Subject);
+                Assert.AreEqual("Body <&>\n" + values + (sparse ? "" : "\nPortal: " + portal) + "\nEnd", mail.BodyText);
+                Assert.AreEqual("Body &lt;&amp;&gt;<br>" + System.Text.Encodings.Web.HtmlEncoder.Default.Encode(values) +
+                    (sparse ? "" : $"<br>Portal: <a href=\"{portal}\">{portal}</a>") + "<br>End", mail.BodyHtml);
+                await AssertRequestMailEvidenceAsync(mail, request.Id, request == manual ? "rejection" : "timeout");
+            }
         });
 
     private async Task WithTimeoutSuggestionAsync(Func<AsapDbContext, WorkflowSettings, TitleRequest, Task> check)
@@ -242,6 +410,9 @@ public sealed partial class PatronJourneyTests
         var suggestion = NewRequest(TimeoutNotificationLibrary, "timeout-suggestion-fixture", "suggestion", old, old);
         suggestion.Email = "reader@example.org";
         suggestion.MaterialFormatId = await db.MaterialFormats.Where(item => item.Code == "book").Select(item => item.Id).SingleAsync();
+        var system = await db.WorkflowSettings.AsNoTracking().SingleAsync(item => item.OrganizationId == 1);
+        var rejected = await db.EmailTemplates.AsNoTracking().SingleAsync(item => item.OrganizationId == 1 && item.TemplateKey == "rejected");
+        var systemSettings = await db.SystemSettings.AsNoTracking().SingleAsync(item => item.OrganizationId == 1);
         try
         {
             db.AddRange(settings, suggestion, new EmailSettings { OrganizationId = TimeoutNotificationLibrary, FromAddress = "library@example.org" });
@@ -250,6 +421,17 @@ public sealed partial class PatronJourneyTests
         }
         finally
         {
+            db.ChangeTracker.Clear();
+            await db.WorkflowSettings.Where(item => item.OrganizationId == 1).ExecuteUpdateAsync(update => update
+                .SetProperty(item => item.OutstandingTimeoutSendEmail, system.OutstandingTimeoutSendEmail)
+                .SetProperty(item => item.OutstandingTimeoutRejectionTemplateId, system.OutstandingTimeoutRejectionTemplateId));
+            await db.EmailTemplates.Where(item => item.Id == rejected.Id).ExecuteUpdateAsync(update => update
+                .SetProperty(item => item.TemplateKey, rejected.TemplateKey)
+                .SetProperty(item => item.IsHidden, rejected.IsHidden)
+                .SetProperty(item => item.SubjectTemplate, rejected.SubjectTemplate)
+                .SetProperty(item => item.BodyTemplate, rejected.BodyTemplate));
+            await db.SystemSettings.Where(item => item.OrganizationId == 1).ExecuteUpdateAsync(update => update
+                .SetProperty(item => item.StaffApplicationUrl, systemSettings.StaffApplicationUrl));
             await DeleteOwnedEmailFixtureAsync(db, db.EmailOutbox.Where(item => item.OrganizationId == TimeoutNotificationLibrary));
             var ids = await db.TitleRequests.Where(item => item.LibraryOrganizationId == TimeoutNotificationLibrary)
                 .Select(item => item.Id).ToListAsync();

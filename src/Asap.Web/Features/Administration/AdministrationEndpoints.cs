@@ -187,7 +187,11 @@ public static class AdministrationEndpoints
             var patron = new PatronSnapshot(7, "00000000000000", null, "Alex", "Reader", null, null, 2, 2, "Library Two", null);
             return Results.Json(PatronEmailTemplateRenderer.Render(
                 new EffectiveEmailTemplate(input.TemplateKey, input.Subject, input.Body),
-                patron, "Example title", null, "Video Game", patron.Barcode));
+                patron, "Example title", null, "Video Game", patron.Barcode,
+                input.TemplateKey == "rejected"
+                    ? new PatronEmailRequestValues(2, "Library Two", true, "https://example.org/staff/",
+                        9007199254740993, new DateOnly(2026, 11, 5))
+                    : null));
         }
         if (StaffEmailTemplateCatalog.Find(input.TemplateKey) is null)
         {

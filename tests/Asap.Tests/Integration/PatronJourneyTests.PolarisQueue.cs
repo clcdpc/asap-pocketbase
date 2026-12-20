@@ -5,6 +5,7 @@ using System.Text.Json;
 using Asap.Web.Features.Email;
 using Asap.Web.Features.Patron;
 using Asap.Web.Features.Staff;
+using Asap.Web.Infrastructure.Configuration;
 using Asap.Web.Infrastructure.Data;
 using Asap.Web.Infrastructure.Testing;
 using Asap.Web.Infrastructure.Security;
@@ -518,7 +519,8 @@ public sealed partial class PatronJourneyTests
             services.GetRequiredService<IEmailSender>(), services.GetRequiredService<RecipientDomainPolicy>(),
             dispatcher!, provider, services.GetRequiredService<IPatronProvider>(),
             services.GetRequiredService<PatronConfigurationService>(), services.GetRequiredService<IIdentifierLookupDispatcher>(),
-            NullLogger<TitleRequestMutationService>.Instance, services.GetRequiredService<StaffEligibilityService>(), timeProvider!);
+            NullLogger<TitleRequestMutationService>.Instance, services.GetRequiredService<StaffEligibilityService>(), timeProvider!,
+            services.GetRequiredService<ExternalConfiguration>());
     }
 
     private static object QueuePayload(TitleRequestActionCommand command) => new

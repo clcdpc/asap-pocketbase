@@ -56,9 +56,16 @@ let libraryCommonAuthorText = {
   commonAuthorsMessage: 'Library creator message'
 };
 
+const systemRejection = { id: '9007199254740995', organizationId: '1', templateKey: 'rejection:inherited',
+  displayName: 'System choice', subject: 'System subject', body: 'System body', enabled: true, isCustom: false };
+const libraryRejection = { ...systemRejection, id: '9007199254740996', sourceTemplateId: systemRejection.id,
+  organizationId: '2', displayName: 'Local name', subject: null, body: 'Local body' };
+const rejected = { id: '901', organizationId: '1', templateKey: 'rejected', displayName: 'Rejected',
+  subject: 'Rejected', body: 'Default body', enabled: true, isCustom: false };
+
 function settingsData(librarySetsExist = false) {
   const templates = [{ id: '9007199254740993', organizationId: '2', templateKey: 'rejection:used',
-    displayName: 'Used rejection', subject: 'Subject', body: 'Body', enabled: true, isCustom: true }];
+    displayName: 'Used rejection', subject: 'Subject', body: 'Body', enabled: true, isCustom: true }, libraryRejection];
   const emptySet = { exists: false, values: [] };
   const librarySet = { exists: librarySetsExist, values: [] };
   return {
@@ -78,7 +85,7 @@ function settingsData(librarySetsExist = false) {
         allowedPatronCodeIds: emptySet,
         providers: [],
         formats: [],
-        templates: [],
+        templates: [rejected, systemRejection],
         branding: { hasLogo: false, altText: 'System alt' }
       },
       libraryOverride: {
@@ -114,7 +121,7 @@ function settingsData(librarySetsExist = false) {
       formats: [],
       formatRules: [],
       customFields: [],
-      templates,
+      templates: [rejected, systemRejection, ...templates],
       autoClaimRules: [],
       branding: { hasLogo: false, altText: null }
     },
@@ -326,6 +333,7 @@ async function flush() {
     const outstandingDays = timeout('outstanding-timeout-days');
     const sendRejectionEmail = timeout('outstanding-timeout-send-email');
     const rejectionTemplate = timeout('outstanding-timeout-rejection-template-id');
+    assert.equal(rejectionTemplate.options[0].textContent, 'Use default Rejected template');
     assert.equal(outstandingEnabled.checked, false);
     assert.equal(outstandingDays.value, '45');
     assert.equal(outstandingDays.disabled, true);
@@ -659,13 +667,32 @@ async function flush() {
     assert.equal(controller.isDirty(), false);
 
     const acceptedReference = rejectionTemplate.value;
+    systemTimeoutValues.outstandingTimeoutRejectionTemplateId = systemRejection.id;
+    await controller.load({ silent: true });
+    controller.activatePanel('workflow');
+    assert.equal(rejectionTemplate.options[0].textContent, 'Use system selection — Local name');
+    assert.match(rejectionTemplate.closest('[data-setting-key]').querySelector('.settings-system-comparison').textContent,
+      /Use system selection — Local name/);
+    reset('outstandingTimeoutRejectionTemplateId');
+    assert.equal(rejectionTemplate.selectedOptions[0].textContent, 'Local name');
+    assert.equal(rejectionTemplate.value, systemRejection.id);
+    libraryRejection.enabled = false;
+    await controller.load({ silent: true });
+    reset('outstandingTimeoutRejectionTemplateId');
+    assert.match(rejectionTemplate.selectedOptions[0].textContent, /Unavailable rejection template .*Use default Rejected template/);
+    rejected.enabled = false;
+    await controller.load({ silent: true });
+    reset('outstandingTimeoutRejectionTemplateId');
+    assert.match(rejectionTemplate.selectedOptions[0].textContent, /No email will be sent/);
+    rejected.enabled = true;
+    libraryRejection.enabled = true;
     systemTimeoutValues.outstandingTimeoutRejectionTemplateId = '9007199254740997';
     await controller.load({ silent: true });
     controller.activatePanel('workflow');
     reset('outstandingTimeoutRejectionTemplateId');
     assert.equal(rejectionTemplate.value, '9007199254740997',
       'A pending reset preserves the inherited reference even when its template is unavailable.');
-    assert.match(rejectionTemplate.selectedOptions[0].textContent, /Unavailable rejection template/);
+    assert.match(rejectionTemplate.selectedOptions[0].textContent, /Unavailable rejection template .*Use default Rejected template/);
     assert.equal(controller.isDirty(), true);
     systemTimeoutValues.outstandingTimeoutRejectionTemplateId = null;
     await controller.load({ silent: true });

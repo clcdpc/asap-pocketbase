@@ -882,7 +882,8 @@ public sealed partial class PatronJourneyTests
             identifierDispatcher ?? services.GetRequiredService<IIdentifierLookupDispatcher>(),
             NullLogger<TitleRequestMutationService>.Instance,
             services.GetRequiredService<StaffEligibilityService>(),
-            timeProvider!);
+            timeProvider!,
+            services.GetRequiredService<ExternalConfiguration>());
     }
 
     private AdditionalCopyService CreatePostCommitAdditionalCopyService(
