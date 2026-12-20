@@ -89,6 +89,9 @@ public sealed partial class PatronJourneyTests
                         row.TitleRequestId == requestId && row.EventType.StartsWith("claim_auto_"), token);
                     Assert.AreEqual(i == 5 ? "claim_auto_skipped" : "claim_auto_assigned", claim.EventType);
                     Assert.IsFalse(claim.Message!.Contains('@'));
+                    var history = (await ReadActivityDetailAsync(actor, requestId)).Activity;
+                    var creation = history.Single(row => row.EventType == "created");
+                    Assert.AreEqual(creation.Id, history.Single(row => row.EventType == claim.EventType).ActionReference);
                     var rows = await db.EmailOutbox.AsNoTracking().Where(row => row.TitleRequestId == requestId &&
                         row.RecipientStaffUserId.HasValue && ids.Contains(row.RecipientStaffUserId.Value)).ToArrayAsync(token);
                     CollectionAssert.AreEqual(outcomes[i].Expected, ids.Select(id =>
@@ -397,6 +400,9 @@ public sealed partial class PatronJourneyTests
             Assert.AreEqual(next.Id, request.ClaimRuleId);
             var detail = await ReadActivityDetailAsync(actor, id);
             Assert.AreEqual(1, detail.Activity.Count(item => item.EventType == "claim_auto_reassigned"));
+            Assert.IsNull(detail.Activity.Single(item => item.EventType == "claim_auto_reassigned").ActionReference);
+            Assert.AreEqual(detail.Activity.Single(item => item.EventType == "created").Id,
+                detail.Activity.Single(item => item.EventType == "claim_auto_assigned").ActionReference);
             var all = await notices.OrderBy(row => row.Id).ToArrayAsync(token);
             CollectionAssert.AreEqual(original.Select(row => (row.Id, row.Subject, row.BodyText, row.BodyHtml)).ToArray(),
                 all.Take(original.Length).Select(row => (row.Id, row.Subject, row.BodyText, row.BodyHtml)).ToArray());
@@ -537,6 +543,15 @@ public sealed partial class PatronJourneyTests
                     .All(item => item.Email!.IntendedRecipient is null));
                 var detail = await ReadActivityDetailAsync(admin, requestId);
                 Assert.AreEqual(1, detail.Activity.Count(entry => entry.EventType == "claim_auto_assigned"));
+                var created = detail.Activity.Single(entry => entry.EventType == "created");
+                Assert.AreEqual(assisted ? "staff" : "patron", created.ActorType);
+                foreach (var entry in detail.Activity.Where(entry => entry.EventType is "created" or "claim_auto_assigned" ||
+                             entry.Email?.MessageKind == "new_patron_request"))
+                {
+                    Assert.AreEqual(created.Id, entry.ActionReference, "Initial actions share the creation reference across retries.");
+                }
+                Assert.IsTrue(detail.Activity.Where(entry => entry.Email?.MessageKind is "automatic_assignment" or "confirmation")
+                    .All(entry => entry.ActionReference is null));
                 var activity = detail.Activity.Where(entry => entry.Email?.MessageKind is "new_patron_request" or "automatic_assignment")
                     .Select(entry => entry.Email!).ToArray();
                 Assert.AreEqual(2, activity.Select(entry => entry.OperationReference).Distinct().Count());
@@ -576,6 +591,19 @@ public sealed partial class PatronJourneyTests
             Assert.AreEqual(2, sender.SendCount);
             Assert.AreEqual(2, await notices.CountAsync(token));
             Assert.AreEqual(1, (await ActivityEventsAsync(automatic.Id)).Count(entry => entry.EventType == "provider_accepted"));
+
+            // A typed but unverified batch key is enough to display a send, never to join a batch.
+            await db.EmailOutbox.Where(row => row.Id == broadcast.Id)
+                .ExecuteUpdateAsync(update => update.SetProperty(row => row.BusinessKey, broadcast.BusinessKey + ":resend"), token);
+            var claim = await db.TitleRequestEvents.SingleAsync(row => row.TitleRequestId == requestId &&
+                row.EventType == "claim_auto_assigned", token);
+            claim.MetadataJson = """{"trigger":"other","trigger":"submission","ruleId":1,"formatId":1}""";
+            await db.SaveChangesAsync(token);
+            var ambiguous = (await ReadActivityDetailAsync(admin, requestId)).Activity;
+            Assert.IsNull(ambiguous.Single(entry => entry.EventType == "claim_auto_assigned").ActionReference);
+            var unlinked = ambiguous.Where(entry => entry.Email?.MessageKind == "new_patron_request").ToArray();
+            Assert.HasCount(4, unlinked);
+            Assert.IsTrue(unlinked.All(entry => entry.ActionReference is null));
         }
         finally
         {

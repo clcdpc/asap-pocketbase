@@ -1075,7 +1075,7 @@ public sealed partial class TitleRequestMutationService(
         TitleRequest request,
         PatronSnapshot? currentPatron,
         ResolvedRejectionTemplate template,
-        byte[] expectedVersion,
+        string rejectionKey,
         bool transportConfigured,
         CancellationToken cancellationToken)
     {
@@ -1117,7 +1117,7 @@ public sealed partial class TitleRequestMutationService(
         var outbox = new EmailOutbox
         {
             OrganizationId = request.LibraryOrganizationId,
-            BusinessKey = $"rejection:{request.Id}:{Convert.ToHexString(expectedVersion)}",
+            BusinessKey = rejectionKey,
             TitleRequestId = request.Id,
             MessageKind = "rejection",
             DeliveryClass = "business_event",

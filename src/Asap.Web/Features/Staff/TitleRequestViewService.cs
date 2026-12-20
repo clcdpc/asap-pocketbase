@@ -47,6 +47,8 @@ public sealed record TitleRequestActivity(
     DateTime Created)
 {
     public string Source { get; init; } = "request_event";
+    public string? ActionReference { get; init; }
+    public string? Action { get; init; }
     public RequestEmailActivity? Email { get; init; }
 }
 
@@ -289,7 +291,10 @@ public sealed partial class TitleRequestViewService(IDbContextFactory<AsapDbCont
             .OrderBy(item => item.CreatedUtc)
             .ThenBy(item => item.Id)
             .Select(item => new RequestEventRead(item.Id, item.TitleRequestId, item.EventType, item.Status,
-                item.ActorType, item.ActorName, item.Message, item.CreatedUtc))
+                item.ActorType, item.ActorName, item.Message, item.CreatedUtc, item.StaffUserId, item.CloseReason,
+                item.EventType == "created" || item.EventType == "claim_auto_assigned" || item.EventType == "claim_auto_skipped" ||
+                    item.EventType == "status_changed" || item.EventType == "rejection_template_selected" ||
+                    item.EventType == "rejection_template_default" ? item.MetadataJson : null))
             .ToListAsync(cancellationToken) : [];
         var eventGroups = events.GroupBy(item => item.TitleRequestId)
             .ToDictionary(item => item.Key, item => item.ToList());
@@ -300,8 +305,8 @@ public sealed partial class TitleRequestViewService(IDbContextFactory<AsapDbCont
                 IsOpen = item.Status == "open" })
             .ToListAsync(cancellationToken);
         var copiesBySource = linkedCopies.ToLookup(item => item.SourceId);
-        var emailActivity = includeActivity
-            ? await LoadEmailActivityAsync(context, requests.Single(), staff, cancellationToken)
+        var activity = includeActivity
+            ? await LoadActivityAsync(context, requests.Single(), events, staff, cancellationToken)
             : [];
         var statusBadges = await context.WorkflowTags.AsNoTracking()
             .Where(tag => tag.Code == IdentifierLookupTags.Found || tag.Code == IdentifierLookupTags.NotFound)
@@ -451,16 +456,7 @@ public sealed partial class TitleRequestViewService(IDbContextFactory<AsapDbCont
                     staff.Role == StaffRole.SuperAdmin && canTakeOverOperation,
                     staff.Role == StaffRole.SuperAdmin && canResolveOperation && operation.Phase != HoldOperationPhase.Acquired,
                     staff.Role == StaffRole.SuperAdmin && canResolveOperation),
-                includeActivity ? requestEvents.Select(item => new TitleRequestActivity(
-                    item.Id.ToString(CultureInfo.InvariantCulture),
-                    item.EventType,
-                    item.ActorType,
-                    item.ActorName,
-                    item.Message,
-                    AsUtc(item.CreatedUtc))).Concat(emailActivity)
-                    // Preserve chronological API order; display uses the inverse source/ID ties.
-                    .OrderBy(item => item.Created).ThenByDescending(item => item.Source, StringComparer.Ordinal)
-                    .ThenBy(item => long.Parse(item.Id, CultureInfo.InvariantCulture)).ToArray() : [])
+                activity)
             {
                 CustomFieldsValid = customFieldsValid,
                 CatalogLookup = lookup,
@@ -495,7 +491,11 @@ public sealed partial class TitleRequestViewService(IDbContextFactory<AsapDbCont
     private static readonly string[] PhaseTransitionEvents = ["status_changed", "promoted", "hold_placed", "fulfilled", "timeout_closed"];
 
     private sealed record RequestEventRead(long Id, long TitleRequestId, string EventType, string? Status,
-        string ActorType, string? ActorName, string? Message, DateTime CreatedUtc);
+        string ActorType, string? ActorName, string? Message, DateTime CreatedUtc, long? StaffUserId,
+        string? CloseReason, string? MetadataJson)
+    {
+        public EventMetadata? Metadata { get; } = ReadEventMetadata(MetadataJson);
+    }
     private sealed record HoldOperationRead(long Id, long TitleRequestId, string State, string Phase, int AttemptNumber,
         long ExecutionEpoch, string PatronBarcodeSnapshot, int BibIdSnapshot, byte[] RowVersion, DateTime? LastRecoveryUtc,
         string? LastErrorCode, bool HasOwner, DateTime? LeaseExpiresUtc, DateTime? CompletedUtc, int? PolarisHoldId);

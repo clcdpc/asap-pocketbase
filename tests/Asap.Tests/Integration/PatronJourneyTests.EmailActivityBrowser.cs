@@ -217,10 +217,12 @@ public sealed partial class PatronJourneyTests
             var actorKey = string.Join('|', super.EntraTenantId.ToString(), super.Id.ToString(CultureInfo.InvariantCulture),
                 super.AuthenticationEmail, super.Role, super.OrganizationId.ToString(CultureInfo.InvariantCulture));
             var recoveryKey = $"asap.staff.email-test.{Uri.EscapeDataString(actorKey)}.{otherLibrary}";
+            var grouped = await CreateGroupedActivityExamplesAsync(super, transport, requestIds, outboxIds, staffRows,
+                TestContext.CancellationToken);
             var options = new JsonSerializerOptions(JsonSerializerDefaults.Web) { WriteIndented = true };
             await File.WriteAllTextAsync(Path.Combine(artifacts, "fixture.json"), JsonSerializer.Serialize(new
             {
-                library = "2", otherLibrary = otherLibrary.ToString(CultureInfo.InvariantCulture),
+                library = "2", otherLibrary = otherLibrary.ToString(CultureInfo.InvariantCulture), grouped,
                 requests = new { primary = created.Id.ToString(CultureInfo.InvariantCulture), other = other.Id.ToString(CultureInfo.InvariantCulture),
                     foreign = foreignRequest.Id.ToString(CultureInfo.InvariantCulture) },
                 references = new { confirmation = confirmationId.ToString(CultureInfo.InvariantCulture), capture = captureId.ToString(CultureInfo.InvariantCulture),
@@ -248,7 +250,7 @@ public sealed partial class PatronJourneyTests
             Assert.AreEqual(0, result.GetProperty("externalRequests").GetInt32());
             Assert.AreEqual(0, result.GetProperty("pageErrors").GetArrayLength());
             Assert.AreEqual(0, result.GetProperty("writes").GetInt32());
-            foreach (var scenario in new[] { "actualSuppression", "sourceAndTickOrdering", "safeText", "activityRetention", "loadingErrorReload",
+            foreach (var scenario in new[] { "groupedExamples", "actualSuppression", "sourceAndTickOrdering", "safeText", "activityRetention", "loadingErrorReload",
                 "exactOlderReference", "clearReference", "referenceOnlyStaff", "unauthorizedReferenceDenied", "dirtyCancelKeepsDraft",
                 "dirtyDiscardNavigates", "testRecoveryUnchanged", "staleDetailRetired", "sessionEpochRetired", "focusMovementPreserved", "noNotesContamination" })
             {
@@ -296,6 +298,8 @@ public sealed partial class PatronJourneyTests
             {
                 await DeleteRequestAsync(requestId);
             }
+            await cleanup.FormatAutoClaimRules.Where(item => item.StaffUserId.HasValue &&
+                staffIds.Contains(item.StaffUserId.Value)).ExecuteDeleteAsync();
             await cleanup.AdministrativeAudits.Where(item => item.TargetType == "StaffUser" && item.TargetId != null && staffKeys.Contains(item.TargetId)).ExecuteDeleteAsync();
             await cleanup.StaffUsers.Where(item => staffIds.Contains(item.Id)).ExecuteDeleteAsync();
             await cleanup.Organizations.Where(item => item.Id == otherLibrary).ExecuteDeleteAsync();
@@ -307,6 +311,79 @@ public sealed partial class PatronJourneyTests
                 DBCC CHECKIDENT ('asap.TitleRequestEvent', RESEED, @workflowMaximum) WITH NO_INFOMSGS;
                 DBCC CHECKIDENT ('asap.EmailDeliveryEvent', RESEED, @deliveryMaximum) WITH NO_INFOMSGS;
                 """);
+        }
+    }
+
+    private async Task<List<TitleRequestDto>> CreateGroupedActivityExamplesAsync(CurrentStaff super, ActivityEmailSender sender,
+        List<long> requestIds, List<long> outboxIds, List<StaffUser> staffRows, CancellationToken token)
+    {
+        await using var db = await ActivityContexts().CreateDbContextAsync(token);
+        var previous = await db.StaffUsers.Where(row => row.IsActive && row.NewPatronRequestEmailEnabled &&
+            (row.OrganizationId == 1 || row.OrganizationId == 2)).Select(row => row.Id).ToArrayAsync(token);
+        var template = new EmailTemplate { TemplateKey = $"rejection:activity_{Guid.NewGuid():N}", DisplayName = "Out of print",
+            OrganizationId = 2, SubjectTemplate = "Decision for {{title}}", BodyTemplate = "Unavailable.", IsCustom = true };
+        var patron = AddPostCommitCancellationPatron();
+        var session = await IssueTestPatronSessionAsync(patron.Barcode);
+        try
+        {
+            await db.StaffUsers.Where(row => previous.Contains(row.Id))
+                .ExecuteUpdateAsync(update => update.SetProperty(row => row.NewPatronRequestEmailEnabled, false), token);
+            var recipients = new List<StaffUser>();
+            for (var i = 0; i < 6; i++)
+            {
+                var staff = await CreateCorrectiveStaffAsync(super, i == 0 ? StaffRole.Admin : StaffRole.Staff, 2);
+                staffRows.Add(staff);
+                var row = await db.StaffUsers.SingleAsync(item => item.Id == staff.Id, token);
+                row.DisplayName = i == 0 ? "Alex Smith" : $"Subscriber {i}";
+                row.NotificationEmail = i == 0 ? "patron@example.org" : $"{new string('s', 60)}{i}@example.org";
+                row.NewPatronRequestEmailEnabled = true;
+                row.AutomaticAssignmentEmailEnabled = false;
+                recipients.Add(row);
+            }
+            db.EmailTemplates.Add(template);
+            await AddNoticeRuleAsync(db, recipients[0].Id);
+            var actor = await ReadCorrectiveStaffAsync(recipients[0]);
+            var service = CreatePostCommitSuggestionService(patron.Provider, dispatcher!, sender);
+            var jobs = CreateEmailOutboxJobs(sender, EmailOutboxRuntimeOptions.Default);
+            var examples = new List<TitleRequestDto>();
+            foreach (var closed in new[] { false, true })
+            {
+                var title = $"Activity example {Guid.NewGuid():N}";
+                var id = closed
+                    ? (await service.CreateForStaffAsync(actor, 2, ActivitySuggestion(patron.Barcode, title, true), token)).Id
+                    : (await service.CreateAsync(session, Suggestion(title), token)).Id;
+                requestIds.Add(id);
+                if (closed)
+                {
+                    var row = await db.TitleRequests.AsNoTracking().SingleAsync(request => request.Id == id, token);
+                    var action = new TitleRequestActionInput { Action = "reject", Version = StaffVersion.Encode(row.RowVersion),
+                        RejectionTemplateId = template.Id.ToString(CultureInfo.InvariantCulture) }.ToCommand();
+                    var mutation = factory!.Services.GetRequiredService<TitleRequestMutationService>();
+                    Assert.AreEqual("updated", (await mutation.ActionAsync(actor, id, action, token)).Code);
+                }
+                var mail = await db.EmailOutbox.AsNoTracking().Where(item => item.TitleRequestId == id).ToArrayAsync(token);
+                Assert.HasCount(closed ? 8 : 7, mail);
+                Assert.AreEqual(6, mail.Count(row => row.MessageKind == "new_patron_request"));
+                Assert.AreEqual(closed ? 3 : 2, mail.Count(row => row.ToAddress == "patron@example.org"));
+                foreach (var row in mail)
+                {
+                    outboxIds.Add(row.Id);
+                    sender.Result = new EmailSendResult($"activity-{row.Id}") { DeliveryMode = "postmark" };
+                    await jobs.DeliverAsync(row.Id, token);
+                }
+                var detail = await ReadActivityDetailAsync(super, id);
+                Assert.HasCount(closed ? 36 : 30, detail.Activity);
+                Assert.AreEqual(mail.Length, detail.Activity.Count(entry => entry.Email?.Outcome == "provider_accepted"));
+                examples.Add(detail);
+            }
+            return examples;
+        }
+        finally
+        {
+            await db.PatronSessions.Where(row => row.Id == session.Id).ExecuteDeleteAsync();
+            await db.EmailTemplates.Where(row => row.Id == template.Id).ExecuteDeleteAsync();
+            await db.StaffUsers.Where(row => previous.Contains(row.Id))
+                .ExecuteUpdateAsync(update => update.SetProperty(row => row.NewPatronRequestEmailEnabled, true));
         }
     }
 

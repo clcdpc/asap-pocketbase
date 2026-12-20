@@ -1217,6 +1217,19 @@ dialog::backdrop { background: rgba(20, 31, 39, .58); }
 .request-middle { flex: 1; min-height: 0; overflow-y: auto; }
 .request-middle > [role="tabpanel"] { min-width: 0; padding: 12px 20px 20px; }
 .request-middle .request-activity { margin: 0; padding: 0; border: 0; }
+.request-activity-count { color: var(--muted); margin: 4px 0 10px; }
+.request-activity-group, .request-email-operation { min-width: 0; border: 1px solid var(--line); border-radius: 6px; }
+.request-activity-group { background: var(--soft); }
+.request-activity-group summary { padding: 12px; cursor: pointer; overflow-wrap: anywhere; }
+.request-activity-group summary::marker { color: var(--brand-dark); }
+.request-activity-group summary:focus-visible { outline-offset: -3px; }
+.request-activity-group summary > span, .request-activity-group summary > small { display: block; margin-top: 4px; }
+.request-activity-group .activity-failed { color: var(--danger); font-weight: 700; }
+.request-activity-group .activity-outcomes { font-weight: 600; }
+.request-activity-group > ol { padding: 0 12px 8px 32px; }
+.request-email-operation { margin: 0 8px 8px; background: var(--surface); }
+.request-email-operation > ol { padding: 0 8px 0 24px; }
+.request-email-operation > .request-email-reference-link { margin: 0 10px 6px; max-width: calc(100% - 20px); }
 .request-middle .request-activity li.request-activity-email { display: grid; gap: 6px; min-width: 0; max-width: 100%; margin: 8px 0; padding: 12px; border: 1px solid var(--line); border-left: 3px solid var(--brand-dark); border-radius: 6px; background: var(--soft); overflow-wrap: anywhere; }
 .request-activity-email > strong, .request-activity-email > span, .request-activity-email > small,
 .request-activity-email > p, .request-email-fields, .request-email-fields > div { min-width: 0; max-width: 100%; overflow-wrap: anywhere; }
@@ -1225,10 +1238,10 @@ dialog::backdrop { background: rgba(20, 31, 39, .58); }
 .request-email-fields dt { color: var(--muted); font-size: .75rem; font-weight: 700; }
 .request-email-fields dd { margin: 2px 0 0; overflow-wrap: anywhere; }
 .request-email-recorded-time, .request-email-history-note { color: var(--muted); }
-.request-activity-email .request-email-history-note, .request-activity-email .request-email-reference { margin: 0; }
-.request-email-reference { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; min-width: 0; }
+.request-activity-email .request-email-history-note { margin: 0; }
+.request-email-reference { color: var(--muted); font-size: .85rem; }
 .request-email-reference code { max-width: 100%; color: var(--ink); overflow-wrap: anywhere; white-space: normal; }
-.request-email-reference-link { min-height: 36px; margin-left: auto; }
+.request-email-reference-link { min-height: 36px; }
 .request-middle .request-metadata, .request-middle .workflow-context { margin: 0 0 6px; font-size: .82rem; }
 .request-middle .edit-form { padding-top: 8px; }
 .title-detail-content .edit-form input:disabled { background: var(--soft); border-color: var(--control-line); color: var(--muted); cursor: not-allowed; opacity: 1; }
