@@ -228,7 +228,8 @@ function normalizeCustomFields(values) {
 const BUILTIN_TEMPLATE_KEYS = new Set([
   'suggestion_submitted',
   'purchase_approved',
-  'already_owned',
+  'already_owned_pending',
+  'already_owned_closed',
   'hold_placed',
   'rejected',
   'staff_title_assignment',

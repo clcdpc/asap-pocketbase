@@ -299,6 +299,8 @@ public sealed partial class PatronJourneyTests
     [DataRow("recovery", "known", "library")]
     [DataRow("recovery", "missing", "system")]
     [DataRow("recovery", "mismatched", "system")]
+    [DataRow("recovery", "missing", "pickup_subject")]
+    [DataRow("recovery", "known", "pickup_subject")]
     public async Task HoldNotificationUsesFrozenActualPickupOnlyWhenRequested(string flow, string pickup, string template)
     {
         const int actualPickupId = 99681;
@@ -306,6 +308,7 @@ public sealed partial class PatronJourneyTests
         const string branch = "Actual <pickup> B";
         const string portal = "https://trusted.example.org/patron/?libraryOrgId=2";
         var missingName = pickup == "missing";
+        var suppressed = template == "pickup_subject" && missingName;
         int? recordedId = pickup == "no_id" ? null : actualPickupId;
         var seeded = await SeedBibOwnershipRequestAsync($"pickup-body-{Guid.NewGuid():N}", 9001,
             staffVerified: true, isbnCheckStatus: "found", status: "pending_hold", autoHold: true);
@@ -332,7 +335,7 @@ public sealed partial class PatronJourneyTests
         var local = new EmailTemplate
         {
             OrganizationId = 2, TemplateKey = source.TemplateKey, SourceTemplateId = source.Id,
-            SubjectTemplate = "Library {{title}} {{pickupLocation}}"
+            SubjectTemplate = template == "pickup_subject" ? "Where: {{pickupLocation}}" : "Library {{title}} {{pickupLocation}}"
         };
         try
         {
@@ -342,7 +345,7 @@ public sealed partial class PatronJourneyTests
                 source.BodyTemplate = "  {{libraryName}} #{{requestId}} / {{submissionDate}}\n" +
                     "Where: {{pickupLocation}}\n{{name}} / {{maskedBarcode}}\n{{patronPortalUrl}}  ";
             }
-            if (template == "library")
+            if (template is "library" or "pickup_subject")
             {
                 setup.EmailTemplates.Add(local);
             }
@@ -390,7 +393,10 @@ public sealed partial class PatronJourneyTests
                         """, ("@id", operation.Id));
                 }
                 await ExecuteNonQueryAsync("UPDATE [asap].[HoldPlacementOperation] SET [LeaseExpiresUtc] = DATEADD(second, -1, SYSUTCDATETIME()) WHERE [Id] = @id;", ("@id", operation.Id));
-                Assert.AreEqual("updated", (await service.RecoverBackgroundOperationAsync(operation.Id, null, CancellationToken.None)).Code);
+                var recovered = await service.RecoverBackgroundOperationAsync(operation.Id, null, TestContext.CancellationToken);
+                Assert.AreEqual("updated", recovered.Code);
+                Assert.AreEqual(suppressed ? "suppressed" : "queued", recovered.NotificationStatus);
+                Assert.AreEqual(suppressed ? "template_blank" : null, recovered.NotificationReason);
             }
             else
             {
@@ -399,10 +405,34 @@ public sealed partial class PatronJourneyTests
             await using var verify = await contexts.CreateDbContextAsync();
             var completed = await verify.HoldPlacementOperations.AsNoTracking().SingleAsync(item => item.TitleRequestId == seeded.Id);
             Assert.AreEqual(recordedId, completed.PickupBranchIdSnapshot);
-            Assert.AreEqual("Historical pickup A", (await verify.TitleRequests.AsNoTracking().SingleAsync(item => item.Id == seeded.Id)).PreferredPickupBranchName);
-            var outbox = await verify.EmailOutbox.AsNoTracking().SingleAsync(item => item.BusinessKey == $"title-hold-placed:{seeded.Id}:1");
-            Assert.AreEqual("pending", outbox.Status);
+            Assert.AreEqual(HoldOperationState.Succeeded, completed.State);
+            if (flow == "recovery")
+            {
+                Assert.AreEqual("documented_create_success", completed.OutcomeEvidenceKind);
+                Assert.AreEqual(8123, completed.PolarisHoldId);
+            }
+            var token = TestContext.CancellationToken;
+            var finalRequest = await verify.TitleRequests.AsNoTracking().SingleAsync(item => item.Id == seeded.Id, token);
+            Assert.AreEqual("Historical pickup A", finalRequest.PreferredPickupBranchName);
+            Assert.AreEqual("hold_placed", finalRequest.Status);
+            var outbox = await verify.EmailOutbox.AsNoTracking().SingleAsync(item => item.BusinessKey == $"title-hold-placed:{seeded.Id}:1", token);
             Assert.AreEqual("patron-x@example.org", outbox.ToAddress);
+            await AssertRequestMailEvidenceAsync(outbox, seeded.Id, "hold_placed");
+            await AssertSparsePatronMailAsync(outbox, dispatcher, suppressed ? "template_blank" : null, token);
+
+            Assert.AreEqual("not_found", (await service.RecoverBackgroundOperationAsync(completed.Id, null, token)).Code);
+            Assert.AreEqual(1, await verify.TitleRequestEvents.CountAsync(item =>
+                item.TitleRequestId == seeded.Id && item.EventType == "hold_placed", token));
+            Assert.AreEqual(1, await verify.EmailOutbox.CountAsync(item => item.TitleRequestId == seeded.Id, token));
+            Assert.AreEqual(suppressed ? 0 : 1, dispatcher.EnqueuedIds.Count);
+            Assert.AreEqual(flow == "adoption" ? 0 : 1, scripted.CreateCount);
+            if (suppressed)
+            {
+                Assert.IsNull(outbox.Subject);
+                Assert.IsNull(outbox.BodyText);
+                Assert.IsNull(outbox.BodyHtml);
+                return;
+            }
             Assert.IsFalse(outbox.BodyText!.Contains("Historical pickup A", StringComparison.Ordinal));
             Assert.IsFalse(outbox.BodyText.Contains(request.Barcode, StringComparison.Ordinal));
             if (template == "stock")
@@ -419,7 +449,8 @@ public sealed partial class PatronJourneyTests
             {
                 var location = pickup switch { "known" => branch, "mismatched" => "Changed cached name", _ => null };
                 var heading = template == "library" ? "Library" : "System";
-                Assert.AreEqual($"{heading} Café & Tea" + (location is null ? "" : " " + location), outbox.Subject);
+                Assert.AreEqual(template == "pickup_subject" ? $"Where: {branch}" :
+                    $"{heading} Café & Tea" + (location is null ? "" : " " + location), outbox.Subject);
                 var reference = $"  Test Library #{seeded.Id} / November 5, 2026";
                 Assert.AreEqual(reference + (location is null ? "" : $"\nWhere: {location}") +
                     $"\nOriginal patron Last / ••••0123\n{portal}  ", outbox.BodyText);
@@ -427,11 +458,6 @@ public sealed partial class PatronJourneyTests
                     $"<br>Original patron Last / &#x2022;&#x2022;&#x2022;&#x2022;0123<br><a href=\"{portal}\">{portal}</a>  ", outbox.BodyHtml);
             }
             Assert.IsFalse(outbox.BodyHtml!.Contains(request.Barcode, StringComparison.Ordinal));
-            await AssertRequestMailEvidenceAsync(outbox, seeded.Id, "hold_placed");
-            await service.RecoverBackgroundOperationAsync(completed.Id, null, CancellationToken.None);
-            Assert.AreEqual(1, await verify.EmailOutbox.CountAsync(item => item.TitleRequestId == seeded.Id));
-            Assert.AreEqual(1, dispatcher.EnqueuedIds.Count);
-            Assert.AreEqual(flow == "adoption" ? 0 : 1, scripted.CreateCount);
         }
         finally
         {

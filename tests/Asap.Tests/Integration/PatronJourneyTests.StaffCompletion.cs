@@ -91,7 +91,8 @@ public sealed partial class PatronJourneyTests
             INSERT INTO [asap].[EmailSettings] ([OrganizationId],[FromAddress],[UpdatedUtc])
             VALUES (@library,N'staff@example.org',SYSUTCDATETIME());
             INSERT INTO [asap].[EmailTemplate] ([OrganizationId],[TemplateKey],[SourceTemplateId],[SubjectTemplate],[BodyTemplate],[IsHidden],[IsCustom],[SortOrder])
-            SELECT @library,N'suggestion_submitted',[Id],N'Original {{title}}',N'{{title}}|{{author}}|{{barcode}}',0,0,10
+            SELECT @library,N'suggestion_submitted',[Id],N'Original {{title}} {{libraryName}} #{{requestId}}',
+                N'{{title}}|{{author}}|{{barcode}}|{{maskedBarcode}}|{{identifier}}|{{publication}}|{{autoHold}}|{{preferredPickupLocation}}',0,0,10
             FROM [asap].[EmailTemplate] WHERE [OrganizationId]=1 AND [TemplateKey]=N'suggestion_submitted';
             """, ("@library", library), ("@home", home), ("@registration", registration), ("@pickup", pickup));
         await using var scopedFactory = factory!.WithWebHostBuilder(builder => builder.ConfigureServices(services =>
@@ -145,7 +146,7 @@ public sealed partial class PatronJourneyTests
                 {
                     libraryOrgId = library, barcode = patrons[index].Barcode, format = "book",
                     title = $"Original Submission {index}", author = "Original Author", identifier = identifiers[index],
-                    publication = "Coming soon", preferredPickupBranchId = pickup,
+                    publication = "Coming soon", exactPublicationDate = "2027-02-05", preferredPickupBranchId = pickup,
                     currentPreferredPickupBranchIdAtLoad = pickup, autohold = true,
                     emailPatronConfirmation = index is 0 or 3, customFields = new Dictionary<string, string?>()
                 });
@@ -194,8 +195,9 @@ public sealed partial class PatronJourneyTests
                 item.MessageKind == "confirmation" && item.TitleRequestId.HasValue &&
                 requestIds.Contains(item.TitleRequestId.Value)).OrderBy(item => item.Id).ToArrayAsync();
             Assert.AreEqual(2, mail.Length, "Opting out must create no submission email.");
-            Assert.AreEqual("Original Original Submission 0", mail[0].Subject);
-            Assert.AreEqual("Original Submission 0|Original Author|completion-card-1", mail[0].BodyText);
+            Assert.AreEqual($"Original Original Submission 0 Servicing library #{rows[0].Id}", mail[0].Subject);
+            Assert.AreEqual("Original Submission 0|Original Author|completion-card-1|••••rd-1|MATCH|February 5, 2027|Yes|Live remote pickup", mail[0].BodyText);
+            Assert.AreEqual("Original Submission 0|Original Author|completion-card-1|&#x2022;&#x2022;&#x2022;&#x2022;rd-1|MATCH|February 5, 2027|Yes|Live remote pickup", mail[0].BodyHtml);
             Assert.AreEqual(patrons[0].Email, mail[0].ToAddress);
             Assert.AreEqual("pending", mail[0].Status);
             Assert.AreEqual(1, dispatcher!.EnqueuedIds.Count(id => id == mail[0].Id));

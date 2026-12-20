@@ -1,3 +1,4 @@
+using System.Globalization;
 using System.Net;
 using System.Text.RegularExpressions;
 using Asap.Web.Features.Patron;
@@ -19,11 +20,25 @@ public sealed partial record StaffSearchProvider(string Key, string Label, strin
     private bool HasUsableTemplate()
     {
         var probe = UrlTemplate.Replace("{{title}}", "title").Replace("{{identifier}}", "identifier").Replace("{{author}}", "author");
-        return FixedHttpAuthority().IsMatch(UrlTemplate) && !UrlTemplate.Any(char.IsControl) &&
+        return IsSafeHttpPattern(UrlTemplate, probe);
+    }
+
+    internal static string? LeapBibUrl(string? pattern, int? trustedBibId)
+    {
+        pattern = pattern?.Trim();
+        if (trustedBibId is not > 0 || pattern is null || !pattern.Contains("{{bibid}}", StringComparison.Ordinal))
+        {
+            return null;
+        }
+        var url = pattern.Replace("{{bibid}}", trustedBibId.Value.ToString(CultureInfo.InvariantCulture), StringComparison.Ordinal);
+        return IsSafeHttpPattern(pattern, url) ? new Uri(url).AbsoluteUri : null;
+    }
+
+    private static bool IsSafeHttpPattern(string pattern, string probe) =>
+        FixedHttpAuthority().IsMatch(pattern) && !pattern.Any(char.IsControl) &&
             probe.IndexOfAny(['{', '}', '\\']) < 0 && Uri.TryCreate(probe, UriKind.Absolute, out var uri) &&
             uri.Host.Length > 0 && uri.UserInfo.Length == 0 &&
             (!NumericHostSuffix().IsMatch(uri.Host) || IPAddress.TryParse(uri.Host.TrimEnd('.'), out _));
-    }
 
     [GeneratedRegex(@"^https?://[^/\s\\?#@%{}]+(?:[/#?]|$)", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant)]
     private static partial Regex FixedHttpAuthority();

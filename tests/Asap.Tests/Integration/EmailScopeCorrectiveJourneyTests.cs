@@ -160,6 +160,7 @@ public sealed partial class PatronJourneyTests
         {
             LibraryOrganizationId = 2, MaterialFormatId = format.Id, Barcode = barcode,
             Title = status == "suggestion" ? $"Scoped mail <script> & {Guid.NewGuid():N}" : $"Scoped mail {Guid.NewGuid():N}",
+            Identifier = "000123456789", Publication = "Coming soon",
             PatronIdSnapshot = provider.PatronId,
             Status = status, BibId = status == "pending_hold" ? 9001 : null,
             BibIdStaffVerified = status == "pending_hold", AutoHold = true, PreferredPickupBranchId = 101,
@@ -235,25 +236,30 @@ public sealed partial class PatronJourneyTests
                     StringAssert.Contains(outbox.BodyHtml, "<br><br>");
                     if (!invalidStaffUrl)
                     {
-                        StringAssert.Contains(outbox.BodyHtml, kind.StartsWith("additional_copy", StringComparison.Ordinal)
-                            ? ">View additional-copy task in ASAP</a>" : ">View request in ASAP</a>");
+                        StringAssert.Contains(outbox.BodyHtml, kind switch
+                        {
+                            "assignment" => ">Open request in ASAP</a>",
+                            "purchase_reminder" => ">Open purchase in ASAP</a>",
+                            _ => ">Open task in ASAP</a>"
+                        });
                     }
                     if (invalidStaffUrl)
                     {
                         Assert.IsFalse(outbox.BodyText!.Contains("attacker.example.org", StringComparison.Ordinal));
                         Assert.IsFalse(outbox.BodyHtml.Contains("attacker.example.org", StringComparison.Ordinal));
                         Assert.IsFalse(outbox.BodyHtml.Contains(" in ASAP</a>", StringComparison.Ordinal));
-                        if (kind != "assignment")
+                        if (kind.StartsWith("additional_copy", StringComparison.Ordinal))
                         {
                             Assert.IsFalse(outbox.BodyHtml.Contains("<a ", StringComparison.OrdinalIgnoreCase));
                         }
+                        Assert.IsFalse(outbox.BodyHtml.Contains("?request=", StringComparison.OrdinalIgnoreCase));
                         Assert.IsFalse(outbox.BodyText.Contains("{{requestUrl}}", StringComparison.Ordinal));
                         Assert.IsFalse(outbox.BodyHtml.Contains("{{requestUrl}}", StringComparison.Ordinal));
                     }
                     switch (kind)
                     {
                         case "assignment":
-                            Assert.AreEqual($"Title request assigned: {title.Title}", outbox.Subject);
+                            Assert.AreEqual($"Assigned to you • #{title.Id} • {title.Title}", outbox.Subject);
                             var worldCatUrl = "https://www.worldcat.org/search?q=" + Uri.EscapeDataString(title.Title);
                             StringAssert.Contains(outbox.BodyText!, "Search WorldCat: " + worldCatUrl);
                             StringAssert.Contains(outbox.BodyHtml, $"<a href=\"{worldCatUrl}\">Search WorldCat</a>");
@@ -269,7 +275,10 @@ public sealed partial class PatronJourneyTests
                             }
                             break;
                         case "purchase_reminder":
-                            Assert.AreEqual($"Purchase reminder: {title.Title}", outbox.Subject);
+                            Assert.AreEqual($"Purchase reminder • #{title.Id} • {title.Title}", outbox.Subject);
+                            StringAssert.Contains(outbox.BodyText!, $"ISBN/UPC: 000123456789\nPublication: Coming soon\nRequest #{title.Id}\nSubmitted: ");
+                            StringAssert.Contains(outbox.BodyHtml, $"<a href=\"https://www.worldcat.org/search?q={Uri.EscapeDataString(title.Title)}\">Search WorldCat</a>");
+                            Assert.IsFalse(outbox.BodyText!.Contains("View record in LEAP", StringComparison.Ordinal));
                             if (invalidStaffUrl)
                             {
                                 Assert.IsFalse(outbox.BodyText!.Contains("attacker.example.org", StringComparison.Ordinal));
@@ -283,8 +292,10 @@ public sealed partial class PatronJourneyTests
                         case "additional_copy_assignment":
                             var taskId = copy.Id.ToString(System.Globalization.CultureInfo.InvariantCulture);
                             Assert.AreEqual(kind == "additional_copy_reminder"
-                                ? $"Additional-copy reminder: {copy.Title}" : $"Additional-copy task assigned: {copy.Title}", outbox.Subject);
-                            StringAssert.Contains(outbox.BodyText!, $"Task ID: {taskId}");
+                                ? $"Purchase reminder • Additional copy of {copy.Title}" : $"Assigned to you • Additional copy of {copy.Title}", outbox.Subject);
+                            StringAssert.Contains(outbox.BodyText!, kind == "additional_copy_reminder"
+                                ? $"Task #{taskId}" : $"assigned you task #{taskId} on ");
+                            StringAssert.Contains(outbox.BodyText!, $"Related request: {source.Id}");
                             if (invalidStaffUrl)
                             {
                                 Assert.IsFalse(outbox.BodyText!.Contains("attacker.example.org", StringComparison.Ordinal));

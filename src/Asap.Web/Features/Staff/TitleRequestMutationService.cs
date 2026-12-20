@@ -883,38 +883,35 @@ public sealed partial class TitleRequestMutationService(
             .Where(item => item.Id == request.LibraryOrganizationId)
             .Select(item => item.DisplayName)
             .SingleOrDefaultAsync(cancellationToken);
-        var formatId = additionalCopy?.MaterialFormatId ?? request.MaterialFormatId;
-        var format = await context.MaterialFormats.AsNoTracking()
-            .Where(item => item.Id == formatId)
-            .Select(item => item.Label)
-            .SingleOrDefaultAsync(cancellationToken);
         var template = await StaffEmailTemplateCatalog.LoadEffectiveAsync(
             context, request.LibraryOrganizationId, templateKey, cancellationToken);
-        IReadOnlyList<StaffResearchLink> researchLinks = [];
-        if (template is not null && templateKey == StaffEmailTemplateCatalog.TitleAssignment)
+        var now = timeProvider.GetUtcNow().UtcDateTime;
+        RenderedEmailTemplate? rendered = null;
+        if (template is not null)
         {
-            var providers = await PatronConfigurationService.LoadExternalSearchProvidersAsync(
-                context, [request.LibraryOrganizationId], cancellationToken);
-            researchLinks = StaffSearchProvider.Resolve(providers[request.LibraryOrganizationId],
-                request.Title, request.Identifier, request.Author);
+            var values = additionalCopy is not null
+                ? StaffEmailRequestValues.ForTask(additionalCopy, request.Id, systemSettings, libraryName,
+                    recipient.DisplayName, actor.DisplayName, now, businessTimeZone)
+                : new StaffEmailRequestValues(request.LibraryOrganizationId, systemSettings?.StaffApplicationUrl,
+                    recipient.DisplayName, actor.DisplayName, recipient.DisplayName, libraryName,
+                    request.Id.ToString(CultureInfo.InvariantCulture), null, request.Status,
+                    request.BibId?.ToString(CultureInfo.InvariantCulture), request.Title, request.Author,
+                    await context.MaterialFormats.AsNoTracking().Where(item => item.Id == request.MaterialFormatId)
+                        .Select(item => item.Label).SingleOrDefaultAsync(cancellationToken))
+                {
+                    Identifier = request.Identifier,
+                    Publication = request.Publication,
+                    ExactPublicationDate = request.ExactPublicationDate,
+                    CreatedDate = StaffEmailRequestValues.LocalDate(request.CreatedUtc, businessTimeZone),
+                    AssignmentDate = request.ClaimedAtUtc is { } assigned
+                        ? StaffEmailRequestValues.LocalDate(assigned, businessTimeZone) : null,
+                    NotificationDate = StaffEmailRequestValues.LocalDate(now, businessTimeZone),
+                    AutoHold = request.AutoHold,
+                    TrustedBibId = request.HasTrustedBib ? request.BibId : null,
+                    LeapBibUrlPattern = systemSettings?.LeapBibUrlPattern
+                };
+            rendered = await StaffEmailTemplateRenderer.RenderRequestAsync(context, template, values, cancellationToken);
         }
-        var rendered = template is null ? null : StaffEmailTemplateRenderer.RenderRequest(template,
-            new StaffEmailRequestValues(
-                request.LibraryOrganizationId,
-                systemSettings?.StaffApplicationUrl,
-                recipient.DisplayName,
-                actor.DisplayName,
-                recipient.DisplayName,
-                libraryName,
-                request.Id.ToString(CultureInfo.InvariantCulture),
-                additionalCopy?.Id.ToString(CultureInfo.InvariantCulture),
-                request.Status,
-                additionalCopy is null
-                    ? request.BibId?.ToString(CultureInfo.InvariantCulture)
-                    : additionalCopy.BibId.ToString(CultureInfo.InvariantCulture),
-                additionalCopy is null ? request.Title : additionalCopy.Title,
-                additionalCopy is null ? request.Author : additionalCopy.Author,
-                additionalCopy?.FormatSnapshot ?? format, researchLinks));
         string? suppressionReason = null;
         if (!StaffEmail.TryNormalize(recipient.NotificationEmail, out var toAddress) || toAddress is null)
         {
@@ -944,7 +941,6 @@ public sealed partial class TitleRequestMutationService(
         {
             suppressionReason = "template_blank";
         }
-        var now = timeProvider.GetUtcNow().UtcDateTime;
         var outbox = new EmailOutbox
         {
             OrganizationId = request.LibraryOrganizationId,
@@ -978,38 +974,43 @@ public sealed partial class TitleRequestMutationService(
         AsapDbContext context,
         TitleRequest request,
         PatronSnapshot? currentPatron,
-        string templateKey,
+        string targetStatus,
         byte[] expectedVersion,
         bool transportConfigured,
         CancellationToken cancellationToken)
     {
+        // The locked action selects the copy. Both Already owned outcomes keep one notification identity.
+        var (messageKind, templateKey, defaultSubject, defaultBody) = targetStatus switch
+        {
+            RequestStatus.OutstandingPurchase => ("purchase_approved", "purchase_approved",
+                "We’re adding your suggestion to the collection • Request #{{requestId}}",
+                "Hello {{name}},\n\nThank you for your suggestion! {{libraryName}} plans to purchase this item. It may take some time before it appears in the catalog.\n\n" +
+                "{{title}} by {{author}}\nFormat: {{format}}\nAutomatic hold requested: {{autoHold}}\n\nIf you have questions, please mention request #{{requestId}}."),
+            RequestStatus.PendingHold => ("already_owned", "already_owned_pending",
+                "Already owned or on order • Request #{{requestId}}",
+                "Hello {{name}},\n\nThank you for your suggestion. {{libraryName}} already owns this item or has it on order.\n\n" +
+                "{{title}} by {{author}}\nFormat: {{format}}\nISBN/UPC: {{identifier}}\n\nWe’ll try to place a hold for you. If the hold is confirmed, we’ll send you a separate email.\n\n" +
+                "If you meant a different edition or format, please contact us and mention request #{{requestId}}."),
+            RequestStatus.Closed => ("already_owned", "already_owned_closed",
+                "Already owned or on order • Request #{{requestId}}",
+                "Hello {{name}},\n\nThank you for your suggestion. {{libraryName}} already owns this item or has it on order.\n\n" +
+                "{{title}} by {{author}}\nFormat: {{format}}\nISBN/UPC: {{identifier}}\n\nWe closed your suggestion without placing a hold. If you’d like a hold, please check the library catalog or contact us.\n\n" +
+                "If you meant a different edition or format, please contact us and mention request #{{requestId}}."),
+            _ => throw new InvalidOperationException("Unexpected patron notification outcome.")
+        };
         var systemTemplate = await context.EmailTemplates.AsNoTracking()
             .SingleOrDefaultAsync(item => item.OrganizationId == LibraryScope.SystemOrganizationId && item.TemplateKey == templateKey,
                 cancellationToken);
         var libraryTemplate = systemTemplate is null ? null : await context.EmailTemplates.AsNoTracking()
             .SingleOrDefaultAsync(item => item.OrganizationId == request.LibraryOrganizationId &&
                 item.SourceTemplateId == systemTemplate.Id, cancellationToken);
-        var (defaultSubject, defaultBody) = templateKey == "purchase_approved"
-            ? ("Purchase approved: {{title}}",
-                "Hello {{name}},\n\nThe library has approved your suggestion for purchase.\n\nTitle: {{title}} by {{author}}\nFormat: {{format}}\n\nThe item is awaiting ordering and cataloging.")
-            : ("Already owned or on order: {{title}}",
-                "Hello {{name}},\n\nThank you for your suggestion. The library already owns this title or has it on order.\n\nTitle: {{title}} by {{author}}\nFormat: {{format}}");
         var template = new EffectiveEmailTemplate(templateKey,
-            Clean(libraryTemplate?.SubjectTemplate) ?? Clean(systemTemplate?.SubjectTemplate) ?? defaultSubject,
+            EmailBodyText.NonBlank(libraryTemplate?.SubjectTemplate) ?? EmailBodyText.NonBlank(systemTemplate?.SubjectTemplate) ?? defaultSubject,
             EmailBodyText.NonBlank(libraryTemplate?.BodyTemplate) ?? EmailBodyText.NonBlank(systemTemplate?.BodyTemplate) ?? defaultBody);
-        var formatLabel = await context.MaterialFormats.AsNoTracking()
-            .Where(item => item.Id == request.MaterialFormatId)
-            .Select(item => item.Label)
-            .SingleAsync(cancellationToken);
         var notificationOperation = await LatestSuccessfulHoldForNotificationAsync(context, request.Id, cancellationToken);
         var identitySuppression = PatronNotificationIdentity.SuppressionReason(currentPatron, request, notificationOperation);
-        var patron = identitySuppression is null ? currentPatron! : new PatronSnapshot(0, request.Barcode, null,
-            request.NameFirst, request.NameLast, request.PatronCodeId,
-            request.PatronCodeDescription, request.PatronOrganizationId ?? 0,
-            request.LibraryOrganizationId, request.LibraryNameSnapshot ?? string.Empty,
-            request.PreferredPickupBranchId);
-        var rendered = PatronEmailTemplateRenderer.Render(template, patron, request.Title,
-            request.Author, formatLabel, request.Barcode);
+        var rendered = await PatronEmailTemplateRenderer.RenderRequestAsync(context, template, request,
+            identitySuppression is null ? currentPatron : null, businessTimeZone, cancellationToken);
         var systemEmail = await context.EmailSettings.AsNoTracking()
             .SingleOrDefaultAsync(item => item.OrganizationId == LibraryScope.SystemOrganizationId, cancellationToken);
         var libraryEmail = await context.EmailSettings.AsNoTracking()
@@ -1037,13 +1038,17 @@ public sealed partial class TitleRequestMutationService(
         {
             suppressionReason = "mail_not_configured";
         }
+        else if (suppressionReason is null && !rendered.HasSubjectAndBody)
+        {
+            suppressionReason = "template_blank";
+        }
         var now = timeProvider.GetUtcNow().UtcDateTime;
         var outbox = new EmailOutbox
         {
             OrganizationId = request.LibraryOrganizationId,
-            BusinessKey = $"staff-patron-action:{templateKey}:{request.Id}:{Convert.ToHexString(expectedVersion)}",
+            BusinessKey = $"staff-patron-action:{messageKind}:{request.Id}:{Convert.ToHexString(expectedVersion)}",
             TitleRequestId = request.Id,
-            MessageKind = templateKey,
+            MessageKind = messageKind,
             DeliveryClass = "business_event",
             ToAddress = toAddress,
             FromAddress = fromAddress,
@@ -1101,6 +1106,10 @@ public sealed partial class TitleRequestMutationService(
         else if (suppressionReason is null && !transportConfigured)
         {
             suppressionReason = "mail_not_configured";
+        }
+        else if (suppressionReason is null && !rendered.HasSubjectAndBody)
+        {
+            suppressionReason = "template_blank";
         }
         var now = timeProvider.GetUtcNow().UtcDateTime;
         var outbox = new EmailOutbox

@@ -61,6 +61,7 @@ public sealed partial class PatronJourneyTests
         Assert.AreEqual("open", task.Status);
         Assert.AreEqual(source.LibraryOrganizationId, task.LibraryOrganizationId);
         Assert.AreEqual(source.BibId, task.BibId);
+        Assert.AreEqual(9001, task.TrustedBibId);
         Assert.AreEqual("Verified purchase title", task.Title,
             "The additional-copy task uses the authoritative verified Polaris BIB title.");
         Assert.AreEqual(source.MaterialFormatId, task.MaterialFormatId);
@@ -90,6 +91,9 @@ public sealed partial class PatronJourneyTests
             Assert.IsNotNull(outbox);
             Assert.AreEqual(fixture.Actor.Id, outbox.RecipientStaffUserId);
             Assert.AreEqual("additional_copy_reminder", outbox.MessageKind);
+            Assert.AreEqual("Purchase reminder • Additional copy of Verified purchase title", outbox.Subject);
+            StringAssert.Contains(outbox.BodyText!, "ISBN/UPC: SAVED-BIB\nBIB: 9001");
+            StringAssert.Contains(outbox.BodyHtml!, "ISBN/UPC: SAVED-BIB<br>BIB: 9001");
             Assert.AreEqual("staff_authorization_sensitive", outbox.DeliveryClass);
             Assert.AreEqual(2, outbox.AuthorizationOrganizationId);
             Assert.AreEqual("queued", result.NotificationStatus,

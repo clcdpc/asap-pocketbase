@@ -67,33 +67,31 @@ const staffPlaceholderPattern = new RegExp('{{([' +
   ']+)}}', 'g');
 
 
-// Both rejection workflows and confirmed holds share the request placeholders.
-const PATRON_PLACEHOLDERS = [
+// The renderer supplies each template's keys. Keep the picker order and help text here.
+export const PLACEHOLDERS = [
   { key: 'name', name: 'Patron name', description: 'Patron’s full name; Library Patron when unavailable.', example: 'Alex Reader' },
   { key: 'title', name: 'Requested title', description: 'Requested title.', example: 'Example title' },
   { key: 'author', name: 'Author or creator', description: 'Request author or creator; may be blank.', example: 'Example creator' },
   { key: 'format', name: 'Material format', description: 'Requested material-format label.', example: 'Video Game' },
   { key: 'barcode', name: 'Library card barcode', description: 'Full library card number. Use only when needed.', example: '00000000000000' },
   { key: 'firstName', name: 'Patron first name', description: 'Patron’s first name, when available.', example: 'Alex' },
-  { key: 'lastName', name: 'Patron last name', description: 'Patron’s last name, when available.', example: 'Reader' }
-];
-const REQUEST_PLACEHOLDERS = [
-  ...PATRON_PLACEHOLDERS,
+  { key: 'lastName', name: 'Patron last name', description: 'Patron’s last name, when available.', example: 'Reader' },
   { key: 'libraryName', name: 'Handling library', description: 'Library handling the suggestion.', example: 'Library Two' },
   { key: 'requestId', name: 'Request ID', description: 'Original suggestion number.', example: '9007199254740993' },
   { key: 'submissionDate', name: 'Submission date', description: 'Original local submission date.', example: 'November 5, 2026' },
-  { key: 'patronPortalUrl', name: 'Suggestion portal', description: 'Public suggestion portal for the handling library, when available.', example: 'https://example.org/patron/?libraryOrgId=2' }
-];
-export const PLACEHOLDERS = [
-  ...REQUEST_PLACEHOLDERS,
+  { key: 'patronPortalUrl', name: 'Suggestion portal', description: 'Public suggestion portal for the handling library, when available.', example: 'https://example.org/patron/?libraryOrgId=2' },
   { key: 'maskedBarcode', name: 'Masked library card', description: 'Recommended for privacy. Shows only the last four characters when available.', example: '••••0000' },
-  { key: 'pickupLocation', name: 'Hold pickup location', description: 'Actual pickup branch recorded for the confirmed hold, when known.', example: 'North Branch' }
+  { key: 'pickupLocation', name: 'Hold pickup location', description: 'Actual pickup branch recorded for the confirmed hold, when known.', example: 'North Branch' },
+  { key: 'autoHold', name: 'Automatic hold requested', description: 'Yes or No. A request does not guarantee a hold.', example: 'Yes' },
+  { key: 'preferredPickupLocation', name: 'Preferred pickup location', description: 'Pickup branch on the suggestion when an automatic hold is requested.', example: 'South Branch' },
+  { key: 'identifier', name: 'ISBN/UPC', description: 'ISBN or UPC recorded on the suggestion.', example: '012345678X' },
+  { key: 'publication', name: 'Publication', description: 'Publication selection or exact publication date, when known.', example: 'Coming soon' }
 ];
-const PATRON_CONTEXTS = new Set(['suggestion_submitted', 'purchase_approved', 'already_owned', 'rejected', 'hold_placed']);
 const EVENTS = {
   suggestion_submitted: 'Sent when a suggestion is received',
   purchase_approved: 'Sent when a purchase is approved',
-  already_owned: 'Sent when a suggested title is already owned',
+  already_owned_pending: 'Sent when the library owns the item or has it on order and will try to place a hold.',
+  already_owned_closed: 'Sent when the library owns the item or has it on order and closes the suggestion without a hold.',
   hold_placed: 'Sent when a hold is confirmed. The patron still needs to wait for a pickup notice.',
   rejected: 'Sent when a suggestion is rejected'
 };
@@ -139,22 +137,17 @@ export function templateLabelSuffixes(templates, actionLabel) {
   return collisions().length ? identities : suffixes;
 }
 
-export function supportedPlaceholderKeys(templateKey, usage, staffDefinitions = []) {
+export function supportedPlaceholderKeys(templateKey, usage, advertised, staffDefinitions = []) {
   const staffTemplate = staffDefinitions.find(item => item?.templateKey === templateKey);
   if (usage === 'builtin' && staffTemplate) return (staffTemplate.placeholders || []).map(item => item.key);
-  if (usage === 'builtin' && templateKey === 'hold_placed') return PLACEHOLDERS.map(item => item.key);
-  if (usage === 'builtin' && templateKey === 'rejected' ||
-      usage === 'additional' && /^rejection:/i.test(templateKey || '')) return REQUEST_PLACEHOLDERS.map(item => item.key);
-  if (usage === 'builtin' && PATRON_CONTEXTS.has(templateKey)) return PATRON_PLACEHOLDERS.map(item => item.key);
-  return [];
+  const key = usage === 'builtin' ? templateKey
+    : usage === 'additional' && /^rejection:/i.test(templateKey || '') ? 'rejected' : null;
+  return key && Array.isArray(advertised?.[key]) ? advertised[key] : [];
 }
 
-export function exampleTemplateText(text, templateKey, usage, advertised = PLACEHOLDERS.map(item => item.key), staffDefinitions = []) {
+export function exampleTemplateText(text, templateKey, usage, advertised, staffDefinitions = []) {
   const definition = staffDefinitions.find(item => item?.templateKey === templateKey);
-  const available = definition
-    ? new Set((definition.placeholders || []).map(item => item.key))
-    : new Set(advertised);
-  const supported = new Set(supportedPlaceholderKeys(templateKey, usage, staffDefinitions).filter(key => available.has(key)));
+  const supported = new Set(supportedPlaceholderKeys(templateKey, usage, advertised, staffDefinitions));
   const examples = new Map([
     ...PLACEHOLDERS.map(item => [item.key, item.example]),
     ...(definition?.placeholders || []).map(item => [item.key, item.example])
@@ -168,7 +161,7 @@ export function createEmailTemplatePlaceholders({ root, panel, listen, captureCo
   const view = document.defaultView;
   const scroller = root.querySelector('#settings-scroll');
   const cards = new WeakMap();
-  let advertised = [];
+  let advertised = {};
   let staffDefinitions = new Map();
   let opened = null;
   let validationNotice = null;
@@ -217,11 +210,7 @@ export function createEmailTemplatePlaceholders({ root, panel, listen, captureCo
 
   function supported(card) {
     const target = identity(card.owner);
-    const definition = staffDefinitions.get(target.key);
-    const available = definition
-      ? new Set((definition.placeholders || []).map(item => item.key))
-      : new Set(advertised);
-    return supportedPlaceholderKeys(target.key, target.usage, [...staffDefinitions.values()]).filter(key => available.has(key));
+    return supportedPlaceholderKeys(target.key, target.usage, advertised, [...staffDefinitions.values()]);
   }
 
   function clear() {
@@ -309,7 +298,7 @@ export function createEmailTemplatePlaceholders({ root, panel, listen, captureCo
     const exampleBody = namedRejection || target.usage === 'builtin' ? body.replaceAll('\\n', '\n') : body;
     card.previewBody.textContent = exampleTemplateText(exampleBody, target.key, target.usage, advertised, [...staffDefinitions.values()]);
     card.renderButton.hidden = !renderEmail || !(namedRejection ||
-      target.usage === 'builtin' && (definitionFor(card) || PATRON_CONTEXTS.has(target.key)));
+      target.usage === 'builtin' && (definitionFor(card) || Array.isArray(advertised[target.key])));
     card.renderButton.textContent = namedRejection ? 'Preview rejection email formats' : 'Preview email formats';
     if (card.renderedDraft && (card.renderedDraft.subject !== subject || card.renderedDraft.body !== body ||
       card.renderedDraft.key !== target.key || card.details.hidden || !isContextCurrent(card.renderedDraft.context))) {
@@ -709,7 +698,7 @@ export function createEmailTemplatePlaceholders({ root, panel, listen, captureCo
       validationNotice = { control, context: card.validationContext, clear: clearNotice };
     },
     populate(keys, definitions = []) {
-      advertised = Array.isArray(keys) ? [...keys] : [];
+      advertised = keys || {};
       staffDefinitions = new Map((Array.isArray(definitions) ? definitions : [])
         .filter(item => item?.templateKey && Array.isArray(item.placeholders))
         .map(item => [item.templateKey, item]));
@@ -724,7 +713,7 @@ export function createEmailTemplatePlaceholders({ root, panel, listen, captureCo
             (Boolean(operation.isCustom) === (candidate.dataset.templateKind === 'custom')));
         if (!owner) continue;
         const allowed = staffTemplate
-          ? new Set(supportedPlaceholderKeys(operation.templateKey, 'builtin', [...staffDefinitions.values()])) : null;
+          ? new Set(supportedPlaceholderKeys(operation.templateKey, 'builtin', advertised, [...staffDefinitions.values()])) : null;
         for (const role of ['subject', 'body']) {
           const control = owner.querySelector(`[data-template-field="${role}"]`);
           const recheck = () => contentError(owner, control, allowed);

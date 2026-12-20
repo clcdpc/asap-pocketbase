@@ -24,7 +24,7 @@ public sealed partial class PatronJourneyTests
             patron.Provider.AddPatron(new PatronSnapshot(860_000_000, patron.Barcode, "patron@blocked.invalid", "Post", "Commit",
                 1, "Adult", 101, 2, "Test Library", 101), [new PickupBranch(101, "Main Library")], 2);
         }
-        var title = $"Email Activity confirmation {Guid.NewGuid():N}";
+        var title = $"Email Activity Confirmation 1{Guid.NewGuid():N}";
         var actor = await ReadConfiguredSuperAdminAsync();
         var dispatch = new RecordingOutboxDispatcher();
         var service = CreatePostCommitSuggestionService(patron.Provider, dispatch);
@@ -55,8 +55,9 @@ public sealed partial class PatronJourneyTests
                 item.TitleRequestId == accepted.Id && item.MessageKind == "confirmation");
             Assert.AreEqual(outbox.Id.ToString(CultureInfo.InvariantCulture), evidence.OperationReference);
             Assert.AreEqual("confirmation", outbox.MessageKind);
-            StringAssert.Contains(outbox.BodyHtml!, "<br><br>Title:");
-            StringAssert.Contains(outbox.BodyText!, "\n\nTitle:");
+            Assert.AreEqual($"We received your suggestion • Request #{accepted.Id}", outbox.Subject);
+            StringAssert.Contains(outbox.BodyHtml!, $"<br><br>{title} by Activity Author<br>Format: Book<br>Automatic hold requested: Yes<br>Preferred pickup location: Main Library");
+            StringAssert.Contains(outbox.BodyText!, $"\n\n{title} by Activity Author\nFormat: Book\nAutomatic hold requested: Yes\nPreferred pickup location: Main Library");
             Assert.AreEqual(1, await context.EmailDeliveryEvents.CountAsync(item => item.EmailOutboxId == outbox.Id));
             Assert.AreEqual(scenario == "requested", dispatch.EnqueuedIds.Contains(outbox.Id));
             Assert.AreEqual("suggestion", detail.Status, "Suppression must not change successful request creation.");
@@ -72,6 +73,7 @@ public sealed partial class PatronJourneyTests
     [TestMethod]
     public async Task NewPatronRequestNotificationsUseEligibleLibraryAndSystemRecipients()
     {
+        timeProvider!.SetUtcNow(new DateTimeOffset(2026, 11, 6, 4, 59, 0, TimeSpan.Zero));
         var super = await ReadConfiguredSuperAdminAsync();
         var originalSuperPreference = super.NewPatronRequestEmailEnabled;
         var foreignLibraryId = await ReserveSettingsCourseLibraryIdAsync();
@@ -126,7 +128,8 @@ public sealed partial class PatronJourneyTests
             var accepted = await service.CreateForStaffAsync(actor, 2,
                 ActivitySuggestion(patron.Barcode, title, confirmation: false) with
                 {
-                    Author = "O'Brien & D’Arcy", Identifier = "012345678X"
+                    Author = "O'Brien & D’Arcy", Identifier = "012345678X", Autohold = false,
+                    ExactPublicationDate = new DateOnly(2027, 3, 10)
                 }, CancellationToken.None);
             Assert.AreEqual("not_requested", accepted.NotificationStatus,
                 "Staff notifications do not change the optional patron-confirmation result.");
@@ -156,7 +159,10 @@ public sealed partial class PatronJourneyTests
                 Assert.AreEqual("pending", row.Status);
                 Assert.AreEqual(1, await context.EmailDeliveryEvents.CountAsync(item => item.EmailOutboxId == row.Id));
                 Assert.IsTrue(dispatch.EnqueuedIds.Contains(row.Id));
-                StringAssert.Contains(row.BodyText!, "\n\nA patron submitted a new purchase request to Test Library.");
+                Assert.AreEqual($"New suggestion • #{accepted.Id} • {persistedTitle}", row.Subject);
+                StringAssert.Contains(row.BodyText!, "\n\nTest Library received a purchase suggestion on November 5, 2026.");
+                StringAssert.Contains(row.BodyText!, $"ISBN/UPC: 012345678X\nPublication: March 10, 2027\nRequest #{accepted.Id}\nAutomatic hold requested: No");
+                StringAssert.Contains(row.BodyHtml!, "ISBN/UPC: 012345678X<br>Publication: March 10, 2027");
                 StringAssert.Contains(row.BodyHtml!, "<br><br>Title:");
                 StringAssert.Contains(row.BodyText!, persistedTitle);
                 StringAssert.Contains(row.BodyText!, $"Search the local collection: {catalogUrl}");
@@ -281,6 +287,7 @@ public sealed partial class PatronJourneyTests
     [TestMethod]
     public async Task ConcurrentPublicSubmissionsCreateOneRequestAndOneNotificationPerRecipient()
     {
+        timeProvider!.SetUtcNow(new DateTimeOffset(2026, 11, 6, 4, 59, 0, TimeSpan.Zero));
         var patron = AddPostCommitCancellationPatron();
         var session = await IssueTestPatronSessionAsync(patron.Barcode);
         var title = $"Concurrent new request {Guid.NewGuid():N}";
@@ -291,7 +298,7 @@ public sealed partial class PatronJourneyTests
         {
             try
             {
-                return (await service.CreateAsync(session, Suggestion(title), CancellationToken.None), null);
+                return (await service.CreateAsync(session, Suggestion(title) with { Isbn = "000123456789" }, CancellationToken.None), null);
             }
             catch (PatronFlowException exception)
             {
@@ -314,6 +321,9 @@ public sealed partial class PatronJourneyTests
             Assert.IsGreaterThanOrEqualTo(1, notifications.Length);
             Assert.AreEqual(notifications.Length, notifications.Select(item => item.RecipientStaffUserId).Distinct().Count());
             Assert.AreEqual(notifications.Length, notifications.Select(item => item.BusinessKey).Distinct().Count());
+            Assert.IsTrue(notifications.All(item => item.BodyText!.Contains($"Request #{requests[0].Id}\nAutomatic hold requested: Yes", StringComparison.Ordinal)));
+            Assert.IsTrue(notifications.All(item => item.BodyText!.Contains("ISBN/UPC: 000123456789\nPublication: Coming soon") &&
+                item.BodyHtml!.Contains("Test Library received a purchase suggestion on November 5, 2026.")));
             Assert.IsTrue(notifications.All(item => item.BusinessKey ==
                 $"new-patron-request:{requests[0].Id}:{item.RecipientStaffUserId}"));
             Assert.AreEqual(1, await context.EmailOutbox.CountAsync(item =>
@@ -913,31 +923,36 @@ public sealed partial class PatronJourneyTests
     [TestMethod]
     public async Task RequestEmailInitialEvidenceFailureRollsBackRequestAndOutboxTogether()
     {
+        var token = TestContext.CancellationToken;
         var patron = AddPostCommitCancellationPatron();
-        var title = $"Email Activity rollback {Guid.NewGuid():N}";
+        var title = $"Email Activity Rollback 1{Guid.NewGuid():N}";
         var trigger = $"ActivityInitialFailure_{Guid.NewGuid():N}";
         var dispatch = new RecordingOutboxDispatcher();
+        var actor = await ReadConfiguredSuperAdminAsync();
+        var service = CreatePostCommitSuggestionService(patron.Provider, dispatch);
+        await using var context = await ActivityContexts().CreateDbContextAsync(token);
+        var outboxIds = context.EmailOutbox.OrderBy(item => item.Id).Select(item => item.Id);
+        var eventIds = context.EmailDeliveryEvents.OrderBy(item => item.Id).Select(item => item.Id);
+        var outboxBefore = await outboxIds.ToArrayAsync(token);
+        var eventsBefore = await eventIds.ToArrayAsync(token);
         try
         {
             await ExecuteNonQueryAsync($"""
                 CREATE TRIGGER [asap].[{trigger}] ON [asap].[EmailDeliveryEvent] AFTER INSERT AS
-                IF EXISTS (SELECT 1 FROM inserted WHERE [LocalEventKey] = N'initial')
+                IF EXISTS
+                (
+                    SELECT 1 FROM inserted AS event
+                    INNER JOIN [asap].[EmailOutbox] AS outbox ON outbox.[Id] = event.[EmailOutboxId]
+                    WHERE outbox.[MessageKind] = N'confirmation' AND event.[LocalEventKey] = N'initial'
+                )
                     THROW 51248, 'Injected initial evidence failure.', 1;
                 """);
-            Exception? failure = null;
-            try
-            {
-                await CreatePostCommitSuggestionService(patron.Provider, dispatch).CreateForStaffAsync(await ReadConfiguredSuperAdminAsync(), 2,
-                    ActivitySuggestion(patron.Barcode, title, true), CancellationToken.None);
-            }
-            catch (Exception exception)
-            {
-                failure = exception;
-            }
-            Assert.IsNotNull(failure);
-            await using var context = await ActivityContexts().CreateDbContextAsync();
-            Assert.IsFalse(await context.TitleRequests.AnyAsync(item => item.Title == title));
-            Assert.IsFalse(await context.EmailOutbox.AnyAsync(item => item.ToAddress == "patron@example.org" && item.Subject != null && item.Subject.Contains(title)));
+            var failure = await Assert.ThrowsAsync<SqlException>(() => service.CreateForStaffAsync(actor, 2,
+                ActivitySuggestion(patron.Barcode, title, confirmation: true), token));
+            Assert.AreEqual(51248, failure.Number);
+            Assert.IsFalse(await context.TitleRequests.AnyAsync(item => item.Title == title, token));
+            CollectionAssert.AreEqual(outboxBefore, await outboxIds.ToArrayAsync(token));
+            CollectionAssert.AreEqual(eventsBefore, await eventIds.ToArrayAsync(token));
             Assert.AreEqual(0, dispatch.EnqueuedIds.Count);
         }
         finally

@@ -177,23 +177,21 @@ public static class AdministrationEndpoints
         {
             return Results.Forbid();
         }
-        if (input.Subject is null || input.Body is null)
+        if (input.TemplateKey is null || input.Subject is null || input.Body is null)
         {
             return Results.BadRequest();
         }
 
         // Only settings come from storage. Patron and request values are synthetic.
-        if (input.TemplateKey is "suggestion_submitted" or "purchase_approved" or "already_owned" or "rejected" or "hold_placed")
+        if (PatronEmailTemplateRenderer.SupportedPlaceholders.ContainsKey(input.TemplateKey))
         {
             var patron = new PatronSnapshot(7, "00000000000000", null, "Alex", "Reader", null, null, 2, 2, "Library Two", null);
             return Results.Json(PatronEmailTemplateRenderer.Render(
                 new EffectiveEmailTemplate(input.TemplateKey, input.Subject, input.Body),
                 patron, "Example title", null, "Video Game", patron.Barcode,
-                input.TemplateKey is "rejected" or "hold_placed"
-                    ? new PatronEmailRequestValues(2, "Library Two", true, "https://example.org/staff/",
-                        9007199254740993, new DateOnly(2026, 11, 5),
-                        input.TemplateKey == "hold_placed" ? "North Branch" : null)
-                    : null));
+                new PatronEmailRequestValues(2, "Library Two", true, "https://example.org/staff/",
+                    9007199254740993, new DateOnly(2026, 11, 5), PickupLocation: "North Branch",
+                    AutoHold: true, PreferredPickupLocation: "South Branch", Identifier: "012345678X", Publication: "Coming soon")));
         }
         var definition = StaffEmailTemplateCatalog.Find(input.TemplateKey);
         if (definition is null)
@@ -228,10 +226,23 @@ public static class AdministrationEndpoints
             }
             researchLinks = preview.Links;
         }
+        var created = new DateOnly(2026, 11, isTask ? 6 : 5);
+        var notified = input.CompleteExample ? new DateOnly(2026, 11, 7) : created;
         return Results.Json(StaffEmailTemplateRenderer.RenderRequest(template, new StaffEmailRequestValues(
-            2, staffUrl, "Casey Staff", "Morgan Staff", "Casey Staff", "Library Two", requestId, isTask ? taskId : null,
+            2, staffUrl, "Casey Staff", "Morgan Staff", "Casey Staff", "Library Two",
+            isTask && !input.CompleteExample ? null : requestId, isTask ? taskId : null,
             input.TemplateKey == StaffEmailTemplateCatalog.PurchaseReminder ? RequestStatus.OutstandingPurchase : RequestStatus.Suggestion,
-            isTask ? "123456" : null, StaffEmailTemplateCatalog.ExampleTitle, author, "Print", researchLinks)));
+            isTask || input.CompleteExample ? "123456" : null, StaffEmailTemplateCatalog.ExampleTitle, author, "Print", researchLinks)
+        {
+            Identifier = StaffEmailTemplateCatalog.ExampleIdentifier,
+            ExactPublicationDate = input.CompleteExample ? new DateOnly(2026, 10, 15) : null,
+            CreatedDate = created,
+            AssignmentDate = notified,
+            NotificationDate = notified,
+            AutoHold = input.CompleteExample,
+            TrustedBibId = input.CompleteExample ? 123456 : null,
+            LeapBibUrlPattern = StaffEmailTemplateCatalog.ExampleLeapPattern
+        }));
     }
 
     private static async Task<IResult> SaveLogoAsync(

@@ -436,6 +436,8 @@ public sealed class AdditionalCopyRequest
     public string? Author { get; set; }
     public string? Identifier { get; set; }
     public string? Publication { get; set; }
+    public DateOnly? ExactPublicationDate { get; set; }
+    public int? TrustedBibId { get; set; }
     public long? MaterialFormatId { get; set; }
     public string? FormatSnapshot { get; set; }
     public required string Status { get; set; }

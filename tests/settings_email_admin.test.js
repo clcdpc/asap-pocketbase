@@ -62,6 +62,14 @@ async function flush() {
       title: ['Requested title', 'Title or task title.', 'Example title'],
       author: ['Author or creator', 'Author or creator when available.', 'Example creator'],
       researchLinks: ['Catalog and research links', 'Available searches.', ''],
+      identifier: ['ISBN/UPC', 'Recorded ISBN/UPC.', '012345678X'],
+      publication: ['Publication', 'Recorded publication.', 'October 15, 2026'],
+      submissionDate: ['Submission date', 'Original submission.', 'November 5, 2026'],
+      taskCreatedDate: ['Task creation date', 'Task creation.', 'November 6, 2026'],
+      assignmentDate: ['Assignment date', 'Current assignment.', 'November 7, 2026'],
+      daysOpen: ['Days open', 'Local calendar days.', '2'],
+      autoHold: ['Automatic hold requested', 'Preference.', 'Yes'],
+      leapBibUrl: ['LEAP BIB URL', 'Verified record.', 'https://leap.example.org/record/123456'],
       format: ['Material format', 'Material format when available.', 'Print'],
       requestUrl: ['Request or task URL', 'Link to this exact request or task.', 'https://staff.example.org/staff/?request=9007199254740993&stage=suggestion&scope=2'],
       periodStart: ['Period start', 'First business date in the summary.', '2026-11-05'],
@@ -83,16 +91,16 @@ async function flush() {
       additionalCopiesQueueUrl: ['Additional-copies queue URL', 'Queue for additional-copy tasks.', 'https://staff.example.org/staff/?stage=additional_copies&scope=2']
     };
     const staffDefinitionSeeds = [
-      ['staff_title_assignment', 'Title request assigned', 'Sent when a title request is assigned to a staff member.',
-        ['recipientName', 'actorName', 'assigneeName', 'libraryName', 'requestId', 'bibId', 'title', 'author', 'format', 'researchLinks', 'requestUrl']],
+      ['staff_title_assignment', 'Title request assigned', 'Sent when a staff member explicitly assigns a title request.',
+        ['recipientName', 'actorName', 'assigneeName', 'libraryName', 'requestId', 'bibId', 'title', 'author', 'format', 'identifier', 'publication', 'submissionDate', 'assignmentDate', 'daysOpen', 'autoHold', 'leapBibUrl', 'researchLinks', 'requestUrl']],
       ['staff_new_patron_request', 'New patron purchase request', 'Sent to subscribed staff who can view a newly submitted patron purchase request.',
-        ['recipientName', 'libraryName', 'requestId', 'title', 'author', 'format', 'requestUrl']],
+        ['recipientName', 'libraryName', 'requestId', 'title', 'author', 'format', 'identifier', 'publication', 'submissionDate', 'autoHold', 'researchLinks', 'requestUrl']],
       ['staff_purchase_reminder', 'Purchase reminder', 'Sent when staff request a reminder while recording a purchase.',
-        ['recipientName', 'actorName', 'libraryName', 'requestId', 'bibId', 'title', 'author', 'format', 'requestUrl']],
+        ['recipientName', 'actorName', 'libraryName', 'requestId', 'bibId', 'title', 'author', 'format', 'identifier', 'publication', 'submissionDate', 'daysOpen', 'leapBibUrl', 'researchLinks', 'requestUrl']],
       ['staff_additional_copy_reminder', 'Additional-copy reminder', 'Sent when staff request a reminder after creating an additional-copy task.',
-        ['recipientName', 'actorName', 'libraryName', 'requestId', 'taskId', 'bibId', 'title', 'author', 'format', 'requestUrl']],
+        ['recipientName', 'actorName', 'libraryName', 'requestId', 'bibId', 'title', 'author', 'format', 'identifier', 'publication', 'taskId', 'taskCreatedDate', 'daysOpen', 'leapBibUrl', 'researchLinks', 'requestUrl']],
       ['staff_additional_copy_assignment', 'Additional-copy task assigned', 'Sent when an additional-copy task is assigned to a staff member.',
-        ['recipientName', 'actorName', 'assigneeName', 'libraryName', 'requestId', 'taskId', 'bibId', 'title', 'author', 'format', 'requestUrl']],
+        ['recipientName', 'actorName', 'assigneeName', 'libraryName', 'requestId', 'bibId', 'title', 'author', 'format', 'identifier', 'publication', 'taskId', 'taskCreatedDate', 'assignmentDate', 'daysOpen', 'leapBibUrl', 'researchLinks', 'requestUrl']],
       ['staff_weekly_summary', 'Weekly action summary', 'Weekly summary description from the test catalog.',
         ['recipientName', 'libraryName', 'periodStart', 'periodEnd', 'submissionCount', 'myAssignedSubmissionCount',
           'unassignedSubmissionCount', 'oldestSubmissionDays', 'submissionItems', 'purchaseCount', 'purchaseItems',
@@ -144,7 +152,7 @@ async function flush() {
       emails: { fromAddress: 'system@example.org', fromName, templates: [template] },
       patronCodeChoices: [],
       autoClaimStaff: [],
-      templatePlaceholders: ['name', 'title'],
+      templatePlaceholders: { suggestion_submitted: ['name', 'title'], rejected: ['name', 'title'] },
       staffTemplateDefinitions
     });
     global.fetch = async (url, options = {}) => {

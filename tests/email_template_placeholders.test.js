@@ -15,14 +15,20 @@ const { JSDOM } = require('jsdom');
   try {
     global.window = dom.window;
     global.document = dom.window.document;
-    const { PLACEHOLDERS, supportedPlaceholderKeys, exampleTemplateText, createEmailTemplatePlaceholders } =
+    const { PLACEHOLDERS, supportedPlaceholderKeys: supported, exampleTemplateText: example, createEmailTemplatePlaceholders } =
       await import(pathToFileURL(path.join(temporary, 'helper.mjs')).href);
     const keys = ['name', 'title', 'author', 'format', 'barcode', 'firstName', 'lastName'];
     const rejectionKeys = [...keys, 'libraryName', 'requestId', 'submissionDate', 'patronPortalUrl'];
     const holdKeys = [...rejectionKeys, 'maskedBarcode', 'pickupLocation'];
-    assert.deepEqual(PLACEHOLDERS.map(item => item.key), holdKeys);
-    for (const key of ['suggestion_submitted', 'purchase_approved', 'already_owned', 'rejected']) {
-      assert.deepEqual(supportedPlaceholderKeys(key, 'builtin'), key === 'rejected' ? rejectionKeys : keys);
+    const purchase = [...rejectionKeys, 'maskedBarcode', 'autoHold', 'preferredPickupLocation'];
+    const owned = [...rejectionKeys, 'identifier'];
+    const catalog = { suggestion_submitted: [...purchase, 'identifier', 'publication'], purchase_approved: purchase,
+      already_owned_pending: owned, already_owned_closed: owned, rejected: rejectionKeys, hold_placed: holdKeys };
+    const supportedPlaceholderKeys = (key, usage) => supported(key, usage, catalog);
+    const exampleTemplateText = (text, key, usage) => example(text, key, usage, catalog);
+    assert.deepEqual(PLACEHOLDERS.map(item => item.key), [...holdKeys, 'autoHold', 'preferredPickupLocation', 'identifier', 'publication']);
+    for (const key of Object.keys(catalog)) {
+      assert.deepEqual(supportedPlaceholderKeys(key, 'builtin'), catalog[key]);
       assert.deepEqual(supportedPlaceholderKeys(key, 'additional'), []);
     }
     assert.deepEqual(supportedPlaceholderKeys('suggestion_submitted'), [], 'A key alone cannot establish sending usage.');
@@ -39,6 +45,8 @@ const { JSDOM } = require('jsdom');
       'Example title North Branch ••••0000');
     assert.equal(exampleTemplateText('{{pickupLocation}} {{maskedBarcode}}', 'rejected', 'builtin'),
       '{{pickupLocation}} {{maskedBarcode}}');
+    assert.equal(exampleTemplateText('{{autoHold}} {{preferredPickupLocation}} {{identifier}} {{publication}} {{pickupLocation}}',
+      'suggestion_submitted', 'builtin'), 'Yes South Branch 012345678X Coming soon {{pickupLocation}}');
     const root = document.getElementById('settings-view');
     const panel = document.getElementById('settings-templates');
     root.hidden = false;
@@ -51,10 +59,10 @@ const { JSDOM } = require('jsdom');
       listen: (target, name, callback, capture) => target.addEventListener(name, callback, capture),
       captureContext: context, isContextCurrent: captured => captured === context(), isActive: () => active });
     panel.addEventListener('input', () => inputCount++);
-    helper.populate(keys);
+    helper.populate(catalog);
     assert.equal(panel.querySelector('#template-placeholder-help'), null);
-    assert.equal(panel.querySelectorAll('.settings-template[data-template-audience="patron"] [data-template-toggle][aria-expanded="false"]').length, 5);
-    assert.equal(panel.querySelectorAll('.settings-template[data-template-audience="patron"] .settings-template-details[hidden]').length, 5);
+    assert.equal(panel.querySelectorAll('.settings-template[data-template-audience="patron"] [data-template-toggle][aria-expanded="false"]').length, 6);
+    assert.equal(panel.querySelectorAll('.settings-template[data-template-audience="patron"] .settings-template-details[hidden]').length, 6);
     const owner = control => control.closest('.settings-template-card');
     const open = control => {
       const toggle = owner(control).querySelector('[data-template-toggle]');
@@ -158,7 +166,7 @@ const { JSDOM } = require('jsdom');
     assert.equal(subject.scrollLeft, 100, 'A genuine later Subject scroll retires its earlier pre-blur view.');
     focus(subject, 'Native selected after', 7, 15); subject.scrollLeft = 47; trigger(subject).focus();
     subject.scrollLeft = 0;
-    helper.populate(keys); open(subject);
+    helper.populate(catalog); open(subject);
     trigger(subject).click(); popup(subject).querySelector('[data-placeholder-key="title"]').click();
     assert.equal(subject.scrollLeft, 0, 'Accepted population retires an earlier pre-blur scroll snapshot.');
     delete document.execCommand;
@@ -209,7 +217,7 @@ const { JSDOM } = require('jsdom');
     assert.equal(inputCount, inputsBeforeReveal + 1, 'Only insertion edits the draft during focus restoration.');
     sender.focus(); body.focus();
     const scrollsBeforePopulation = reveals.length;
-    helper.populate(keys); open(body);
+    helper.populate(catalog); open(body);
     flushReveals();
     assert.equal(reveals.length, scrollsBeforePopulation, 'Population retires an earlier reveal even if the same editor opens again.');
     focus(subject, 'Long single-line Subject draft', 6);
@@ -285,7 +293,7 @@ const { JSDOM } = require('jsdom');
       assert.equal(body.value, 'Scroll keeps this draft', 'A dismissed option cannot activate its retired selection.');
     }
     const hold = document.getElementById('email-hold-subject');
-    helper.populate(holdKeys);
+    helper.populate(catalog);
     focus(hold, 'Hold ', 5);
     assert.equal(trigger(hold).disabled, false);
     assert.doesNotMatch(owner(hold).querySelector('.settings-template-preview-note').textContent, /Editing preview only/);
@@ -325,7 +333,7 @@ const { JSDOM } = require('jsdom');
     assert.equal(retiredNotices, 1, 'A late edit cannot clear another notice after its owner retires.');
     helper.showError(subject, 'Population Subject error');
     helper.ownValidationNotice(subject, 'Population Subject error', () => retiredNotices++);
-    helper.populate(['title']);
+    helper.populate({ suggestion_submitted: ['title'], purchase_approved: ['title'] });
     assert.equal(retiredNotices, 2, 'Accepted population retires the matching notice once.');
     assert.equal(subject.hasAttribute('aria-invalid'), false, 'Accepted populations clear prior validation state.');
     open(subject);
