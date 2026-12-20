@@ -50,13 +50,21 @@ export function createNavigationController({ router, sessionIdentity, detailHost
 
   // Consent is evidence about these owners and drafts, never an early discard.
   // The opaque handle is single-use; even commit re-inspects pending commands.
-  async function prepareDeparture(options = {}) {
+  async function prepareDeparture(options = {}, { origin, searchIsCurrent } = {}) {
     beforeDeparture();
     options = { ...options };
     const source = context, ticket = generation, actor = sessionIdentity.actor(), revision = ++departureRevision;
     const inspections = inspect(options);
     let committed = false;
-    const isCurrent = () => !disposed && !committed && revision === departureRevision && generation === ticket && context === source && sessionIdentity.actor() === actor;
+    const isCurrent = () => !disposed && !committed && revision === departureRevision && generation === ticket &&
+      context === source && sessionIdentity.actor() === actor && (!origin || router.isCurrent(origin)) &&
+      (!searchIsCurrent || searchIsCurrent());
+    if (origin && !router.isCurrent(origin)) {
+      // The mounted view still owns the return entry during Back or Forward.
+      // Recover it before preparing the link, even if opening fails or is cancelled.
+      reads.begin('route').abort();
+      await router.reject();
+    }
     let permission = await gather(inspections, options, isCurrent), accepted = inspections;
     if (!permission || !isCurrent()) return null;
     async function revalidate() {
@@ -409,14 +417,13 @@ export function createNavigationController({ router, sessionIdentity, detailHost
     return { refreshed: titles && copies, isCurrent: completion.isCurrent };
   }
 
+  function pushesDetail(options) {
+    return options.history === 'push' || options.fromRecent;
+  }
   async function beforeDetailOpen(options) {
     if (disposed || !sessionIdentity.actor() || router.busy()) return null;
-    const departure = await prepareDeparture(options.authoritativeRefresh ? { request: false, copy: false } : {});
-    if (!departure || options.searchIsCurrent && !options.searchIsCurrent()) return null;
-    const isCurrent = () => departure.isCurrent() && (!options.searchIsCurrent || options.searchIsCurrent());
-    return { isCurrent,
-      revalidate: async () => isCurrent() && await departure.revalidate() && isCurrent(),
-      commit: () => isCurrent() && departure.commit() };
+    return prepareDeparture(options.authoritativeRefresh ? { request: false, copy: false } : {},
+      { origin: pushesDetail(options) ? router.snapshot() : null, searchIsCurrent: options.searchIsCurrent });
   }
   async function alignTitle(request, options, owner, departure) {
     if (!departure?.isCurrent() || !sessionIdentity.isCurrent(owner)) return null;
@@ -455,7 +462,7 @@ export function createNavigationController({ router, sessionIdentity, detailHost
     };
   }
   function detailOpened(request, copy, options) {
-    if (options.history === 'push' || options.fromRecent) router.pushRequest(request.id, copy ? 'additional_copies' : request.status,
+    if (pushesDetail(options)) router.pushRequest(request.id, copy ? 'additional_copies' : request.status,
       { scope: context.scope, copyStatus: context.additionalCopyStatus });
     else router.replaceRequest(request.id, copy, { scope: context.scope, copyStatus: context.additionalCopyStatus }, copy ? 'additional_copies' : context.status);
     router.remember();

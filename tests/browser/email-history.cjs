@@ -132,30 +132,48 @@ async function main() {
 
   async function holdRead(page, pathname, method = 'GET') {
     const arrived = createGate(), held = createGate(), done = createGate();
-    const match = url => url.origin === origin && url.pathname === pathname;
+    let request, failure;
+    // Intercept only the first read. Keep the handler registered until
+    // fulfillment so Playwright cannot continue a different held route.
+    const match = url => !request && url.origin === origin && url.pathname === pathname;
     await page.route(match, async route => {
-      assert.equal(route.request().method(), method);
-      const response = await route.fetch();
-      assert.equal(response.status(), 200);
-      arrived.release();
-      await held.promise;
-      try { await route.fulfill({ response }); }
-      finally { done.release(); }
+      request = route.request();
+      try {
+        assert.equal(request.method(), method);
+        const response = await route.fetch();
+        assert.equal(response.status(), 200);
+        arrived.release();
+        await held.promise;
+        await route.fulfill({ response });
+      } catch (error) {
+        failure = error;
+      } finally {
+        arrived.release();
+        done.release();
+      }
     });
     return {
-      reached: () => waitForGate(arrived.promise, pathname),
-      async release() {
+      async reached() {
+        await waitForGate(arrived.promise, pathname);
+        if (failure) throw failure;
+      },
+      async release({ cancelled = false } = {}) {
+        const aborted = cancelled && !request.failure()
+          ? page.waitForEvent('requestfailed', entry => entry === request) : null;
         held.release();
-        await waitForGate(done.promise, pathname);
+        await Promise.all([waitForGate(done.promise, pathname), aborted]);
         await page.unroute(match);
+        if (failure) throw failure;
+        if (cancelled) assert.match(request.failure()?.errorText || '', /ERR_ABORTED/);
       }
     };
   }
 
   async function readAfter(page, action, predicate = () => true, expectedStatus = 200) {
-    const responsePromise = page.waitForResponse(response => listResponse(response) && predicate(new URL(response.url()), searchTerm(response.request())));
-    await action();
-    const response = await responsePromise;
+    const [response] = await Promise.all([
+      page.waitForResponse(item => listResponse(item) && predicate(new URL(item.url()), searchTerm(item.request()))),
+      action()
+    ]);
     const data = await response.json();
     assert.equal(response.status(), expectedStatus, JSON.stringify(data));
     await waitSettled(page);
@@ -643,11 +661,9 @@ async function main() {
       if (transfer) {
         assert.ok(await panel.getByRole('link').evaluate(node =>
           node === document.activeElement && node.getAttribute('aria-disabled') === 'true'));
-        const cancelled = adminPage.waitForEvent('requestfailed', request => new URL(request.url()).pathname === titlePath);
         await adminPage.keyboard.press('Escape');
         await panel.waitFor({ state: 'hidden' });
-        await transfer.release();
-        await cancelled;
+        await transfer.release({ cancelled: true });
         assert.equal(await adminPage.locator('#request-dialog[open]').count(), 0);
         assert.equal(new URL(adminPage.url()).searchParams.has('request'), false);
       }
@@ -832,6 +848,42 @@ async function main() {
       assert.equal(await focusedReference(), operation);
     }
     report.races.supersededBack = true;
+
+    // Even when the link and the pending Back name the same request, only
+    // the link belongs to this page of Email results.
+    await adminPage.locator(`[data-email-reference="${operation}"]`).press('Enter');
+    await panel.getByRole('link').press('Enter');
+    await adminPage.locator('#request-' + expected.requestId + '-activity-tab').click();
+    await readAfter(adminPage, () => openActivityOperation(operation),
+      url => url.searchParams.get('reference') === operation);
+    await readAfter(adminPage, () => adminPage.locator('#email-reference-clear').click());
+    await readAfter(adminPage, () => adminPage.locator('#email-status').selectOption('failed'));
+    await readAfter(adminPage, () => input.fill(address));
+    const sourcePage = await nextPage(adminPage, 2);
+    assert.deepEqual(sourcePage.items.map(item => item.id), retained.items.map(item => item.id));
+    const originEntry = await adminPage.evaluate(() => ({ index: history.state.asapStaff.index,
+      path: location.pathname + location.search + location.hash }));
+    await opener.press('Enter');
+    await panel.getByText('Email details loaded.').waitFor();
+    const displaced = await holdRead(adminPage, titlePath);
+    await adminPage.goBack({ waitUntil: 'commit' });
+    await displaced.reached();
+    await assertPageState(adminPage, sourcePage, 2);
+    await Promise.all([
+      adminPage.waitForRequest(entry => new URL(entry.url()).pathname === titlePath),
+      panel.getByRole('link', { name: `Open request #${expected.requestId}` }).press('Enter')
+    ]);
+    await displaced.release({ cancelled: true });
+    await adminPage.locator('#request-dialog[open]').waitFor();
+    assert.deepEqual(await adminPage.evaluate(() => history.state.asapStaff.detailOrigin), originEntry);
+    const linkedReturn = await readAfter(adminPage, () => adminPage.goBack());
+    assert.equal(searchTerm(linkedReturn.response.request()), address);
+    assert.equal(linkedReturn.query.get('status'), 'failed');
+    await assertPageState(adminPage, linkedReturn.data, 2);
+    assert.deepEqual(linkedReturn.data.items, sourcePage.items);
+    assert.equal(await input.inputValue(), address);
+    assert.equal(await adminPage.evaluate(() => document.activeElement.id), 'operations-title');
+    report.races.linkDuringBack = true;
 
     const extension = path.join(__dirname, 'native-zoom-extension');
     const zoomContext = await chromium.launchPersistentContext(path.join(artifacts, 'native-zoom-profile'), {

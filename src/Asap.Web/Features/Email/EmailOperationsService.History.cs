@@ -354,11 +354,12 @@ public sealed partial class EmailOperationsService
         }).SingleAsync(cancellationToken);
         var events = await context.EmailDeliveryEvents.Where(item => item.EmailOutboxId == id)
             .Select(item => new { item.LocalEventKey, item.EventType, item.ProviderMessageId, item.ReceivedUtc,
-                HasProviderEvidence = item.ProviderEventId != null && item.ProviderEventId != "" }).ToArrayAsync(cancellationToken);
+                item.ProviderEventId, item.DeliveryMode }).ToArrayAsync(cancellationToken);
         var provider = message.ProviderMessageId;
         var delivery = operation.Status == "sent" && operation.DeliveryMode == "postmark" &&
             !string.IsNullOrWhiteSpace(provider) && !provider.StartsWith("file:", StringComparison.OrdinalIgnoreCase)
-            ? events.Where(item => item.EventType == "delivered" && item.HasProviderEvidence && item.ProviderMessageId == provider)
+            ? events.Where(item => item.EventType == "delivered" && !string.IsNullOrWhiteSpace(item.ProviderEventId) &&
+                item.ProviderMessageId == provider && item.DeliveryMode is null or "postmark")
                 .Min(item => (DateTime?)item.ReceivedUtc) : null;
         return new
         {

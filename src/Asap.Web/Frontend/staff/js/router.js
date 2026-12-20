@@ -64,7 +64,7 @@ export function parseStaffRoute(href) {
 
 export function createRouter() {
   let accepted = null;
-  let restoring = false;
+  let restoring = null;
   let closing = false;
   let closingOrigin = null;
   const events = new window.AbortController();
@@ -106,7 +106,18 @@ export function createRouter() {
       return true;
     }
     window.history.replaceState(snapshot.state, '', snapshot.href);
+    pendingOperations.delete(currentEntry());
     return false;
+  }
+
+  function reject() {
+    if (!restoring && accepted && restoreStaffHistory(accepted)) restoring = Promise.withResolvers();
+    return restoring?.promise;
+  }
+
+  function finishRestore() {
+    restoring?.resolve();
+    restoring = null;
   }
 
   function writeHistory(path, replace = false, detailOrigin = null) {
@@ -190,6 +201,9 @@ export function createRouter() {
     const current = window.history.state?.asapStaff, prior = snapshot.state?.asapStaff;
     return current?.session === prior?.session && current?.index === prior?.index;
   }
+  function isCurrent(snapshot) {
+    return snapshot === accepted && atEntry(snapshot) && window.location.href === snapshot.href;
+  }
   function replaceAcceptedQueue(stage, context) {
     const source = accepted || staffHistorySnapshot();
     const route = parseStaffRoute(source.href);
@@ -212,8 +226,8 @@ export function createRouter() {
     snapshot: () => accepted,
     remember,
     replaceAcceptedQueue,
-    busy: () => restoring || closing,
-    reject() { if (accepted) restoring = restoreStaffHistory(accepted); },
+    busy: () => Boolean(restoring) || closing,
+    isCurrent, reject,
     closeDetail(stage, context) {
       closingOrigin = window.history.state?.asapStaff?.detailOrigin || null;
       closing = closeDetailHistory(stage, context);
@@ -246,13 +260,8 @@ export function createRouter() {
           pendingOperations.delete(entry);
         }
         if (restoring) {
-          const current = window.history.state?.asapStaff;
-          const target = accepted?.state?.asapStaff;
-          if (current?.session !== target?.session || current?.index !== target?.index || window.location.href !== accepted?.href) {
-            restoring = restoreStaffHistory(accepted);
-            return;
-          }
-          restoring = false;
+          if (!isCurrent(accepted) && restoreStaffHistory(accepted)) return;
+          finishRestore();
           return;
         }
         if (closing) {
@@ -270,6 +279,6 @@ export function createRouter() {
         if (requestedStatusFromUrl() === 'settings' && !restoring && accepted?.href !== window.location.href) void onTraversal();
       }, { signal: events.signal });
     },
-    dispose() { events.abort(); entries.length = 0; }
+    dispose() { events.abort(); finishRestore(); entries.length = 0; }
   };
 }

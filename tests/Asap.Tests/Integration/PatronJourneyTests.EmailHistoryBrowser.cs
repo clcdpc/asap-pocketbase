@@ -214,6 +214,7 @@ public sealed partial class PatronJourneyTests
             Assert.IsTrue(races.GetProperty("directScopeDenied").GetBoolean());
             Assert.IsTrue(races.GetProperty("unrelatedBaselineScopeVerified").GetBoolean());
             Assert.IsTrue(races.GetProperty("privateSearchAndReturn").GetBoolean());
+            Assert.IsTrue(races.GetProperty("linkDuringBack").GetBoolean());
             Assert.AreEqual(2, result.GetProperty("nativeZoom").GetProperty("zoom").GetInt32());
             var nativeCapture = result.GetProperty("states").EnumerateArray()
                 .Single(item => item.GetProperty("name").GetString() == "email-history-native-200").GetProperty("capture");

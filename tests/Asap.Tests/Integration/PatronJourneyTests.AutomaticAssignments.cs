@@ -584,15 +584,15 @@ public sealed partial class PatronJourneyTests
                     Assert.IsTrue(updates.All(entry => entry.IntendedRecipient == row.ToAddress && entry.OperationsScope == "2"));
                     Assert.IsFalse(item.RecipientRestricted);
                     Assert.AreEqual(row.ToAddress, item.IntendedRecipient);
-                    var listed = JsonSerializer.SerializeToElement(item);
+                    var listed = JsonSerializer.SerializeToElement(item, JsonSerializerOptions.Web);
                     Assert.IsFalse(listed.GetRawText().Contains(row.RecipientAuthenticationEmail!, StringComparison.OrdinalIgnoreCase));
-                    Assert.IsFalse(listed.TryGetProperty("Subject", out _));
-                    Assert.IsFalse(listed.TryGetProperty("BodyText", out _));
-                    Assert.IsFalse(listed.TryGetProperty("BodyHtml", out _));
-                    Assert.IsFalse(listed.TryGetProperty("Preview", out _));
+                    foreach (var field in new[] { "subject", "bodyText", "bodyHtml", "preview" })
+                    {
+                        Assert.IsFalse(listed.TryGetProperty(field, out _), field);
+                    }
                     var retained = await operations.DetailAsync(admin, LibraryScope.ForLibrary(2), reference, token);
                     Assert.AreEqual("ok", retained.Code);
-                    var data = JsonSerializer.SerializeToElement(retained.Data);
+                    var data = JsonSerializer.SerializeToElement(retained.Data, JsonSerializerOptions.Web);
                     Assert.AreEqual(listed.GetRawText(), data.GetProperty("operation").GetRawText());
                     Assert.AreEqual(row.Subject, data.GetProperty("subject").GetString());
                     Assert.AreEqual(row.BodyText, data.GetProperty("preview").GetString());
