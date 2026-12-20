@@ -7,7 +7,7 @@ const path = require('node:path');
 const { chromium } = require('playwright');
 const { decideConfirmation, rejectNativeDialogs } = require('./confirmation.cjs');
 
-const requiredScenarios = ['actualSuppression', 'sourceAndTickOrdering', 'safeText', 'activityRetention',
+const requiredScenarios = ['groupedExamples', 'actualSuppression', 'sourceAndTickOrdering', 'safeText', 'activityRetention',
   'loadingErrorReload', 'exactOlderReference', 'clearReference', 'referenceOnlyStaff', 'unauthorizedReferenceDenied',
   'dirtyCancelKeepsDraft', 'dirtyDiscardNavigates', 'testRecoveryUnchanged', 'staleDetailRetired',
   'sessionEpochRetired', 'focusMovementPreserved', 'noNotesContamination'];
@@ -178,10 +178,33 @@ async function main() {
     return { body, json };
   }
 
+  async function expandActivity(page) {
+    assert.equal(await activity(page).locator('details[open]').count(), 0);
+    for (const toggle of await activity(page).locator('summary').all()) {
+      await toggle.press('Enter');
+      assert.equal(await toggle.evaluate(node => node.parentElement.open), true);
+    }
+  }
+
+  async function assertOrdering(page) {
+    const expected = fixture.expectedActivity.superAdmin;
+    const ordered = new Map();
+    for (const entry of [...expected].reverse()) {
+      const key = entry.email?.messageKind === 'new_patron_request' ? 'subscribers'
+        : entry.email ? 'mail-' + entry.email.operationReference : 'request-' + entry.id;
+      if (!ordered.has(key)) ordered.set(key, []);
+      ordered.get(key).push(`${entry.source}:${entry.id}`);
+    }
+    const groups = await activityRows(page).evaluateAll(rows => rows.map(row => row.dataset.activityId
+      ? [row.dataset.activityId] : [...row.querySelectorAll('[data-activity-id]')].map(item => item.dataset.activityId).sort()));
+    assert.deepEqual(groups, [...ordered.values()].map(ids => ids.sort()),
+      'Top-level order follows the latest source, retaining SQL ticks, exact references and every member.');
+  }
+
   async function assertActivity(page, profile = 'superAdmin') {
     const expected = fixture.expectedActivity[profile];
-    assert.deepEqual(await activityRows(page).evaluateAll(rows => rows.map(row => row.dataset.activityId)),
-      fixture.expectedDisplayOrdering, `${profile}: display reverses authoritative SQL chronology across sources and exact IDs`);
+    await assertOrdering(page);
+    await expandActivity(page);
     assert.deepEqual(expected.map(item => `${item.source}:${item.id}`), fixture.expectedApiOrdering);
     assert.deepEqual([...fixture.expectedApiOrdering].reverse(), fixture.expectedDisplayOrdering);
     assert.equal(new Set(fixture.expectedDisplayOrdering).size, fixture.expectedDisplayOrdering.length);
@@ -206,8 +229,14 @@ async function main() {
       const labels = { transition: 'Recorded', created: 'Created', last_attempt: 'Last attempt', sent: 'Sent', suppressed: 'Suppressed', recorded: 'Recorded' };
       assert.ok((await row.locator('.request-email-recorded-time').textContent()).startsWith(`${labels[email.timestampKind]}: `));
       assert.equal(await row.locator('.request-email-history-note').count(), email.isRecordedSummary ? 1 : 0);
-      assert.equal(await row.locator('.request-email-reference code').textContent(), email.operationReference);
-      assert.equal(await row.locator('.request-email-reference-link').count(), email.operationsScope ? 1 : 0);
+      const operation = activity(page).locator(`[data-operation-reference="${email.operationReference}"]`);
+      assert.equal(await operation.count(), 1);
+      assert.equal(await operation.locator('.request-email-reference code').textContent(), email.operationReference);
+      assert.equal(await operation.locator('.request-email-reference-link').count(), email.operationsScope ? 1 : 0);
+      const history = expected.filter(item => item.email?.operationReference === email.operationReference);
+      assert.deepEqual(await operation.locator('[data-activity-id]').evaluateAll(nodes => nodes.map(node => node.dataset.activityId)),
+        history.map(item => `${item.source}:${item.id}`));
+      assert.equal(await row.isVisible(), true);
       if (email.outcome === 'provider_accepted') assert.match(email.outcomeLabel, /delivery unconfirmed/i);
       if (email.outcome === 'captured') {
         assert.match(email.outcomeLabel, /captured to file; no live email sent/i);
@@ -225,7 +254,7 @@ async function main() {
   async function revealActivityFocus(page, name) {
     const entry = fixture.expectedActivity.superAdmin.find(item => item.email?.operationReference === fixture.references.confirmation);
     assert.equal(entry.email.operationsScope, fixture.library);
-    const card = activity(page).locator(`[data-activity-id="${entry.source}:${entry.id}"]`);
+    const card = activity(page).locator(`[data-operation-reference="${entry.email.operationReference}"]`);
     const link = card.getByRole('button', { name: `Open email operation ${entry.email.operationReference}`, exact: true });
     const tab = page.locator(`#request-${primary}-activity-tab`);
     const pane = requestDialog(page).locator('.request-middle');
@@ -246,7 +275,8 @@ async function main() {
     assert.equal(await link.evaluate(node => document.activeElement === node), true, `${name}: Tab reaches the authorized exact reference.`);
     await twoFrames(page);
     const proof = await link.evaluate((node, scroll) => {
-      const pane = node.closest('.request-middle'), card = node.closest('.request-activity-email');
+      const pane = node.closest('.request-middle'), card = node.closest('.request-email-operation');
+      const update = card.querySelector('.request-activity-email');
       const bounds = element => {
         const rect = element.getBoundingClientRect();
         return { left: rect.left, top: rect.top, right: rect.right, bottom: rect.bottom, width: rect.width, height: rect.height };
@@ -266,7 +296,7 @@ async function main() {
       const x = (referenceBounds.left + referenceBounds.right) / 2, y = (referenceBounds.top + referenceBounds.bottom) / 2;
       const hit = document.elementFromPoint(x, y);
       return { ...scroll, viewport, operationReference: card.querySelector('.request-email-reference code').textContent,
-        activityId: card.dataset.activityId, messageType: card.querySelector(':scope > strong').textContent,
+        activityId: update.dataset.activityId, messageType: update.querySelector(':scope > strong').textContent,
         outcome: card.querySelector('.request-email-outcome').textContent,
         pane: { bounds: paneBounds, port, visible: visiblePane, scrollTop: pane.scrollTop,
           scrollHeight: pane.scrollHeight, clientHeight: pane.clientHeight, overflowY: getComputedStyle(pane).overflowY },
@@ -439,7 +469,7 @@ async function main() {
     assert.equal(suppression.email.isRecordedSummary, false);
     assert.equal(api.json.status, 'suggestion');
     report.scenarios.actualSuppression = true;
-    const collision = await activityRows(page).evaluateAll((rows, id) => rows.filter(row => row.dataset.eventId === id).map(row => row.dataset.source), fixture.collisionId);
+    const collision = await activity(page).locator('[data-event-id]').evaluateAll((rows, id) => rows.filter(row => row.dataset.eventId === id).map(row => row.dataset.source), fixture.collisionId);
     assert.ok(collision.includes('email_event') && collision.includes('request_event'));
     const precision = fixture.expectedActivity.superAdmin.filter(item => item.created.includes('.123456'));
     assert.ok(precision.some(item => item.created.includes('.1234562')) && precision.some(item => item.created.includes('.1234561')));
@@ -531,7 +561,7 @@ async function main() {
       await page.setViewportSize({ width, height: width === 1280 ? 720 : 900 });
       await page.emulateMedia({ colorScheme: theme });
       await twoFrames(page);
-      assert.deepEqual(await activityRows(page).evaluateAll(rows => rows.map(row => row.dataset.activityId)), fixture.expectedDisplayOrdering);
+      await assertOrdering(page);
       assert.equal(await page.locator(`#request-${primary}-activity-tab`).getAttribute('aria-selected'), 'true');
       await scan(page, `${theme}-${width}`, { mobile: width === 390, desktop: width === 1280 });
       assert.deepEqual(await recoveryIdentity(page), retained);
@@ -572,7 +602,7 @@ async function main() {
     report.scenarios.staleDetailRetired = true;
     await stale.dispose();
 
-    await closeRequest(page); await openRequest(page);
+    await closeRequest(page); await openRequest(page); await expandActivity(page);
     const oldDocument = await page.evaluate(() => window.__emailActivityDocument);
     const retiredRead = await holdRealRead(page, isExactReference(fixture.references.confirmation), 'same-identity-reload-retirement');
     try {
@@ -628,6 +658,61 @@ async function main() {
     assert.equal(await foreignPage.locator('.request-activity-email').count(), 0);
     report.scenarios.unauthorizedReferenceDenied = true;
 
+    for (const example of fixture.grouped) {
+      const closed = example.status === 'closed', width = closed ? 390 : 1280;
+      const { page: examplePage, context: exampleContext } = await newPage('superAdmin', { width, theme: closed ? 'dark' : 'light' });
+      const url = new URL(queueUrl(example.id));
+      url.searchParams.set('stage', example.status);
+      await examplePage.goto(url.href, { waitUntil: 'networkidle' });
+      await showActivity(examplePage, example.id);
+      const panel = activity(examplePage);
+      const summaries = panel.locator('.request-activity-group > summary');
+      assert.equal(await summaries.count(), closed ? 4 : 3);
+      assert.equal(await panel.locator('details[open]').count(), 0);
+      assert.equal(await panel.locator('.request-activity-count').innerText(), closed ? '4 entries · 36 updates' : '3 entries · 30 updates');
+      const submission = summaries.filter({ hasText: 'Suggestion submitted' });
+      assert.match(await submission.innerText(), closed ? /By Alex Smith on behalf of patron/ : /By patron/);
+      assert.match(await submission.innerText(), /Auto-claimed by Alex Smith/);
+      const subscribers = summaries.filter({ hasText: 'New request notifications' });
+      assert.match(await subscribers.innerText(), /6 recipients[\s\S]*24 updates[\s\S]*6 of 6 accepted by Postmark, delivery unconfirmed/i);
+      assert.match(await summaries.filter({ hasText: 'Patron confirmation' }).innerText(), /1 recipient[\s\S]*4 updates/);
+      if (closed) {
+        assert.match(await summaries.filter({ hasText: 'Request rejected and closed' }).innerText(),
+          /Out of print[\s\S]*Alex Smith[\s\S]*6 updates[\s\S]*Patron rejection email[\s\S]*delivery unconfirmed/);
+      }
+      // Walk from the selected tab without programmatic focus or pointer activation.
+      for (let i = 0; i < 15 && !await subscribers.evaluate(node => node === document.activeElement); i++) {
+        await examplePage.keyboard.press('Tab');
+      }
+      const focused = node => node === document.activeElement && node.matches(':focus-visible') && parseFloat(getComputedStyle(node).outlineWidth) > 0;
+      assert.equal(await subscribers.evaluate(focused), true);
+      await examplePage.keyboard.press('Enter');
+      await examplePage.keyboard.press('Tab');
+      const firstOperation = panel.locator('.request-email-operation > summary:visible').first();
+      assert.equal(await firstOperation.evaluate(focused), true);
+      await examplePage.keyboard.press('Space');
+      assert.equal(await panel.locator('details[open]').count(), 2);
+      await examplePage.keyboard.press('Escape');
+      assert.equal(await firstOperation.evaluate(focused), true);
+      assert.equal(await panel.locator('details[open]').count(), 1);
+      await examplePage.keyboard.press('Escape');
+      assert.equal(await subscribers.evaluate(focused), true);
+      await expandActivity(examplePage);
+      const ids = await panel.locator('[data-activity-id]').evaluateAll(nodes => nodes.map(node => node.dataset.activityId));
+      assert.deepEqual(ids.sort(), example.activity.map(entry => `${entry.source}:${entry.id}`).sort());
+      assert.equal(await panel.locator('.request-email-reference-link:visible').count(), closed ? 8 : 7);
+      for (const operation of await panel.locator('.request-email-operation').all()) {
+        const reference = await operation.getAttribute('data-operation-reference');
+        const evidence = example.activity.filter(entry => entry.email?.operationReference === reference);
+        assert.deepEqual(evidence.map(entry => entry.email.outcome), ['queued', 'claimed', 'send_intent', 'provider_accepted']);
+        assert.deepEqual(await operation.locator('[data-event-id]:visible').evaluateAll(nodes => nodes.map(node => node.dataset.eventId)),
+          evidence.map(entry => entry.id));
+        assert.ok((await operation.locator('summary').innerText()).includes(evidence[0].email.intendedRecipient));
+      }
+      await scan(examplePage, 'grouped-' + example.status);
+      await exampleContext.close();
+    }
+    report.scenarios.groupedExamples = true;
     const extension = path.join(__dirname, 'native-zoom-extension');
     const zoomContext = await chromium.launchPersistentContext(path.join(artifacts, 'native-zoom-profile'), {
       channel: 'chromium', headless: true, viewport: null, locale: 'en-US', timezoneId: 'America/New_York',
@@ -637,6 +722,7 @@ async function main() {
     await configureContext(zoomContext);
     const zoomPage = zoomContext.pages()[0] || await zoomContext.newPage(); watch(zoomPage);
     await zoomPage.goto(queueUrl(primary), { waitUntil: 'networkidle' }); await showActivity(zoomPage);
+    await expandActivity(zoomPage);
     const worker = zoomContext.serviceWorkers()[0] || await zoomContext.waitForEvent('serviceworker', { timeout: 10000 });
     const initialRatio = await zoomPage.evaluate(() => devicePixelRatio);
     const zoom = await worker.evaluate(async appOrigin => {

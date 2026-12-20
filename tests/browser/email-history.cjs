@@ -743,6 +743,14 @@ async function main() {
     assert.doesNotMatch(await adminPage.evaluate(() => JSON.stringify([location.href, history.state, sessionStorage, localStorage])),
       /private-recipient|history\.reader|emailSearch/);
 
+    async function openActivityOperation(reference) {
+      const operation = adminPage.locator(`#request-dialog [data-operation-reference="${reference}"]`);
+      const group = adminPage.locator('.request-activity-group').filter({ has: adminPage.locator(`[data-operation-reference="${reference}"]`) });
+      await group.locator(':scope > summary').click();
+      await operation.locator(':scope > summary').click();
+      await operation.getByRole('button', { name: 'Open email operation ' + reference, exact: true }).click();
+    }
+
     // A related request can open a different operation through Activity. That
     // exact reference belongs to the nested entry, even after multiple returns.
     await readAfter(adminPage, () => adminPage.locator('#email-search').fill(address));
@@ -751,8 +759,7 @@ async function main() {
     await adminPage.locator('#request-dialog[open]').waitFor();
     await adminPage.locator('#request-' + expected.requestId + '-activity-tab').click();
     const other = original.items[1].id;
-    const nested = await readAfter(adminPage, () => adminPage.getByRole('button',
-      { name: 'Open email operation ' + other, exact: true }).first().click(),
+    const nested = await readAfter(adminPage, () => openActivityOperation(other),
       url => url.searchParams.get('reference') === other);
     assert.deepEqual(nested.data.items.map(item => item.id), [other]);
     assert.equal(searchTerm(nested.response.request()), null);
@@ -780,8 +787,7 @@ async function main() {
       await panel.getByRole('link', { name: `Open request #${expected.requestId}` }).click();
       await adminPage.locator('#request-dialog[open]').waitFor();
       await adminPage.locator('#request-' + expected.requestId + '-activity-tab').click();
-      await readAfter(adminPage, () => adminPage.getByRole('button',
-        { name: 'Open email operation ' + operation, exact: true }).first().click(),
+      await readAfter(adminPage, () => openActivityOperation(operation),
         url => url.searchParams.get('reference') === operation);
       const all = await readAfter(adminPage, () => adminPage.locator('#email-reference-clear').click());
       assert.equal(all.data.count, 528);

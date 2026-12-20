@@ -15,7 +15,7 @@ const { JSDOM } = require('jsdom');
   try {
     global.window = dom.window;
     global.document = dom.window.document;
-    const { PLACEHOLDERS, supportedPlaceholderKeys: supported, exampleTemplateText: example, createEmailTemplatePlaceholders } =
+    const { PLACEHOLDERS, supportedPlaceholderKeys: supported, createEmailTemplatePlaceholders } =
       await import(pathToFileURL(path.join(temporary, 'helper.mjs')).href);
     const keys = ['name', 'title', 'author', 'format', 'barcode', 'firstName', 'lastName'];
     const rejectionKeys = [...keys, 'libraryName', 'requestId', 'submissionDate', 'patronPortalUrl'];
@@ -25,7 +25,6 @@ const { JSDOM } = require('jsdom');
     const catalog = { suggestion_submitted: [...purchase, 'identifier', 'publication'], purchase_approved: purchase,
       already_owned_pending: owned, already_owned_closed: owned, rejected: rejectionKeys, hold_placed: holdKeys };
     const supportedPlaceholderKeys = (key, usage) => supported(key, usage, catalog);
-    const exampleTemplateText = (text, key, usage) => example(text, key, usage, catalog);
     assert.deepEqual(PLACEHOLDERS.map(item => item.key), [...holdKeys, 'autoHold', 'preferredPickupLocation', 'identifier', 'publication']);
     for (const key of Object.keys(catalog)) {
       assert.deepEqual(supportedPlaceholderKeys(key, 'builtin'), catalog[key]);
@@ -36,17 +35,7 @@ const { JSDOM } = require('jsdom');
     assert.deepEqual(supportedPlaceholderKeys('hold_placed', 'builtin'), holdKeys);
     assert.deepEqual(supportedPlaceholderKeys('hold_placed', 'additional'), []);
     assert.deepEqual(supportedPlaceholderKeys('unknown', 'additional'), []);
-    assert.equal(exampleTemplateText('{{name}}\n{{title}} {{unknown}} {{Title}}', 'suggestion_submitted', 'builtin'),
-      'Alex Reader\nExample title {{unknown}} {{Title}}');
-    assert.equal(exampleTemplateText('{{name}} {{title}}', 'rejection:timeout', 'additional'), 'Alex Reader Example title');
-    assert.equal(exampleTemplateText('{{libraryName}} #{{requestId}} {{submissionDate}} {{patronPortalUrl}}', 'rejected', 'builtin'),
-      'Library Two #9007199254740993 November 5, 2026 https://example.org/patron/?libraryOrgId=2');
-    assert.equal(exampleTemplateText('{{title}} {{pickupLocation}} {{maskedBarcode}}', 'hold_placed', 'builtin'),
-      'Example title North Branch ••••0000');
-    assert.equal(exampleTemplateText('{{pickupLocation}} {{maskedBarcode}}', 'rejected', 'builtin'),
-      '{{pickupLocation}} {{maskedBarcode}}');
-    assert.equal(exampleTemplateText('{{autoHold}} {{preferredPickupLocation}} {{identifier}} {{publication}} {{pickupLocation}}',
-      'suggestion_submitted', 'builtin'), 'Yes South Branch 012345678X Coming soon {{pickupLocation}}');
+    for (const field of PLACEHOLDERS) assert.ok(field.example, field.key);
     const root = document.getElementById('settings-view');
     const panel = document.getElementById('settings-templates');
     root.hidden = false;
@@ -55,7 +44,21 @@ const { JSDOM } = require('jsdom');
     panel.hidden = false;
     let generation = 0, scope = 'system', actor = '1', active = true, inputCount = 0;
     const context = () => `${generation}/${scope}/${actor}`;
-    const helper = createEmailTemplatePlaceholders({ root, panel,
+    const render = async ({ templateKey, subject, body }) => {
+      if (templateKey === 'hold_placed') {
+        assert.equal(subject, 'Hold {{maskedBarcode}}');
+        return { subject: 'Hold ••••0000', bodyText: '', bodyHtml: '' };
+      }
+      assert.equal(body, '<img src=x onerror=alert(1)>\n{{name}} {{unknown}}');
+      return { subject: '', bodyText: '<img src=x onerror=alert(1)>\nAlex Reader {{unknown}}',
+        bodyHtml: '&lt;img src=x onerror=alert(1)&gt;<br>Alex Reader {{unknown}}' };
+    };
+    const rendered = async control => {
+      for (let i = 0; i < 100 && !owner(control).querySelector('.settings-template-delivered-html'); i++) {
+        await new Promise(resolve => setTimeout(resolve, 10));
+      }
+    };
+    const helper = createEmailTemplatePlaceholders({ root, panel, renderEmail: render,
       listen: (target, name, callback, capture) => target.addEventListener(name, callback, capture),
       captureContext: context, isContextCurrent: captured => captured === context(), isActive: () => active });
     panel.addEventListener('input', () => inputCount++);
@@ -105,7 +108,9 @@ const { JSDOM } = require('jsdom');
     assert.equal(body.value, 'First\n{{name}} & é', 'A contextual field owns insertion despite stale events elsewhere.');
     body.value = '<img src=x onerror=alert(1)>\n{{name}} {{unknown}}';
     body.dispatchEvent(new window.Event('input', { bubbles: true }));
-    assert.equal(owner(body).querySelector('.settings-template-preview-body').textContent,
+    await rendered(body);
+    assert.match(owner(body).querySelector('.settings-template-preview-diagnostics').textContent, /Body: .*{{unknown}}/);
+    assert.equal(owner(body).querySelector('.settings-template-delivered-text').textContent,
       '<img src=x onerror=alert(1)>\nAlex Reader {{unknown}}');
     assert.equal(owner(body).querySelector('.settings-template-preview img'), null, 'Preview uses text, never HTML.');
     assert.doesNotMatch(owner(body).querySelector('[data-template-toggle]').textContent, /\{\{unknown\}\}/);
@@ -299,6 +304,7 @@ const { JSDOM } = require('jsdom');
     assert.doesNotMatch(owner(hold).querySelector('.settings-template-preview-note').textContent, /Editing preview only/);
     pick(hold, 'maskedBarcode');
     assert.equal(hold.value, 'Hold {{maskedBarcode}}');
+    await rendered(hold);
     assert.equal(owner(hold).querySelector('.settings-template-preview-subject').textContent, 'Hold ••••0000');
     open(subject);
     subject.value = ''; body.value = '';

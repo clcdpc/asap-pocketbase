@@ -67,6 +67,7 @@ async function flush() {
       submissionDate: ['Submission date', 'Original submission.', 'November 5, 2026'],
       taskCreatedDate: ['Task creation date', 'Task creation.', 'November 6, 2026'],
       assignmentDate: ['Assignment date', 'Current assignment.', 'November 7, 2026'],
+      assignmentStatus: ['Assignment status', 'Assignment at submission.', 'Auto-assigned to Casey Reed'],
       daysOpen: ['Days open', 'Local calendar days.', '2'],
       autoHold: ['Automatic hold requested', 'Preference.', 'Yes'],
       leapBibUrl: ['LEAP BIB URL', 'Verified record.', 'https://leap.example.org/record/123456'],
@@ -93,8 +94,10 @@ async function flush() {
     const staffDefinitionSeeds = [
       ['staff_title_assignment', 'Title request assigned', 'Sent when a staff member explicitly assigns a title request.',
         ['recipientName', 'actorName', 'assigneeName', 'libraryName', 'requestId', 'bibId', 'title', 'author', 'format', 'identifier', 'publication', 'submissionDate', 'assignmentDate', 'daysOpen', 'autoHold', 'leapBibUrl', 'researchLinks', 'requestUrl']],
-      ['staff_new_patron_request', 'New patron purchase request', 'Sent to subscribed staff who can view a newly submitted patron purchase request.',
-        ['recipientName', 'libraryName', 'requestId', 'title', 'author', 'format', 'identifier', 'publication', 'submissionDate', 'autoHold', 'researchLinks', 'requestUrl']],
+      ['staff_new_patron_request', 'New patron purchase request', 'Sent to subscribed staff unless they receive an automatic assignment email for the same submission.',
+        ['recipientName', 'libraryName', 'requestId', 'title', 'author', 'format', 'identifier', 'publication', 'submissionDate', 'researchLinks', 'requestUrl', 'autoHold', 'assignmentStatus']],
+      ['staff_automatic_assignment', 'Automatic assignment', 'Sent to opted-in staff when a format rule assigns them an active request.',
+        ['recipientName', 'libraryName', 'requestId', 'title', 'author', 'format', 'identifier', 'publication', 'submissionDate', 'researchLinks', 'requestUrl']],
       ['staff_purchase_reminder', 'Purchase reminder', 'Sent when staff request a reminder while recording a purchase.',
         ['recipientName', 'actorName', 'libraryName', 'requestId', 'bibId', 'title', 'author', 'format', 'identifier', 'publication', 'submissionDate', 'daysOpen', 'leapBibUrl', 'researchLinks', 'requestUrl']],
       ['staff_additional_copy_reminder', 'Additional-copy reminder', 'Sent when staff request a reminder after creating an additional-copy task.',
@@ -120,7 +123,7 @@ async function flush() {
       body: definition.templateKey === 'staff_additional_copy_reminder' ||
         definition.templateKey === 'staff_additional_copy_assignment'
         ? 'Task {{taskId}} for {{title}}. {{requestUrl}}'
-        : definition.templateKey === 'staff_new_patron_request'
+        : ['staff_new_patron_request', 'staff_automatic_assignment'].includes(definition.templateKey)
           ? 'Hello {{recipientName}}. {{title}} at {{libraryName}}. {{requestUrl}}'
         : definition.templateKey === 'staff_weekly_summary'
           ? '{{periodStart}}–{{periodEnd}}: {{submissionCount}}. {{submissionItems}} {{submissionQueueUrl}}\n' +
@@ -161,6 +164,26 @@ async function flush() {
         return response(200, { authenticated: true, antiforgeryToken: 'test-token' });
       }
       if (requestUrl.includes('/api/asap/staff/settings?orgId=system')) return response(200, data());
+      if (requestUrl === '/api/asap/staff/settings/email-preview' && options.method === 'POST') {
+        const draft = JSON.parse(options.body);
+        const weekly = draft.templateKey === 'staff_weekly_summary';
+        const url = 'https://staff.example.org/staff/';
+        const details = "1. Example title — O'Brien & D’Arcy\nView request: " + url +
+          '?request=9007199254740993&stage=suggestion&scope=2';
+        const workload = 'Mine: 1/0. Unassigned: 0/1. Ages: 12/0';
+        const link = url + '?request=9007199254740993&stage=suggestion&scope=2';
+        return response(200, weekly ? {
+          subject: 'Weekly action summary: Casey Staff',
+          bodyText: '2026-11-05–2026-11-11: 1. ' + details + ' ' + url + '?stage=submitted&scope=system\n' + workload,
+          bodyHtml: '2026-11-05&#x2013;2026-11-11: 1. 1. Example title &#x2014; O&#x27;Brien &amp; D&#x2019;Arcy<br>' +
+            '<a href="' + link.replaceAll('&', '&amp;') + '">View request 9007199254740993 in ASAP</a> ' +
+            '<a href="' + url + '?stage=submitted&amp;scope=system">View new submissions</a><br>' + workload
+        } : {
+          subject: 'Title request assigned: Casey Staff', bodyText: 'Hello Casey Staff. Morgan Staff — Example title ' + link,
+          bodyHtml: 'Hello Casey Staff. Morgan Staff &#x2014; Example title <a href="' +
+            link.replaceAll('&', '&amp;') + '">View request in ASAP</a>'
+        });
+      }
       if (requestUrl.endsWith('/api/asap/staff/users')) return response(200, { users: [] });
       if (requestUrl.endsWith('/api/asap/staff/organizations')) return response(200, organizationResponse);
       if (requestUrl.includes('/api/asap/staff/polaris/promotion-toms?')) {
@@ -631,12 +654,20 @@ async function flush() {
     const staffCard = document.querySelector('[data-template-key="staff_title_assignment"]');
     assert.equal(document.querySelector('[data-template-key="staff_weekly_summary"] .settings-template-event').textContent,
       staffTemplateDefinitions.find(item => item.templateKey === 'staff_weekly_summary').whenSent);
-    assert.match(document.querySelector('[data-template-key="staff_weekly_summary"] .settings-template-preview-body').textContent,
+    const preview = async card => {
+      for (let i = 0; i < 100 && !card.querySelector('.settings-template-delivered-text'); i++) {
+        await new Promise(resolve => setTimeout(resolve, 10));
+      }
+      return card.querySelector('.settings-template-delivered-text');
+    };
+    const weekly = document.querySelector('[data-template-key="staff_weekly_summary"]');
+    weekly.querySelector('[data-template-toggle]').click();
+    assert.match((await preview(weekly)).textContent,
       /Mine: 1\/0\. Unassigned: 0\/1\. Ages: 12\/0$/);
     const staffBody = document.getElementById('email-staff-title-assignment-body');
     const staffToggle = staffCard.querySelector('[data-template-toggle]');
     staffToggle.click();
-    const staffPreview = staffCard.querySelector('.settings-template-preview-body');
+    const staffPreview = await preview(staffCard);
     assert.match(staffPreview.textContent, /Casey Staff/);
     assert.match(staffPreview.textContent, /Morgan Staff/);
     assert.match(staffPreview.textContent, /https:\/\/staff\.example\.org\/staff\//);

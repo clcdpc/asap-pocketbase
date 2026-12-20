@@ -431,6 +431,8 @@ public sealed class EmailOutboxJobs(
                         THEN NULLIF(LTRIM(RTRIM(staff.[WeeklyActionSummaryEmail])), N'')
                     WHEN @addressKind = N'new_request' AND staff.[NewPatronRequestEmailEnabled] = 1
                         THEN staff.[NotificationEmail]
+                    WHEN @addressKind = N'automatic_assignment' AND staff.[AutomaticAssignmentEmailEnabled] = 1
+                        THEN staff.[NotificationEmail]
                     WHEN @addressKind = N'notification_email' THEN staff.[NotificationEmail]
                     ELSE NULL
                 END,
@@ -818,6 +820,8 @@ public sealed class EmailOutboxJobs(
                     WHEN @addressKind = N'weekly_summary_additional' AND staff.[WeeklyActionSummaryEnabled] = 1
                         THEN NULLIF(LTRIM(RTRIM(staff.[WeeklyActionSummaryEmail])), N'')
                     WHEN @addressKind = N'new_request' AND staff.[NewPatronRequestEmailEnabled] = 1
+                        THEN staff.[NotificationEmail]
+                    WHEN @addressKind = N'automatic_assignment' AND staff.[AutomaticAssignmentEmailEnabled] = 1
                         THEN staff.[NotificationEmail]
                     WHEN @addressKind = N'notification_email' THEN staff.[NotificationEmail]
                     ELSE NULL

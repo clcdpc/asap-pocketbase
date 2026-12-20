@@ -2,11 +2,16 @@
 
 const titleQueuePath = '/api/asap/staff/title-requests/queue';
 
+function isEmailPreview(request, origin) {
+  return request.method() === 'POST' && request.url() === origin + '/api/asap/staff/settings/email-preview';
+}
+
 function isReadRequest(request, origin) {
   if (['GET', 'HEAD', 'OPTIONS'].includes(request.method())) return true;
   const url = new URL(request.url());
-  return request.method() === 'POST' && ([titleQueuePath, '/api/asap/staff/search'].includes(url.pathname) ||
-    url.origin === origin && url.pathname === '/api/asap/staff/email-operations/search');
+  return isEmailPreview(request, origin) || request.method() === 'POST' &&
+    ([titleQueuePath, '/api/asap/staff/search'].includes(url.pathname) ||
+      url.origin === origin && url.pathname === '/api/asap/staff/email-operations/search');
 }
 
 async function readTitlePage(request, origin, query, token) {
@@ -20,4 +25,4 @@ async function readTitlePage(request, origin, query, token) {
   });
 }
 
-module.exports = { titleQueuePath, isReadRequest, readTitlePage };
+module.exports = { titleQueuePath, isReadRequest, isEmailPreview, readTitlePage };

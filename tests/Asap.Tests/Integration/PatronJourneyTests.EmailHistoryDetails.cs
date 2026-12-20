@@ -132,6 +132,10 @@ public sealed partial class PatronJourneyTests
         var inaccessible = Add(36, super, "history.unknown@example.org", null, null);
         inaccessible.BusinessKey = $"patron-submission:{source.Id}:extra";
         var duplicate = Add(39, super, patron.ToAddress!, "confirmation", null);
+        var assignment = Add(40, super, "history.assignment@example.org", "automatic_assignment", null);
+        assignment.RecipientAddressKind = "automatic_assignment";
+        var subscription = Add(43, super, "history.subscription@example.org", "new_patron_request", null);
+        subscription.RecipientAddressKind = "new_request";
         try
         {
             context.EmailOutbox.AddRange(rows);
@@ -152,7 +156,7 @@ public sealed partial class PatronJourneyTests
             }
             Assert.IsFalse(page.GetRawText().Contains("portal", StringComparison.Ordinal));
             var byRequest = await HistoryReadAsync(local, "?scope=2&sort=oldest", $"#{source.Id}");
-            var expected = new[] { patron, staff, higher, suppressed, legacy, oldConfirmation, duplicate };
+            var expected = new[] { patron, staff, higher, suppressed, legacy, oldConfirmation, duplicate, assignment, subscription };
             CollectionAssert.AreEqual(expected.Select(row => row.Id.ToString()).ToArray(),
                 byRequest.GetProperty("items").EnumerateArray().Select(row => row.GetProperty("id").GetString()).ToArray());
             var byNumber = await HistoryReadAsync(local, "?scope=2", source.Id.ToString());
@@ -186,12 +190,12 @@ public sealed partial class PatronJourneyTests
                 Assert.AreEqual(0L, search.GetProperty("count").GetInt64());
                 Assert.AreEqual(0, search.GetProperty("items").GetArrayLength());
             }
-            foreach (var row in new[] { higher, hiddenTest, legacy, inaccessible })
+            foreach (var row in new[] { higher, hiddenTest, legacy, inaccessible, assignment, subscription })
             {
                 await Restricted(local, row);
             }
             await Restricted(global, legacy);
-            foreach (var row in new[] { higher, hiddenTest })
+            foreach (var row in new[] { higher, hiddenTest, assignment, subscription })
             {
                 var detail = await HistoryReadAsync(global, $"/{row.Id}/detail?scope=all");
                 Assert.AreEqual(row.BodyText, detail.GetProperty("preview").GetString());

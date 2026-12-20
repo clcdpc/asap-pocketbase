@@ -387,7 +387,7 @@ public sealed partial class TitleRequestMutationService(
         // Helpers may flush for identities, but only this boundary commits the complete outcome.
         await context.SaveChangesAsync(cancellationToken);
         await transaction.CommitAsync(cancellationToken);
-        return DispatchActionNotifications(mutation.Result, mutation.PatronNotificationOutboxId, cancellationToken);
+        return DispatchActionNotifications(mutation.Result, mutation.Notifications!, cancellationToken);
     }
 
     private async Task<(string? Error, BibValidationResult? Bib)> PreflightExplicitBibAsync(
@@ -802,12 +802,12 @@ public sealed partial class TitleRequestMutationService(
             IsEligibleForLibrary(assignee, request.LibraryOrganizationId))
         {
             request.ClaimedByStaffUserId = assignee.Id;
-            request.ClaimedByDisplayName = DisplayName(assignee);
+            request.ClaimedByDisplayName = StaffEmail.NotificationName(assignee.DisplayName) ?? "Staff";
             request.ClaimedAtUtc = timeProvider.GetUtcNow().UtcDateTime;
             request.ClaimType = ClaimType.AutomaticFormatRule;
             request.ClaimRuleId = rule.Id;
             AddEvent(context, request, actor, "claim_auto_reassigned",
-                $"Format rule reassigned this request to {DisplayName(assignee)}.");
+                $"Format rule reassigned this request to {request.ClaimedByDisplayName}.");
             return null;
         }
 
@@ -885,6 +885,7 @@ public sealed partial class TitleRequestMutationService(
             .SingleOrDefaultAsync(cancellationToken);
         var template = await StaffEmailTemplateCatalog.LoadEffectiveAsync(
             context, request.LibraryOrganizationId, templateKey, cancellationToken);
+        var automatic = templateKey == StaffEmailTemplateCatalog.AutomaticAssignment;
         var now = timeProvider.GetUtcNow().UtcDateTime;
         RenderedEmailTemplate? rendered = null;
         if (template is not null)
@@ -893,7 +894,8 @@ public sealed partial class TitleRequestMutationService(
                 ? StaffEmailRequestValues.ForTask(additionalCopy, request.Id, systemSettings, libraryName,
                     recipient.DisplayName, actor.DisplayName, now, businessTimeZone)
                 : new StaffEmailRequestValues(request.LibraryOrganizationId, systemSettings?.StaffApplicationUrl,
-                    recipient.DisplayName, actor.DisplayName, recipient.DisplayName, libraryName,
+                    automatic ? StaffEmail.NotificationName(recipient.DisplayName) : recipient.DisplayName,
+                    automatic ? null : actor.DisplayName, recipient.DisplayName, libraryName,
                     request.Id.ToString(CultureInfo.InvariantCulture), null, request.Status,
                     request.BibId?.ToString(CultureInfo.InvariantCulture), request.Title, request.Author,
                     await context.MaterialFormats.AsNoTracking().Where(item => item.Id == request.MaterialFormatId)
@@ -951,7 +953,7 @@ public sealed partial class TitleRequestMutationService(
             RecipientStaffUserId = recipient.Id,
             RecipientAuthenticationEmail = recipient.NormalizedUserPrincipalName,
             AuthorizationOrganizationId = request.LibraryOrganizationId,
-            RecipientAddressKind = "notification_email",
+            RecipientAddressKind = automatic ? "automatic_assignment" : "notification_email",
             ToAddress = toAddress,
             FromAddress = fromAddress,
             FromName = fromName,
@@ -1073,7 +1075,7 @@ public sealed partial class TitleRequestMutationService(
         TitleRequest request,
         PatronSnapshot? currentPatron,
         ResolvedRejectionTemplate template,
-        byte[] expectedVersion,
+        string rejectionKey,
         bool transportConfigured,
         CancellationToken cancellationToken)
     {
@@ -1115,7 +1117,7 @@ public sealed partial class TitleRequestMutationService(
         var outbox = new EmailOutbox
         {
             OrganizationId = request.LibraryOrganizationId,
-            BusinessKey = $"rejection:{request.Id}:{Convert.ToHexString(expectedVersion)}",
+            BusinessKey = rejectionKey,
             TitleRequestId = request.Id,
             MessageKind = "rejection",
             DeliveryClass = "business_event",

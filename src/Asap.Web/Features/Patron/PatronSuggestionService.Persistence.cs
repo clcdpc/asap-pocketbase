@@ -192,7 +192,7 @@ public sealed partial class PatronSuggestionService
             requestId = Convert.ToInt64(await insert.ExecuteScalarAsync(cancellationToken));
         }
 
-        await ApplyAutoClaimAsync(
+        var assignee = await ApplyAutoClaimAsync(
             connection,
             transaction,
             requestId,
@@ -225,6 +225,7 @@ public sealed partial class PatronSuggestionService
             createdUtc,
             currentConfiguration,
             currentSuggestion,
+            assignee,
             emailTransportReadiness,
             emailReadinessFailureReason,
             cancellationToken);
@@ -373,7 +374,7 @@ public sealed partial class PatronSuggestionService
             requestId = Convert.ToInt64(await insert.ExecuteScalarAsync(cancellationToken));
         }
 
-        await ApplyAutoClaimAsync(
+        var assignee = await ApplyAutoClaimAsync(
             connection,
             transaction,
             requestId,
@@ -406,6 +407,7 @@ public sealed partial class PatronSuggestionService
             createdUtc,
             configuration,
             suggestion,
+            assignee,
             emailTransportReadiness,
             null,
             cancellationToken);
@@ -856,11 +858,11 @@ public sealed partial class PatronSuggestionService
             Role = reader.GetString(3), OrganizationId = reader.GetInt32(4), IsActive = reader.GetBoolean(5)
         };
         return StaffEligibilityService.IsAssignmentEligible(row, organizationId)
-            ? new LockedAutoClaimTarget(row.Id, row.DisplayName ?? row.UserPrincipalName ?? "Staff")
+            ? new LockedAutoClaimTarget(row.Id, StaffEmail.NotificationName(row.DisplayName))
             : null;
     }
 
-    private async Task ApplyAutoClaimAsync(
+    private async Task<LockedAutoClaimTarget?> ApplyAutoClaimAsync(
         SqlConnection connection,
         SqlTransaction transaction,
         long requestId,
@@ -902,7 +904,7 @@ public sealed partial class PatronSuggestionService
 
         if (candidate is null)
         {
-            return;
+            return null;
         }
 
         if (target is null)
@@ -932,7 +934,7 @@ public sealed partial class PatronSuggestionService
                     formatId = materialFormatId
                 }));
             await skipped.ExecuteNonQueryAsync(cancellationToken);
-            return;
+            return null;
         }
 
         await using var update = new SqlCommand(
@@ -950,10 +952,13 @@ public sealed partial class PatronSuggestionService
             transaction);
         Add(update, "@now", SqlDbType.DateTime2, timeProvider.GetUtcNow().UtcDateTime);
         Add(update, "@staffId", SqlDbType.BigInt, target.StaffUserId);
-        Add(update, "@displayName", SqlDbType.NVarChar, target.DisplayName, 256);
+        Add(update, "@displayName", SqlDbType.NVarChar, target.DisplayName ?? "Staff", 256);
         Add(update, "@ruleId", SqlDbType.BigInt, candidate.RuleId);
         Add(update, "@requestId", SqlDbType.BigInt, requestId);
-        await update.ExecuteNonQueryAsync(cancellationToken);
+        if (await update.ExecuteNonQueryAsync(cancellationToken) != 1)
+        {
+            throw new AutoClaimCandidateChangedException();
+        }
 
         await using var assigned = new SqlCommand(
             """
@@ -972,7 +977,8 @@ public sealed partial class PatronSuggestionService
             assigned,
             "@message",
             SqlDbType.NVarChar,
-            $"Auto-claimed by {target.DisplayName} because this format is assigned to {target.DisplayName} for this library.");
+            target.DisplayName is null ? "Auto-claimed based on the format rule for this library." :
+                $"Auto-claimed by {target.DisplayName} because this format is assigned to {target.DisplayName} for this library.");
         Add(
             assigned,
             "@metadataJson",
@@ -984,6 +990,7 @@ public sealed partial class PatronSuggestionService
                 formatId = materialFormatId
             }));
         await assigned.ExecuteNonQueryAsync(cancellationToken);
+        return target;
     }
 
     private async Task ApplyCrossPatronDuplicateTagAsync(
@@ -1115,6 +1122,7 @@ public sealed partial class PatronSuggestionService
         DateTime createdUtc,
         EffectivePatronConfiguration configuration,
         ValidatedSuggestion suggestion,
+        LockedAutoClaimTarget? assignee,
         EmailTransportReadiness emailTransportReadiness,
         string? readinessFailureReason,
         CancellationToken cancellationToken)
@@ -1124,42 +1132,53 @@ public sealed partial class PatronSuggestionService
             new DbContextOptionsBuilder<AsapDbContext>().UseSqlServer(connection).Options);
         await context.Database.UseTransactionAsync(transaction, cancellationToken);
 
+        var assigneeId = assignee?.StaffUserId;
         var candidates = await (from staff in context.StaffUsers.AsNoTracking()
                                 join owner in context.Organizations.AsNoTracking()
                                     on staff.OrganizationId equals owner.Id
-                                where staff.IsActive && staff.NewPatronRequestEmailEnabled && owner.IsActive &&
+                                where staff.IsActive && owner.IsActive &&
+                                      (staff.NewPatronRequestEmailEnabled ||
+                                       staff.Id == assigneeId && staff.AutomaticAssignmentEmailEnabled) &&
                                       (staff.Role == StaffRole.SuperAdmin && owner.Id == LibraryScope.SystemOrganizationId ||
                                        (staff.Role == StaffRole.Staff || staff.Role == StaffRole.Admin) &&
                                        owner.Id == organizationId && owner.Id > LibraryScope.SystemOrganizationId &&
                                        owner.OrganizationCodeId == OrganizationAuthority.LibraryOrganizationCodeId)
-                                select staff)
+                                select new { Staff = staff, Automatic = staff.Id == assigneeId && staff.AutomaticAssignmentEmailEnabled })
             .ToListAsync(cancellationToken);
         var recipients = candidates
-            .Where(item => StaffEligibilityService.IsAssignmentEligible(item, organizationId))
+            .Where(item => StaffEligibilityService.IsAssignmentEligible(item.Staff, organizationId))
             .ToArray();
         if (recipients.Length == 0)
         {
             return [];
         }
 
-        var template = await StaffEmailTemplateCatalog.LoadEffectiveAsync(
-            context,
-            organizationId,
-            StaffEmailTemplateCatalog.NewPatronRequest,
-            cancellationToken);
+        var general = recipients.Any(item => !item.Automatic) ? await StaffEmailTemplateCatalog.LoadEffectiveAsync(
+            context, organizationId, StaffEmailTemplateCatalog.NewPatronRequest, cancellationToken) : null;
+        var automatic = recipients.Any(item => item.Automatic) ? await StaffEmailTemplateCatalog.LoadEffectiveAsync(
+            context, organizationId, StaffEmailTemplateCatalog.AutomaticAssignment, cancellationToken) : null;
         var systemSettings = await context.SystemSettings.AsNoTracking()
             .SingleOrDefaultAsync(item => item.OrganizationId == LibraryScope.SystemOrganizationId, cancellationToken);
-        var renderedByRecipient = new Dictionary<long, RenderedEmailTemplate?>();
+        // Eligible readers of this request can see its claimant's display name in the queue.
+        var assignmentStatus = assignee switch
+        {
+            null => "Unclaimed",
+            { DisplayName: null } => "Auto-assigned",
+            _ => $"Auto-assigned to {assignee.DisplayName}"
+        };
         var researchLinks = StaffSearchProvider.Resolve(configuration.ExternalSearchProviders,
             suggestion.Title, suggestion.Identifier, suggestion.Author);
-        foreach (var recipient in recipients)
+        var outboxIds = new List<long>(recipients.Length);
+        foreach (var choice in recipients)
         {
-            renderedByRecipient[recipient.Id] = template is null
+            var recipient = choice.Staff;
+            var template = choice.Automatic ? automatic : general;
+            var rendered = template is null
                 ? null
                 : StaffEmailTemplateRenderer.RenderRequest(template, new StaffEmailRequestValues(
                     organizationId,
                     systemSettings?.StaffApplicationUrl,
-                    recipient.DisplayName,
+                    StaffEmail.NotificationName(recipient.DisplayName),
                     null,
                     null,
                     configuration.OrganizationName,
@@ -1175,14 +1194,9 @@ public sealed partial class PatronSuggestionService
                     Publication = suggestion.Publication,
                     ExactPublicationDate = suggestion.ExactPublicationDate,
                     CreatedDate = StaffEmailRequestValues.LocalDate(createdUtc, businessTimeZone),
-                    AutoHold = suggestion.AutoHold
+                    AutoHold = suggestion.AutoHold,
+                    AssignmentStatus = assignmentStatus
                 });
-        }
-
-        var outboxIds = new List<long>(recipients.Length);
-        foreach (var recipient in recipients)
-        {
-            var rendered = renderedByRecipient[recipient.Id];
             string? toAddress = null;
             string? suppressionReason = null;
             if (!StaffEmail.TryNormalize(recipient.NotificationEmail, out toAddress))
@@ -1230,10 +1244,10 @@ public sealed partial class PatronSuggestionService
                 OUTPUT inserted.[Id]
                 VALUES
                     (@organizationId, @businessKey, N'staff_authorization_sensitive', @recipientStaffUserId,
-                     @recipientAuthenticationEmail, @authorizationOrganizationId, N'new_request',
+                     @recipientAuthenticationEmail, @authorizationOrganizationId, @addressKind,
                      @toAddress, @fromAddress, @fromName, @subject, @bodyText, @bodyHtml, @status,
                      @suppressionReason, CASE WHEN @status = N'pending' THEN @now ELSE NULL END,
-                     @now, CASE WHEN @status = N'suppressed' THEN @now ELSE NULL END, @requestId, N'new_patron_request');
+                     @now, CASE WHEN @status = N'suppressed' THEN @now ELSE NULL END, @requestId, @messageKind);
                 """,
                 connection,
                 transaction);
@@ -1241,6 +1255,8 @@ public sealed partial class PatronSuggestionService
             Add(command, "@businessKey", SqlDbType.NVarChar,
                 $"new-patron-request:{requestId}:{recipient.Id}", 450);
             Add(command, "@recipientStaffUserId", SqlDbType.BigInt, recipient.Id);
+            Add(command, "@addressKind", SqlDbType.NVarChar, choice.Automatic ? "automatic_assignment" : "new_request", 32);
+            Add(command, "@messageKind", SqlDbType.NVarChar, choice.Automatic ? "automatic_assignment" : "new_patron_request", 40);
             Add(command, "@recipientAuthenticationEmail", SqlDbType.NVarChar, recipient.NormalizedUserPrincipalName, 320);
             Add(command, "@authorizationOrganizationId", SqlDbType.Int, organizationId);
             Add(command, "@toAddress", SqlDbType.NVarChar, toAddress, 320);

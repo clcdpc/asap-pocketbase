@@ -32,6 +32,7 @@ CREATE TABLE [asap].[StaffUser]
     [DefaultMineUnclaimedFilter] bit NOT NULL CONSTRAINT [DF_StaffUser_DefaultMineUnclaimedFilter] DEFAULT (0),
     [LastLoginUtc] datetime2(7) NULL,
     [RowVersion] rowversion NOT NULL,
+    [AutomaticAssignmentEmailEnabled] bit NOT NULL CONSTRAINT [DF_StaffUser_AutomaticAssignmentEmailEnabled] DEFAULT (1),
     CONSTRAINT [FK_StaffUser_Organization] FOREIGN KEY ([OrganizationId]) REFERENCES [asap].[Organization]([Id]),
     CONSTRAINT [CK_StaffUser_Role] CHECK ([Role] IN (N'staff', N'admin', N'super_admin')),
     CONSTRAINT [CK_StaffUser_ActiveIdentity] CHECK

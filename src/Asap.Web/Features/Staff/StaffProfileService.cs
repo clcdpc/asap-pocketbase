@@ -12,7 +12,8 @@ public sealed record StaffProfileInput(
     [property: JsonRequired] bool PurchaseReminderDefault,
     [property: JsonRequired] bool AdditionalCopyReminderDefault,
     [property: JsonRequired] bool DefaultMineUnclaimedFilter,
-    [property: JsonRequired] bool NewPatronRequestEmailEnabled);
+    [property: JsonRequired] bool NewPatronRequestEmailEnabled,
+    [property: JsonRequired] bool AutomaticAssignmentEmailEnabled);
 
 public sealed record StaffMutationResult(string Code, CurrentStaff? Staff = null);
 
@@ -71,6 +72,7 @@ public sealed class StaffProfileService(
         row.AdditionalCopyReminderDefault = input.AdditionalCopyReminderDefault;
         row.DefaultMineUnclaimedFilter = input.DefaultMineUnclaimedFilter;
         row.NewPatronRequestEmailEnabled = input.NewPatronRequestEmailEnabled;
+        row.AutomaticAssignmentEmailEnabled = input.AutomaticAssignmentEmailEnabled;
 
         try
         {
@@ -90,6 +92,7 @@ public sealed class StaffProfileService(
             AdditionalCopyReminderDefault = row.AdditionalCopyReminderDefault,
             DefaultMineUnclaimedFilter = row.DefaultMineUnclaimedFilter,
             NewPatronRequestEmailEnabled = row.NewPatronRequestEmailEnabled,
+            AutomaticAssignmentEmailEnabled = row.AutomaticAssignmentEmailEnabled,
             RowVersion = row.RowVersion
         });
     }
@@ -121,6 +124,10 @@ public static class StaffVersion
 
 public static class StaffEmail
 {
+    // A directory display name may itself be the sign-in address.
+    internal static string? NotificationName(string? displayName) =>
+        string.IsNullOrWhiteSpace(displayName) || displayName.Contains('@') ? null : displayName.Trim();
+
     public static bool IsValidAuthenticationEmail(StaffUser staff) =>
         TryNormalizeAuthenticationEmail(
             staff.UserPrincipalName,

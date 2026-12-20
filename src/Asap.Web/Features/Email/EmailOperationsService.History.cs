@@ -266,9 +266,16 @@ public sealed partial class EmailOperationsService
             return "Weekly action summary";
         }
         kind ??= RequestEmailEvidence.ParseLegacyKey(key)?.MessageKind;
-        if (kind is null && addressKind == "new_request")
+        if (kind is "automatic_assignment" or "new_patron_request" || addressKind is "automatic_assignment" or "new_request")
         {
-            kind = "new_patron_request";
+            // The initial assignment and subscription can share a business-key prefix.
+            // Only older subscription notices can lack a typed message kind.
+            kind = (category, kind, addressKind) switch
+            {
+                ("staff_authorization_sensitive", "automatic_assignment", "automatic_assignment") => "automatic_assignment",
+                ("staff_authorization_sensitive", "new_patron_request" or null, "new_request") => "new_patron_request",
+                _ => null
+            };
         }
         return kind is not null && RequestEmailEvidence.MessageKinds.TryGetValue(kind, out var label)
             ? label : HistoryTypes.Single(type => type.Value == category).Label;

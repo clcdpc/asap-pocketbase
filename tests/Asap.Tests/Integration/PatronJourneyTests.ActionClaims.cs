@@ -133,9 +133,17 @@ public sealed partial class PatronJourneyTests
             Assert.AreEqual(actor.Id, transferred.ClaimedByStaffUserId);
             Assert.IsTrue(await afterTransfer.TitleRequestEvents.AnyAsync(item =>
                 item.TitleRequestId == request.Id && item.EventType == "claim_manual_transferred"));
+            var mail = await afterTransfer.EmailOutbox.AsNoTracking().SingleAsync(item => item.OrganizationId == libraryId);
+            Assert.AreEqual(request.Id, mail.TitleRequestId);
+            Assert.AreEqual("automatic_assignment", mail.MessageKind);
+            Assert.AreEqual(assignee.Id, mail.RecipientStaffUserId);
+            Assert.AreEqual("recipient_missing", mail.SuppressionReason);
+            Assert.AreEqual("suppressed", mail.Status);
+            Assert.IsFalse(mail.BodyText!.Contains(assignee.UserPrincipalName, StringComparison.OrdinalIgnoreCase));
         }
         finally
         {
+            await DeleteOwnedEmailFixtureAsync(seed, seed.EmailOutbox.Where(item => item.OrganizationId == libraryId));
             await ExecuteNonQueryAsync(
                 "DELETE FROM [asap].[TitleRequestEvent] WHERE [TitleRequestId] IN (@requestId, @noRuleId, @skippedId); " +
                 "DELETE FROM [asap].[TitleRequest] WHERE [Id] IN (@requestId, @noRuleId, @skippedId); " +

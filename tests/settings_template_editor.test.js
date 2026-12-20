@@ -123,7 +123,16 @@ const { JSDOM } = require('jsdom');
     const fixedNames = ['Use default Rejected template', 'Unavailable rejection template (15) — Use default Rejected template'];
     assert.deepStrictEqual(labels(fixedNames.flatMap((name, index) => [{ name }, { name, identity: `Template ${16 + index}` }])),
       [fixedNames[0], `${fixedNames[0]} (Template 16)`, fixedNames[1], `${fixedNames[1]} (Template 17)`]);
-    const placeholders = placeholderModule.createEmailTemplatePlaceholders({ root, panel: document.getElementById('settings-templates'),
+    const previewBody = async () => {
+      for (let i = 0; i < 100 && !lineage.querySelector('.settings-template-delivered-html'); i++) {
+        await new Promise(resolve => setTimeout(resolve, 10));
+      }
+      return lineage.querySelector('.settings-template-delivered-text').textContent;
+    };
+    const placeholders = placeholderModule.createEmailTemplatePlaceholders({ root,
+      templateValue: (...args) => editors.templateValue(...args),
+      renderEmail: async ({ subject, body }) => ({ subject, bodyText: body, bodyHtml: body }),
+      panel: document.getElementById('settings-templates'),
       listen: (target, name, callback, capture) => target.addEventListener(name, callback, capture),
       captureContext: () => 'library/actor/1', isContextCurrent: context => context === 'library/actor/1', isActive: () => true });
     const editors = module.createSettingsDomainEditors({ root, onTemplatesRendered: () => placeholders.refresh() });
@@ -144,7 +153,7 @@ const { JSDOM } = require('jsdom');
     assert.doesNotMatch(toggle.textContent, /Library body/);
     assert.match(document.getElementById(toggle.getAttribute('aria-labelledby')).textContent, /Inherited template$/);
     toggle.click();
-    assert.strictEqual(lineage.querySelector('.settings-template-preview-body').textContent, 'Library body');
+    assert.strictEqual(await previewBody(), 'Library body');
     const stableLineage = lineage;
     const stableBody = lineage.querySelector('.template-body');
     const savedCustom = rows.find(row => row.dataset.templateKind === 'custom');
@@ -191,7 +200,7 @@ const { JSDOM } = require('jsdom');
 
     lineage.querySelector('[data-template-item-status] .settings-use-system').click();
     assert.strictEqual(lineage.querySelector('.template-body').value, systemTemplate.body);
-    assert.strictEqual(lineage.querySelector('.settings-template-preview-body').textContent, systemTemplate.body);
+    assert.strictEqual(await previewBody(), systemTemplate.body);
     assert.strictEqual(lineage.querySelector('.template-placeholder-trigger').disabled, false);
     const reset = editors.collect();
     assert.ok(reset.templates.some(item => item.reset && item.sourceTemplateId === systemTemplate.id));
@@ -202,7 +211,7 @@ const { JSDOM } = require('jsdom');
     assert.strictEqual(lineage.querySelector('.template-body').value, 'Library body', 'Discard restores the accepted Library content.');
     lineage.querySelector('.template-body').value = '';
     lineage.querySelector('.template-body').dispatchEvent(new dom.window.Event('input', { bubbles: true }));
-    assert.strictEqual(lineage.querySelector('.settings-template-preview-body').textContent, systemTemplate.body,
+    assert.strictEqual(await previewBody(), systemTemplate.body,
       'An explicit blank library override previews its inherited runtime fallback.');
 
     editors.populate({ ...data, stored: { ...data.stored, templates: storedTemplates.filter(item => item.id !== '21'),

@@ -34,6 +34,13 @@ function readHistoryPage(data, scope, requestedPage = 1, query = new URLSearchPa
       : created > previousDate || created === previousDate && id > previousId)) return false;
     previousDate = created; previousId = id;
     const typeLabel = types.find(type => type.value === row.deliveryClass)?.label;
+    if (row.notificationLabel != null && row.notificationLabel !== typeLabel) {
+      const automatic = row.notificationLabel === 'Automatic assignment notification';
+      const subscription = row.notificationLabel === 'New patron purchase request notification';
+      if (automatic !== (row.recipientAddressKind === 'automatic_assignment') ||
+          subscription !== (row.recipientAddressKind === 'new_request') ||
+          (automatic || subscription) && row.deliveryClass !== 'staff_authorization_sensitive') return false;
+    }
     const codes = [row.lastErrorCode, row.suppressionReason].filter(code => code != null);
     if (codes.some(code => typeof code !== 'string' || !Object.hasOwn(historyDetails, code))) return false;
     const labels = [...new Set(codes.map(code => historyDetails[code]))];

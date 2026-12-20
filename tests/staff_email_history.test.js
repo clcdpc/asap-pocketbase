@@ -431,7 +431,7 @@ const pageOf25 = url => page(url, Array.from({ length: 25 }, (_, i) =>
     }
     for (const patch of [{ sentUtc: '2026-11-01T06:30:00.000Z' }, { status: 'sent', canRetry: false, sentUtc: null },
       { versionConflict: true }, { createdUtc: '2026-02-30T06:01:00Z' }, { typeLabel: 'Operational test' },
-      { detailLabel: 'Provider accepted' }]) {
+      { detailLabel: 'Provider accepted' }, { notificationLabel: 'Automatic assignment notification' }]) {
       const impossible = { ...data, items: [{ ...row('71'), ...patch }] };
       for (const query of ['', 'reference=71']) {
         assert.throws(() => requireEmailHistoryPage(impossible, '2', 1, new URLSearchParams(query)), /unreadable/);
@@ -446,6 +446,29 @@ const pageOf25 = url => page(url, Array.from({ length: 25 }, (_, i) =>
     assert.throws(() => requireEmailHistoryPage({ ...data, count: 50, items: Array.from({ length: 25 }, (_, i) => row(String(i + 1))) },
       '2', 2), /unreadable/);
     assert.doesNotThrow(() => requireEmailHistoryPage({ ...data, count: 0, items: [] }, '2', 3, new URLSearchParams('reference=71')));
+  });
+  await fixture(async ({ load, get }) => {
+    const { createSessionIdentity } = await load('session-identity');
+    const { createEmailHistory, requireEmailHistoryPage } = await load('email-history');
+    const identity = createSessionIdentity(), owner = identity.accept(staff());
+    const staffRow = { ...row('73'), deliveryClass: 'staff_authorization_sensitive', typeLabel: 'Staff notification' };
+    const automatic = { ...staffRow, recipientAddressKind: 'automatic_assignment', notificationLabel: 'Automatic assignment notification' };
+    const general = { ...staffRow, id: '72', recipientAddressKind: 'new_request', notificationLabel: 'New patron purchase request notification' };
+    const history = createEmailHistory({ root: get('#operations-view'), sessionIdentity: identity,
+      request: async url => page(url, [automatic, general, { ...staffRow, id: '71', recipientAddressKind: 'notification_email' }]) });
+    history.setStaff(owner); history.activate(); await history.refresh();
+    const rows = get('#email-operations-table').querySelectorAll('tbody tr');
+    assert.equal(rows.length, 3);
+    assert.match(rows[0].textContent, /Automatic assignment notification/);
+    assert.match(rows[1].textContent, /New patron purchase request notification/);
+    assert.match(rows[2].textContent, /Staff notification/);
+    assert.doesNotMatch(rows[2].textContent, /Automatic assignment|New patron/);
+    for (const patch of [{ notificationLabel: general.notificationLabel }, { notificationLabel: 'Unrelated' },
+      { typeLabel: automatic.notificationLabel }]) {
+      assert.throws(() => requireEmailHistoryPage({ scope: '2', page: 1, pageSize: 25, count: 1,
+        items: [{ ...automatic, ...patch }] }, '2'), /unreadable/);
+    }
+    history.dispose();
   });
   const priorTimezone = process.env.TZ;
   process.env.TZ = 'America/New_York';

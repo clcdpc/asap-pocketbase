@@ -33,7 +33,8 @@ public sealed partial class TitleRequestViewService
     // GetAsync has already loaded and revalidated the request, current identity,
     // role and library before this query can inspect any email evidence.
     private static async Task<IReadOnlyList<TitleRequestActivity>> LoadEmailActivityAsync(
-        AsapDbContext context, TitleRequest request, CurrentStaff staff, CancellationToken cancellationToken)
+        AsapDbContext context, TitleRequest request, CurrentStaff staff, string? submission,
+        IReadOnlyDictionary<string, string> rejections, CancellationToken cancellationToken)
     {
         var copyIds = await context.AdditionalCopyRequests.AsNoTracking().Where(item =>
                 item.SourceTitleRequestId == request.Id && item.LibraryOrganizationId == request.LibraryOrganizationId)
@@ -53,7 +54,8 @@ public sealed partial class TitleRequestViewService
             .Select(item => new
             {
                 item.Id, item.TitleRequestId, item.MessageKind, item.BusinessKey, item.DeliveryClass,
-                item.RecipientStaffUserId, item.ToAddress, item.Status, item.SuppressionReason, item.LastErrorCode,
+                item.RecipientStaffUserId, item.RecipientAddressKind, item.AuthorizationOrganizationId,
+                item.ToAddress, item.Status, item.SuppressionReason, item.LastErrorCode,
                 item.CreatedUtc, item.LastAttemptUtc, item.SentUtc, item.SuppressedUtc, item.AttemptDeliveryMode,
                 item.ProviderMessageId,
                 IsFile = item.ProviderMessageId != null && item.ProviderMessageId.StartsWith("file:")
@@ -75,17 +77,30 @@ public sealed partial class TitleRequestViewService
             .Select(item => new
             {
                 item.Id, item.EmailOutboxId, item.EventType, item.ReceivedUtc, item.ReasonCode, item.DeliveryMode,
-                item.TimestampKind, item.LocalEventKey, item.ProviderMessageId, IsProviderEvent = item.ProviderEventId != null && item.ProviderEventId != ""
+                item.TimestampKind, item.LocalEventKey, item.ProviderMessageId, item.ProviderEventId
             }).ToArrayAsync(cancellationToken);
         var staffIds = associated.Where(item => item.Row.RecipientStaffUserId.HasValue)
             .Select(item => item.Row.RecipientStaffUserId!.Value).Distinct().ToArray();
         var recipients = await context.StaffUsers.AsNoTracking().Where(item => staffIds.Contains(item.Id))
             .Select(item => new { item.Id, item.OrganizationId, item.Role }).ToDictionaryAsync(item => item.Id, cancellationToken);
         var activity = new List<TitleRequestActivity>();
+        var byOperation = events.ToLookup(entry => entry.EmailOutboxId);
         foreach (var item in associated)
         {
+            cancellationToken.ThrowIfCancellationRequested();
             var row = item.Row;
-            var staffMessage = item.Kind is "assignment" or "purchase_reminder" or "additional_copy_reminder" or "additional_copy_assignment" ||
+            var actionReference = row.MessageKind switch
+            {
+                "new_patron_request" when row.DeliveryClass == "staff_authorization_sensitive" &&
+                    row.RecipientAddressKind == "new_request" && row.AuthorizationOrganizationId == request.LibraryOrganizationId &&
+                    row.RecipientStaffUserId is > 0 && row.BusinessKey ==
+                        $"new-patron-request:{requestId}:{row.RecipientStaffUserId.Value.ToString(CultureInfo.InvariantCulture)}" => submission,
+                "rejection" when row.DeliveryClass == "business_event" && row.BusinessKey is not null =>
+                    rejections.GetValueOrDefault(row.BusinessKey),
+                _ => null
+            };
+            var staffMessage = item.Kind is "assignment" or "automatic_assignment" or "new_patron_request" or
+                "purchase_reminder" or "additional_copy_reminder" or "additional_copy_assignment" ||
                 row.DeliveryClass == "staff_authorization_sensitive";
             var canSeeRecipient = !staffMessage || row.RecipientStaffUserId is { } recipientId &&
                 (recipientId == staff.Id || staff.Role == StaffRole.SuperAdmin || staff.Role == StaffRole.Admin &&
@@ -93,13 +108,21 @@ public sealed partial class TitleRequestViewService
             // An intended staff address is private under the same directory/own
             // recipient authority as its source. Authentication email is never a fallback.
             var intendedRecipient = canSeeRecipient ? row.ToAddress : null;
-            var recorded = events.Where(entry => entry.EmailOutboxId == row.Id && EmailOutcomes.ContainsKey(entry.EventType) &&
-                (entry.EventType == "delivered" ? entry.IsProviderEvent && entry.ProviderMessageId is not null &&
-                    entry.ProviderMessageId == row.ProviderMessageId && !row.IsFile : entry.LocalEventKey is not null)).ToArray();
+            var recorded = byOperation[row.Id].Where(entry => entry.EventType == "delivered"
+                ? !string.IsNullOrWhiteSpace(entry.ProviderEventId) && !string.IsNullOrWhiteSpace(entry.ProviderMessageId) &&
+                    entry.ProviderMessageId == row.ProviderMessageId && !row.IsFile && row.Status == "sent" &&
+                    row.AttemptDeliveryMode is null or "postmark" && entry.DeliveryMode is null or "postmark"
+                : entry.LocalEventKey is not null).ToArray();
             foreach (var entry in recorded)
             {
-                Add(entry.Id, "email_event", entry.EventType, entry.ReceivedUtc, entry.ReasonCode,
-                    entry.DeliveryMode, entry.TimestampKind ?? "recorded", entry.EventType.StartsWith("recorded_", StringComparison.Ordinal));
+                var outcome = EmailOutcomes.ContainsKey(entry.EventType) ? entry.EventType : "unknown";
+                var timeKind = entry.TimestampKind ?? "recorded";
+                if (timeKind is not ("transition" or "created" or "last_attempt" or "sent" or "suppressed" or "recorded"))
+                {
+                    timeKind = "unknown";
+                }
+                Add(entry.Id, "email_event", outcome, entry.ReceivedUtc, entry.ReasonCode,
+                    entry.DeliveryMode, timeKind, outcome.StartsWith("recorded_", StringComparison.Ordinal));
             }
             if (!recorded.Any(entry => entry.LocalEventKey is not null))
             {
@@ -126,6 +149,7 @@ public sealed partial class TitleRequestViewService
                 activity.Add(new TitleRequestActivity(id.ToString(CultureInfo.InvariantCulture), "email", "system", null, label, AsUtc(timestamp))
                 {
                     Source = source,
+                    ActionReference = actionReference,
                     Email = new RequestEmailActivity(row.Id.ToString(CultureInfo.InvariantCulture), item.Kind,
                         RequestEmailEvidence.MessageKinds[item.Kind!], outcome, label,
                         EmailOperationsService.HistoryDetailLabel(reason, null), intendedRecipient, safeMode, summary, timeKind,

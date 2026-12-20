@@ -106,13 +106,21 @@ public sealed partial class TitleRequestMutationService
         }
         var transportConfigured = false;
         string? notificationReadinessFailureReason = null;
-        if (notificationRequested)
+        var possibleReassignment = claimRuleSnapshot?.StaffUserId is long candidateId &&
+            candidateId != notificationRequest.ClaimedByStaffUserId && notificationTargetStatus != RequestStatus.Closed;
+        if (notificationRequested || possibleReassignment)
         {
             try
             {
                 transportConfigured = (await emailSender.CheckReadinessAsync(
                     notificationRequest.LibraryOrganizationId, cancellationToken)).IsConfigured;
                 cancellationToken.ThrowIfCancellationRequested();
+            }
+            catch (Exception exception) when (!notificationRequested && !cancellationToken.IsCancellationRequested)
+            {
+                notificationReadinessFailureReason = "mail_readiness_unavailable";
+                logger.LogWarning("Automatic assignment readiness failed for request {RequestId} ({FailureType}).",
+                    requestId, exception.GetType().Name);
             }
             catch (Exception exception) when (exception is System.Data.Common.DbException or EmailOperationalException ||
             exception is OperationCanceledException && !cancellationToken.IsCancellationRequested)
@@ -136,7 +144,7 @@ public sealed partial class TitleRequestMutationService
 
     // Use the caller's tracked request and transaction. SaveChanges in the notification/task
     // helpers only obtains identities; any later returned failure still rolls everything back.
-    private async Task<(TitleRequestMutationResult Result, long? PatronNotificationOutboxId)> ApplyLockedActionAsync(
+    private async Task<(TitleRequestMutationResult Result, ActionNotificationIds? Notifications)> ApplyLockedActionAsync(
         AsapDbContext context, CurrentStaff actor, LockedMutation locked, TitleRequestActionCommand input,
         byte[] expectedVersion, BibValidationResult? validatedBib, ActionPreparation preparation, bool directQueue,
         CancellationToken cancellationToken)
@@ -429,14 +437,15 @@ public sealed partial class TitleRequestMutationService
             InvalidateIdentifierCheckState(request);
             await RemoveIdentifierTagsAsync(context, request.Id, cancellationToken);
         }
+        var rejectionKey = input.Action == "reject"
+            ? $"rejection:{request.Id}:{Convert.ToHexString(expectedVersion)}" : null;
         if (statusChanged)
         {
-            AddEvent(context, request, actor, "status_changed", $"Moved to {targetStatus}.", new
-            {
-                fromStatus = locked.OriginalStatus,
-                toStatus = targetStatus,
-                action = Clean(input.Action)
-            });
+            var fromStatus = locked.OriginalStatus;
+            var action = Clean(input.Action);
+            AddEvent(context, request, actor, "status_changed", $"Moved to {targetStatus}.", rejectionKey is null
+                ? new { fromStatus, toStatus = targetStatus, action }
+                : new { fromStatus, toStatus = targetStatus, action, rejectionKey });
         }
         if (input.Action == "edit")
         {
@@ -503,13 +512,14 @@ public sealed partial class TitleRequestMutationService
         {
             AddEvent(context, request, actor, "rejection_template_selected",
                 $"Selected rejection template: {rejectionTemplate!.Name}.",
-                new { templateId = rejectionTemplateId.Value.ToString(CultureInfo.InvariantCulture) });
+                new { templateId = rejectionTemplateId.Value.ToString(CultureInfo.InvariantCulture), rejectionKey });
         }
         else if (input.Action == "reject")
         {
             AddEvent(context, request, actor, "rejection_template_default",
-                "Used the default rejection email.");
+                "Used the default rejection email.", new { rejectionKey });
         }
+        var previousAssignee = request.ClaimedByStaffUserId;
         var claimError = await ApplyActionClaimAsync(context, request, actor, locked.Staff,
             previousFormatId != request.MaterialFormatId, claimRuleSnapshot, cancellationToken);
         if (claimError is not null)
@@ -522,6 +532,7 @@ public sealed partial class TitleRequestMutationService
         string? notificationReason = null;
         string? patronNotificationStatus = null;
         string? patronNotificationReason = null;
+        long? notificationOutboxId = null;
         long? patronNotificationOutboxId = null;
         AdditionalCopyRequest? additionalCopy = null;
         if (input.Action == "additionalCopy" || purchaseTask)
@@ -553,6 +564,7 @@ public sealed partial class TitleRequestMutationService
                 if (outbox?.Status == "pending")
                 {
                     notificationReason = null;
+                    notificationOutboxId = outbox.Id;
                     outboxIds.Add(outbox.Id);
                 }
             }
@@ -573,6 +585,7 @@ public sealed partial class TitleRequestMutationService
             notificationReason = outbox?.SuppressionReason ?? (outbox is null ? "recipient_missing" : null);
             if (outbox?.Status == "pending")
             {
+                notificationOutboxId = outbox.Id;
                 outboxIds.Add(outbox.Id);
             }
         }
@@ -583,11 +596,12 @@ public sealed partial class TitleRequestMutationService
         if (rejectionTemplate is not null)
         {
             var outbox = await AddRejectionEmailAsync(context, request, currentPatron, rejectionTemplate,
-                expectedVersion, transportConfigured, cancellationToken);
+                rejectionKey!, transportConfigured, cancellationToken);
             notificationStatus = outbox.Status == "pending" ? "queued" : "suppressed";
             notificationReason = outbox.SuppressionReason;
             if (outbox.Status == "pending")
             {
+                notificationOutboxId = outbox.Id;
                 outboxIds.Add(outbox.Id);
             }
         }
@@ -602,6 +616,7 @@ public sealed partial class TitleRequestMutationService
             }
             if (input.Action == "alreadyOwn")
             {
+                notificationOutboxId = outbox.Status == "pending" ? outbox.Id : null;
                 notificationStatus = outbox.Status == "pending" ? "queued" : "suppressed";
                 notificationReason = outbox.SuppressionReason;
             }
@@ -610,6 +625,20 @@ public sealed partial class TitleRequestMutationService
                 patronNotificationStatus = outbox.Status == "pending" ? "queued" : "suppressed";
                 patronNotificationReason = outbox.SuppressionReason;
                 patronNotificationOutboxId = outbox.Status == "pending" ? outbox.Id : null;
+            }
+        }
+
+        if (request.Status != RequestStatus.Closed && request.ClaimType == ClaimType.AutomaticFormatRule &&
+            request.ClaimedByStaffUserId is long newAssignee && newAssignee != previousAssignee &&
+            locked.Staff[newAssignee].AutomaticAssignmentEmailEnabled)
+        {
+            var outbox = await AddStaffNotificationAsync(context, locked.Staff[newAssignee], locked.Staff[actor.Id], request,
+                $"automatic-assignment:{request.Id}:{Convert.ToHexString(expectedVersion)}:{newAssignee}",
+                "automatic_assignment", StaffEmailTemplateCatalog.AutomaticAssignment,
+                transportConfigured, cancellationToken, preparation.NotificationReadinessFailureReason);
+            if (outbox?.Status == "pending")
+            {
+                outboxIds.Add(outbox.Id);
             }
         }
 
@@ -622,11 +651,14 @@ public sealed partial class TitleRequestMutationService
                 $"Selected Polaris BIB {request.BibId}; workflow action {input.Action} committed.",
                 new QueueReceipt(input.OperationId!.Value, QueueFingerprint(input), committedResult));
         }
-        return (committedResult, patronNotificationOutboxId);
+        return (committedResult, new ActionNotificationIds(notificationOutboxId, patronNotificationOutboxId));
     }
 
+    // Only these operations own the two notification results returned to the acting staff member.
+    private sealed record ActionNotificationIds(long? Primary, long? Patron);
+
     private TitleRequestMutationResult DispatchActionNotifications(
-        TitleRequestMutationResult committedResult, long? patronNotificationOutboxId, CancellationToken cancellationToken)
+        TitleRequestMutationResult committedResult, ActionNotificationIds notifications, CancellationToken cancellationToken)
     {
         var notificationStatus = committedResult.NotificationStatus;
         var notificationReason = committedResult.NotificationReason;
@@ -650,12 +682,12 @@ public sealed partial class TitleRequestMutationService
             catch (Exception exception)
             {
                 logger.LogError(exception, "Notification dispatch failed after request {RequestId} committed", committedResult.RequestId);
-                if (patronNotificationOutboxId == outboxId)
+                if (notifications.Patron == outboxId)
                 {
                     patronNotificationStatus = "dispatch_failed";
                     patronNotificationReason = "queue_unavailable";
                 }
-                else
+                else if (notifications.Primary == outboxId)
                 {
                     notificationStatus = "dispatch_failed";
                     notificationReason = "queue_unavailable";
