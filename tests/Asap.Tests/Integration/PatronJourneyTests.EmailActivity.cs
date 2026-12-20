@@ -339,7 +339,8 @@ public sealed partial class PatronJourneyTests
         var patron = AddPostCommitCancellationPatron();
         var templateKey = StaffEmailTemplateCatalog.NewPatronRequest;
         const string testSubject = "Request {{title}} for {{recipientName}}";
-        const string testBody = "{{recipientName}}: {{title}} by {{author}} in {{format}} at {{libraryName}} #{{requestId}} {{requestUrl}}";
+        const string testBody = "{{recipientName}}: {{title}} by {{author}} in {{format}} at {{libraryName}} #{{requestId}} {{requestUrl}}" +
+            "\nWritten by: {{author}}\nReview this suggestion: {{requestUrl}}\nEnd";
         var titles = new List<string>();
         long? libraryTemplateId;
         string? originalStaffUrl;
@@ -409,25 +410,29 @@ public sealed partial class PatronJourneyTests
                     .Where(item => item.Id == accepted.Id).Select(item => item.Title).SingleAsync();
                 var bodyText = outbox.BodyText!;
                 var bodyHtml = outbox.BodyHtml!;
-                var requestUrl = $"https://trusted.example.org/staff/?request={accepted.Id.ToString(CultureInfo.InvariantCulture)}&stage=suggestion&scope=2";
+                var requestId = accepted.Id.ToString(CultureInfo.InvariantCulture);
+                var requestUrl = $"https://trusted.example.org/staff/?request={requestId}&stage=suggestion&scope=2";
                 Assert.AreEqual("pending", outbox.Status,
                     "An unavailable absolute staff link cannot suppress an otherwise deliverable request message.");
                 Assert.AreEqual("new_request", outbox.RecipientAddressKind);
                 Assert.AreEqual($"new-patron-request:{accepted.Id}:{submitter.Id}", outbox.BusinessKey);
                 Assert.AreEqual($"Request {persistedTitle} for {submitter.DisplayName}", outbox.Subject);
                 StringAssert.Contains(bodyText, persistedTitle);
-                StringAssert.Contains(bodyText, "Activity Author");
+                StringAssert.Contains(bodyText, " by Activity Author in ");
                 StringAssert.Contains(bodyText, "Test Library");
-                StringAssert.Contains(bodyText, accepted.Id.ToString(CultureInfo.InvariantCulture));
                 if (hasRequestLink)
                 {
-                    StringAssert.Contains(bodyText, requestUrl);
-                    StringAssert.Contains(bodyHtml, "request=" + accepted.Id.ToString(CultureInfo.InvariantCulture));
-                    StringAssert.Contains(bodyHtml, "scope=2");
+                    var anchor = $"<a href=\"{requestUrl.Replace("&", "&amp;")}\">";
+                    StringAssert.EndsWith(bodyText, $"#{requestId} {requestUrl}\nWritten by: Activity Author\n" +
+                        $"Review this suggestion: {requestUrl}\nEnd");
+                    StringAssert.EndsWith(bodyHtml, $"#{requestId} {anchor}View request in ASAP</a><br>Written by: Activity Author<br>" +
+                        $"{anchor}Review this suggestion</a><br>End");
                 }
                 else
                 {
                     Assert.IsFalse(bodyText.Contains("https://", StringComparison.OrdinalIgnoreCase));
+                    StringAssert.EndsWith(bodyText, $"#{requestId} \nWritten by: Activity Author\nEnd");
+                    StringAssert.EndsWith(bodyHtml, $"#{requestId} <br>Written by: Activity Author<br>End");
                 }
                 Assert.IsFalse(bodyText.Contains("{{requestUrl}}", StringComparison.Ordinal));
                 StringAssert.Contains(bodyHtml, System.Text.Encodings.Web.HtmlEncoder.Default.Encode(persistedTitle));
