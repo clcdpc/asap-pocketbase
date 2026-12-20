@@ -81,22 +81,22 @@ function groupActivity(ordered, library) {
 
   // This array belongs to one authorized request. Operations scope grants navigation only.
   const batches = new Map();
-  for (const [reference, history] of byKey(mail, entry => {
+  for (const [reference, updates] of byKey(mail, entry => {
     const email = entry.item.email;
     return library && validRequestId(email?.operationReference) && entry.id !== null &&
       (email.operationsScope == null || email.operationsScope === library) &&
       (entry.source !== 'email_summary' || entry.item.id === email.operationReference)
       ? email.operationReference : entry;
   })) {
-    const { email, actionReference } = history[0].item;
-    const consistent = history.every(({ item }) => item.email?.messageKind === email?.messageKind &&
+    const { email, actionReference } = updates[0].item;
+    const consistent = updates.every(({ item }) => item.email?.messageKind === email?.messageKind &&
       item.email?.operationsScope === email?.operationsScope && item.email?.intendedRecipient === email?.intendedRecipient &&
       item.actionReference === actionReference);
     if (!consistent || typeof reference !== 'string') {
-      for (const entry of history) groups.push({ events: [], operations: [operation([entry])], unidentified: true });
+      for (const entry of updates) groups.push({ events: [], operations: [operation([entry])], unidentified: true });
       continue;
     }
-    const op = operation(history);
+    const op = operation(updates);
     if (email?.messageKind === 'new_patron_request' && submissions.has(actionReference)) {
       if (!batches.has(actionReference)) batches.set(actionReference, { events: [], operations: [] });
       batches.get(actionReference).operations.push(op);
