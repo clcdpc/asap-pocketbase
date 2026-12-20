@@ -78,9 +78,11 @@ async function main() {
   async function save(page) {
     const response = page.waitForResponse(item => item.url().endsWith('/api/asap/staff/profile') && item.request().method() === 'POST');
     await page.getByRole('button', { name: 'Save profile', exact: true }).focus();
-    await page.keyboard.press('Enter'); await response;
+    await page.keyboard.press('Enter');
+    const saved = await response;
     await page.locator('#app-status').filter({ hasText: /^Profile saved\.$/ }).waitFor();
     await page.getByRole('button', { name: 'Save profile', exact: true }).waitFor({ state: 'visible' });
+    return (await saved.json()).staff;
   }
 
   try {
@@ -209,6 +211,48 @@ async function main() {
     assert.equal(await mobileAutomatic.evaluate(input => document.activeElement === input && getComputedStyle(input).outlineStyle !== 'none'), true);
     assert.equal(await mobile.locator('#notification-explanation').innerText(), 'You won’t receive new request or automatic assignment notifications.');
     await scan(mobile, 'mobile');
+
+    // Open the same saved profile behind a populated Queue, then opt out on the other page.
+    const opening = page.waitForResponse('**/api/asap/staff/session');
+    await page.goto(`${origin}/staff/?stage=suggestion`, { waitUntil: 'networkidle' });
+    await page.locator('.grid-open').first().waitFor();
+    await page.locator('[data-view="profile"]').click();
+    const original = (await (await opening).json()).staff;
+    assert.equal(original.automaticAssignmentEmailEnabled, true);
+    await checkPreferences(false, true, 'You’ll receive notifications only when a request is automatically assigned to you.');
+    const beforeOptOut = report.posts.length;
+    const optedOut = await save(mobile);
+    assert.equal(report.posts.at(-1).version, original.version);
+    assert.equal(optedOut.automaticAssignmentEmailEnabled, false);
+    assert.notEqual(optedOut.version, original.version);
+    report.optOutVersion = optedOut.version;
+
+    // Hold the real session response until the user has edited only the reminder.
+    const reminder = page.locator('#purchase-default');
+    const review = page.waitForResponse('**/api/asap/staff/session');
+    await page.route('**/api/asap/staff/session', async route => {
+      const response = await route.fetch();
+      await reminder.check();
+      await route.fulfill({ response });
+    }, { times: 1 });
+    await page.locator('[data-view="queue"]').click();
+    assert.equal((await (await review).json()).staff.version, optedOut.version);
+    const dialog = page.locator('#confirmation-dialog[open]');
+    await dialog.getByRole('button', { name: 'Keep editing', exact: true }).click();
+    assert.equal(await automatic.isChecked(), true);
+    assert.equal(await reminder.isChecked(), true);
+    assert.equal(report.posts.length, beforeOptOut + 1);
+    const attempted = page.waitForResponse('**/api/asap/staff/profile');
+    await page.getByRole('button', { name: 'Save profile', exact: true }).click();
+    const rejected = await attempted;
+    assert.equal(rejected.status(), 409);
+    assert.equal((await rejected.json()).code, 'stale_version');
+    assert.deepEqual(report.posts.at(-1), { ...report.posts[beforeOptOut], automaticAssignmentEmailEnabled: true, purchaseReminderDefault: true });
+    await page.locator('#app-status').filter({ hasText: /profile changed/i }).waitFor();
+    await checkPreferences(false, false, 'You won’t receive new request or automatic assignment notifications.');
+    assert.equal(await reminder.isChecked(), false);
+    assert.equal(report.posts.length, beforeOptOut + 2, 'No automatic retry');
+
     const extension = path.join(__dirname, 'native-zoom-extension');
     const zoomContext = await chromium.launchPersistentContext(path.join(artifacts, 'zoom-profile'), {
       channel: 'chromium', headless: true, viewport: null, extraHTTPHeaders: headers,

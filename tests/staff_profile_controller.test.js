@@ -179,23 +179,38 @@ const event = { preventDefault() {} };
     const { createSessionIdentity } = await load('session-identity');
     const { createProfileController } = await load('profile-controller');
     const session = createSessionIdentity(); const original = session.accept(staff);
+    const posted = [];
     const controller = createProfileController({ root: get('#profile-view'), sessionIdentity: session,
-      announce() {}, onReceipt() {}, clearReceipt() {}, onPreferences() {}, onSessionLost() {}, onAccessUnavailable() {} });
+      announce() {}, onReceipt() {}, clearReceipt() {}, onSessionLost() {}, onAccessUnavailable() {},
+      onPreferences: (value, owner) => session.updatePreferences(value, owner),
+      loadSession: async () => ({ authenticated: true, accessAllowed: true, staff: session.preferences() }),
+      request: async (path, init) => { posted.push(init.body); return { staff: session.preferences() }; } });
     try {
       controller.setStaff(original);
-      const current = session.updatePreferences({ ...staff, version: 'v2', notificationEmail: 'authoritative@example.org' }, original);
+      const current = session.updatePreferences({ ...staff, version: 'v2', notificationEmail: 'authoritative@example.org',
+        automaticAssignmentEmailEnabled: false, newPatronRequestEmailEnabled: true }, original);
       controller.preferencesChanged(current);
       assert.equal(get('#notification-email').textContent, 'authoritative@example.org'); assert.equal(controller.isDirty(), false);
+      await controller.save(event);
+      assert.equal(posted[0].version, 'v2');
+      assert.equal(posted[0].automaticAssignmentEmailEnabled, false);
       get('#weekly-email').value = 'unsaved@example.org';
       const newer = session.updatePreferences({ ...current, version: 'v3', notificationEmail: 'latest@example.org',
-        weeklyActionSummaryEmail: 'external@example.org' }, current);
+        weeklyActionSummaryEmail: 'external@example.org', newPatronRequestEmailEnabled: false }, current);
       controller.preferencesChanged(newer);
       assert.equal(get('#notification-email').textContent, 'latest@example.org', 'authoritative account data refreshes during a Profile draft');
       assert.equal(get('#weekly-email').value, 'unsaved@example.org', 'an accepted preference refresh preserves the current Profile draft');
       controller.preferencesChanged(current);
       assert.equal(get('#notification-email').textContent, 'latest@example.org', 'an older same-actor snapshot cannot overwrite the latest account value');
       controller.discardDraft(); assert.equal(get('#weekly-email').value, 'external@example.org');
+      await controller.save(event);
+      assert.equal(posted[1].version, 'v3');
+      assert.equal(posted[1].newPatronRequestEmailEnabled, false);
+      assert.equal(posted[1].automaticAssignmentEmailEnabled, false);
+      get('#weekly-email').value = 'private@example.org';
       session.clear(); const replacement = session.accept({ ...staff, id: '21', notificationEmail: 'replacement@example.org' });
+      await controller.save(event);
+      assert.equal(posted.length, 2, 'the previous form cannot submit under a replacement session');
       controller.setStaff(replacement); controller.preferencesChanged(newer);
       assert.equal(get('#notification-email').textContent, 'replacement@example.org', 'retired preferences cannot populate a replacement Profile');
     } finally { controller.dispose(); }

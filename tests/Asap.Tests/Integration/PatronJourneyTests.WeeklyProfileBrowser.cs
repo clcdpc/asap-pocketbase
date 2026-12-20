@@ -35,7 +35,11 @@ public sealed partial class PatronJourneyTests
             var saved = await context.StaffUsers.AsNoTracking().SingleAsync(item => item.Id == id);
             Assert.AreEqual("primary@example.org", saved.NotificationEmail);
             Assert.IsFalse(saved.NewPatronRequestEmailEnabled);
-            Assert.IsTrue(saved.AutomaticAssignmentEmailEnabled);
+            Assert.IsFalse(saved.AutomaticAssignmentEmailEnabled, "The mobile opt-out must survive the stale desktop draft.");
+            Assert.AreEqual(report.RootElement.GetProperty("optOutVersion").GetString(), Convert.ToBase64String(saved.RowVersion));
+            Assert.AreEqual(row.PurchaseReminderDefault, saved.PurchaseReminderDefault);
+            Assert.AreEqual(row.AdditionalCopyReminderDefault, saved.AdditionalCopyReminderDefault);
+            Assert.AreEqual(row.DefaultMineUnclaimedFilter, saved.DefaultMineUnclaimedFilter);
             Assert.AreEqual(outboxCount, await context.EmailOutbox.CountAsync());
             Assert.AreEqual("additional@example.org", saved.WeeklyActionSummaryEmail);
             Assert.IsFalse(saved.WeeklyActionSummaryEnabled);

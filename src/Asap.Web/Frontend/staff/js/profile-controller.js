@@ -52,9 +52,9 @@ export function createProfileController({ root, sessionIdentity, announce,
   }
 
   function hasProfileDraft() {
-    if (!sessionIdentity.preferences() || !state.profileBaseline) return false;
+    if (!isPresentationCurrent(state.profileBaseline?.owner)) return false;
     const current = profileValues();
-    return Object.keys(current).some(key => current[key] !== state.profileBaseline[key]);
+    return Object.keys(current).some(key => current[key] !== state.profileBaseline.values[key]);
   }
 
   function explainNotifications() {
@@ -78,7 +78,8 @@ export function createProfileController({ root, sessionIdentity, announce,
     dom.purchaseDefault.checked = Boolean(staff?.purchaseReminderDefault);
     dom.additionalCopyDefault.checked = Boolean(staff?.additionalCopyReminderDefault);
     dom.mineDefault.checked = Boolean(staff?.defaultMineUnclaimedFilter);
-    state.profileBaseline = staff ? profileValues() : null;
+    // A same-actor session refresh may advance the rowversion while these controls keep a draft.
+    state.profileBaseline = staff ? { owner: staff, values: profileValues() } : null;
     updateProfileControls();
   }
 
@@ -150,8 +151,8 @@ export function createProfileController({ root, sessionIdentity, announce,
 
   async function saveProfile(event) {
     event.preventDefault();
-    const owner = sessionIdentity.preferences();
-    if (disposed || !owner || state.profileMutation || !drafts.admit({ consumes: draft }).allowed) return;
+    const owner = state.profileBaseline?.owner;
+    if (!isPresentationCurrent(owner) || state.profileMutation || !drafts.admit({ consumes: draft }).allowed) return;
     const mutation = { owner, pending: true, outcomeUnconfirmed: false };
     state.profileMutation = mutation;
     updateProfileControls();
