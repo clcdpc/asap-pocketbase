@@ -91,7 +91,8 @@ const LOGO_RESET_KEY = 'branding.logo';
 const TEMPLATE_FIELDS = [
   ['suggestion_submitted', 'submit', 'email-submit-subject', 'email-submit-body'],
   ['purchase_approved', 'purchase-approved', 'email-purchase-approved-subject', 'email-purchase-approved-body'],
-  ['already_owned', 'owned', 'email-owned-subject', 'email-owned-body'],
+  ['already_owned_pending', 'owned-pending', 'email-owned-pending-subject', 'email-owned-pending-body'],
+  ['already_owned_closed', 'owned-closed', 'email-owned-closed-subject', 'email-owned-closed-body'],
   ['hold_placed', 'hold', 'email-hold-subject', 'email-hold-body'],
   ['rejected', 'rejected', 'email-rejected-subject', 'email-rejected-body'],
   ['staff_title_assignment', 'staff-title-assignment', 'email-staff-title-assignment-subject', 'email-staff-title-assignment-body'],

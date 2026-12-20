@@ -250,7 +250,7 @@ public sealed partial class PatronJourneyTests
             }
             CollectionAssert.DoesNotContain(staffKeys, "name");
             CollectionAssert.DoesNotContain(staffKeys, "taskId");
-            CollectionAssert.Contains(initialSystem.RootElement.GetProperty("templatePlaceholders").EnumerateArray()
+            CollectionAssert.Contains(initialSystem.RootElement.GetProperty("templatePlaceholders").GetProperty("suggestion_submitted").EnumerateArray()
                 .Select(item => item.GetString()).ToArray(), "name");
 
             using var initialLibrary = await ReadSettingsDocumentAsync(client, libraryScope);

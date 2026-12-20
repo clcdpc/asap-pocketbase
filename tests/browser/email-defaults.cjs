@@ -1,5 +1,6 @@
 'use strict';
 const { rejectNativeDialogs } = require('./confirmation.cjs');
+const patronPlaceholders = require('./patron-email-placeholders.cjs');
 
 const assert = require('node:assert/strict');
 const fs = require('node:fs/promises');
@@ -14,6 +15,7 @@ async function main() {
   const artifacts = path.resolve(artifactDirectory);
   const expectedData = JSON.parse(await fs.readFile(path.join(artifacts, 'expected.json'), 'utf8'));
   const patronExpected = Array.isArray(expectedData) ? expectedData : expectedData.patron;
+  const patronSubjectEdit = item => item.subject + ' {{barcode}}' + (item.key === 'already_owned_pending' ? ' pending' : '');
   const staffExpected = Array.isArray(expectedData) ? [] : expectedData.staff;
   const expected = [...patronExpected, ...staffExpected];
   const axe = await fs.readFile(require.resolve('axe-core/axe.min.js'), 'utf8');
@@ -102,6 +104,65 @@ async function main() {
     assert.equal(await html.locator('strong').count(), 0);
     await body.fill(draft);
   }
+  async function checkPatronPickers() {
+    for (const [key, tokens] of Object.entries(patronPlaceholders)) {
+      const card = field(key);
+      const triggers = await card.locator('.template-placeholder-trigger').all();
+      assert.equal(triggers.length, 2);
+      for (const trigger of triggers) {
+        await trigger.press('Enter');
+        const menu = card.locator('.template-placeholder-picker:popover-open');
+        const options = await menu.locator('[data-placeholder-key]').evaluateAll(items =>
+          items.map(item => [item.dataset.placeholderKey, item.querySelector('small').textContent]));
+        assert.deepEqual(options.map(([token]) => token), tokens, key);
+        for (const [token, description] of options) {
+          assert.match(description, /.+ Example: .+/, token);
+          if (token === 'maskedBarcode') assert.match(description, /recommended/i);
+        }
+        await page.keyboard.press('Escape');
+      }
+      if (key.startsWith('already_owned_')) {
+        const pending = key === 'already_owned_pending';
+        assert.equal(await card.locator('legend').textContent(), 'Already owned — ' + (pending ? 'Pending hold' : 'Closed without hold'));
+        await card.getByRole('button', { name: 'Preview email formats' }).click();
+        const text = await card.locator('.settings-template-delivered-text').textContent();
+        assert.equal(text.includes('We’ll try to place a hold'), pending);
+        assert.equal(text.includes('without placing a hold'), !pending);
+        assert.match(text, /ISBN\/UPC: 012345678X/);
+        assert.doesNotMatch(text, /{{/);
+      }
+    }
+  }
+
+  async function checkOwnedOverrides() {
+    const pending = field('already_owned_pending');
+    const closed = field('already_owned_closed');
+    const rows = async () => (await snapshot(library)).stored.templates.filter(row =>
+      String(row.organizationId) === library && row.templateKey.startsWith('already_owned_'));
+    const inheritedPending = await pending.locator('input[type=text]').inputValue();
+    const inheritedClosed = await closed.locator('textarea').inputValue();
+    await pending.locator('input[type=text]').fill('Pending #{{requestId}}');
+    await closed.locator('textarea').fill('Closed {{identifier}}');
+    await save();
+    await open(library);
+    const stored = await rows();
+    const localClosed = stored.find(item => item.templateKey === 'already_owned_closed');
+    assert.deepEqual(stored.map(item => [item.templateKey, item.subject, item.body]).sort(), [
+      ['already_owned_closed', null, 'Closed {{identifier}}'], ['already_owned_pending', 'Pending #{{requestId}}', null]
+    ]);
+    assert.equal(await pending.locator('input[type=text]').inputValue(), 'Pending #{{requestId}}');
+    assert.equal(await closed.locator('textarea').inputValue(), 'Closed {{identifier}}');
+    await pending.locator('[data-template-status="subject"] .settings-use-system').click();
+    await save();
+    await open(library);
+    assert.equal(await pending.locator('input[type=text]').inputValue(), inheritedPending);
+    assert.deepEqual((await rows()).find(item => item.templateKey === 'already_owned_closed'), localClosed);
+    await closed.locator('[data-template-status="body"] .settings-use-system').click();
+    await save();
+    await open(library);
+    assert.equal(await closed.locator('textarea').inputValue(), inheritedClosed);
+    assert.ok((await rows()).every(item => item.subject === null && item.body === null));
+  }
   async function scan(name) {
     await page.evaluate(axe);
     const violations = await page.evaluate(async () => (await axe.run()).violations
@@ -157,11 +218,12 @@ async function main() {
   }
   try {
     await open('system');
+    await checkPatronPickers();
     await checkHoldPreview(true);
     for (const item of patronExpected) {
       assert.equal(await field(item.key).locator('input[type=text]').inputValue(), item.subject);
       assert.equal(await field(item.key).locator('textarea').inputValue(), item.body);
-      await field(item.key).locator('input[type=text]').fill(item.subject + ' {{barcode}}');
+      await field(item.key).locator('input[type=text]').fill(patronSubjectEdit(item));
       await field(item.key).locator('textarea').fill(item.body + '\n\n{{firstName}} {{lastName}}');
     }
     for (const item of staffExpected) {
@@ -225,7 +287,7 @@ async function main() {
     await save();
     await open('system');
     for (const item of patronExpected) {
-      assert.equal(await field(item.key).locator('input[type=text]').inputValue(), item.subject + ' {{barcode}}');
+      assert.equal(await field(item.key).locator('input[type=text]').inputValue(), patronSubjectEdit(item));
       assert.equal(await field(item.key).locator('textarea').inputValue(), item.body + '\n\n{{firstName}} {{lastName}}');
     }
     for (const item of staffExpected) {
@@ -235,9 +297,11 @@ async function main() {
     }
     await scan('system-desktop');
     await open(library);
+    await checkPatronPickers();
+    await checkOwnedOverrides();
     await checkHoldPreview(false);
     for (const item of patronExpected) {
-      assert.equal(await field(item.key).locator('input[type=text]').inputValue(), item.subject + ' {{barcode}}');
+      assert.equal(await field(item.key).locator('input[type=text]').inputValue(), patronSubjectEdit(item));
       assert.equal(await field(item.key).locator('textarea').inputValue(), item.body + '\n\n{{firstName}} {{lastName}}');
       assert.equal(await field(item.key).locator('textarea').isDisabled(), false);
     }
@@ -253,7 +317,7 @@ async function main() {
       await field('staff_title_assignment').locator('input[type=text]').fill('Library staff subject for {{recipientName}}');
     }
     await save();
-    const overridden = (await snapshot(library)).stored.templates.find(row => String(row.organizationId) === library);
+    const overridden = (await snapshot(library)).stored.templates.find(row => String(row.organizationId) === library && row.templateKey === 'suggestion_submitted');
     assert.ok(overridden);
     assert.equal(overridden.subject, null);
     assert.equal(overridden.body, 'Library receipt {{title}} for {{name}}');
@@ -282,7 +346,7 @@ async function main() {
     await receipt.locator('[data-template-status="body"] .settings-use-system').click();
     await receipt.getByRole('button', { name: 'Preview email formats' }).click();
     await receipt.locator('.settings-template-delivered-html').waitFor();
-    assert.match(await receipt.locator('.settings-template-delivered-text').textContent(), /Title: Example title\nFormat: Video Game/);
+    assert.match(await receipt.locator('.settings-template-delivered-text').textContent(), /Example title\nFormat: Video Game\nAutomatic hold requested: Yes\nPreferred pickup location: South Branch/);
     assert.match(await receipt.locator('.settings-template-delivered-text').textContent(), /\n\nAlex Reader$/);
     if (staffExpected.length) {
       const assignment = field('staff_title_assignment');
@@ -296,7 +360,7 @@ async function main() {
       assert.ok((await assignment.locator('.settings-template-delivered-text').textContent()).includes(local));
       assert.equal(await assignment.locator('.settings-template-delivered-html a').count(), 0);
     }
-    const inherited = (await snapshot(library)).stored.templates.find(row => String(row.organizationId) === library);
+    const inherited = (await snapshot(library)).stored.templates.find(row => String(row.organizationId) === library && row.templateKey === 'suggestion_submitted');
     assert.deepEqual(inherited, overridden, 'A System edit must preserve the library override identity, version and sparse content.');
     await scan('library-desktop');
     await checkResearchPickers();
@@ -317,7 +381,7 @@ async function main() {
     await scan('library-mobile');
     assert.deepEqual(report.externalRequests, []);
     assert.deepEqual(report.pageErrors, []);
-    assert.equal(report.saves, 3);
+    assert.equal(report.saves, 6);
     assert.deepEqual(report.pickers.filter(({ menu, option }) =>
       menu.scroll > menu.client || option.scroll > option.client), [], 'Research examples must fit the open picker.');
   } finally {

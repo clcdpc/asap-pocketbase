@@ -128,7 +128,8 @@ const { JSDOM } = require('jsdom');
       captureContext: () => 'library/actor/1', isContextCurrent: context => context === 'library/actor/1', isActive: () => true });
     const editors = module.createSettingsDomainEditors({ root, onTemplatesRendered: () => placeholders.refresh() });
     editors.populate(data, false);
-    placeholders.populate(placeholderModule.PLACEHOLDERS.map(item => item.key));
+    placeholders.populate({ rejected: ['name', 'title', 'author', 'format', 'barcode', 'firstName', 'lastName',
+      'libraryName', 'requestId', 'submissionDate', 'patronPortalUrl'] });
 
     const rows = [...document.querySelectorAll('#email-templates-editor [data-domain-row]')];
     assert.strictEqual(rows.length, 2);

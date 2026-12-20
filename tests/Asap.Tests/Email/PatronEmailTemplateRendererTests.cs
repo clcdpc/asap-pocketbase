@@ -6,6 +6,8 @@ namespace Asap.Tests.Email;
 [TestClass]
 public sealed class PatronEmailTemplateRendererTests
 {
+    private static readonly PatronEmailRequestValues Request = new(2, "Library Two", true, null, 9007199254740993, new DateOnly(2026, 11, 5));
+
     [TestMethod]
     [DataRow("\n")]
     [DataRow("\r\n")]
@@ -15,7 +17,7 @@ public sealed class PatronEmailTemplateRendererTests
         var patron = new PatronSnapshot(7, "0007", null, null, null, null, null, 2, 2, "Library Two", null);
         var template = new EffectiveEmailTemplate("rejected", "Review closed:" + newline + "{{title}} by {{author}}",
             "<custom & \"quoted\">\\n{{name}}" + newline + newline + "{{title}} by {{author}}");
-        var mail = PatronEmailTemplateRenderer.Render(template, patron, "A & B" + newline + "<end>", null, "Print", patron.Barcode);
+        var mail = PatronEmailTemplateRenderer.Render(template, patron, "A & B" + newline + "<end>", null, "Print", patron.Barcode, Request);
 
         Assert.AreEqual("Review closed: A & B <end>", mail.Subject);
         Assert.AreEqual("<custom & \"quoted\">\nLibrary Patron\n\nA & B\n<end>", mail.BodyText);
@@ -30,7 +32,7 @@ public sealed class PatronEmailTemplateRendererTests
         var patron = new PatronSnapshot(7, "0007", null, null, null, null, null, 2, 2, "Library Two", null);
         var template = new EffectiveEmailTemplate("rejected", subjectTemplate, "Body");
 
-        var mail = PatronEmailTemplateRenderer.Render(template, patron, "Café & 東京!", null, "Print", patron.Barcode);
+        var mail = PatronEmailTemplateRenderer.Render(template, patron, "Café & 東京!", null, "Print", patron.Barcode, Request);
 
         Assert.AreEqual(expectedSubject, mail.Subject);
     }
@@ -61,7 +63,7 @@ public sealed class PatronEmailTemplateRendererTests
         var template = new EffectiveEmailTemplate("hold_placed", "Hold {{maskedBarcode}}{{pickupLocation}}",
             "Library card: {{maskedBarcode}}\nBranch (actual): {{pickupLocation}}\n{{pickupLocation}}\n" +
             "Keep this. Card: {{maskedBarcode}}\n{{title}}: {{pickupLocation}}\nCall {{pickupLocation}} today.");
-        var mail = PatronEmailTemplateRenderer.Render(template, patron, "Title", null, "Print", barcode);
+        var mail = PatronEmailTemplateRenderer.Render(template, patron, "Title", null, "Print", barcode, Request);
         Assert.AreEqual("Hold", mail.Subject);
         Assert.AreEqual("Keep this. Card: \nTitle: \nCall  today.", mail.BodyText);
         Assert.AreEqual("Keep this. Card: <br>Title: <br>Call  today.", mail.BodyHtml);
@@ -90,16 +92,17 @@ public sealed class PatronEmailTemplateRendererTests
     }
 
     [TestMethod]
-    [DataRow("rejected")]
-    [DataRow("hold_placed")]
-    public void AdvertisedPlaceholdersAreResolvedByTheRenderer(string key)
+    [DataRow("suggestion_submitted", "maskedBarcode autoHold preferredPickupLocation identifier publication")]
+    [DataRow("purchase_approved", "maskedBarcode autoHold preferredPickupLocation")]
+    [DataRow("already_owned_pending", "identifier")]
+    [DataRow("already_owned_closed", "identifier")]
+    [DataRow("rejected", "")]
+    [DataRow("hold_placed", "maskedBarcode pickupLocation")]
+    public void AdvertisedPlaceholdersAreResolvedByTheRenderer(string key, string additions)
     {
-        var catalog = PatronEmailTemplateRenderer.SupportedPlaceholders;
-        CollectionAssert.AreEquivalent(
-            new[] { "name", "firstName", "lastName", "title", "author", "format", "barcode",
-                "libraryName", "requestId", "submissionDate", "patronPortalUrl", "maskedBarcode", "pickupLocation" },
-            catalog.ToArray());
-        var placeholders = key == "rejected" ? catalog.Except(["maskedBarcode", "pickupLocation"]) : catalog;
+        var placeholders = PatronEmailTemplateRenderer.SupportedPlaceholders[key];
+        const string common = "name firstName lastName title author format barcode libraryName requestId submissionDate patronPortalUrl";
+        CollectionAssert.AreEquivalent((common + " " + additions).Split(' ', StringSplitOptions.RemoveEmptyEntries), placeholders);
         var text = string.Join(" ", placeholders.Select(key => $"{{{{{key}}}}}"));
         var patron = new PatronSnapshot(7, "20000000000007", "reader@example.org", "Ada", "Reader",
             null, null, 2, 2, "Library Two", null);
@@ -113,9 +116,31 @@ public sealed class PatronEmailTemplateRendererTests
         {
             Assert.IsFalse(rendered.Subject.Contains($"{{{{{placeholder}}}}}", StringComparison.Ordinal));
             Assert.IsFalse(rendered.BodyText.Contains($"{{{{{placeholder}}}}}", StringComparison.Ordinal));
+            Assert.IsFalse(rendered.BodyHtml.Contains($"{{{{{placeholder}}}}}", StringComparison.Ordinal));
         }
         StringAssert.Contains(rendered.BodyText, "{{unsupported}}");
         StringAssert.Contains(rendered.Subject, "Library Two 9007199254740993 November 5, 2026 https://example.org/patron/?libraryOrgId=2");
         StringAssert.Contains(rendered.BodyHtml, "<a href=\"https://example.org/patron/?libraryOrgId=2\">https://example.org/patron/?libraryOrgId=2</a>");
+    }
+
+    [TestMethod]
+    [DataRow("suggestion_submitted", " 1234 ", "")]
+    [DataRow("suggestion_submitted", "", "")]
+    [DataRow("purchase_approved", "💳123", "")]
+    [DataRow("purchase_approved", " 00001234 ", "••••1234")]
+    public void EarlyNoticesOmitOnlyUnavailableDetailsAndNeverUseActualPickup(string key, string barcode, string masked)
+    {
+        var patron = new PatronSnapshot(7, barcode, null, null, null, null, null, 2, 2, "Library Two", null);
+        var template = new EffectiveEmailTemplate(key, "{{autoHold}} {{maskedBarcode}}",
+            "{{title}} by {{author}}\nAuthor: {{author}}\nPreferred: {{preferredPickupLocation}}\nCard: {{maskedBarcode}}\n" +
+            "ISBN/UPC: {{identifier}}\nPublication: {{publication}}\nActual: {{pickupLocation}}\nKeep this. Pickup: {{preferredPickupLocation}}\nEnd");
+        var rendered = PatronEmailTemplateRenderer.Render(template, patron, "{{publication}}", null, "Print", barcode,
+            Request with { PickupLocation = "B", PreferredPickupLocation = "A", AutoHold = false });
+        Assert.AreEqual(("No " + masked).TrimEnd(), rendered.Subject);
+        var expected = "{{publication}}\n" + (masked == "" ? "" : "Card: " + masked + "\n") +
+            (key == "purchase_approved" ? "ISBN/UPC: {{identifier}}\nPublication: {{publication}}\n" : "") +
+            "Actual: {{pickupLocation}}\nKeep this. Pickup: \nEnd";
+        Assert.AreEqual(expected, rendered.BodyText);
+        Assert.AreEqual(expected.Replace("\n", "<br>").Replace("•", "&#x2022;"), rendered.BodyHtml);
     }
 }

@@ -1,10 +1,13 @@
+using System.Net.Http.Json;
 using Asap.Web.Features.Email;
+using Asap.Web.Features.Patron;
 using Asap.Web.Features.Staff;
 using Asap.Web.Infrastructure.Data;
 using Asap.Web.Infrastructure.Jobs;
 using Asap.Web.Infrastructure.Security;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.DependencyInjection.Extensions;
 
 namespace Asap.Tests.Integration;
 
@@ -389,14 +392,21 @@ public sealed partial class PatronJourneyTests
 
             var provider = new ActionPatronEmailProvider();
             provider.PatronIds[manual.Barcode] = 991;
-            var mutations = CreatePostCommitTitleMutationService(patronProvider: provider);
-            var result = await mutations.ActionAsync(await ReadConfiguredSuperAdminAsync(), manual.Id,
-                new TitleRequestActionInput
-                {
-                    Version = Convert.ToBase64String(manual.RowVersion), Action = "reject",
-                    RejectionTemplateId = settings.OutstandingTimeoutRejectionTemplateId?.ToString()
-                }.ToCommand(), CancellationToken.None);
-            Assert.AreEqual("updated", result.Code);
+            using var scoped = factory!.WithWebHostBuilder(builder => builder.ConfigureServices(services =>
+            {
+                services.RemoveAll<IPatronProvider>();
+                services.AddSingleton<IPatronProvider>(provider);
+            }));
+            var actor = await ReadConfiguredSuperAdminAsync();
+            using var client = scoped.CreateClient();
+            AddTestingStaffHeaders(client, actor.Id, actor.EntraTenantId, actor.AuthenticationEmail);
+            client.DefaultRequestHeaders.Add("X-ASAP-Antiforgery", await ReadAntiforgeryTokenAsync(client));
+            using var response = await client.PostAsJsonAsync($"/api/asap/staff/title-requests/{manual.Id}/action", new
+            {
+                version = Convert.ToBase64String(manual.RowVersion), action = "reject",
+                rejectionTemplateId = settings.OutstandingTimeoutRejectionTemplateId?.ToString()
+            });
+            Assert.AreEqual(System.Net.HttpStatusCode.OK, response.StatusCode, await response.Content.ReadAsStringAsync());
             var service = factory!.Services.GetRequiredService<WorkflowProcessingService>();
             Assert.AreEqual("completed", (await service.ProcessWorkflowAsync(TimeoutNotificationLibrary)).Code);
             var expectedTokens = "Current Patron Current Patron Title <A> & B" + (sparse ? "" : " by Writer") +

@@ -35,7 +35,8 @@ public sealed record EffectiveCustomField(
 public sealed record EffectiveEmailConfiguration(
     string? FromAddress,
     string? FromName,
-    string? ProtectedServerToken);
+    string? ProtectedServerToken,
+    string? StaffApplicationUrl);
 
 public sealed record EffectiveEmailTemplate(
     string TemplateKey,
@@ -230,7 +231,8 @@ public sealed class PatronConfigurationService(IDbContextFactory<AsapDbContext> 
         var email = new EffectiveEmailConfiguration(
             Inherit(libraryEmail?.FromAddress, systemEmail.FromAddress),
             Inherit(libraryEmail?.FromName, systemEmail.FromName),
-            systemEmail.ProtectedServerToken);
+            systemEmail.ProtectedServerToken,
+            systemSettings.StaffApplicationUrl);
         var (template, _) = await LoadEmailTemplateAsync(context, organizationId, "suggestion_submitted", cancellationToken);
         var branding = await LoadBrandingAsync(context, organizationId, organization.DisplayName, cancellationToken);
         var externalSearchProviders = await LoadExternalSearchProvidersAsync(

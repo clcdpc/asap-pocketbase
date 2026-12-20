@@ -24,7 +24,7 @@ public sealed partial class PatronJourneyTests
             patron.Provider.AddPatron(new PatronSnapshot(860_000_000, patron.Barcode, "patron@blocked.invalid", "Post", "Commit",
                 1, "Adult", 101, 2, "Test Library", 101), [new PickupBranch(101, "Main Library")], 2);
         }
-        var title = $"Email Activity confirmation {Guid.NewGuid():N}";
+        var title = $"Email Activity Confirmation 1{Guid.NewGuid():N}";
         var actor = await ReadConfiguredSuperAdminAsync();
         var dispatch = new RecordingOutboxDispatcher();
         var service = CreatePostCommitSuggestionService(patron.Provider, dispatch);
@@ -55,8 +55,9 @@ public sealed partial class PatronJourneyTests
                 item.TitleRequestId == accepted.Id && item.MessageKind == "confirmation");
             Assert.AreEqual(outbox.Id.ToString(CultureInfo.InvariantCulture), evidence.OperationReference);
             Assert.AreEqual("confirmation", outbox.MessageKind);
-            StringAssert.Contains(outbox.BodyHtml!, "<br><br>Title:");
-            StringAssert.Contains(outbox.BodyText!, "\n\nTitle:");
+            Assert.AreEqual($"We received your suggestion • Request #{accepted.Id}", outbox.Subject);
+            StringAssert.Contains(outbox.BodyHtml!, $"<br><br>{title} by Activity Author<br>Format: Book<br>Automatic hold requested: Yes<br>Preferred pickup location: Main Library");
+            StringAssert.Contains(outbox.BodyText!, $"\n\n{title} by Activity Author\nFormat: Book\nAutomatic hold requested: Yes\nPreferred pickup location: Main Library");
             Assert.AreEqual(1, await context.EmailDeliveryEvents.CountAsync(item => item.EmailOutboxId == outbox.Id));
             Assert.AreEqual(scenario == "requested", dispatch.EnqueuedIds.Contains(outbox.Id));
             Assert.AreEqual("suggestion", detail.Status, "Suppression must not change successful request creation.");

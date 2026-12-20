@@ -11,7 +11,8 @@ const shortTemplateBody = 'one\ntwo\nthree\nfour\nfive\nsix';
 const inheritedLoginNote = 'Choose your library.\nSign in with your library card.';
 const rejectedLoginNote = 'Bring a favorite book.';
 const loginNoteError = 'Include a library card reminder in the Login note.';
-const keys = ['suggestion_submitted', 'purchase_approved', 'already_owned', 'hold_placed', 'rejected'];
+const patronPlaceholders = require('./patron-email-placeholders.cjs');
+const keys = Object.keys(patronPlaceholders);
 const frontend = path.resolve(__dirname, '../../src/Asap.Web/Frontend');
 const fixtureStaff = { id: '20', displayName: 'Fixture Staff', userPrincipalName: 'fixture@example.org',
   notificationEmail: 'fixture@example.org', role: 'staff', organizationId: 2, active: true, version: 'user-v1' };
@@ -51,7 +52,7 @@ function settingsData(scope) {
       iframe: '<iframe src="https://fixture.example.org/patron/?libraryOrgId=2">\n</iframe>',
       autoResize: '<script src="https://fixture.example.org/patron/embed.js"></script>'
     },
-    emails: configured.email, templatePlaceholders: ['name', 'title', 'author', 'format', 'barcode', 'firstName', 'lastName'],
+    emails: configured.email, templatePlaceholders: patronPlaceholders,
     patronCodeChoices: [], autoClaimStaff: [] };
 }
 

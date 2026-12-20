@@ -12,14 +12,21 @@ public sealed record RenderedEmailTemplate(string Subject, string BodyText, stri
 
 public sealed record PatronEmailRequestValues(
     int LibraryOrganizationId, string LibraryName, bool IsLibraryActive, string? StaffApplicationUrl,
-    long RequestId, DateOnly SubmissionDate, string? PickupLocation = null);
+    long RequestId, DateOnly SubmissionDate, string? PickupLocation = null,
+    bool AutoHold = false, string? PreferredPickupLocation = null, string? Identifier = null,
+    string? Publication = null, DateOnly? ExactPublicationDate = null)
+{
+    internal static DateOnly LocalDate(DateTime createdUtc, TimeZoneInfo businessTimeZone) =>
+        DateOnly.FromDateTime(TimeZoneInfo.ConvertTimeFromUtc(DateTime.SpecifyKind(createdUtc, DateTimeKind.Utc), businessTimeZone));
+}
 
 public static partial class PatronEmailTemplateRenderer
 {
     private const string HoldReminder = "Please wait for your pickup notice before visiting the library.";
 
-    public static IReadOnlyList<string> SupportedPlaceholders { get; } =
-        BuildValues("hold_placed", "", "", "", null, "", "", new(0, "", false, null, 0, default)).Keys.ToArray();
+    public static IReadOnlyDictionary<string, string[]> SupportedPlaceholders { get; } =
+        new[] { "suggestion_submitted", "purchase_approved", "already_owned_pending", "already_owned_closed", "rejected", "hold_placed" }
+            .ToDictionary(key => key, key => BuildValues(key, "", "", "", null, "", "", new(0, "", false, null, 0, default)).Keys.ToArray());
 
     internal static async Task<RenderedEmailTemplate> RenderRequestAsync(
         AsapDbContext context,
@@ -41,9 +48,10 @@ public static partial class PatronEmailTemplateRenderer
                 Format = context.MaterialFormats.Where(row => row.Id == request.MaterialFormatId).Select(row => row.Label).Single()
             })
             .SingleAsync(cancellationToken);
-        var submitted = TimeZoneInfo.ConvertTimeFromUtc(DateTime.SpecifyKind(request.CreatedUtc, DateTimeKind.Utc), businessTimeZone);
         var details = new PatronEmailRequestValues(request.LibraryOrganizationId, data.DisplayName, data.IsActive,
-            data.StaffUrl, request.Id, DateOnly.FromDateTime(submitted), pickupLocation);
+            data.StaffUrl, request.Id, PatronEmailRequestValues.LocalDate(request.CreatedUtc, businessTimeZone),
+            pickupLocation, request.AutoHold, request.PreferredPickupBranchName, request.Identifier,
+            request.Publication, request.ExactPublicationDate);
         return Render(template, BuildValues(template.TemplateKey,
             currentPatron is null ? request.NameFirst : currentPatron.NameFirst,
             currentPatron is null ? request.NameLast : currentPatron.NameLast,
@@ -57,7 +65,7 @@ public static partial class PatronEmailTemplateRenderer
         string? author,
         string formatLabel,
         string barcode,
-        PatronEmailRequestValues? request = null) =>
+        PatronEmailRequestValues request) =>
         Render(template, BuildValues(template.TemplateKey, patron.NameFirst, patron.NameLast, title, author, formatLabel, barcode, request));
 
     private static RenderedEmailTemplate Render(EffectiveEmailTemplate template, IReadOnlyDictionary<string, string> values)
@@ -101,7 +109,7 @@ public static partial class PatronEmailTemplateRenderer
         string? author,
         string formatLabel,
         string barcode,
-        PatronEmailRequestValues? request)
+        PatronEmailRequestValues request)
     {
         var values = new Dictionary<string, string>(StringComparer.Ordinal)
         {
@@ -114,20 +122,35 @@ public static partial class PatronEmailTemplateRenderer
             ["title"] = RealValue(title),
             ["author"] = RealValue(author),
             ["format"] = formatLabel,
-            ["barcode"] = barcode
+            ["barcode"] = barcode,
+            ["libraryName"] = request.LibraryName,
+            ["requestId"] = request.RequestId.ToString(CultureInfo.InvariantCulture),
+            ["submissionDate"] = request.SubmissionDate.ToString("MMMM d, yyyy", CultureInfo.InvariantCulture),
+            ["patronPortalUrl"] = PublicPatronLinkBuilder.Build(request.StaffApplicationUrl,
+                request.LibraryOrganizationId, request.IsLibraryActive)?.Url ?? string.Empty
         };
-        if (request is not null)
+        if (templateKey is "hold_placed" or "suggestion_submitted" or "purchase_approved")
         {
-            values["libraryName"] = request.LibraryName;
-            values["requestId"] = request.RequestId.ToString(CultureInfo.InvariantCulture);
-            values["submissionDate"] = request.SubmissionDate.ToString("MMMM d, yyyy", CultureInfo.InvariantCulture);
-            values["patronPortalUrl"] = PublicPatronLinkBuilder.Build(request.StaffApplicationUrl,
-                request.LibraryOrganizationId, request.IsLibraryActive)?.Url ?? string.Empty;
+            values["maskedBarcode"] = MaskBarcode(barcode);
         }
         if (templateKey == "hold_placed")
         {
-            values["pickupLocation"] = request?.PickupLocation ?? string.Empty;
-            values["maskedBarcode"] = MaskBarcode(barcode);
+            values["pickupLocation"] = EmailBodyText.NonBlank(request.PickupLocation) ?? string.Empty;
+        }
+        if (templateKey is "suggestion_submitted" or "purchase_approved")
+        {
+            values["autoHold"] = request.AutoHold ? "Yes" : "No";
+            values["preferredPickupLocation"] = request.AutoHold
+                ? EmailBodyText.NonBlank(request.PreferredPickupLocation) ?? string.Empty : string.Empty;
+        }
+        if (templateKey is "suggestion_submitted" or "already_owned_pending" or "already_owned_closed")
+        {
+            values["identifier"] = EmailBodyText.NonBlank(request.Identifier) ?? string.Empty;
+        }
+        if (templateKey == "suggestion_submitted")
+        {
+            values["publication"] = request.ExactPublicationDate?.ToString("MMMM d, yyyy", CultureInfo.InvariantCulture)
+                ?? EmailBodyText.NonBlank(request.Publication) ?? string.Empty;
         }
         return values;
     }
@@ -163,6 +186,6 @@ public static partial class PatronEmailTemplateRenderer
     private static partial Regex BlankAuthorRegex();
 
     // A standalone label can contain punctuation. Keep preceding sentences and other fields.
-    [GeneratedRegex(@"^(?:[^{}:.!?;…。！？]+:)?\s*{{(patronPortalUrl|maskedBarcode|pickupLocation)}}\s*$", RegexOptions.CultureInvariant)]
+    [GeneratedRegex(@"^(?:[^{}:.!?;…。！？]+:)?\s*{{(\w+)}}\s*$", RegexOptions.CultureInvariant)]
     private static partial Regex OptionalLineRegex();
 }

@@ -47,10 +47,10 @@ public sealed partial class EmailDefaultsDeploymentTests
     }
 
     [TestMethod]
-    public async Task FreshDacpacSeedsFivePatronAndSixStaffTemplatesAndRedeploymentPreservesCopies()
+    public async Task FreshDacpacSeedsSixPatronAndSixStaffTemplatesAndRedeploymentPreservesCopies()
     {
         var initial = await ReadTemplatesAsync();
-        Assert.AreEqual(11, initial.Count);
+        Assert.AreEqual(12, initial.Count);
         var patron = new PatronSnapshot(7, "20000000000007", "reader@example.org", "Ada", "Reader",
             null, null, 2, 2, "Library Two", null);
         foreach (var expected in BuiltInEmailTemplateExpectations.All)
@@ -65,7 +65,9 @@ public sealed partial class EmailDefaultsDeploymentTests
             Assert.IsFalse(row.Hidden);
             Assert.IsFalse(row.Custom);
             var template = new EffectiveEmailTemplate(row.Key, row.Subject!, row.Body!);
-            var request = new PatronEmailRequestValues(2, "Library Two", true, null, 9007199254740993, new DateOnly(2026, 11, 5));
+            const string portal = "https://example.org/patron/?libraryOrgId=2";
+            var request = new PatronEmailRequestValues(2, "Library Two", true, "https://example.org/staff/", 9007199254740993,
+                new DateOnly(2026, 11, 5), AutoHold: true, PreferredPickupLocation: "Preferred", Identifier: "012345678X");
             var rendered = PatronEmailTemplateRenderer.Render(template, patron,
                 "Sample <Title>", "Writer & Editor", "Print", patron.Barcode, request);
             string ReplaceTokens(string text, bool escape)
@@ -74,7 +76,9 @@ public sealed partial class EmailDefaultsDeploymentTests
                 {
                     ("name", "Ada Reader"), ("title", "Sample <Title>"),
                     ("author", "Writer & Editor"), ("format", "Print"), ("barcode", patron.Barcode),
-                    ("requestId", "9007199254740993"), ("libraryName", "Library Two"), ("maskedBarcode", "••••0007")
+                    ("requestId", "9007199254740993"), ("libraryName", "Library Two"), ("maskedBarcode", "••••0007"),
+                    ("submissionDate", "November 5, 2026"), ("autoHold", "Yes"), ("preferredPickupLocation", "Preferred"),
+                    ("identifier", "012345678X"), ("patronPortalUrl", portal)
                 })
                 {
                     text = text.Replace("{{" + token + "}}", escape ? HtmlEncoder.Default.Encode(value) : value,
@@ -84,7 +88,8 @@ public sealed partial class EmailDefaultsDeploymentTests
             }
             Assert.AreEqual(ReplaceTokens(expected.Subject, false), rendered.Subject, row.Key);
             Assert.AreEqual(ReplaceTokens(expected.Body, false), rendered.BodyText, row.Key);
-            var expectedHtml = ReplaceTokens(expected.Body, true).Replace("\n", "<br>", StringComparison.Ordinal);
+            var expectedHtml = ReplaceTokens(expected.Body, true).Replace("\n", "<br>", StringComparison.Ordinal)
+                .Replace(portal, $"<a href=\"{portal}\">{portal}</a>", StringComparison.Ordinal);
             if (row.Key == "hold_placed")
             {
                 const string reminder = "Please wait for your pickup notice before visiting the library.";
@@ -303,7 +308,8 @@ public sealed partial class EmailDefaultsDeploymentTests
             INSERT INTO [asap].[EmailTemplate]
                 (OrganizationId, SourceTemplateId, TemplateKey, DisplayName, SortOrder, SubjectTemplate, BodyTemplate, IsCustom, IsHidden)
             SELECT 2, Id, TemplateKey, DisplayName, SortOrder, NULL, @body, 0, 0 FROM [asap].[EmailTemplate] WHERE Id = @id;
-            UPDATE [asap].[EmailTemplate] SET BodyTemplate = @historical WHERE TemplateKey = 'suggestion_submitted';
+            UPDATE [asap].[EmailTemplate] SET SubjectTemplate = N'Suggestion received: {{title}}',
+                BodyTemplate = @historical WHERE TemplateKey = 'suggestion_submitted';
             """, connection);
         seed.Parameters.AddWithValue("@id", system.Id);
         seed.Parameters.AddWithValue("@body", priorBody);

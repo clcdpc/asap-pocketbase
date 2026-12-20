@@ -11,12 +11,21 @@ internal static class BuiltInEmailTemplateExpectations
 
     internal static readonly Template[] All =
     [
-        new("suggestion_submitted", "Suggestion submitted", "Suggestion received: {{title}}",
-            "Hello {{name}},\n\nThank you for your suggestion. We received your request for the following item.\n\nTitle: {{title}} by {{author}}\nFormat: {{format}}\n\nOur collection development team will review your suggestion.", 10),
-        new("purchase_approved", "Purchase approved", "Purchase approved: {{title}}",
-            "Hello {{name}},\n\nThe library has approved your suggestion for purchase.\n\nTitle: {{title}} by {{author}}\nFormat: {{format}}\n\nThe item is awaiting ordering and cataloging.", 20),
-        new("already_owned", "Already owned", "Already owned or on order: {{title}}",
-            "Hello {{name}},\n\nThank you for your suggestion. The library already owns this title or has it on order.\n\nTitle: {{title}} by {{author}}\nFormat: {{format}}", 30),
+        new("suggestion_submitted", "Suggestion submitted", "We received your suggestion • Request #{{requestId}}",
+            "Hello {{name}},\n\nThank you for suggesting a purchase. {{libraryName}} received your request on {{submissionDate}}. Our staff will review it.\n\n" +
+            "{{title}} by {{author}}\nFormat: {{format}}\nAutomatic hold requested: {{autoHold}}\nPreferred pickup location: {{preferredPickupLocation}}\n\n" +
+            "If you contact us about this suggestion, please mention request #{{requestId}}.\n\nVisit the suggestion portal: {{patronPortalUrl}}", 10),
+        new("purchase_approved", "Purchase approved", "We’re adding your suggestion to the collection • Request #{{requestId}}",
+            "Hello {{name}},\n\nThank you for your suggestion! {{libraryName}} plans to purchase this item. It may take some time before it appears in the catalog.\n\n" +
+            "{{title}} by {{author}}\nFormat: {{format}}\nAutomatic hold requested: {{autoHold}}\n\nIf you have questions, please mention request #{{requestId}}.", 20),
+        new("already_owned_pending", "Already owned — Pending hold", "Already owned or on order • Request #{{requestId}}",
+            "Hello {{name}},\n\nThank you for your suggestion. {{libraryName}} already owns this item or has it on order.\n\n" +
+            "{{title}} by {{author}}\nFormat: {{format}}\nISBN/UPC: {{identifier}}\n\nWe’ll try to place a hold for you. If the hold is confirmed, we’ll send you a separate email.\n\n" +
+            "If you meant a different edition or format, please contact us and mention request #{{requestId}}.", 30),
+        new("already_owned_closed", "Already owned — Closed without hold", "Already owned or on order • Request #{{requestId}}",
+            "Hello {{name}},\n\nThank you for your suggestion. {{libraryName}} already owns this item or has it on order.\n\n" +
+            "{{title}} by {{author}}\nFormat: {{format}}\nISBN/UPC: {{identifier}}\n\nWe closed your suggestion without placing a hold. If you’d like a hold, please check the library catalog or contact us.\n\n" +
+            "If you meant a different edition or format, please contact us and mention request #{{requestId}}.", 35),
         new("hold_placed", "Hold placed", "Hold placed • Please wait for your pickup notice",
             "Hello {{name}},\n\n{{libraryName}} has confirmed your hold.\n\nPlease wait for your pickup notice before visiting the library.\n\n{{title}} by {{author}}\nFormat: {{format}}\nLibrary card: {{maskedBarcode}}\nRequest #{{requestId}}", 40),
         new("rejected", "Rejected", "An update on your suggestion • Request #{{requestId}}",
