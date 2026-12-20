@@ -355,8 +355,44 @@ async function verifyTemplateResetOnlyDrafts(page, args, report, saveSettings, r
       assert.equal(row.subject, null); assert.equal(Object.hasOwn(row, 'body'), false);
     }
     report.templateResetKeepsSiblingPinsAndRawRows = true;
+
+    const templateKey = keys[1], sourceTemplateId = sources[1].id;
+    const additional = data => lineage(data).find(item => item.sourceTemplateId === sourceTemplateId);
+    const message = page.locator('#settings-message'), status = page.locator('#app-status');
+    const repin = async (resetSelector, field, value) => {
+      const row = await open(templateKey);
+      await row.locator(resetSelector + ' .settings-use-system').press('Enter');
+      const pending = await message.textContent();
+      assert.match(pending, /using the System value is pending/);
+      assert.equal(await status.textContent(), pending);
+      await page.locator('#settings-reset-trigger').click();
+      await page.locator('#settings-reset-individual').click();
+      const key = await row.locator(resetSelector).getAttribute('data-settings-reset-key');
+      await page.locator(`[data-reset-choice="${key}"]`).click();
+      assert.match(await status.textContent(), /reset is already pending/);
+      await row.locator(field).fill(value);
+      assert.equal(await message.textContent(), '');
+      assert.equal(await status.textContent(), '');
+    };
+    const saveRepin = async (before, changes) => {
+      assert.deepEqual(lineage(await read(args.scopeId)), lineage(before), 'Editing must not change a stored override.');
+      assert.deepEqual(await saveSettings(), { orgId: args.scopeId, version: before.version, workflow: {}, patron: {}, email: {},
+        templates: [{ templateKey, sourceTemplateId, ...changes }] });
+      const after = await read(args.scopeId);
+      const saved = additional(after);
+      assert.notEqual(saved.version, additional(before).version);
+      assert.deepEqual(saved, { ...additional(before), ...changes, version: saved.version });
+      assert.deepEqual(custom(after), owned);
+      return after;
+    };
+    await repin('[data-template-status="body"]', '.template-body', 'Temporary edit');
+    const systemBody = `Later system body ${templateKey}`;
+    await card(templateKey).locator('.template-body').fill(systemBody);
+    const equalPin = await saveRepin(acceptedAfter, { body: systemBody });
+    await repin('[data-template-item-status]', '.template-subject', 'New Library subject');
+    await saveRepin(equalPin, { subject: 'New Library subject', body: null, displayName: null, enabled: true });
+
     // SQL identifies an override by its System source and a library custom template by key.
-    const templateKey = keys[1];
     await post(args.scopeId, [{ templateKey, isCustom: true, displayName: 'Same key', subject: 'Owned', body: 'Own body' }]);
     await reload();
     const together = await read(args.scopeId);

@@ -648,6 +648,10 @@ export function createSettingsController({
     commonAuthorsFocusTarget,
     onChange: draftChanged,
     onTemplatesRendered: () => placeholders.refresh(),
+    onTemplatePin: (fieldResetKey, templateResetKey) => {
+      clearResetFeedback(fieldResetKey);
+      clearResetFeedback(templateResetKey);
+    },
     onInvalidTemplate: (control, message, recheck) => placeholders.showError(control, message, recheck),
     onRetryCodes: retryPatronCodes,
     confirmReset: message => confirmSettings('Use system value?', message, 'Use system value', 'normal', () => !loadingSettings()),

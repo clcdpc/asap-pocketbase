@@ -245,12 +245,12 @@ fixture(async ({ load, get }) => {
   assert.equal(status.textContent, '');
   assert.equal(writes.length, 1);
 
-  const saveTemplate = async expected => {
+  const saveTemplate = async (...expected) => {
     const before = writes.length;
     save();
     await new Promise(resolve => setImmediate(resolve));
     assert.equal(writes.length, before + 1, error.textContent || message.textContent);
-    assert.deepEqual(writes.at(-1).templates, [expected]);
+    assert.deepEqual(writes.at(-1).templates, expected);
   };
   const lineage = { templateKey, sourceTemplateId: '17' };
   const draft = 'Résumé {{submissionCount}} {{x-y}}';
@@ -319,6 +319,94 @@ fixture(async ({ load, get }) => {
   assert.match(ownership('subject'), /Using system value.*Unsaved/);
   await saveTemplate({ ...lineage, subject: null, body: draft });
 
+  // Two additional templates share the same name and their source IDs coincide as JS numbers.
+  const named = settings();
+  const first = { templateKey: 'rejection:first', sourceTemplateId: '9007199254740992' };
+  const second = { templateKey: 'rejection:second', sourceTemplateId: '9007199254740993' };
+  for (const [index, identity] of [first, second].entries()) {
+    const system = { ...source, id: identity.sourceTemplateId, templateKey: identity.templateKey, sourceTemplateId: null,
+      displayName: 'Rejection', subject: 'System subject', body: 'System body', sortOrder: index };
+    const local = { ...override, ...identity, id: String(30 + index), displayName: 'Library rejection', enabled: false, sortOrder: 0 };
+    named.stored.configuredSystem.templates.push(system);
+    named.stored.libraryOverride.templates.push(local);
+    named.stored.templates.push(system, local);
+    named.customizations.selectedTemplateIds.push(local.id);
+  }
+  read = () => response(structuredClone(named));
+  assert.equal(await controller.load(), true);
+  const additional = (selector, identity = first) => get(`[data-template-source-id="${identity.sourceTemplateId}"] ${selector}`);
+  const resetAdditional = (role, identity) => {
+    const target = role ? `[data-template-status="${role}"]` : '[data-template-item-status]';
+    additional(target + ' .settings-use-system', identity).click();
+    assert.match(message.textContent, /using the System value is pending/);
+    assert.equal(status.textContent, message.textContent);
+  };
+  const revealAdditional = role => {
+    get('#settings-reset-trigger').click();
+    get('#settings-reset-individual').click();
+    get(`[data-reset-choice="template:${first.sourceTemplateId}${role ? ':' + role : ''}"]`).click();
+    assert.match(status.textContent, /reset is already pending/);
+    return status.textContent;
+  };
+  const beforeNamedEdits = requests;
+  for (const [role, selector, value] of [['subject', '.template-subject', 'New subject'], ['body', '.template-body', 'New body'],
+    ['displayName', '.template-display-name', 'New name'], ['enabled', '.template-enabled', false]]) {
+    resetAdditional(role);
+    const field = additional(selector);
+    const pending = message.textContent;
+    field.dispatchEvent(new Event('change', { bubbles: true }));
+    assert.deepEqual(feedback(), [pending, pending]);
+    if (role === 'enabled') field.click();
+    else edit(field, value);
+    assert.deepEqual(feedback(), ['', ''], role);
+    assert.match(additional(`[data-template-status="${role}"]`).textContent, /Library setting.*Unsaved/);
+  }
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(requests, beforeNamedEdits);
+  await saveTemplate({ ...first, subject: 'New subject', body: 'New body', displayName: 'New name', enabled: false });
+
+  assert.equal(controller.discardDraft(), true);
+  resetAdditional('subject');
+  resetAdditional('subject', second);
+  const otherNotice = message.textContent;
+  revealAdditional('subject');
+  edit(additional('.template-subject'), 'New subject');
+  assert.deepEqual(feedback(), [otherNotice, '']);
+  await saveTemplate({ ...first, subject: 'New subject' }, { ...second, subject: null });
+
+  assert.equal(controller.discardDraft(), true);
+  resetAdditional();
+  const siblingNotice = revealAdditional('body');
+  edit(additional('.template-subject'), 'Temporary');
+  assert.deepEqual(feedback(), ['', siblingNotice]);
+  edit(additional('.template-subject'), 'System subject');
+  assert.match(additional('[data-template-status="body"]').textContent, /Using system value.*Unsaved/);
+  await saveTemplate({ ...first, subject: 'System subject', body: null, displayName: null, enabled: true });
+
+  assert.equal(controller.discardDraft(), true);
+  resetAdditional('body');
+  revealAdditional('body');
+  assert.equal(controller.discardDraft(), true);
+  assert.deepEqual(feedback(), ['', '']);
+  assert.equal(additional('.template-body').value, 'Library body');
+  resetAdditional();
+  revealAdditional();
+  edit(additional('.template-body'), 'New body');
+  assert.deepEqual(feedback(), ['', '']);
+  assert.equal(controller.discardDraft(), true);
+  resetAdditional('body');
+  announce('Later shell message');
+  edit(additional('.template-body'), 'New body');
+  assert.deepEqual(feedback(), ['', 'Later shell message']);
+  resetAdditional('subject');
+  edit(body, '{{wrong}}');
+  save();
+  invalid(body, /{{wrong}}/);
+  edit(additional('.template-subject'), 'New subject');
+  invalid(body, /{{wrong}}/);
+  assert.deepEqual(feedback(), [error.textContent, error.textContent]);
+
+  read = () => response(structuredClone(settings()));
   for (const [raw, display] of [['{{na\r\nïve}}', '{{naïve}}'], ['{{wr\rong}}', '{{wrong}}']]) {
     source.subject = raw;
     override.subject = 'Library';
