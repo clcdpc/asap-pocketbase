@@ -25,7 +25,7 @@ const [baseURL, artifacts, staffId, tenantId, email, library] = process.argv.sli
   });
   page.on('request', request => {
     const pathname = new URL(request.url()).pathname;
-    if (!isReadRequest(request)) {
+    if (!isReadRequest(request, new URL(baseURL).origin)) {
       report.writes.push({ method: request.method(), path: pathname });
     }
     if (new URL(request.url()).pathname === '/api/asap/staff/settings' && request.method() !== 'GET') {

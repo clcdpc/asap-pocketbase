@@ -55,7 +55,7 @@ async function runScenarios({ suite, options, environment, browser, report, dire
       return route.abort('blockedbyclient');
     }
     const settingsReset = url.pathname === settingsResetPath;
-    if (settingsReset || !isReadRequest(request)) {
+    if (settingsReset || !isReadRequest(request, environment.origin)) {
       if (options.readOnly || !active) {
         guards.errors.push('Unexpected mutation blocked');
         return route.abort('blockedbyclient');

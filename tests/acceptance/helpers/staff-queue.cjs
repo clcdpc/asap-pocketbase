@@ -2,10 +2,15 @@
 
 const titleQueuePath = '/api/asap/staff/title-requests/queue';
 
-function isReadRequest(request) {
+function isEmailPreview(request, origin) {
+  return request.method() === 'POST' && request.url() === origin + '/api/asap/staff/settings/email-preview';
+}
+
+function isReadRequest(request, origin) {
   if (['GET', 'HEAD', 'OPTIONS'].includes(request.method())) return true;
   const { pathname } = new URL(request.url());
-  return request.method() === 'POST' && [titleQueuePath, '/api/asap/staff/search'].includes(pathname);
+  return isEmailPreview(request, origin) ||
+    request.method() === 'POST' && [titleQueuePath, '/api/asap/staff/search'].includes(pathname);
 }
 
 async function readTitlePage(request, origin, query, token) {
@@ -19,4 +24,4 @@ async function readTitlePage(request, origin, query, token) {
   });
 }
 
-module.exports = { titleQueuePath, isReadRequest, readTitlePage };
+module.exports = { titleQueuePath, isReadRequest, isEmailPreview, readTitlePage };

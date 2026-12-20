@@ -51,7 +51,17 @@ async function main() {
     assert.equal(await field('staff_weekly_summary').locator('.settings-template-event').innerText(),
       'Sent weekly to staff who sign up. The summary covers one library or all libraries, depending on access.');
     const weekly = field('staff_weekly_summary');
-    const preview = await weekly.locator('.settings-template-preview-body').textContent();
+    assert.equal(await weekly.getByRole('button', { name: 'Preview email formats' }).count(), 0);
+    const format = weekly.getByRole('combobox', { name: 'Preview format' });
+    assert.equal(await format.inputValue(), 'html');
+    await weekly.locator('.settings-template-delivered-html').waitFor();
+    assert.equal(await weekly.locator('.settings-template-delivered-text').isHidden(), true);
+    await format.focus();
+    await page.keyboard.press('End');
+    await weekly.locator('.settings-template-delivered-text').waitFor();
+    assert.equal(await format.evaluate(node => node === document.activeElement), true);
+    const preview = await weekly.locator('.settings-template-delivered-text').textContent();
+    assert.doesNotMatch(preview, /1\. Example/);
     assert.match(preview, /Suggestions awaiting review: 1\nAssigned to you: 1\nUnassigned: 0\nAge of oldest suggestion \(days\): 12/);
     assert.match(preview, /Open additional-copy tasks: 1\nAssigned to you: 0\nUnassigned: 1\nAge of oldest task \(days\): 0/);
     const triggers = await weekly.locator('.template-placeholder-trigger').all();
@@ -90,19 +100,197 @@ async function main() {
     await page.locator('#settings-message').filter({ hasText: /^Settings saved\./ }).waitFor();
     report.saves++;
   }
+  async function checkPreviewLifecycle() {
+    const endpoint = origin + '/api/asap/staff/settings/email-preview';
+    const card = field('suggestion_submitted');
+    const body = card.locator('textarea');
+    const subject = card.locator('input[type=text]');
+    const html = card.locator('.settings-template-delivered-html');
+    const plain = card.locator('.settings-template-delivered-text');
+    const warning = card.locator('.settings-template-preview-diagnostics');
+    const status = card.locator('.settings-template-preview-status');
+    const previews = [], writes = [];
+    const track = request => {
+      if (request.method() === 'POST' && request.url() === endpoint) previews.push(request.postDataJSON());
+      else if (!['GET', 'OPTIONS', 'HEAD'].includes(request.method())) writes.push(request.url());
+    };
+    page.on('request', track);
+    // Hold an actual authenticated response until the new value has rendered.
+    async function holdResponse(when) {
+      const held = Promise.withResolvers(), release = Promise.withResolvers(), done = Promise.withResolvers();
+      const handler = async route => {
+        if (!when(route.request().postDataJSON())) return route.fallback();
+        const response = await route.fetch();
+        assert.equal(response.status(), 200);
+        held.resolve();
+        await release.promise;
+        await route.fulfill({ response });
+        done.resolve();
+      };
+      await page.route(endpoint, handler);
+      return { held: held.promise, finish: async () => {
+        release.resolve();
+        await done.promise;
+        await page.unroute(endpoint, handler);
+      } };
+    }
+    await html.waitFor();
+    const scenario = card.locator('.settings-template-scenario');
+    const pending = await holdResponse(draft => draft.templateKey === 'suggestion_submitted' &&
+      draft.orgId === 'system' && !draft.completeExample);
+    await scenario.selectOption('missing');
+    await pending.held;
+    assert.equal(await html.count(), 0);
+    assert.equal(await plain.count(), 0);
+    assert.equal(await card.locator('.settings-template-preview-subject').count(), 0);
+    assert.match(await status.innerText(), /Updating/);
+    assert.equal(await page.locator('#settings-save').isDisabled(), true);
+    await page.locator('#settings-scope').selectOption(library);
+    await page.waitForFunction(id => document.getElementById('settings-scope').value === id &&
+      !document.getElementById('settings-form').inert &&
+      document.getElementById('email-submit-body').closest('fieldset').querySelector('[aria-expanded=false]') &&
+      document.querySelector('[data-template-key="suggestion_submitted"] .settings-template-details').hidden, library);
+    await page.locator('#settings-nav-templates').click();
+    await card.locator('[data-template-toggle]').click();
+    await html.waitFor();
+    await pending.finish();
+    assert.match(await html.textContent(), /Email defaults library/);
+    assert.ok((await plain.textContent()).includes('?libraryOrgId=' + library));
+    assert.equal(await scenario.inputValue(), 'complete');
+    assert.equal(await warning.textContent(), '');
+    assert.equal(await page.locator('#settings-save').isDisabled(), true);
+
+    const older = await holdResponse(draft => draft.body === 'Old {{unknown}}');
+    await body.fill('Old {{unknown}}');
+    await older.held;
+    assert.match(await warning.textContent(), /Body: .*{{unknown}}/);
+    await subject.fill('Draft {{pickupLocation}}');
+    await body.fill('Line {{mis-typed}}');
+    assert.match(await warning.textContent(), /Subject: .*{{pickupLocation}}.*Body: .*{{mis-typed}}/);
+    await subject.fill('Updated {{title}}');
+    const next = '  <img src="https://example.org/probe"> {{title}} & more\n{{patronPortalUrl}}';
+    await body.evaluate((node, next) => {
+      for (const value of ['One', 'Two', next]) {
+        node.value = value;
+        node.dispatchEvent(new Event('input', { bubbles: true }));
+      }
+      node.focus();
+      node.setSelectionRange(2, 5);
+    }, next);
+    assert.equal(await html.count(), 0);
+    assert.equal(await warning.textContent(), '');
+    await html.waitFor();
+    await older.finish();
+    assert.equal(await card.locator('.settings-template-preview-subject').textContent(), 'Updated Example title');
+    assert.equal(await html.locator('a, img, script, iframe').count(), 0);
+    assert.equal(await html.locator('u').count(), 1);
+    assert.equal(await html.textContent(), (await plain.textContent()).replace('\n', ''));
+    assert.equal(await html.locator('br').count(), 1);
+    assert.deepEqual(await body.evaluate(node => [node === document.activeElement, node.selectionStart, node.selectionEnd]), [true, 2, 5]);
+    assert.equal(previews.some(draft => ['One', 'Two'].includes(draft.body)), false);
+    assert.ok(previews.some(draft => draft.body === next && draft.orgId === library && draft.completeExample));
+    for (const failure of [{ status: 503 }, { json: { subject: 'Invalid', bodyText: 'Invalid',
+      bodyHtml: '<img src="https://example.org/blocked"><script>alert(1)</script>' } }]) {
+      await page.route(endpoint, route => route.fulfill(failure), { times: 1 });
+      await body.fill('Try ' + (failure.status || 'malformed'));
+      await status.filter({ hasText: /Preview unavailable/ }).waitFor();
+      assert.equal(await html.count(), 0);
+      assert.equal(await plain.count(), 0);
+      assert.equal(await body.evaluate(node => node === document.activeElement), true);
+    }
+    await body.fill('{{author}}');
+    await scenario.selectOption('missing');
+    await status.filter({ hasText: /blank body/ }).waitFor();
+    assert.equal(await plain.textContent(), '');
+    assert.equal(await warning.textContent(), '');
+    assert.equal(await subject.inputValue(), 'Updated {{title}}');
+    await checkCustomExamples();
+    assert.deepEqual(writes, []);
+    page.off('request', track);
+  }
+
+  async function checkCustomExamples() {
+    const receipt = field('suggestion_submitted');
+    for (const key of ['rejected', 'staff_additional_copy_assignment', 'staff_weekly_summary']) {
+      await field(key).locator('[data-template-toggle]').click();
+    }
+    const weekly = field('staff_weekly_summary');
+    const task = field('staff_additional_copy_assignment');
+    await page.locator('#add-email-template').click();
+    const added = page.locator('#email-templates-editor [data-template-id=""]').last();
+    await added.locator('.template-display-name').fill('Timeout or manual');
+    const rejected = [added, field('rejected')];
+    for (const row of rejected) {
+      assert.match(await row.locator('.settings-template-preview-note').textContent(), /including timeouts/);
+      await row.locator('[data-template-field="subject"]').fill('Decision {{title}} • {{libraryName}}');
+      await row.locator('textarea').fill('  {{title}} by {{author}} <&>\\nPortal: {{patronPortalUrl}}\nEnd');
+    }
+    await receipt.locator('textarea').fill('Submitted: {{submissionDate}}\nHold: {{autoHold}}\n' +
+      'Preference: {{preferredPickupLocation}}\nCard: {{maskedBarcode}}\nISBN: {{identifier}}\nEdition: {{publication}}\nEnd');
+    await weekly.locator('input[type=text]').fill('{{submissionCount}}/{{purchaseCount}}/{{additionalCopyCount}}');
+    await weekly.locator('textarea').fill('Mine: {{myAssignedSubmissionCount}}/{{myAssignedAdditionalCopyCount}}\n' +
+      'Unassigned: {{unassignedSubmissionCount}}/{{unassignedAdditionalCopyCount}}\nOldest: {{oldestSubmissionDays}}\n' +
+      'Oldest task: {{oldestAdditionalCopyDays}}\n{{submissionItems}}\n{{purchaseItems}}\n{{additionalCopyItems}}');
+    await task.locator('textarea').fill('Original: {{requestId}}\nTask: {{taskId}}\nCreated: {{taskCreatedDate}}\n' +
+      'Assigned: {{assignmentDate}}\nAge: {{daysOpen}}\nOpen <record> & details: {{leapBibUrl}}\n{{researchLinks}}');
+    const portal = 'https://trusted.example.org/patron/?libraryOrgId=' + library;
+    const staff = id => 'https://trusted.example.org/staff/?request=' + id;
+    const purchase = '1. Example purchase\nView request: ' + staff('9007199254740995') +
+      '&stage=outstanding_purchase&scope=' + library;
+    const all = [receipt, ...rejected, weekly, task];
+    const text = row => row.locator('.settings-template-delivered-text').textContent();
+    const html = row => row.locator('.settings-template-delivered-html');
+    for (const complete of [true, false]) {
+      for (const row of all) await row.locator('.settings-template-scenario').selectOption(complete ? 'complete' : 'missing');
+      for (const row of all) {
+        await html(row).waitFor();
+        assert.equal(await row.locator('.settings-template-preview-diagnostics').textContent(), '');
+        assert.equal(await html(row).locator('a, [href], img, [src], iframe, [tabindex]').count(), 0);
+      }
+      for (const row of rejected) {
+        assert.equal(await row.locator('.settings-template-preview-subject').textContent(),
+          'Decision Example title • Email defaults library');
+        const expected = '  Example title' + (complete ? ' by Example creator' : '') + ' <&>' +
+          (complete ? '\nPortal: ' + portal : '') + '\nEnd';
+        assert.equal(await text(row), expected);
+        assert.equal(await html(row).textContent(), expected.replaceAll('\n', ''));
+        assert.equal(await html(row).locator('u').count(), complete ? 1 : 0);
+      }
+      const confirmation = 'Submitted: November 5, 2026\nHold: ' + (complete
+        ? 'Yes\nPreference: South Branch\nCard: ••••0000\nISBN: 012345678X\nEdition: Coming soon' : 'No') + '\nEnd';
+      assert.equal(await text(receipt), confirmation);
+      assert.equal(await html(receipt).textContent(), confirmation.replaceAll('\n', ''));
+      assert.equal(await weekly.locator('.settings-template-preview-subject').textContent(), complete ? '1/1/1' : '0/1/0');
+      assert.equal(await text(weekly), complete
+        ? "Mine: 1/0\nUnassigned: 0/1\nOldest: 12\nOldest task: 0\n1. Example title — O'Brien & D’Arcy\nView request: " +
+          staff('9007199254740993') + '&stage=suggestion&scope=' + library + '\n' + purchase +
+          '\n1. Example copy — 123456\nView task: ' + staff('9007199254740994') + '&stage=additional_copies&scope=' + library
+        : 'Mine: 0/0\nUnassigned: 0/0\nNone\n' + purchase + '\nNone');
+      assert.equal(await html(weekly).locator('u').count(), complete ? 3 : 1);
+      const detached = await text(task);
+      assert.ok(detached.startsWith((complete ? 'Original: 9007199254740993\n' : '') +
+        'Task: 9007199254740994\nCreated: November 6, 2026\nAssigned: November ' + (complete ? '7' : '6') +
+        ', 2026\nAge: ' + (complete ? '1' : '0') + '\n'), detached);
+      assert.ok(detached.includes('Local catalog: https://local.test/?id=012345678X'));
+      assert.equal(detached.includes('Title and author: https://example.com/search?title=Example%20title&author='), complete);
+      assert.equal(detached.includes('Open <record> & details: https://leap.example.org/record/123456?id=123456&view=bib'), complete);
+      assert.equal(await html(task).locator('u').filter({ hasText: 'Open <record> & details' }).count(), complete ? 1 : 0);
+    }
+  }
+
   async function checkHoldPreview(system) {
     const hold = field('hold_placed');
     const body = hold.locator('textarea');
     const draft = await body.inputValue();
-    const render = hold.getByRole('button', { name: 'Preview email formats' });
+    const format = hold.getByRole('combobox', { name: 'Preview format' });
     const html = hold.locator('.settings-template-delivered-html');
     const plain = hold.locator('.settings-template-delivered-text');
     const reminder = 'Please wait for your pickup notice before visiting the library.';
-    const expectedBody = 'Hello Alex Reader,\n\nLibrary Two has confirmed your hold.\n\n' + reminder +
-      '\n\nExample title\nFormat: Video Game\nLibrary card: ••••0000\nRequest #9007199254740993' +
+    const name = system ? 'Library Two' : 'Email defaults library';
+    const expectedBody = 'Hello Alex Reader,\n\n' + name + ' has confirmed your hold.\n\n' + reminder +
+      '\n\nExample title by Example creator\nFormat: Video Game\nLibrary card: ••••0000\nRequest #9007199254740993' +
       (system ? '' : '\n\nAlex Reader');
-    await render.click();
-    await plain.waitFor();
+    await html.waitFor();
     assert.equal(await plain.textContent(), expectedBody);
     assert.equal(await html.textContent(), expectedBody.replaceAll('\n', ''));
     assert.equal(await html.locator('strong').textContent(), reminder);
@@ -117,12 +305,20 @@ async function main() {
     assert.match(await picker.locator('[data-placeholder-key="maskedBarcode"]').innerText(), /recommended/i);
     await picker.locator('[data-placeholder-key="pickupLocation"]').press('Enter');
     assert.equal(await body.inputValue(), 'Confirmed at {{pickupLocation}}');
-    assert.equal(await hold.locator('.settings-template-preview-body').textContent(), 'Confirmed at North Branch');
-    await render.click();
+    await html.waitFor();
+    assert.equal(await body.evaluate(node => node === document.activeElement), true);
+    await format.selectOption('text');
     await plain.waitFor();
     assert.equal(await plain.textContent(), 'Confirmed at North Branch');
     assert.equal(await html.textContent(), 'Confirmed at North Branch');
     assert.equal(await html.locator('strong').count(), 0);
+    const scenario = hold.getByRole('combobox', { name: 'Scenario' });
+    await scenario.press('End');
+    await plain.waitFor();
+    assert.equal(await plain.textContent(), 'Confirmed at ');
+    assert.equal(await hold.locator('.settings-template-preview-diagnostics').textContent(), '');
+    await scenario.press('Home');
+    await format.selectOption('html');
     await body.fill(draft);
   }
   async function checkPatronPickers() {
@@ -145,12 +341,20 @@ async function main() {
       if (key.startsWith('already_owned_')) {
         const pending = key === 'already_owned_pending';
         assert.equal(await card.locator('legend').textContent(), 'Already owned — ' + (pending ? 'Pending hold' : 'Closed without hold'));
-        await card.getByRole('button', { name: 'Preview email formats' }).click();
+        await card.locator('.settings-template-delivered-html').waitFor();
         const text = await card.locator('.settings-template-delivered-text').textContent();
         assert.equal(text.includes('We’ll try to place a hold'), pending);
         assert.equal(text.includes('without placing a hold'), !pending);
         assert.match(text, /ISBN\/UPC: 012345678X/);
         assert.doesNotMatch(text, /{{/);
+        const scenario = card.locator('.settings-template-scenario');
+        await scenario.selectOption('missing');
+        await card.locator('.settings-template-delivered-html').waitFor();
+        const sparse = await card.locator('.settings-template-delivered-text').textContent();
+        assert.equal(sparse.includes('We’ll try to place a hold'), pending);
+        assert.equal(sparse.includes('without placing a hold'), !pending);
+        assert.doesNotMatch(sparse, /ISBN\/UPC:|Example creator|Library card:|{{/);
+        await scenario.selectOption('complete');
       }
     }
   }
@@ -265,6 +469,8 @@ async function main() {
   }
   try {
     await open('system');
+    await checkPreviewLifecycle();
+    await open('system');
     await checkPatronPickers();
     await checkStaffItemPickers();
     await checkHoldPreview(true);
@@ -277,7 +483,7 @@ async function main() {
     for (const item of staffExpected) {
       assert.equal(await field(item.key).locator('input[type=text]').inputValue(), item.subject);
       assert.equal(await field(item.key).locator('textarea').inputValue(), item.body);
-      const preview = await field(item.key).locator('.settings-template-preview-body').textContent();
+      const preview = await field(item.key).locator('.settings-template-delivered-text').textContent();
       if (['staff_title_assignment', 'staff_new_patron_request', 'staff_purchase_reminder'].includes(item.key)) {
         assert.doesNotMatch(preview, /Search the catalog|catalog\.example\.org/);
         assert.match(preview, /Search Amazon: https:\/\/www\.amazon\.com\/s\?k=Example%20title/);
@@ -299,9 +505,10 @@ async function main() {
       assert.equal(await toggle.getAttribute('aria-expanded'), 'false');
       await toggle.press('Enter');
       assert.equal(await toggle.getAttribute('aria-expanded'), 'true');
-      assert.match(await assignment.locator('.settings-template-preview-body').textContent(), /Casey Staff/);
-      assert.match(await assignment.locator('.settings-template-preview-body').textContent(), /Example title/);
-      assert.match(await assignment.locator('.settings-template-preview-body').textContent(), /request=9007199254740993/);
+      const rendered = await assignment.locator('.settings-template-delivered-text').textContent();
+      assert.match(rendered, /Casey Staff/);
+      assert.match(rendered, /Example title/);
+      assert.match(rendered, /request=9007199254740993/);
       assert.match(await assignment.locator('.settings-template-preview-note').textContent(), /No email is sent/);
       const body = assignment.locator('textarea');
       const insertion = assignment.locator('.template-placeholder-trigger').nth(1);
@@ -388,13 +595,11 @@ async function main() {
       expected[0].subject + ' {{barcode}} updated');
     assert.equal(await field('suggestion_submitted').locator('textarea').inputValue(), 'Library receipt {{title}} for {{name}}');
     const receipt = field('suggestion_submitted');
-    await receipt.getByRole('button', { name: 'Preview email formats' }).click();
-    await receipt.locator('.settings-template-delivered-text').waitFor();
+    await receipt.locator('.settings-template-delivered-html').waitFor();
     assert.equal(await receipt.locator('.settings-template-delivered-text').textContent(), 'Library receipt Example title for Alex Reader');
     await receipt.locator('[data-template-status="body"] .settings-use-system').click();
-    await receipt.getByRole('button', { name: 'Preview email formats' }).click();
     await receipt.locator('.settings-template-delivered-html').waitFor();
-    assert.match(await receipt.locator('.settings-template-delivered-text').textContent(), /Example title\nFormat: Video Game\nAutomatic hold requested: Yes\nPreferred pickup location: South Branch/);
+    assert.match(await receipt.locator('.settings-template-delivered-text').textContent(), /Example title by Example creator\nFormat: Video Game\nAutomatic hold requested: Yes\nPreferred pickup location: South Branch/);
     assert.match(await receipt.locator('.settings-template-delivered-text').textContent(), /\n\nAlex Reader$/);
     if (staffExpected.length) {
       const assignment = field('staff_title_assignment');
@@ -402,9 +607,12 @@ async function main() {
       assert.equal(await assignment.locator('textarea').inputValue(),
         staffExpected.find(item => item.key === 'staff_title_assignment').body + '\nSystem body update after library pin');
       const local = 'Local catalog: https://local.test/?id=012345678X';
-      assert.ok((await assignment.locator('.settings-template-preview-body').textContent()).includes(local));
-      await assignment.getByRole('button', { name: 'Preview email formats' }).click();
-      await assignment.locator('.settings-template-delivered-text').waitFor();
+      const scenario = assignment.locator('.settings-template-scenario');
+      const plain = assignment.locator('.settings-template-delivered-text');
+      assert.ok((await plain.textContent()).includes('Title and author: https://example.com/search?'));
+      await scenario.selectOption('missing');
+      assert.doesNotMatch(await plain.textContent(), /Title and author:|Author \/ creator:|View record in LEAP/);
+      assert.match(await assignment.locator('.settings-template-delivered-html').textContent(), /Local catalog/);
       assert.ok((await assignment.locator('.settings-template-delivered-text').textContent()).includes(local));
       assert.equal(await assignment.locator('.settings-template-delivered-html a').count(), 0);
     }
@@ -419,14 +627,14 @@ async function main() {
     const longTitle = 'X'.repeat(400);
     await notice.locator('textarea').fill('Hello {{recipientName}},\n\nTitle: {{title}} <' + longTitle +
       '> & details\\nAuthor / creator: {{author}}\n\nView request in ASAP: {{requestUrl}}');
-    await notice.getByRole('button', { name: 'Preview email formats' }).click();
+    await notice.locator('.settings-template-scenario').selectOption('missing');
     const html = notice.locator('.settings-template-delivered-html');
     await html.waitFor();
     assert.equal(await html.locator('br').count(), 4);
     assert.equal(await html.locator('u').textContent(), 'View request in ASAP');
     assert.equal(await html.textContent(), 'Hello Casey Staff,Title: Example title <' + longTitle + '> & detailsView request in ASAP');
     assert.equal(await notice.locator('.settings-template-delivered-text').textContent(),
-      'Hello Casey Staff,\n\nTitle: Example title <' + longTitle + '> & details\n\nView request in ASAP: https://staff.example.org/staff/?request=9007199254740993&stage=suggestion&scope=2');
+      'Hello Casey Staff,\n\nTitle: Example title <' + longTitle + '> & details\n\nView request in ASAP: https://trusted.example.org/staff/?request=9007199254740993&stage=suggestion&scope=' + library);
     await scan('library-mobile');
     assert.deepEqual(report.externalRequests, []);
     assert.deepEqual(report.pageErrors, []);

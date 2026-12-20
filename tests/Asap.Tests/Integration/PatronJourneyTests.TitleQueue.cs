@@ -285,6 +285,7 @@ public sealed partial class PatronJourneyTests
         }));
         scoped.UseKestrel(options => options.Listen(IPAddress.Loopback, 0));
         using var staff = await PolarisQueueClientAsync(fixture.Actor, scoped);
+        using var administrator = await PolarisQueueClientAsync(await ReadConfiguredSuperAdminAsync(), scoped);
         using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(35));
         await using var observer = new SqlConnection(databaseConnectionString);
         await observer.OpenAsync(deadline.Token);
@@ -295,18 +296,24 @@ public sealed partial class PatronJourneyTests
             ("page", fixture.Source.Title, RequestStatus.Closed),
             ("page", fixture.Source.Author!, RequestStatus.OutstandingPurchase),
             ("page", fixture.Source.Barcode, RequestStatus.Suggestion),
-            ("catalog", fixture.Source.Title, RequestStatus.Suggestion)
+            ("catalog", fixture.Source.Title, RequestStatus.Suggestion),
+            ("preview-staff", fixture.Source.Title, RequestStatus.Suggestion),
+            ("preview-settings", fixture.Source.Title, RequestStatus.Suggestion)
         })
         {
             using var cancellation = CancellationTokenSource.CreateLinkedTokenSource(deadline.Token);
-            using var request = boundary == "catalog"
-                ? new HttpRequestMessage(HttpMethod.Post, "/api/asap/staff/bib-lookup")
+            var (route, payload) = boundary switch
+            {
+                "catalog" => ("/api/asap/staff/bib-lookup", JsonContent.Create(new { requestId = $"{fixture.Source.Id}", bibId = 9001, mode = "bib" })),
+                "preview-staff" or "preview-settings" => (PreviewEndpoint, JsonContent.Create(new
                 {
-                    Content = JsonContent.Create(new { requestId = $"{fixture.Source.Id}", bibId = 9001, mode = "bib" })
-                }
-                : new HttpRequestMessage(HttpMethod.Post, path) { Content = JsonContent.Create(new TitleQueueQuery(Search: search)) };
+                    templateKey = "staff_title_assignment", subject = "Example", body = "{{researchLinks}}", orgId = "2", completeExample = true
+                })),
+                _ => (path, JsonContent.Create(new TitleQueueQuery(Search: search)))
+            };
+            using var request = new HttpRequestMessage(HttpMethod.Post, route) { Content = payload };
             request.Headers.Add(QueueCancellationProbe.Header, boundary);
-            var pending = staff.SendAsync(request, cancellation.Token);
+            var pending = (route == PreviewEndpoint ? administrator : staff).SendAsync(request, cancellation.Token);
             var session = await probe.Waiting.Reader.ReadAsync(deadline.Token);
             await using var waiting = new SqlCommand("SELECT [wait_type] FROM sys.dm_exec_requests WHERE [session_id] = @session;", observer);
             waiting.Parameters.AddWithValue("@session", session);
@@ -351,7 +358,8 @@ public sealed partial class PatronJourneyTests
             var selected = boundary switch
             {
                 "readiness" => command.CommandText.Contains("[asap].[SchemaVersion]", StringComparison.Ordinal),
-                "staff" or "catalog" => command.CommandText.Contains("[asap].[StaffUser]", StringComparison.Ordinal),
+                "staff" or "catalog" or "preview-staff" => command.CommandText.Contains("[asap].[StaffUser]", StringComparison.Ordinal),
+                "preview-settings" => command.CommandText.Contains("[asap].[SystemSettings]", StringComparison.Ordinal),
                 "page" => command.Transaction?.IsolationLevel == IsolationLevel.Snapshot && command.CommandText.Contains("OFFSET", StringComparison.Ordinal),
                 _ => false
             };

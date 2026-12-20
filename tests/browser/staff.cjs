@@ -3531,7 +3531,7 @@ async function runNavigationSupport(browser, args, axeSource, report) {
   const recordBrandingSpacing = settingsSpacingRecorder(page, brandingSpacingRoot);
   let navigationWrites = 0;
   page.on('request', request => {
-    if (!isReadRequest(request) &&
+    if (!isReadRequest(request, args.baseOrigin) &&
         new URL(request.url()).pathname.startsWith('/api/asap/staff/')) navigationWrites += 1;
   });
   const errors = [];

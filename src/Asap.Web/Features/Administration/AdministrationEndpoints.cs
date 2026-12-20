@@ -2,7 +2,6 @@ using Asap.Web.Infrastructure.Data;
 using Asap.Shared;
 using Asap.Web.Features.Staff;
 using Asap.Web.Features.Email;
-using Asap.Web.Features.Patron;
 using Asap.Web.Infrastructure.Jobs;
 using Hangfire;
 
@@ -182,67 +181,12 @@ public static class AdministrationEndpoints
             return Results.BadRequest();
         }
 
-        // Only settings come from storage. Patron and request values are synthetic.
-        if (PatronEmailTemplateRenderer.SupportedPlaceholders.ContainsKey(input.TemplateKey))
+        if (!LibraryScope.TryParse(input.OrgId, AdministrationSettingsBinding.DefaultScope(actor), out var scope))
         {
-            var patron = new PatronSnapshot(7, "00000000000000", null, "Alex", "Reader", null, null, 2, 2, "Library Two", null);
-            return Results.Json(PatronEmailTemplateRenderer.Render(
-                new EffectiveEmailTemplate(input.TemplateKey, input.Subject, input.Body),
-                patron, "Example title", null, "Video Game", patron.Barcode,
-                new PatronEmailRequestValues(2, "Library Two", true, "https://example.org/staff/",
-                    9007199254740993, new DateOnly(2026, 11, 5), PickupLocation: "North Branch",
-                    AutoHold: true, PreferredPickupLocation: "South Branch", Identifier: "012345678X", Publication: "Coming soon")));
+            return Results.BadRequest(new { code = "organization_invalid" });
         }
-        var definition = StaffEmailTemplateCatalog.Find(input.TemplateKey);
-        if (definition is null)
-        {
-            return Results.BadRequest();
-        }
-        const string staffUrl = "https://staff.example.org/staff/";
-        const string requestId = "9007199254740993", taskId = "9007199254740994";
-        var template = new EffectiveStaffEmailTemplate(input.TemplateKey, input.Subject, input.Body, false);
-        if (input.TemplateKey == StaffEmailTemplateCatalog.WeeklySummary)
-        {
-            return Results.Json(StaffEmailTemplateRenderer.RenderWeekly(template, new StaffEmailWeeklyValues(
-                2, staffUrl, "Casey Staff", "Library Two", new DateTime(2026, 11, 5), new DateTime(2026, 11, 12),
-                1, [new(requestId, 2, "Example title", null, null, false, RequestStatus.Suggestion)],
-                0, [], 1, [new(taskId, 2, "Example copy", null, "123456", true, "additional_copies")],
-                new(MyAssignedCount: 1, UnassignedCount: 0, OldestDays: 12),
-                new(MyAssignedCount: 0, UnassignedCount: 1, OldestDays: 0))));
-        }
-        var isTask = input.TemplateKey is StaffEmailTemplateCatalog.AdditionalCopyReminder or StaffEmailTemplateCatalog.AdditionalCopyAssignment;
-        var author = input.CompleteExample ? StaffEmailTemplateCatalog.ExampleAuthor : null;
-        IReadOnlyList<StaffResearchLink> researchLinks = [];
-        if (definition.Placeholders.Any(item => item.Key == "researchLinks"))
-        {
-            if (!LibraryScope.TryParse(input.OrgId, AdministrationSettingsBinding.DefaultScope(actor), out var scope))
-            {
-                return Results.BadRequest(new { code = "organization_invalid" });
-            }
-            var preview = await service.PreviewResearchLinksAsync(actor, scope, author, cancellationToken);
-            if (preview.Failure is not null)
-            {
-                return ToResult(preview.Failure);
-            }
-            researchLinks = preview.Links;
-        }
-        var created = new DateOnly(2026, 11, isTask ? 6 : 5);
-        var notified = input.CompleteExample ? new DateOnly(2026, 11, 7) : created;
-        return Results.Json(StaffEmailTemplateRenderer.RenderRequest(template, new StaffEmailRequestValues(
-            2, staffUrl, "Casey Staff", "Morgan Staff", "Casey Staff", "Library Two",
-            isTask && !input.CompleteExample ? null : requestId, isTask ? taskId : null,
-            input.TemplateKey == StaffEmailTemplateCatalog.PurchaseReminder ? RequestStatus.OutstandingPurchase : RequestStatus.Suggestion,
-            isTask || input.CompleteExample ? "123456" : null, StaffEmailTemplateCatalog.ExampleTitle, author, "Print", researchLinks)
-        {
-            Identifier = StaffEmailTemplateCatalog.ExampleIdentifier,
-            ExactPublicationDate = input.CompleteExample ? new DateOnly(2026, 10, 15) : null,
-            CreatedDate = created,
-            AssignmentDate = notified,
-            NotificationDate = notified,
-            AutoHold = input.CompleteExample,
-            TrustedBibId = input.CompleteExample ? 123456 : null,
-            LeapBibUrlPattern = StaffEmailTemplateCatalog.ExampleLeapPattern
-        }));
+        var result = await service.PreviewEmailAsync(actor, scope, input, cancellationToken);
+        return result.Failure is null ? Results.Json(result.Mail) : ToResult(result.Failure);
     }
 
     private static async Task<IResult> SaveLogoAsync(

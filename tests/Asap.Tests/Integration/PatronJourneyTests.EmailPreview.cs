@@ -1,0 +1,194 @@
+using System.Net;
+using System.Net.Http.Json;
+using Asap.Tests.Email;
+using Asap.Web.Features.Email;
+using Asap.Web.Features.Patron;
+using Asap.Web.Features.Staff;
+using Asap.Web.Infrastructure.Data;
+using Asap.Web.Infrastructure.Testing;
+using Microsoft.AspNetCore.Http;
+using Microsoft.EntityFrameworkCore;
+using Microsoft.Extensions.DependencyInjection;
+
+namespace Asap.Tests.Integration;
+
+public sealed partial class PatronJourneyTests
+{
+    private const string PreviewEndpoint = "/api/asap/staff/settings/email-preview";
+
+    private async Task<RenderedEmailTemplate> PreviewDraftAsync(HttpClient client, string orgId, bool completeExample,
+        string templateKey, string subject, string body)
+    {
+        var token = TestContext.CancellationToken;
+        using var response = await client.PostAsJsonAsync(PreviewEndpoint, new { orgId, completeExample, templateKey, subject, body }, token);
+        response.EnsureSuccessStatusCode();
+        return (await response.Content.ReadFromJsonAsync<RenderedEmailTemplate>(token))!;
+    }
+
+    [TestMethod]
+    public async Task EmailPreviewReadCancellationDoesNotChangeWritesOrHideOtherFailures()
+    {
+        var aborted = new CancellationToken(canceled: true);
+        var middleware = new StaffReadCancellationMiddleware(context => throw new OperationCanceledException(context.RequestAborted));
+        var context = new DefaultHttpContext { RequestAborted = aborted };
+        foreach (var (method, path) in new[] { ("POST", "/api/asap/staff/settings"), ("POST", "/api/asap/staff/settings/reset"),
+            ("PUT", PreviewEndpoint), ("GET", PreviewEndpoint), ("POST", PreviewEndpoint + "/"), ("POST", PreviewEndpoint + "-save") })
+        {
+            context.Request.Method = method;
+            context.Request.Path = path;
+            await Assert.ThrowsAsync<OperationCanceledException>(() => middleware.InvokeAsync(context));
+        }
+        context.Request.Path = PreviewEndpoint;
+        context.Request.QueryString = new QueryString("?save=1");
+        await Assert.ThrowsAsync<OperationCanceledException>(() => middleware.InvokeAsync(context));
+        context.Request.QueryString = QueryString.Empty;
+        context.RequestAborted = CancellationToken.None;
+        await Assert.ThrowsAsync<OperationCanceledException>(() => middleware.InvokeAsync(context));
+        context.RequestAborted = aborted;
+        var failure = new StaffReadCancellationMiddleware(_ => throw new InvalidOperationException());
+        await Assert.ThrowsAsync<InvalidOperationException>(() => failure.InvokeAsync(context));
+        await middleware.InvokeAsync(context);
+        Assert.AreEqual(StatusCodes.Status499ClientClosedRequest, context.Response.StatusCode);
+    }
+
+    [TestMethod]
+    public async Task EmailPreviewRequiresTheSelectedSettingsScopeForEveryFamily()
+    {
+        var super = await ReadConfiguredSuperAdminAsync();
+        var actor = await CreateCorrectiveStaffAsync(super, StaffRole.Admin, 2);
+        using var client = factory!.CreateClient();
+        AddTestingStaffHeaders(client, actor.Id, super.EntraTenantId, actor.NormalizedUserPrincipalName!);
+        client.DefaultRequestHeaders.Add("X-ASAP-Antiforgery", await ReadAntiforgeryTokenAsync(client));
+        try
+        {
+            foreach (var key in new[] { "hold_placed", "rejected", "staff_weekly_summary", "staff_title_assignment" })
+            {
+                foreach (var (orgId, expected) in new[] { ("system", HttpStatusCode.Forbidden),
+                    ("99331", HttpStatusCode.Forbidden), ("bad", HttpStatusCode.BadRequest), ("2", HttpStatusCode.OK) })
+                {
+                    using var response = await client.PostAsJsonAsync(PreviewEndpoint,
+                        new { templateKey = key, subject = "Draft", body = "Draft", orgId }, TestContext.CancellationToken);
+                    Assert.AreEqual(expected, response.StatusCode, $"{key} / {orgId}");
+                }
+            }
+        }
+        finally
+        {
+            await DeactivateCorrectiveStaffAsync(actor.Id);
+        }
+    }
+
+    [TestMethod]
+    [DataRow(true)]
+    [DataRow(false)]
+    public async Task EmailPreviewUsesFictionalDeliveryInputsAndLeavesSettingsAndQueuesAlone(bool complete)
+    {
+        var token = TestContext.CancellationToken;
+        var actor = await ReadConfiguredSuperAdminAsync();
+        using var client = await CreateAuthenticatedStaffClientAsync(factory!, actor);
+        await using var db = await ActivityContexts().CreateDbContextAsync(token);
+        var system = await db.SystemSettings.SingleAsync(token);
+        var originals = (system.StaffApplicationUrl, system.LeapBibUrlPattern);
+        const string url = "https://settings.example.org/staff/";
+        try
+        {
+            system.StaffApplicationUrl = url;
+            system.LeapBibUrlPattern = "https://catalog.example.org/#/bib/{{bibid}}";
+            await db.SaveChangesAsync(token);
+            var versions = await db.EmailTemplates.AsNoTracking().OrderBy(t => t.Id).Select(t => t.RowVersion).ToArrayAsync(token);
+            var audit = await ReadAuditHighWatermarkAsync();
+            var count = await db.EmailOutbox.CountAsync(token);
+            var history = await db.EmailDeliveryEvents.CountAsync(token);
+            var dispatch = dispatcher!.EnqueuedIds.ToArray();
+            var sender = (RecordingEmailSender)factory!.Services.GetRequiredService<IEmailSender>();
+            var sent = sender.Envelopes.Count;
+            var provider = factory.Services.GetRequiredService<DeterministicTestingPatronProvider>();
+            var calls = provider.Calls.ToArray();
+            foreach (var scope in new[] { "system", "2" })
+            {
+                using var before = await ReadSettingsDocumentAsync(client, scope);
+                var library = scope == "system" ? "Library Two" : "Test Library";
+                var patron = new PatronSnapshot(7, complete ? "00000000000000" : "1234", null,
+                    complete ? "Alex" : null, complete ? "Reader" : null, null, null, 3, 3, "Home", null);
+                var values = new PatronEmailRequestValues(2, library, complete, url, 9007199254740993,
+                    new DateOnly(2026, 11, 5), complete ? "North Branch" : null, complete, complete ? "South Branch" : null,
+                    complete ? "012345678X" : null, complete ? "Coming soon" : null);
+                foreach (var stock in BuiltInEmailTemplateExpectations.All)
+                {
+                    var expected = PatronEmailTemplateRenderer.Render(new EffectiveEmailTemplate(stock.Key, stock.Subject, stock.Body),
+                        patron, "Example title", complete ? "Example creator" : null, "Video Game", patron.Barcode, values);
+                    var actual = await PreviewDraftAsync(client, scope, complete, stock.Key, stock.Subject, stock.Body);
+                    Assert.AreEqual(expected, actual, stock.Key);
+                    Assert.IsFalse(actual.BodyText.Contains("{{"));
+                }
+                var draft = await PreviewDraftAsync(client, scope, complete, "suggestion_submitted",
+                    "{{publication}} {{autoHold}}", "Edition: {{identifier}}\nPickup: {{preferredPickupLocation}}\nCard: {{maskedBarcode}}\nEnd");
+                Assert.AreEqual(complete ? "Coming soon Yes" : "No", draft.Subject);
+                Assert.AreEqual(complete ? "Edition: 012345678X\nPickup: South Branch\nCard: ••••0000\nEnd" : "End", draft.BodyText);
+                var missing = await PreviewDraftAsync(client, scope, complete, "hold_placed", "{{pickupLocation}}", "{{pickupLocation}}");
+                Assert.AreEqual(complete ? new RenderedEmailTemplate("North Branch", "North Branch", "North Branch")
+                    : new RenderedEmailTemplate("", "", ""), missing);
+
+                var request = scope == "system" ? 1 : 2;
+                var providers = await PatronConfigurationService.LoadExternalSearchProvidersAsync(db, [request], token);
+                const string title = "Example title", identifier = "012345678X", id = "9007199254740993", task = "9007199254740994";
+                var author = complete ? "O'Brien & D’Arcy" : null;
+                var weekly = new StaffEmailWeeklyValues(request, url, "Casey Staff", library,
+                    new DateTime(2026, 11, 5), new DateTime(2026, 11, 12),
+                    complete ? 1 : 0, complete ? [new(id, 2, title, author, null, false, "suggestion")] : [],
+                    1, [new("9007199254740995", 2, "Example purchase", null, null, false, "outstanding_purchase")],
+                    complete ? 1 : 0, complete ? [new(task, 2, "Example copy", null, "123456", true, "additional_copies")] : [],
+                    complete ? new(1, 0, 12) : new(0, 0, null), complete ? new(0, 1, 0) : new(0, 0, null));
+                foreach (var stock in BuiltInEmailTemplateExpectations.Staff)
+                {
+                    var template = new EffectiveStaffEmailTemplate(stock.Key, stock.Subject, stock.Body, false);
+                    var isTask = stock.Key.StartsWith("staff_additional_copy_", StringComparison.Ordinal);
+                    var created = new DateOnly(2026, 11, isTask ? 6 : 5);
+                    var notified = complete ? new DateOnly(2026, 11, 7) : created;
+                    var expected = stock.Key == "staff_weekly_summary"
+                        ? StaffEmailTemplateRenderer.RenderWeekly(template, weekly)
+                        : StaffEmailTemplateRenderer.RenderRequest(template, new StaffEmailRequestValues(
+                            2, url, "Casey Staff", "Morgan Staff", "Casey Staff", library,
+                            isTask && !complete ? null : id, isTask ? task : null,
+                            stock.Key == "staff_purchase_reminder" ? "outstanding_purchase" : "suggestion",
+                            isTask || complete ? "123456" : null, title, author, "Print",
+                            StaffSearchProvider.Resolve(providers[request], title, identifier, author))
+                        {
+                            CreatedDate = created, NotificationDate = notified, AssignmentDate = notified,
+                            Identifier = identifier, ExactPublicationDate = complete ? new DateOnly(2026, 10, 15) : null,
+                            AutoHold = complete, TrustedBibId = complete ? 123456 : null, LeapBibUrlPattern = system.LeapBibUrlPattern
+                        });
+                    var actual = await PreviewDraftAsync(client, scope, complete, stock.Key, stock.Subject, stock.Body);
+                    Assert.AreEqual(expected, actual, stock.Key);
+                    Assert.IsFalse(actual.BodyText.Contains("{{"));
+                }
+                var lists = new EffectiveStaffEmailTemplate("staff_weekly_summary", "{{submissionCount}}/{{purchaseCount}}/{{additionalCopyCount}}",
+                    "{{submissionItems}}\n{{purchaseItems}}\n{{additionalCopyItems}}", false);
+                var recent = await PreviewDraftAsync(client, scope, complete, "staff_weekly_summary", lists.Subject, lists.Body);
+                Assert.AreEqual(StaffEmailTemplateRenderer.RenderWeekly(lists, weekly), recent);
+                Assert.AreEqual(complete ? "1/1/1" : "0/1/0", recent.Subject);
+                var purchase = "1. Example purchase\nView request: " + url + "?request=9007199254740995&stage=outstanding_purchase&scope=2";
+                Assert.AreEqual(complete
+                    ? "1. Example title — O'Brien & D’Arcy\nView request: " + url + "?request=9007199254740993&stage=suggestion&scope=2\n" +
+                      purchase + "\n1. Example copy — 123456\nView task: " + url + "?request=9007199254740994&stage=additional_copies&scope=2"
+                    : "None\n" + purchase + "\nNone", recent.BodyText);
+                using var current = await ReadSettingsDocumentAsync(client, scope);
+                Assert.AreEqual(before.RootElement.GetProperty("version").GetString(),
+                    current.RootElement.GetProperty("version").GetString(), scope);
+            }
+            Assert.AreEqual(audit, await ReadAuditHighWatermarkAsync());
+            var after = await db.EmailTemplates.AsNoTracking().OrderBy(t => t.Id).Select(t => t.RowVersion).ToArrayAsync(token);
+            CollectionAssert.AreEqual(versions.Select(Convert.ToHexString).ToArray(), after.Select(Convert.ToHexString).ToArray());
+            Assert.AreEqual(count, await db.EmailOutbox.CountAsync(token));
+            Assert.AreEqual(history, await db.EmailDeliveryEvents.CountAsync(token));
+            CollectionAssert.AreEqual(dispatch, dispatcher.EnqueuedIds.ToArray());
+            Assert.AreEqual(sent, sender.Envelopes.Count);
+            CollectionAssert.AreEqual(calls, provider.Calls.ToArray());
+        }
+        finally
+        {
+            (system.StaffApplicationUrl, system.LeapBibUrlPattern) = originals;
+            await db.SaveChangesAsync();
+        }
+    }
+}

@@ -1,6 +1,6 @@
 import { byDisplayLabel } from './display-order.js';
 import { focusInheritancePreview, inheritanceStatus, openSettingEditor } from './settings-inheritance.js';
-import { clean, clone } from './settings-values.js';
+import { clean, clone, hasTemplateText } from './settings-values.js';
 
 let nextRulePanelId = 0;
 let nextTemplateRowId = 0;
@@ -2083,8 +2083,8 @@ export function createSettingsDomainEditors({ root, onChange = () => {}, onRetry
         version: override?.version || system.version,
         sourceTemplateId: system.id,
         displayName: override?.displayName ?? system.displayName,
-        subject: override?.subject?.trim() ? override.subject : system.subject,
-        body: override?.body?.trim() ? override.body : system.body,
+        subject: hasTemplateText(override?.subject) ? override.subject : system.subject,
+        body: hasTemplateText(override?.body) ? override.body : system.body,
         enabled: system.enabled && (!override || override.enabled),
         isCustom: false,
         overridden: Boolean(override),
@@ -2097,8 +2097,6 @@ export function createSettingsDomainEditors({ root, onChange = () => {}, onRetry
         inheritedBody: system.body,
         inheritedDisplayName: system.displayName,
         inheritedEnabled: system.enabled,
-        subjectBaseline: override?.subject?.trim() ? override.subject : system.subject,
-        bodyBaseline: override?.body?.trim() ? override.body : system.body,
         displayNameBaseline: override?.displayName ?? system.displayName,
         enabledBaseline: system.enabled && (!override || override.enabled)
       };
@@ -2185,9 +2183,7 @@ export function createSettingsDomainEditors({ root, onChange = () => {}, onRetry
         'data-template-baseline-subject': value.subjectBaseline || '',
         'data-template-baseline-body': value.bodyBaseline || '',
         'data-template-baseline-display-name': value.displayNameBaseline || '',
-        'data-template-baseline-enabled': value.enabledBaseline ? 'true' : 'false',
-        'data-template-inherited-subject': value.inheritedSubject || '',
-        'data-template-inherited-body': value.inheritedBody || ''
+        'data-template-baseline-enabled': value.enabledBaseline ? 'true' : 'false'
       }, [
         field('Display name', element('input', {
           type: 'text',
@@ -2321,6 +2317,21 @@ export function createSettingsDomainEditors({ root, onChange = () => {}, onRetry
     help.hidden = !inherited && !blockedUp && !blockedDown;
     help.textContent = inherited ? 'Template order is managed at System level.'
       : 'Some positions follow inherited template order. Change that order at System level.';
+  }
+
+  function templateValue(row, role, value) {
+    const source = state.models.templates.find(item => item.id === row.dataset.templateId);
+    if (!source) return value;
+    const intent = templateIntents.get(row.dataset.templateUiId);
+    const field = intent?.fields[role];
+    if (row.dataset.templateKind === 'lineage') {
+      if (intent?.reset || field === 'reset' || field === 'pin' && !hasTemplateText(value)) {
+        return (role === 'subject' ? source.inheritedSubject : source.inheritedBody) ?? '';
+      }
+      if (field === 'pin') return value;
+    }
+    const display = role === 'subject' ? row.dataset.templateBaselineSubject : row.dataset.templateBaselineBody;
+    return value === display ? source[role] ?? '' : value;
   }
 
   function readTemplates() {
@@ -3063,6 +3074,7 @@ export function createSettingsDomainEditors({ root, onChange = () => {}, onRetry
   return {
     dispose() { if (disposed) return; disposed = true; events.abort(); },
     captureSavedRowFocus,
+    templateValue,
     populate,
     collect,
     setBaseline: () => { state.baseline = readSnapshot(); },

@@ -84,6 +84,26 @@ const { pathToFileURL } = require('node:url');
       assert.equal(posted, 1, `${component} replacement cannot submit an old actor command`);
       assert.equal(invalidated, 1);
     }
+    const previewHttp = await import(pathToFileURL(path.join(temporary, 'staff/js/http.js')).href + '?preview');
+    let selectedLibrary = 2;
+    const previewPath = '/api/asap/staff/settings/email-preview';
+    const reads = [];
+    global.fetch = async (url, options) => {
+      reads.push(url);
+      if (url.endsWith('/session')) return { ok: true, status: 200, json: async () => ({ authenticated: true,
+        accessAllowed: true, staff: { id: '20', tenantId: 'tenant', role: 'admin', organizationId: selectedLibrary },
+        antiforgeryToken: 'token' }) };
+      assert.equal(options.method, 'POST');
+      assert.equal(url, previewPath);
+      selectedLibrary = 3;
+      return { ok: true, status: 200, json: async () => ({ subject: 'Old library', bodyText: 'Draft', bodyHtml: 'Draft' }) };
+    };
+    await previewHttp.loadStaffSession();
+    await assert.rejects(previewHttp.authorizedJson(previewPath, { method: 'POST',
+      body: { orgId: '2', templateKey: 'rejected', subject: 'Old library', body: 'Draft', completeExample: true } }),
+    error => error.status === 401 && error.response?.code === 'staff_session_changed');
+    const session = '/api/asap/staff/session';
+    assert.deepEqual(reads, [session, session, previewPath, session], 'Reject the result after a change in access during preview.');
     console.log('Staff HTTP preflight: replaced account and three same-ID identity boundaries reject dispatch; preferences preserve it');
   } finally {
     fs.rmSync(temporary, { recursive: true, force: true });

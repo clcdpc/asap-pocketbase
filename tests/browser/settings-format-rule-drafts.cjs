@@ -88,7 +88,8 @@ async function runLibraryFormatRuleDrafts(page, args, report, ready) {
   await namedTemplate.locator('.template-display-name').fill('Draft rejection label');
   await namedTemplate.locator('.template-subject').fill('Draft {{title}}');
   await namedTemplate.locator('.template-body').fill('Body for {{title}}');
-  assert.equal(await namedTemplate.locator('.settings-template-preview-body').textContent(), 'Body for Example title');
+  assert.equal(await namedTemplate.locator('.settings-template-delivered-text').textContent(), 'Body for Example title');
+  assert.equal(await namedTemplate.locator('.settings-template-preview-subject').textContent(), 'Draft Example title');
   assert.equal(await namedTemplate.locator('.template-placeholder-trigger').first().isEnabled(), true);
 
   const editorIdentities = () => page.evaluate(() => ({

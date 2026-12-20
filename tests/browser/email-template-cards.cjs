@@ -98,7 +98,7 @@ async function verifyDistinctTemplateSummaries(page) {
   }
 }
 
-async function verifyEmailTemplateCards({ page, scan, report }) {
+async function verifyEmailTemplateCards({ page, scan, report, origin }) {
   const settleLayout = () => page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
   await page.locator('#settings-nav-templates').click();
   const cards = page.locator('.settings-template-card');
@@ -108,7 +108,13 @@ async function verifyEmailTemplateCards({ page, scan, report }) {
   assert.ok(count >= 5);
   assert.equal(await cards.locator('[data-template-toggle][aria-expanded="false"]').count(), count);
   const mutations = [];
-  const trackMutation = request => { if (!isReadRequest(request)) mutations.push(request.url()); };
+  const previews = [];
+  const trackMutation = request => {
+    if (!isReadRequest(request, origin)) mutations.push(request.url());
+    if (request.method() === 'POST' && request.url() === origin + '/api/asap/staff/settings/email-preview') {
+      previews.push(request.postDataJSON());
+    }
+  };
   page.on('request', trackMutation);
   const receipt = { contexts: [], pickerFields: [], nativeHistory: false, collapsedValidation: false, stableRows: false };
   const verifyOptions = async (popup, keys) => {
@@ -195,7 +201,8 @@ async function verifyEmailTemplateCards({ page, scan, report }) {
     const inserted = 'Prefix {{title}} suffix';
     await subject.fill(source);
     await body.fill('<img src=x onerror=alert(1)>\nHello {{name}}: {{title}} {{unknown}}');
-    assert.equal(await card.locator('.settings-template-preview-body').textContent(),
+    assert.match(await card.locator('.settings-template-preview-diagnostics').textContent(), /Body: .*{{unknown}}/);
+    assert.equal(await card.locator('.settings-template-delivered-text').textContent(),
       '<img src=x onerror=alert(1)>\nHello Alex Reader: Example title {{unknown}}');
     assert.equal(await card.locator('.settings-template-preview img').count(), 0);
     await subject.evaluate(node => {
@@ -313,6 +320,8 @@ async function verifyEmailTemplateCards({ page, scan, report }) {
       assert.equal(await staffBody.getAttribute('aria-invalid'), null);
       assert.equal(await staffBody.getAttribute('aria-describedby'), null);
       assert.equal(await correction.textContent(), '');
+      assert.equal(await staff.locator('.settings-template-preview-diagnostics').textContent(), '');
+      await staff.locator('.settings-template-delivered-html').waitFor();
       assert.match(await inheritance.innerText(), /Using system value.*Unsaved/);
       assert.match(await page.locator('#settings-message').textContent(), /pending.*Save settings/);
       assert.equal(await page.locator('#app-status').textContent(), await page.locator('#settings-message').textContent());
@@ -394,6 +403,7 @@ async function verifyEmailTemplateCards({ page, scan, report }) {
       await verifyUniqueSubjectIds(page);
     }
     receipt.stableRows = true;
+    assert.ok(previews.length > 0, 'Open templates automatically preview drafts.');
     assert.deepEqual(mutations, [], 'Disclosure, editing, insertion, validation and row actions never autosave.');
     if (await page.locator('#settings-discard').isVisible()) {
       await decideConfirmation(page, () => page.locator('#settings-discard').click(), dialog => dialog.accept());

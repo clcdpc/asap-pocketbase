@@ -136,13 +136,13 @@ public sealed partial class PatronJourneyTests
         foreach (var (subject, body) in new[] { (stock.Subject, stock.Body), (tokens, "<&>\r\n" + tokens) })
         {
             using var response = await client.PostAsJsonAsync("/api/asap/staff/settings/email-preview",
-                new { templateKey = "rejected", subject, body });
+                new { templateKey = "rejected", subject, body, completeExample = true });
             response.EnsureSuccessStatusCode();
             var actual = await response.Content.ReadFromJsonAsync<RenderedEmailTemplate>();
             var patron = new PatronSnapshot(7, "00000000000000", null, "Alex", "Reader", null, null, 2, 2, "Library Two", null);
             var delivery = PatronEmailTemplateRenderer.Render(new EffectiveEmailTemplate("rejected", subject, body),
-                patron, "Example title", null, "Video Game", patron.Barcode,
-                new PatronEmailRequestValues(2, "Library Two", true, "https://example.org/staff/",
+                patron, "Example title", "Example creator", "Video Game", patron.Barcode,
+                new PatronEmailRequestValues(2, "Library Two", true, "https://trusted.example.org/staff/",
                     9007199254740993, new DateOnly(2026, 11, 5)));
             Assert.AreEqual(delivery, actual);
             Assert.IsFalse(delivery.BodyText.Contains("{{", StringComparison.Ordinal));
@@ -162,18 +162,18 @@ public sealed partial class PatronJourneyTests
         var before = await ReadCountAsync("SELECT COUNT(*) FROM [asap].[EmailOutbox];");
         var stock = BuiltInEmailTemplateExpectations.All.Single(item => item.Key == "hold_placed");
         using var response = await client.PostAsJsonAsync("/api/asap/staff/settings/email-preview",
-            new { templateKey = stock.Key, subject = stock.Subject, body = stock.Body });
+            new { templateKey = stock.Key, subject = stock.Subject, body = stock.Body, completeExample = true });
         response.EnsureSuccessStatusCode();
         var actual = await response.Content.ReadFromJsonAsync<RenderedEmailTemplate>();
         Assert.AreEqual("Hold placed • Please wait for your pickup notice", actual!.Subject);
         Assert.AreEqual("Hello Alex Reader,\n\nLibrary Two has confirmed your hold.\n\n" +
             "Please wait for your pickup notice before visiting the library.\n\n" +
-            "Example title\nFormat: Video Game\nLibrary card: ••••0000\nRequest #9007199254740993", actual.BodyText);
+            "Example title by Example creator\nFormat: Video Game\nLibrary card: ••••0000\nRequest #9007199254740993", actual.BodyText);
         Assert.AreEqual("Hello Alex Reader,<br><br>Library Two has confirmed your hold.<br><br>" +
             "<strong>Please wait for your pickup notice before visiting the library.</strong><br><br>" +
-            "Example title<br>Format: Video Game<br>Library card: &#x2022;&#x2022;&#x2022;&#x2022;0000<br>Request #9007199254740993", actual.BodyHtml);
+            "Example title by Example creator<br>Format: Video Game<br>Library card: &#x2022;&#x2022;&#x2022;&#x2022;0000<br>Request #9007199254740993", actual.BodyHtml);
         using var custom = await client.PostAsJsonAsync("/api/asap/staff/settings/email-preview",
-            new { templateKey = stock.Key, subject = "At {{pickupLocation}}", body = "<b>{{pickupLocation}}</b>" });
+            new { templateKey = stock.Key, subject = "At {{pickupLocation}}", body = "<b>{{pickupLocation}}</b>", completeExample = true });
         custom.EnsureSuccessStatusCode();
         Assert.AreEqual(new RenderedEmailTemplate("At North Branch", "<b>North Branch</b>", "&lt;b&gt;North Branch&lt;/b&gt;"),
             await custom.Content.ReadFromJsonAsync<RenderedEmailTemplate>());
@@ -323,6 +323,9 @@ public sealed partial class PatronJourneyTests
             Assert.AreEqual(expected.Subject, row.SubjectTemplate, expected.Key);
             Assert.AreEqual(expected.Body, row.BodyTemplate, expected.Key);
         }
+        var settings = await initialContext.SystemSettings.SingleAsync(item => item.OrganizationId == 1, TestContext.CancellationToken);
+        var originalPattern = settings.LeapBibUrlPattern;
+        settings.LeapBibUrlPattern = "https://leap.example.org/record/{{bibid}}?id={{bibid}}&view=bib";
         initialContext.Organizations.Add(new Organization
         {
             Id = library, DisplayName = "Email defaults library", OrganizationCodeId = 2,
@@ -400,6 +403,7 @@ public sealed partial class PatronJourneyTests
         finally
         {
             await using var restore = await contexts.CreateDbContextAsync();
+            (await restore.SystemSettings.SingleAsync(item => item.OrganizationId == 1)).LeapBibUrlPattern = originalPattern;
             await restore.EmailTemplates.Where(item => item.OrganizationId == library).ExecuteDeleteAsync();
             foreach (var original in initialTemplates)
             {
