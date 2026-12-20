@@ -79,6 +79,75 @@ public sealed partial class PatronJourneyTests
     }
 
     [TestMethod]
+    public async Task StaffTemplateRequiredContentRejectsWhitespaceAndPersistsExactNonblankTextInBothScopes()
+    {
+        var actor = await ReadConfiguredSuperAdminAsync();
+        using var client = factory!.CreateClient();
+        AddTestingStaffHeaders(client, actor.Id, actor.EntraTenantId, actor.AuthenticationEmail);
+        client.DefaultRequestHeaders.Add("X-ASAP-Antiforgery", await ReadAntiforgeryTokenAsync(client));
+        var token = TestContext.CancellationToken;
+        await using var context = await factory.Services.GetRequiredService<IDbContextFactory<AsapDbContext>>()
+            .CreateDbContextAsync(token);
+        const string key = StaffEmailTemplateCatalog.WeeklySummary;
+        var templates = context.EmailTemplates.AsNoTracking().Where(item => item.TemplateKey == key);
+        var system = await templates.SingleAsync(item => item.OrganizationId == 1, token);
+        var libraryId = await ReserveSettingsCourseLibraryIdAsync();
+        var auditBefore = await ReadAuditHighWatermarkAsync();
+        await UpsertTestOrganizationAsync(libraryId, "Staff template content", "STC");
+        try
+        {
+            foreach (var org in new[] { 1, libraryId })
+            {
+                var scope = org == 1 ? "system" : org.ToString(System.Globalization.CultureInfo.InvariantCulture);
+                var sourceId = org == 1 ? (long?)null : system.Id;
+                foreach (var (subject, body, valid) in new[]
+                {
+                    ("A", "\uFEFF", true), ("\u0085", "A", false), ("A", "\u0085", false),
+                    ("\u00A0", "A", false), ("A", "\u00A0", false), ("\uFEFF", "A", true),
+                    (" \u0085\uFEFF\u00A0 ", "\r\n\uFEFF\r\n", true)
+                })
+                {
+                    using var current = await ReadSettingsDocumentAsync(client, scope);
+                    var previous = await templates.SingleOrDefaultAsync(item => item.OrganizationId == org, token);
+                    using var response = await client.PostAsJsonAsync("/api/asap/staff/settings", new
+                    {
+                        orgId = scope,
+                        version = current.RootElement.GetProperty("version").GetString(),
+                        templates = new[] { new { templateKey = key, sourceTemplateId = sourceId, subject, body } }
+                    }, token);
+                    using var result = JsonDocument.Parse(await response.Content.ReadAsStringAsync(token));
+                    var stored = await templates.SingleAsync(item => item.OrganizationId == org, token);
+                    if (!valid)
+                    {
+                        Assert.AreEqual(HttpStatusCode.BadRequest, response.StatusCode);
+                        Assert.AreEqual("settings_invalid", result.RootElement.GetProperty("code").GetString());
+                        StringAssert.Contains(result.RootElement.GetProperty("message").GetString()!, org == 1
+                            ? "requires both subject and body content" : "subject and body are required");
+                        CollectionAssert.AreEqual(previous!.RowVersion, stored.RowVersion);
+                        continue;
+                    }
+
+                    Assert.AreEqual(HttpStatusCode.OK, response.StatusCode, result.RootElement.ToString());
+                    Assert.AreEqual("saved", result.RootElement.GetProperty("code").GetString());
+                    Assert.AreEqual(sourceId, stored.SourceTemplateId);
+                    Assert.AreEqual(subject, stored.SubjectTemplate);
+                    Assert.AreEqual(body, stored.BodyTemplate);
+                }
+            }
+        }
+        finally
+        {
+            await ExecuteNonQueryAsync("""
+                DELETE FROM [asap].[AdministrativeAudit] WHERE [Id] > @auditBefore;
+                DELETE FROM [asap].[EmailTemplate] WHERE [OrganizationId] = @library;
+                DELETE FROM [asap].[Organization] WHERE [Id] = @library;
+                UPDATE [asap].[EmailTemplate] SET [SubjectTemplate] = @subject, [BodyTemplate] = @body WHERE [Id] = @id;
+                """, ("@auditBefore", auditBefore), ("@library", libraryId), ("@id", system.Id),
+                ("@subject", system.SubjectTemplate!), ("@body", system.BodyTemplate!));
+        }
+    }
+
+    [TestMethod]
     public async Task CatalogAndOrdinaryProviderPatternsRoundTripAndPreviewInTheirSettingsScope()
     {
         const string endpoint = "/api/asap/staff/settings/email-preview";
@@ -255,7 +324,7 @@ public sealed partial class PatronJourneyTests
             }
             CollectionAssert.DoesNotContain(staffKeys, "name");
             CollectionAssert.DoesNotContain(staffKeys, "taskId");
-            CollectionAssert.Contains(initialSystem.RootElement.GetProperty("templatePlaceholders").EnumerateArray()
+            CollectionAssert.Contains(initialSystem.RootElement.GetProperty("templatePlaceholders").GetProperty("suggestion_submitted").EnumerateArray()
                 .Select(item => item.GetString()).ToArray(), "name");
 
             using var initialLibrary = await ReadSettingsDocumentAsync(client, libraryScope);

@@ -3,6 +3,7 @@ import { bindSubmitEvents } from './submit.js';
 import { bindFormEvents, applyUiConfig, updateFormatUI } from './form-ui.js';
 import { applyLoadedUiText, captureUiConfigVersion, loadInitialConfig } from './config.js';
 import { initEmbedMode, postEmbedResize } from './embed.js';
+import { authToken, selectedLibraryOrgId } from './state.js';
 
 export async function initPatronApp() {
   initEmbedMode();
@@ -14,7 +15,8 @@ export async function initPatronApp() {
   const startupAuthOperation = captureAuthOperation();
   const startupUiConfigVersion = captureUiConfigVersion();
   const initialConfig = await loadInitialConfig();
-  if (initialConfig && captureUiConfigVersion() === startupUiConfigVersion) {
+  const genericLogin = !selectedLibraryOrgId() && !authToken;
+  if (initialConfig && (captureUiConfigVersion() === startupUiConfigVersion || genericLogin)) {
     applyLoadedUiText(initialConfig);
     applyUiConfig();
     updateFormatUI();

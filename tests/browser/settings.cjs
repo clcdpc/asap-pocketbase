@@ -13,6 +13,7 @@ const { verifyInheritanceInteractions } = require('./settings-inheritance-intera
 const { verifySettingsDraftBlockers } = require('./settings-draft-blockers.cjs');
 const { contrast, focusProof, settingsLayout } = require('./settings-accessibility.cjs');
 const settingsSpacingRecorder = require('./settings-spacing.cjs');
+const patronPlaceholders = require('./patron-email-placeholders.cjs');
 
 function parseArguments(argv) {
   if (![5, 6, 8].includes(argv.length)) {
@@ -355,8 +356,44 @@ async function verifyTemplateResetOnlyDrafts(page, args, report, saveSettings, r
       assert.equal(row.subject, null); assert.equal(Object.hasOwn(row, 'body'), false);
     }
     report.templateResetKeepsSiblingPinsAndRawRows = true;
+
+    const templateKey = keys[1], sourceTemplateId = sources[1].id;
+    const additional = data => lineage(data).find(item => item.sourceTemplateId === sourceTemplateId);
+    const message = page.locator('#settings-message'), status = page.locator('#app-status');
+    const repin = async (resetSelector, field, value) => {
+      const row = await open(templateKey);
+      await row.locator(resetSelector + ' .settings-use-system').press('Enter');
+      const pending = await message.textContent();
+      assert.match(pending, /using the System value is pending/);
+      assert.equal(await status.textContent(), pending);
+      await page.locator('#settings-reset-trigger').click();
+      await page.locator('#settings-reset-individual').click();
+      const key = await row.locator(resetSelector).getAttribute('data-settings-reset-key');
+      await page.locator(`[data-reset-choice="${key}"]`).click();
+      assert.match(await status.textContent(), /reset is already pending/);
+      await row.locator(field).fill(value);
+      assert.equal(await message.textContent(), '');
+      assert.equal(await status.textContent(), '');
+    };
+    const saveRepin = async (before, changes) => {
+      assert.deepEqual(lineage(await read(args.scopeId)), lineage(before), 'Editing must not change a stored override.');
+      assert.deepEqual(await saveSettings(), { orgId: args.scopeId, version: before.version, workflow: {}, patron: {}, email: {},
+        templates: [{ templateKey, sourceTemplateId, ...changes }] });
+      const after = await read(args.scopeId);
+      const saved = additional(after);
+      assert.notEqual(saved.version, additional(before).version);
+      assert.deepEqual(saved, { ...additional(before), ...changes, version: saved.version });
+      assert.deepEqual(custom(after), owned);
+      return after;
+    };
+    await repin('[data-template-status="body"]', '.template-body', 'Temporary edit');
+    const systemBody = `Later system body ${templateKey}`;
+    await card(templateKey).locator('.template-body').fill(systemBody);
+    const equalPin = await saveRepin(acceptedAfter, { body: systemBody });
+    await repin('[data-template-item-status]', '.template-subject', 'New Library subject');
+    await saveRepin(equalPin, { subject: 'New Library subject', body: null, displayName: null, enabled: true });
+
     // SQL identifies an override by its System source and a library custom template by key.
-    const templateKey = keys[1];
     await post(args.scopeId, [{ templateKey, isCustom: true, displayName: 'Same key', subject: 'Owned', body: 'Own body' }]);
     await reload();
     const together = await read(args.scopeId);
@@ -1518,9 +1555,7 @@ async function runCampaign2Editor(page, axeSource, args, report, saveSettings, r
     await openCard(card); return card;
   };
   const titleButton = () => page.locator('.template-placeholder-picker:popover-open [data-placeholder-key="title"]');
-  const patronKeys = ['name', 'title', 'author', 'format', 'barcode', 'firstName', 'lastName'];
-  const rejectionKeys = [...patronKeys, 'libraryName', 'requestId', 'submissionDate', 'patronPortalUrl'];
-  const holdKeys = [...rejectionKeys, 'maskedBarcode', 'pickupLocation'];
+  const { rejected: rejectionKeys, hold_placed: holdKeys } = patronPlaceholders;
   const tokenKeys = () => page.locator('.template-placeholder-picker:popover-open [data-placeholder-key]')
     .evaluateAll(buttons => buttons.map(button => button.dataset.placeholderKey));
   const openPicker = async control => {
@@ -1587,7 +1622,9 @@ async function runCampaign2Editor(page, axeSource, args, report, saveSettings, r
   const errorId = await correction.getAttribute('id');
   const save = page.locator('#settings-save');
   const posts = [];
-  const recordPost = request => {
+  let requests = 0;
+  const recordRequest = request => {
+    requests++;
     if (request.method() === 'POST' && new URL(request.url()).pathname === '/api/asap/staff/settings') {
       posts.push(request.postDataJSON());
     }
@@ -1601,7 +1638,7 @@ async function runCampaign2Editor(page, axeSource, args, report, saveSettings, r
     assert.equal(await page.locator('#app-status').textContent(), expected);
     assert.deepEqual(posts, []);
   };
-  page.on('request', recordPost);
+  page.on('request', recordRequest);
   try {
     const subjectHelp = await weeklySubject.getAttribute('aria-describedby');
     const bodyHelp = await weeklyBody.getAttribute('aria-describedby');
@@ -1667,29 +1704,105 @@ async function runCampaign2Editor(page, axeSource, args, report, saveSettings, r
       const pinned = 'Library {{submissionCount}}';
       await weeklySubject.fill(pinned);
       assert.deepEqual((await saveSettings()).templates, [{ ...lineage, subject: pinned }]);
-      assert.equal((await readOverride()).subject, pinned);
+      const pinnedRow = await readOverride();
+      assert.equal(pinnedRow.subject, pinned);
       await openCard(weeklySubject);
       assert.equal(await weeklySubject.inputValue(), pinned);
+
+      const resetField = async role => {
+        await weekly.locator(`[data-template-status="${role}"] .settings-use-system`).press('Enter');
+        const notice = await page.locator('#settings-message').textContent();
+        assert.match(notice, new RegExp(role + ': using the System value is pending'));
+        assert.equal(await page.locator('#app-status').textContent(), notice);
+      };
+      const checkPin = async (field, value) => {
+        await field.fill(value);
+        assert.equal(await page.locator('#settings-message').textContent(), '');
+        assert.equal(await page.locator('#app-status').textContent(), '');
+      };
+      const replacement = 'Pinned {{recipientName}}';
+      await resetField('subject');
+      await checkPin(weeklySubject, replacement);
+      await resetField('body');
+      const systemBody = await weeklyBody.inputValue();
+      assert.equal(systemBody, weeklySource.body.replace(/\r\n?/g, '\n'));
+      await checkPin(weeklyBody, 'Temporary edit');
+      await weeklyBody.fill(systemBody);
+      assert.equal(posts.length, 2);
+      assert.deepEqual(await readOverride(), pinnedRow);
+      assert.deepEqual((await saveSettings()).templates, [{ ...lineage, subject: replacement, body: systemBody }]);
+      const repinned = await readOverride();
+      assert.equal(repinned.subject, replacement);
+      assert.equal(repinned.body, systemBody);
+
+      await openCard(weeklyBody);
+      await resetField('body');
+      await checkPin(weeklyBody, validBody);
+      assert.equal(posts.length, 3);
+      assert.deepEqual((await saveSettings()).templates, [{ ...lineage, body: validBody }]);
+      assert.equal((await readOverride()).body, validBody);
+      await openCard(weeklySubject);
+      assert.equal(await weeklySubject.inputValue(), replacement);
       await weeklySubject.fill(originalSubject);
       await save.click();
       assert.match(await correction.textContent(), /unsupported placeholder {{naïve}}/);
-      assert.equal(posts.length, 2, 'Retyping the displayed System text proposes an invalid pin.');
+      assert.equal(posts.length, 4, 'Retyping the displayed System text proposes an invalid pin.');
       await weekly.locator('[data-template-status="subject"] .settings-use-system').press('Enter');
       assert.equal(await weeklySubject.inputValue(), originalSubject);
       assert.equal(await weeklySubject.getAttribute('aria-invalid'), null);
       assert.equal(await weeklySubject.getAttribute('aria-describedby'), subjectHelp);
       assert.equal(await correction.textContent(), '');
       assert.match(await page.locator('#settings-message').textContent(), /pending.*Save settings/);
-      assert.equal(posts.length, 2);
+      assert.equal(posts.length, 4);
       assert.deepEqual((await saveSettings()).templates, [{ ...lineage, subject: null }]);
       assert.equal((await readOverride()).subject, null);
-      assert.equal(posts.length, 3);
+      assert.equal(posts.length, 5);
     }
     const current = (await read(scope)).stored.configuredSystem.templates.find(item => item.id === weeklySource.id);
     assert.equal(current.subject, weeklySource.subject);
     assert.equal(current.body, scope === 'system' ? validBody : weeklySource.body);
+
+    // Editing and correcting a required staff field must not send a request.
+    const beforeContent = posts.length;
+    const beforeEdits = requests;
+    await openCard(weeklySubject);
+    for (const [field, help, label] of [[weeklySubject, subjectHelp, 'Subject'], [weeklyBody, bodyHelp, 'Body']]) {
+      const required = `Weekly action summary: ${label} is required.`;
+      for (const [blank, content] of [['\u00A0', '\uFEFF'], ['\u0085', 'A']]) {
+        await field.fill(blank);
+        await save.click();
+        assert.equal(await field.evaluate(element => element === document.activeElement), true);
+        assert.equal(await field.getAttribute('aria-invalid'), 'true');
+        assert.equal(await field.getAttribute('aria-describedby'), [help, errorId].filter(Boolean).join(' '));
+        assert.equal(await correction.textContent(), required);
+        assert.equal(await page.locator('#settings-message').textContent(), required);
+        assert.equal(await page.locator('#app-status').textContent(), required);
+        await field.fill(content);
+        assert.equal(await field.getAttribute('aria-invalid'), null);
+        assert.equal(await field.getAttribute('aria-describedby'), help);
+        assert.equal(await correction.textContent(), '');
+        assert.equal(await page.locator('#settings-message').textContent(), '');
+        assert.equal(await page.locator('#app-status').textContent(), '');
+        assert.equal(requests, beforeEdits, 'Blank saves and corrections must not dispatch.');
+      }
+    }
+    await decideConfirmation(page, () => page.locator('#settings-discard').click(), dialog => dialog.accept());
+    await page.locator('#settings-discard').waitFor({ state: 'hidden' });
+    const target = scope === 'system' ? { templateKey: weeklyKey } : lineage;
+    for (const body of ['\uFEFF', validBody]) {
+      await openCard(weeklyBody);
+      await weeklyBody.fill(body);
+      assert.deepEqual((await saveSettings()).templates, [{ ...target, body }]);
+      const saved = scope === 'system'
+        ? (await read(scope)).stored.configuredSystem.templates.find(item => item.id === weeklySource.id)
+        : await readOverride();
+      assert.equal(saved.subject, scope === 'system' ? weeklySource.subject : null);
+      assert.equal(saved.body, body);
+    }
+    assert.equal(posts.length, beforeContent + 2);
+    report.staffTemplateRequiredContent = true;
   } finally {
-    page.off('request', recordPost);
+    page.off('request', recordRequest);
   }
   report.unicodeTemplateValidation = true;
 
@@ -1712,12 +1825,14 @@ async function runCampaign2Editor(page, axeSource, args, report, saveSettings, r
   } else {
     await page.locator('#settings-nav-templates').click();
     const initial = await read('system');
-    assert.deepEqual([...initial.templatePlaceholders].sort(), [...holdKeys].sort(),
-      'The UI catalog must remain aligned with the actual patron renderer capability contract.');
-    assert.equal(await page.locator('#settings-template-editor section[aria-labelledby="patron-email-templates-title"] [data-template-toggle][aria-expanded="false"]').count(), 7,
-      'The five Patron built-in and two existing Additional cards start collapsed.');
+    assert.deepEqual(Object.keys(initial.templatePlaceholders).sort(), Object.keys(patronPlaceholders).sort());
+    for (const [key, tokens] of Object.entries(patronPlaceholders)) {
+      assert.deepEqual([...initial.templatePlaceholders[key]].sort(), [...tokens].sort(), key);
+    }
+    assert.equal(await page.locator('#settings-template-editor section[aria-labelledby="patron-email-templates-title"] [data-template-toggle][aria-expanded="false"]').count(), 8,
+      'The six Patron built-in and two existing Additional cards start collapsed.');
     await openPicker(page.locator('#email-submit-subject'));
-    assert.deepEqual(await tokenKeys(), patronKeys);
+    assert.deepEqual(await tokenKeys(), patronPlaceholders.suggestion_submitted);
     for (const key of ['rejection:template_1', 'rejection:template_3']) {
       assert.equal(await (await row(key)).locator('.template-key').count(), 0);
     }

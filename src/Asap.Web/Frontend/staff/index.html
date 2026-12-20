@@ -886,10 +886,15 @@
                   <label class="settings-field"><span>Subject</span><input id="email-purchase-approved-subject" type="text" data-template-field="subject"></label>
                   <label class="settings-field wide"><span>Body</span><textarea id="email-purchase-approved-body" rows="7" data-template-field="body"></textarea></label>
                 </fieldset>
-                  <fieldset class="settings-fieldset settings-template" data-template-key="already_owned" data-template-prefix="owned" data-template-audience="patron">
-                  <legend>Already owned</legend>
-                  <label class="settings-field"><span>Subject</span><input id="email-owned-subject" type="text" data-template-field="subject"></label>
-                  <label class="settings-field wide"><span>Body</span><textarea id="email-owned-body" rows="7" data-template-field="body"></textarea></label>
+                  <fieldset class="settings-fieldset settings-template" data-template-key="already_owned_pending" data-template-prefix="owned-pending" data-template-audience="patron">
+                  <legend>Already owned — Pending hold</legend>
+                  <label class="settings-field"><span>Subject</span><input id="email-owned-pending-subject" type="text" data-template-field="subject"></label>
+                  <label class="settings-field wide"><span>Body</span><textarea id="email-owned-pending-body" rows="7" data-template-field="body"></textarea></label>
+                </fieldset>
+                  <fieldset class="settings-fieldset settings-template" data-template-key="already_owned_closed" data-template-prefix="owned-closed" data-template-audience="patron">
+                  <legend>Already owned — Closed without hold</legend>
+                  <label class="settings-field"><span>Subject</span><input id="email-owned-closed-subject" type="text" data-template-field="subject"></label>
+                  <label class="settings-field wide"><span>Body</span><textarea id="email-owned-closed-body" rows="7" data-template-field="body"></textarea></label>
                 </fieldset>
                   <fieldset class="settings-fieldset settings-template" data-template-key="hold_placed" data-template-prefix="hold" data-template-audience="patron">
                   <legend>Hold placed</legend>

@@ -1,10 +1,13 @@
+using System.Net.Http.Json;
 using Asap.Web.Features.Email;
+using Asap.Web.Features.Patron;
 using Asap.Web.Features.Staff;
 using Asap.Web.Infrastructure.Data;
 using Asap.Web.Infrastructure.Jobs;
 using Asap.Web.Infrastructure.Security;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.DependencyInjection.Extensions;
 
 namespace Asap.Tests.Integration;
 
@@ -337,6 +340,58 @@ public sealed partial class PatronJourneyTests
         });
 
     [TestMethod]
+    [DataRow("Writer", "Reader", "Creator: Writer", "Selected")]
+    [DataRow(null, "Reader", "For: Reader", "Fallback")]
+    [DataRow(null, null, null, null)]
+    public Task TimeoutUsesFirstUsableLabeledSubjectOnlyOnce(
+        string? author, string? firstName, string? expectedSubject, string? expectedBody) =>
+        WithTimeoutSuggestionAsync(async (db, settings, suggestion) =>
+        {
+            var token = TestContext.CancellationToken;
+            var selected = new EmailTemplate
+            {
+                OrganizationId = TimeoutNotificationLibrary, TemplateKey = TimeoutTemplateKey, IsCustom = true,
+                SubjectTemplate = "Creator: {{author}}", BodyTemplate = "Selected"
+            };
+            var fallback = new EmailTemplate
+            {
+                OrganizationId = TimeoutNotificationLibrary, TemplateKey = "rejected",
+                SourceTemplateId = await db.EmailTemplates.Where(item => item.OrganizationId == 1 && item.TemplateKey == "rejected")
+                    .Select(item => item.Id).SingleAsync(token),
+                SubjectTemplate = "For: {{firstName}}", BodyTemplate = "Fallback"
+            };
+            suggestion.Author = author;
+            suggestion.NameFirst = firstName;
+            db.AddRange(selected, fallback);
+            await db.SaveChangesAsync(token);
+            settings.OutstandingTimeoutRejectionTemplateId = selected.Id;
+            await db.SaveChangesAsync(token);
+
+            var dispatch = new RecordingOutboxDispatcher();
+            var sender = new TimeoutReadinessProbe(_ => Task.CompletedTask);
+            var service = ActivatorUtilities.CreateInstance<WorkflowProcessingService>(factory!.Services, sender, dispatch);
+            Assert.AreEqual("completed", (await service.ProcessWorkflowAsync(TimeoutNotificationLibrary, token)).Code);
+            Assert.AreEqual("completed", (await service.ProcessWorkflowAsync(TimeoutNotificationLibrary, token)).Code);
+
+            await db.Entry(suggestion).ReloadAsync(token);
+            Assert.AreEqual("closed", suggestion.Status);
+            Assert.AreEqual("rejected", suggestion.CloseReason);
+            Assert.AreEqual(1, await db.TitleRequestEvents.CountAsync(item =>
+                item.TitleRequestId == suggestion.Id && item.EventType == "timeout_closed", token));
+            var mail = await db.EmailOutbox.SingleAsync(item => item.TitleRequestId == suggestion.Id, token);
+            Assert.AreEqual($"timeout:OutstandingTimeout:{suggestion.Id}", mail.BusinessKey);
+            Assert.AreEqual("reader@example.org", mail.ToAddress);
+            Assert.AreEqual(expectedSubject, mail.Subject);
+            Assert.AreEqual(expectedBody, mail.BodyText);
+            Assert.AreEqual(expectedBody, mail.BodyHtml);
+            var suppressed = expectedSubject is null;
+            Assert.AreEqual(suppressed ? 0 : 1, sender.Calls);
+            Assert.AreEqual(suppressed ? 0 : 1, dispatch.EnqueuedIds.Count);
+            await AssertSparsePatronMailAsync(mail, dispatch, suppressed ? "template_blank" : null, token);
+            await AssertRequestMailEvidenceAsync(mail, suggestion.Id, "timeout");
+        });
+
+    [TestMethod]
     [DataRow(false, false)]
     [DataRow(false, true)]
     [DataRow(true, false)]
@@ -389,14 +444,21 @@ public sealed partial class PatronJourneyTests
 
             var provider = new ActionPatronEmailProvider();
             provider.PatronIds[manual.Barcode] = 991;
-            var mutations = CreatePostCommitTitleMutationService(patronProvider: provider);
-            var result = await mutations.ActionAsync(await ReadConfiguredSuperAdminAsync(), manual.Id,
-                new TitleRequestActionInput
-                {
-                    Version = Convert.ToBase64String(manual.RowVersion), Action = "reject",
-                    RejectionTemplateId = settings.OutstandingTimeoutRejectionTemplateId?.ToString()
-                }.ToCommand(), CancellationToken.None);
-            Assert.AreEqual("updated", result.Code);
+            using var scoped = factory!.WithWebHostBuilder(builder => builder.ConfigureServices(services =>
+            {
+                services.RemoveAll<IPatronProvider>();
+                services.AddSingleton<IPatronProvider>(provider);
+            }));
+            var actor = await ReadConfiguredSuperAdminAsync();
+            using var client = scoped.CreateClient();
+            AddTestingStaffHeaders(client, actor.Id, actor.EntraTenantId, actor.AuthenticationEmail);
+            client.DefaultRequestHeaders.Add("X-ASAP-Antiforgery", await ReadAntiforgeryTokenAsync(client));
+            using var response = await client.PostAsJsonAsync($"/api/asap/staff/title-requests/{manual.Id}/action", new
+            {
+                version = Convert.ToBase64String(manual.RowVersion), action = "reject",
+                rejectionTemplateId = settings.OutstandingTimeoutRejectionTemplateId?.ToString()
+            });
+            Assert.AreEqual(System.Net.HttpStatusCode.OK, response.StatusCode, await response.Content.ReadAsStringAsync());
             var service = factory!.Services.GetRequiredService<WorkflowProcessingService>();
             Assert.AreEqual("completed", (await service.ProcessWorkflowAsync(TimeoutNotificationLibrary)).Code);
             var expectedTokens = "Current Patron Current Patron Title <A> & B" + (sparse ? "" : " by Writer") +

@@ -408,6 +408,17 @@ public sealed partial class PatronJourneyTests : PolarisProtocolTestSupport
         await SeedAdmissionAsync();
         try
         {
+            await ExecuteNonQueryAsync("""
+                INSERT INTO [asap].[PatronSettings] ([OrganizationId], [PageTitle], [LoginPrompt], [UpdatedUtc])
+                VALUES (59601, N'Receiving suggestions', N'Enter your Receiving card.', SYSUTCDATETIME()),
+                       (59602, N'Home suggestions', N'Enter your Home card.', SYSUTCDATETIME());
+                -- Single-pixel red and green GIFs make each library's painted logo distinguishable.
+                INSERT INTO [asap].[Branding] ([OrganizationId], [LogoData], [LogoContentType], [LogoFileName], [LogoAltText], [UpdatedUtc])
+                VALUES (59601, 0x47494638396101000100800000FF0000FFFFFF2C00000000010001000002024401003B,
+                        N'image/gif', N'red.gif', N'Receiving logo', SYSUTCDATETIME()),
+                       (59602, 0x4749463839610100010080000000FF00FFFFFF2C00000000010001000002024401003B,
+                        N'image/gif', N'green.gif', N'Home logo', SYSUTCDATETIME());
+                """);
             await RunPatronBrowserJourneyAsync(client);
             await using var db = await factory.Services.GetRequiredService<IDbContextFactory<AsapDbContext>>().CreateDbContextAsync();
             var accepted = await db.TitleRequests.SingleAsync(x => x.Barcode == LocalCard || x.Barcode == OutsideCard);
@@ -454,7 +465,7 @@ public sealed partial class PatronJourneyTests : PolarisProtocolTestSupport
         using (var report = JsonDocument.Parse(
                    await File.ReadAllTextAsync(Path.Combine(artifactDirectory, "browser-results.json"))))
         {
-            Assert.HasCount(16, report.RootElement.GetProperty("majorStates").EnumerateArray().ToArray());
+            Assert.HasCount(19, report.RootElement.GetProperty("majorStates").EnumerateArray().ToArray());
             Assert.HasCount(3, report.RootElement.GetProperty("authRaces").EnumerateArray().ToArray());
         }
 
@@ -1503,10 +1514,7 @@ public sealed partial class PatronJourneyTests : PolarisProtocolTestSupport
     [TestMethod]
     public async Task DacpacSeedsPinnedSubmissionEmailTemplate()
     {
-        const string expectedBody =
-            "Hello {{name}},\n\n" +
-            "Thank you for your suggestion. We received your request for the following item.\n\n" +
-            "Title: {{title}} by {{author}}\nFormat: {{format}}\n\nOur collection development team will review your suggestion.";
+        var expected = Email.BuiltInEmailTemplateExpectations.All.Single(row => row.Key == "suggestion_submitted");
         await using var connection = new SqlConnection(databaseConnectionString);
         await connection.OpenAsync();
         await using var command = connection.CreateCommand();
@@ -1518,8 +1526,8 @@ public sealed partial class PatronJourneyTests : PolarisProtocolTestSupport
             """;
         await using var reader = await command.ExecuteReaderAsync();
         Assert.IsTrue(await reader.ReadAsync());
-        Assert.AreEqual("Suggestion received: {{title}}", reader.GetString(0));
-        Assert.AreEqual(expectedBody, reader.GetString(1));
+        Assert.AreEqual(expected.Subject, reader.GetString(0));
+        Assert.AreEqual(expected.Body, reader.GetString(1));
     }
 
     [TestMethod]

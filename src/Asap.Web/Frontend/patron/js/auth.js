@@ -1,7 +1,7 @@
 import { loginForm, suggestionForm, selectedLibraryOrgId, rememberLibraryOrgId } from './state.js';
 import { loginPatron, logoutPatron, restorePatronSession, SessionExpiredError } from './api.js';
 import { authToken, setAuthToken, setSubmitOutcomeUnknown, submitOutcomeUnknown, submitInProgress, setSubmitInProgress } from './state.js';
-import { applyLoadedUiText, uiConfig } from './config.js';
+import { applyLoadedUiText, restoreSystemUiText, uiConfig } from './config.js';
 import { applyUiConfig, updateFormatUI } from './form-ui.js';
 import { showLoginStep, showSuggestionStep } from './steps.js';
 import { byId, setText, setVisible, setDisabled } from './dom.js';
@@ -169,7 +169,12 @@ function clearPatronState() {
   setLoginBusy(false);
   setVisible('login-error', false);
   setVisible('submit-error', false);
-  updateFormatUI();
+  if (selectedLibraryOrgId()) {
+    updateFormatUI();
+  } else {
+    restoreSystemUiText();
+    applyUiConfig();
+  }
   showLoginStep();
 }
 
