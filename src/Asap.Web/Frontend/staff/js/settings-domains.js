@@ -228,7 +228,8 @@ function normalizeCustomFields(values) {
 const BUILTIN_TEMPLATE_KEYS = new Set([
   'suggestion_submitted',
   'purchase_approved',
-  'already_owned',
+  'already_owned_pending',
+  'already_owned_closed',
   'hold_placed',
   'rejected',
   'staff_title_assignment',
@@ -1689,7 +1690,7 @@ export function createSettingsDomainEditors({ root, onChange = () => {}, onRetry
   function renderFields(values) {
     if (!dom.fields) return;
     dom.fields.replaceChildren();
-    if (values.length === 0) dom.fields.append(element('p', { className: 'settings-empty', text: 'No custom fields configured.' }));
+    if (!state.system && values.length === 0) dom.fields.append(element('p', { className: 'settings-empty', text: 'No custom fields configured.' }));
     for (const [index, value] of values.entries()) {
       const row = element('div', {
         className: 'settings-editor-row settings-custom-field-row',
@@ -1887,6 +1888,9 @@ export function createSettingsDomainEditors({ root, onChange = () => {}, onRetry
     dom.rules.replaceChildren();
     if (values.length === 0) dom.rules.append(element('p', { className: 'settings-empty', text: 'No format rules configured.' }));
     const customFields = readFields();
+    const customFieldHelp = state.system
+      ? 'Each library sets its own custom field requirements for each format.'
+      : customFields.length === 0 ? 'Add a field under Custom fields before setting requirements by format.' : '';
     for (const [index, value] of values.entries()) {
       const formatLabel = ruleFormatLabel(value.code);
       const formatContext = formatLabel;
@@ -1924,6 +1928,7 @@ export function createSettingsDomainEditors({ root, onChange = () => {}, onRetry
         ]),
         element('fieldset', { className: 'settings-rule-section' }, [
           element('legend', { text: 'Custom field rules' }),
+          customFieldHelp ? element('p', { className: 'field-help', text: customFieldHelp }) : null,
           element('div', { className: 'settings-rule-custom-fields' }, customFieldKeys.map(key => {
             const fieldValue = customFieldsByKey.get(key);
             const fieldLabel = fieldValue?.label || `Retired field (${key})`;
@@ -2039,7 +2044,7 @@ export function createSettingsDomainEditors({ root, onChange = () => {}, onRetry
       }
       dom.claims.append(row);
     }
-    if (values.length === 0) dom.claims.append(element('p', { className: 'settings-empty', text: 'No active auto-claim rules configured.' }));
+    if (!state.system && values.length === 0) dom.claims.append(element('p', { className: 'settings-empty', text: 'No active auto-claim rules configured.' }));
   }
 
   function readClaims(includeId = false) {

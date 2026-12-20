@@ -587,6 +587,76 @@ public sealed partial class PatronJourneyTests
         }
     }
 
+    [TestMethod]
+    public async Task EmailHistorySeedReservesExactReferencesBeforeGeneratedRows()
+    {
+        var token = TestContext.CancellationToken;
+        var actor = await ReadConfiguredSuperAdminAsync();
+        await using var context = await ActivityContexts().CreateDbContextAsync(token);
+        try
+        {
+            // Without reserving the pair first, the generated batch crosses both references.
+            await ExecuteNonQueryAsync("""
+                IF IDENT_CURRENT('asap.EmailOutbox') < @seed
+                    DBCC CHECKIDENT ('asap.EmailOutbox', RESEED, @seed) WITH NO_INFOMSGS;
+                """, ("@seed", EmailHistoryHighId - 1));
+            await SeedEmailHistoryAsync(actor);
+            var rows = await context.EmailOutbox.Where(item => item.BusinessKey!.StartsWith(EmailHistoryMarker + ":"))
+                .Select(item => new { item.Id, item.BusinessKey }).ToArrayAsync(token);
+            Assert.HasCount(596, rows);
+            Assert.AreEqual($"{EmailHistoryMarker}:high", rows.Single(item => item.Id == EmailHistoryHighId).BusinessKey);
+            Assert.AreEqual($"{EmailHistoryMarker}:high2", rows.Single(item => item.Id == EmailHistoryHighId + 1).BusinessKey);
+        }
+        finally
+        {
+            await CleanupEmailHistoryAsync();
+        }
+    }
+
+    [TestMethod]
+    public async Task EmailHistorySeedRollbackAndRepeatPreserveUnrelatedHigherMail()
+    {
+        var token = TestContext.CancellationToken;
+        var actor = await ReadConfiguredSuperAdminAsync();
+        await using var context = await ActivityContexts().CreateDbContextAsync(token);
+        var unrelated = EmailHistoryRow(1, 2, timeProvider!.GetUtcNow().UtcDateTime, actor);
+        unrelated.BusinessKey = $"unrelated-history:{Guid.NewGuid():N}";
+        try
+        {
+            await SeedEmailHistoryAsync(actor);
+            context.EmailOutbox.Add(unrelated);
+            await context.SaveChangesAsync(token);
+            Assert.IsGreaterThan(EmailHistoryHighId + 1, unrelated.Id);
+            await CleanupEmailHistoryAsync();
+            await AssertHistoryCleanupAsync();
+
+            // Fail the generated staff rows after the exact references have been inserted.
+            var failure = await Assert.ThrowsAsync<DbUpdateException>(() => SeedEmailHistoryAsync(actor with { Id = -1 }));
+            Assert.IsInstanceOfType<SqlException>(failure.InnerException);
+            StringAssert.Contains(failure.InnerException.Message, "FK_EmailOutbox_RecipientStaffUser");
+            await AssertHistoryCleanupAsync();
+
+            await SeedEmailHistoryAsync(actor);
+            Assert.HasCount(528, await ReadEmailHistoryAsync(EmailHistoryLibrary));
+            await CleanupEmailHistoryAsync();
+            await AssertHistoryCleanupAsync();
+        }
+        finally
+        {
+            await context.EmailOutbox.Where(item => item.BusinessKey == unrelated.BusinessKey).ExecuteDeleteAsync();
+            await CleanupEmailHistoryAsync();
+        }
+
+        async Task AssertHistoryCleanupAsync()
+        {
+            Assert.IsFalse(await context.EmailOutbox.AnyAsync(item => item.BusinessKey!.StartsWith(EmailHistoryMarker + ":"), token));
+            var stored = await context.EmailOutbox.AsNoTracking().SingleAsync(item => item.Id == unrelated.Id, token);
+            CollectionAssert.AreEqual(unrelated.RowVersion, stored.RowVersion);
+            Assert.AreEqual(unrelated.Id, await context.Database.SqlQueryRaw<long>(
+                "SELECT CONVERT(bigint, IDENT_CURRENT('asap.EmailOutbox')) AS [Value]").SingleAsync(token));
+        }
+    }
+
     private static async Task<JsonDocument> EmailHistoryGetAsync(HttpClient client, string query)
     {
         using var response = await client.GetAsync($"/api/asap/staff/email-operations?{query}");
@@ -609,10 +679,11 @@ public sealed partial class PatronJourneyTests
 
     private async Task SeedEmailHistoryAsync(CurrentStaff actor)
     {
+        var token = TestContext.CancellationToken;
         var contexts = factory!.Services.GetRequiredService<IDbContextFactory<AsapDbContext>>();
         await EnsureSlice5IsolatedLibraryAsync(contexts, EmailHistoryLibrary);
         await EnsureSlice5IsolatedLibraryAsync(contexts, EmailHistoryOtherLibrary);
-        await using var context = await contexts.CreateDbContextAsync();
+        await using var context = await contexts.CreateDbContextAsync(token);
         var created = new DateTime(2030, 1, 1, 12, 0, 0, DateTimeKind.Utc);
         context.EmailOutbox.AddRange(Enumerable.Range(0, 520).Select(index => EmailHistoryRow(EmailHistoryLibrary, index, created.AddMinutes(index / 2), actor)));
         context.EmailOutbox.AddRange(Enumerable.Range(0, 60).Select(index => EmailHistoryRow(EmailHistoryOtherLibrary, index, created.AddMinutes(index), actor)));
@@ -624,23 +695,37 @@ public sealed partial class PatronJourneyTests
         };
         context.EmailOutbox.AddRange(boundaries.Select((value, index) => EmailHistoryRow(EmailHistoryLibrary, 1000 + index,
             DateTime.Parse(value, CultureInfo.InvariantCulture, DateTimeStyles.RoundtripKind), actor)));
-        await context.SaveChangesAsync();
-        await using var connection = new SqlConnection(databaseConnectionString);
-        await connection.OpenAsync();
-        await using var command = connection.CreateCommand();
-        command.CommandText = """
-            SET IDENTITY_INSERT [asap].[EmailOutbox] ON;
-            INSERT INTO [asap].[EmailOutbox]
-                ([Id],[OrganizationId],[BusinessKey],[DeliveryClass],[Status],[AttemptCount],[CreatedUtc],[ToAddress],[FromAddress],[Subject],[BodyText])
-            VALUES (@id,@scope,@key,N'operational_test',N'pending',0,'2030-01-02T12:00:00.1234567',N'private-recipient@example.org',N'sender@example.org',N'hidden-subject',N'hidden-body'),
-                   (@id+1,@scope,@key2,N'operational_test',N'pending',0,'2030-01-02T12:00:00.1234567',N'private-recipient@example.org',N'sender@example.org',N'hidden-subject',N'hidden-body');
-            SET IDENTITY_INSERT [asap].[EmailOutbox] OFF;
-            """;
-        command.Parameters.AddWithValue("@id", EmailHistoryHighId);
-        command.Parameters.AddWithValue("@scope", EmailHistoryLibrary);
-        command.Parameters.AddWithValue("@key", $"{EmailHistoryMarker}:high");
-        command.Parameters.AddWithValue("@key2", $"{EmailHistoryMarker}:high2");
-        await command.ExecuteNonQueryAsync();
+        try
+        {
+            // Reserve both exact references before SQL Server allocates the generated batch.
+            await using var transaction = await context.Database.BeginTransactionAsync(token);
+            await context.Database.ExecuteSqlInterpolatedAsync($"""
+                SET IDENTITY_INSERT [asap].[EmailOutbox] ON;
+                BEGIN TRY
+                    INSERT INTO [asap].[EmailOutbox]
+                        ([Id],[OrganizationId],[BusinessKey],[DeliveryClass],[Status],[AttemptCount],[CreatedUtc],[ToAddress],[FromAddress],[Subject],[BodyText])
+                    VALUES ({EmailHistoryHighId}, {EmailHistoryLibrary}, {EmailHistoryMarker + ":high"},
+                            N'operational_test', N'pending', 0, '2030-01-02T12:00:00.1234567',
+                            N'private-recipient@example.org', N'sender@example.org', N'hidden-subject', N'hidden-body'),
+                           ({EmailHistoryHighId + 1}, {EmailHistoryLibrary}, {EmailHistoryMarker + ":high2"},
+                            N'operational_test', N'pending', 0, '2030-01-02T12:00:00.1234567',
+                            N'private-recipient@example.org', N'sender@example.org', N'hidden-subject', N'hidden-body');
+                END TRY
+                BEGIN CATCH
+                    SET IDENTITY_INSERT [asap].[EmailOutbox] OFF;
+                    THROW;
+                END CATCH;
+                SET IDENTITY_INSERT [asap].[EmailOutbox] OFF;
+                """, token);
+            await context.SaveChangesAsync(token);
+            await transaction.CommitAsync(token);
+        }
+        catch
+        {
+            // The transaction has rolled back, but identity allocation survives rollback.
+            await ExecuteNonQueryAsync(RestoreEmailHistoryIdentitySql);
+            throw;
+        }
     }
 
     private static EmailOutbox EmailHistoryRow(int organizationId, int index, DateTime created, CurrentStaff actor)
@@ -672,19 +757,14 @@ public sealed partial class PatronJourneyTests
         };
     }
 
-    private static async Task CleanupEmailHistoryAsync()
-    {
-        await using var connection = new SqlConnection(databaseConnectionString);
-        await connection.OpenAsync();
-        await using var command = connection.CreateCommand();
-        command.CommandText = """
-            DELETE FROM [asap].[EmailOutbox] WHERE [BusinessKey] LIKE @prefix;
-            DECLARE @maximum bigint = COALESCE((SELECT MAX([Id]) FROM [asap].[EmailOutbox]),0);
-            DBCC CHECKIDENT ('asap.EmailOutbox', RESEED, @maximum) WITH NO_INFOMSGS;
-            """;
-        command.Parameters.AddWithValue("@prefix", $"{EmailHistoryMarker}:%");
-        await command.ExecuteNonQueryAsync();
-    }
+    private const string RestoreEmailHistoryIdentitySql = """
+        DECLARE @maximum bigint = COALESCE((SELECT MAX([Id]) FROM [asap].[EmailOutbox]),0);
+        DBCC CHECKIDENT ('asap.EmailOutbox', RESEED, @maximum) WITH NO_INFOMSGS;
+        """;
+
+    private static Task CleanupEmailHistoryAsync() =>
+        ExecuteNonQueryAsync("DELETE FROM [asap].[EmailOutbox] WHERE [BusinessKey] LIKE @prefix;\n" + RestoreEmailHistoryIdentitySql,
+            ("@prefix", $"{EmailHistoryMarker}:%"));
 
     private static async Task WaitForEmailHistoryCountBlockAsync(
         SqlConnection observer, int readerSession, int blockerSession, CancellationToken cancellationToken)

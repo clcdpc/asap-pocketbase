@@ -9,6 +9,9 @@ CREATE TABLE [asap].[AdditionalCopyRequest]
     [Author] nvarchar(500) NULL,
     [Identifier] nvarchar(100) NULL,
     [Publication] nvarchar(200) NULL,
+    [ExactPublicationDate] date NULL,
+    -- Older tasks have no captured verification. Their source may have changed or been removed.
+    [TrustedBibId] int NULL,
     [MaterialFormatId] bigint NULL,
     [FormatSnapshot] nvarchar(100) NULL,
     [Status] nvarchar(32) NOT NULL,
@@ -41,6 +44,7 @@ CREATE TABLE [asap].[AdditionalCopyRequest]
     CONSTRAINT [FK_AdditionalCopyRequest_ClosedByStaffUser] FOREIGN KEY ([ClosedByStaffUserId])
         REFERENCES [asap].[StaffUser]([Id]),
     CONSTRAINT [CK_AdditionalCopyRequest_BibId] CHECK ([BibId] > 0),
+    CONSTRAINT [CK_AdditionalCopyRequest_TrustedBibId] CHECK ([TrustedBibId] IS NULL OR [TrustedBibId] = [BibId]),
     CONSTRAINT [CK_AdditionalCopyRequest_Status] CHECK ([Status] IN (N'open', N'closed')),
     CONSTRAINT [CK_AdditionalCopyRequest_Updated] CHECK ([UpdatedUtc] >= [CreatedUtc]),
     CONSTRAINT [CK_AdditionalCopyRequest_Closed] CHECK

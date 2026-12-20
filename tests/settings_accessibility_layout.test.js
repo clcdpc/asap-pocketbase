@@ -49,7 +49,7 @@ const { JSDOM } = require('jsdom');
     assert.ok(header && !header.classList.contains('section-heading'));
     assert.deepStrictEqual([...header.querySelectorAll('[id]')].map(element => element.id), [
       'settings-title', 'settings-scope-field', 'settings-scope', 'settings-library-scope',
-      'settings-cancel-loading', 'settings-refresh', 'settings-reset-trigger', 'settings-message'
+      'settings-scope-help', 'settings-cancel-loading', 'settings-refresh', 'settings-reset-trigger', 'settings-message'
     ], 'the compact header keeps Cancel loading beside Reload and outside the editor lock');
     assert.strictEqual(header.querySelector('#settings-cancel-loading').hidden, true);
     assert.strictEqual(header.querySelector('#settings-context-summary'), null);
@@ -59,6 +59,11 @@ const { JSDOM } = require('jsdom');
     assert.strictEqual(document.getElementById('settings-message').parentElement, toolbar);
     assert.strictEqual(document.querySelector('#settings-scope-field > span').textContent, 'Settings scope');
     assert.strictEqual(document.getElementById('settings-scope').getAttribute('aria-label'), 'Settings scope');
+    assert.equal(document.getElementById('settings-scope').getAttribute('aria-describedby'), 'settings-scope-help');
+    const scopeHelp = document.getElementById('settings-scope-help');
+    assert.equal(scopeHelp.getAttribute('aria-live'), 'polite');
+    assert.equal(scopeHelp.closest('label, [hidden]'), document.getElementById('settings-view'),
+      'Fixed library administrators keep the description when the scope picker is hidden.');
     assert.strictEqual(document.getElementById('settings-message').getAttribute('role'), 'status');
     assert.strictEqual(document.getElementById('settings-message').getAttribute('aria-live'), 'polite');
     const settingsSource = fs.readFileSync(path.join(frontendRoot, 'staff', 'js', 'settings.js'), 'utf8');
@@ -86,7 +91,7 @@ const { JSDOM } = require('jsdom');
       ['patron-email-templates-title', 'staff-email-templates-title']);
     const patronTemplates = templateAudiences[0].querySelectorAll('fieldset.settings-template[data-template-audience="patron"]');
     const staffTemplates = templateAudiences[1].querySelectorAll('fieldset.settings-template[data-template-audience="staff"]');
-    assert.strictEqual(patronTemplates.length, 5);
+    assert.strictEqual(patronTemplates.length, 6);
     assert.strictEqual(staffTemplates.length, 6);
     assert.ok([...staffTemplates].some(template => template.dataset.templateKey === 'staff_new_patron_request'),
       'The new patron request template is included in the staff template editor');
@@ -391,6 +396,8 @@ const { JSDOM } = require('jsdom');
       assert.match(toggle.getAttribute('aria-label'), /^Collapse Shared format label/);
       assert.deepStrictEqual([...panel.querySelectorAll('legend')].map(node => node.textContent),
         ['Message behavior', 'Field requirements', 'Custom field rules']);
+      assert.match(panel.querySelector('.settings-rule-custom-fields').closest('fieldset').textContent,
+        /Each library sets its own custom field requirements/);
       for (const control of panel.querySelectorAll('input,select,textarea')) {
         assert.ok(control.closest('label'), control.outerHTML);
       }

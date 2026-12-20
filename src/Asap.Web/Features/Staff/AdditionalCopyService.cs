@@ -97,8 +97,11 @@ public sealed class AdditionalCopyService(
     IEmailOutboxDispatcher outboxDispatcher,
     TimeProvider timeProvider,
     ILogger<AdditionalCopyService> logger,
-    StaffEligibilityService staffEligibility)
+    StaffEligibilityService staffEligibility,
+    ExternalConfiguration configuration)
 {
+    private readonly TimeZoneInfo businessTimeZone = TimeZoneInfo.FindSystemTimeZoneById(
+        configuration.Application.BusinessTimeZone!);
 
     public async Task<AdditionalCopyScopeResult?> ListAsync(
         CurrentStaff actor,
@@ -318,7 +321,7 @@ public sealed class AdditionalCopyService(
             .Where(item => item.Id == source.MaterialFormatId)
             .Select(item => item.Code)
             .SingleOrDefaultAsync(cancellationToken);
-        var request = NewTask(source, format, locked.Staff[actor.Id], now);
+        var request = NewTask(source, format, locked.Staff[actor.Id], now, source.HasTrustedBib);
         if (snapshot.CandidateStaffUserId.HasValue &&
             locked.Staff.TryGetValue(snapshot.CandidateStaffUserId.Value, out var candidate) &&
             IsRelationshipEligible(candidate, source.LibraryOrganizationId))
@@ -359,8 +362,6 @@ public sealed class AdditionalCopyService(
                 locked.Staff[actor.Id],
                 locked.Staff[actor.Id],
                 request,
-                source.LibraryOrganizationId,
-                request.SourceTitleRequestId,
                 "additional_copy_reminder",
                 $"additional-copy-reminder:{request.Id}",
                 StaffEmailTemplateCatalog.AdditionalCopyReminder,
@@ -554,8 +555,6 @@ public sealed class AdditionalCopyService(
                 assignee,
                 locked.Staff[actor.Id],
                 request,
-                request.LibraryOrganizationId,
-                request.SourceTitleRequestId,
                 "additional_copy_assignment",
                 $"additional-copy-assignment:{request.Id}:{Convert.ToHexString(expectedVersion)}:{assignee.Id}",
                 StaffEmailTemplateCatalog.AdditionalCopyAssignment,
@@ -808,14 +807,14 @@ public sealed class AdditionalCopyService(
         StaffUser recipient,
         StaffUser actor,
         AdditionalCopyRequest task,
-        int organizationId,
-        long? sourceTitleRequestId,
         string messageKind,
         string businessKey,
         string templateKey,
         bool transportConfigured,
         CancellationToken cancellationToken)
     {
+        var organizationId = task.LibraryOrganizationId;
+        var sourceTitleRequestId = task.SourceTitleRequestId;
         var system = await context.EmailSettings.AsNoTracking()
             .SingleOrDefaultAsync(item => item.OrganizationId == LibraryScope.SystemOrganizationId, cancellationToken);
         var library = await context.EmailSettings.AsNoTracking()
@@ -829,21 +828,13 @@ public sealed class AdditionalCopyService(
             .Select(item => item.DisplayName)
             .SingleOrDefaultAsync(cancellationToken);
         var template = await StaffEmailTemplateCatalog.LoadEffectiveAsync(context, organizationId, templateKey, cancellationToken);
-        var rendered = template is null ? null : StaffEmailTemplateRenderer.RenderRequest(template,
-            new StaffEmailRequestValues(
-                organizationId,
-                systemSettings?.StaffApplicationUrl,
-                recipient.DisplayName,
-                actor.DisplayName,
-                recipient.DisplayName,
-                libraryName,
-                sourceTitleRequestId?.ToString(System.Globalization.CultureInfo.InvariantCulture),
-                task.Id.ToString(System.Globalization.CultureInfo.InvariantCulture),
-                "additional_copies",
-                task.BibId.ToString(System.Globalization.CultureInfo.InvariantCulture),
-                task.Title,
-                task.Author,
-                task.FormatSnapshot));
+        var linkedRequestId = sourceTitleRequestId.HasValue && await context.TitleRequests.AnyAsync(item =>
+            item.Id == sourceTitleRequestId.Value && item.LibraryOrganizationId == organizationId, cancellationToken)
+            ? sourceTitleRequestId : null;
+        var now = UtcNow();
+        var rendered = template is null ? null : await StaffEmailTemplateRenderer.RenderRequestAsync(context, template,
+            StaffEmailRequestValues.ForTask(task, linkedRequestId, systemSettings, libraryName, recipient.DisplayName,
+                actor.DisplayName, now, businessTimeZone), cancellationToken);
         string? suppressionReason = null;
         if (!StaffEmail.TryNormalize(recipient.NotificationEmail, out var toAddress) || toAddress is null)
         {
@@ -873,10 +864,6 @@ public sealed class AdditionalCopyService(
         {
             suppressionReason = "template_blank";
         }
-        var now = UtcNow();
-        var linkedRequestId = sourceTitleRequestId.HasValue && await context.TitleRequests.AnyAsync(item =>
-            item.Id == sourceTitleRequestId.Value && item.LibraryOrganizationId == organizationId, cancellationToken)
-            ? sourceTitleRequestId : null;
         var outbox = new EmailOutbox
         {
             OrganizationId = organizationId,
@@ -930,7 +917,8 @@ public sealed class AdditionalCopyService(
                 $"SELECT * FROM [asap].[AdditionalCopyRequest] WITH (UPDLOCK,HOLDLOCK) WHERE [Id] = {id}")
             .SingleOrDefaultAsync(cancellationToken);
 
-    internal static AdditionalCopyRequest NewTask(TitleRequest source, string? format, StaffUser actor, DateTime now) => new()
+    internal static AdditionalCopyRequest NewTask(TitleRequest source, string? format, StaffUser actor, DateTime now,
+        bool hasTrustedBib) => new()
     {
         SourceTitleRequestId = source.Id,
         LibraryOrganizationId = source.LibraryOrganizationId,
@@ -940,6 +928,8 @@ public sealed class AdditionalCopyService(
         Author = source.Author,
         Identifier = source.Identifier,
         Publication = source.Publication,
+        ExactPublicationDate = source.ExactPublicationDate,
+        TrustedBibId = hasTrustedBib ? source.BibId : null,
         MaterialFormatId = source.MaterialFormatId,
         FormatSnapshot = format,
         Status = "open",

@@ -249,7 +249,9 @@ public sealed partial class PatronJourneyTests
 
         async Task CheckPreviewAsync(string orgId, bool completeExample, StaffResearchLink[] links)
         {
-            foreach (var key in new[] { StaffEmailTemplateCatalog.NewPatronRequest, StaffEmailTemplateCatalog.TitleAssignment })
+            foreach (var key in new[] { StaffEmailTemplateCatalog.NewPatronRequest, StaffEmailTemplateCatalog.TitleAssignment,
+                StaffEmailTemplateCatalog.PurchaseReminder, StaffEmailTemplateCatalog.AdditionalCopyReminder,
+                StaffEmailTemplateCatalog.AdditionalCopyAssignment })
             {
                 var template = new EffectiveStaffEmailTemplate(key, "Preview", body, false);
                 var delivery = StaffEmailTemplateRenderer.RenderRequest(template, new StaffEmailRequestValues(
@@ -322,7 +324,7 @@ public sealed partial class PatronJourneyTests
             }
             CollectionAssert.DoesNotContain(staffKeys, "name");
             CollectionAssert.DoesNotContain(staffKeys, "taskId");
-            CollectionAssert.Contains(initialSystem.RootElement.GetProperty("templatePlaceholders").EnumerateArray()
+            CollectionAssert.Contains(initialSystem.RootElement.GetProperty("templatePlaceholders").GetProperty("suggestion_submitted").EnumerateArray()
                 .Select(item => item.GetString()).ToArray(), "name");
 
             using var initialLibrary = await ReadSettingsDocumentAsync(client, libraryScope);

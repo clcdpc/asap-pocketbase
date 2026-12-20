@@ -47,10 +47,10 @@ public sealed partial class EmailDefaultsDeploymentTests
     }
 
     [TestMethod]
-    public async Task FreshDacpacSeedsFivePatronAndSixStaffTemplatesAndRedeploymentPreservesCopies()
+    public async Task FreshDacpacSeedsSixPatronAndSixStaffTemplatesAndRedeploymentPreservesCopies()
     {
         var initial = await ReadTemplatesAsync();
-        Assert.AreEqual(11, initial.Count);
+        Assert.AreEqual(12, initial.Count);
         var patron = new PatronSnapshot(7, "20000000000007", "reader@example.org", "Ada", "Reader",
             null, null, 2, 2, "Library Two", null);
         foreach (var expected in BuiltInEmailTemplateExpectations.All)
@@ -65,7 +65,9 @@ public sealed partial class EmailDefaultsDeploymentTests
             Assert.IsFalse(row.Hidden);
             Assert.IsFalse(row.Custom);
             var template = new EffectiveEmailTemplate(row.Key, row.Subject!, row.Body!);
-            var request = new PatronEmailRequestValues(2, "Library Two", true, null, 9007199254740993, new DateOnly(2026, 11, 5));
+            const string portal = "https://example.org/patron/?libraryOrgId=2";
+            var request = new PatronEmailRequestValues(2, "Library Two", true, "https://example.org/staff/", 9007199254740993,
+                new DateOnly(2026, 11, 5), AutoHold: true, PreferredPickupLocation: "Preferred", Identifier: "012345678X");
             var rendered = PatronEmailTemplateRenderer.Render(template, patron,
                 "Sample <Title>", "Writer & Editor", "Print", patron.Barcode, request);
             string ReplaceTokens(string text, bool escape)
@@ -74,7 +76,9 @@ public sealed partial class EmailDefaultsDeploymentTests
                 {
                     ("name", "Ada Reader"), ("title", "Sample <Title>"),
                     ("author", "Writer & Editor"), ("format", "Print"), ("barcode", patron.Barcode),
-                    ("requestId", "9007199254740993"), ("libraryName", "Library Two"), ("maskedBarcode", "••••0007")
+                    ("requestId", "9007199254740993"), ("libraryName", "Library Two"), ("maskedBarcode", "••••0007"),
+                    ("submissionDate", "November 5, 2026"), ("autoHold", "Yes"), ("preferredPickupLocation", "Preferred"),
+                    ("identifier", "012345678X"), ("patronPortalUrl", portal)
                 })
                 {
                     text = text.Replace("{{" + token + "}}", escape ? HtmlEncoder.Default.Encode(value) : value,
@@ -84,7 +88,8 @@ public sealed partial class EmailDefaultsDeploymentTests
             }
             Assert.AreEqual(ReplaceTokens(expected.Subject, false), rendered.Subject, row.Key);
             Assert.AreEqual(ReplaceTokens(expected.Body, false), rendered.BodyText, row.Key);
-            var expectedHtml = ReplaceTokens(expected.Body, true).Replace("\n", "<br>", StringComparison.Ordinal);
+            var expectedHtml = ReplaceTokens(expected.Body, true).Replace("\n", "<br>", StringComparison.Ordinal)
+                .Replace(portal, $"<a href=\"{portal}\">{portal}</a>", StringComparison.Ordinal);
             if (row.Key == "hold_placed")
             {
                 const string reminder = "Please wait for your pickup notice before visiting the library.";
@@ -257,35 +262,117 @@ public sealed partial class EmailDefaultsDeploymentTests
     }
 
     [TestMethod]
-    public async Task ResearchLinksUpgradeOnlyExactSuggestionTemplates()
+    public async Task StaffNoticeUpgradeKeepsOlderTasksWithoutInventingVerificationOrPublicationDates()
     {
-        var initial = (await ReadTemplatesAsync()).Where(row => row.Key is
-            StaffEmailTemplateCatalog.NewPatronRequest or StaffEmailTemplateCatalog.TitleAssignment).ToArray();
-        Assert.HasCount(2, initial);
         await using var connection = new SqlConnection(target);
         await connection.OpenAsync();
-        foreach (var customSubject in new[] { true, false })
+        await using var seed = new SqlCommand("""
+            ALTER TABLE asap.AdditionalCopyRequest DROP CONSTRAINT CK_AdditionalCopyRequest_TrustedBibId;
+            ALTER TABLE asap.AdditionalCopyRequest DROP COLUMN TrustedBibId, ExactPublicationDate;
+            INSERT INTO asap.Organization (Id, DisplayName, OrganizationCodeId, ParentOrganizationId, IsActive)
+            VALUES (2, N'Task upgrade', 2, 1, 1);
+            INSERT INTO asap.TitleRequest (LibraryOrganizationId, Barcode, Title, AutoHold, MaterialFormatId,
+                Status, BibId, BibIdStaffVerified, ExactPublicationDate, CreatedUtc, UpdatedUtc)
+            VALUES (2, N'123', N'Parent', 1, (SELECT MIN(Id) FROM asap.MaterialFormat),
+                N'pending_hold', 81, 1, '20261101', SYSUTCDATETIME(), SYSUTCDATETIME());
+            DECLARE @source bigint = SCOPE_IDENTITY();
+            INSERT INTO asap.AdditionalCopyRequest (LibraryOrganizationId, SourceTitleRequestId, BibId, Title, Identifier,
+                Publication, Status, CreatedUtc, UpdatedUtc)
+            SELECT 2, sourceId, 81, N'Older task', N'0000123456', N'Fall', N'open', SYSUTCDATETIME(), SYSUTCDATETIME()
+            FROM (VALUES (@source), (NULL)) sources(sourceId);
+            """, connection);
+        await seed.ExecuteNonQueryAsync();
+        for (var iteration = 0; iteration < 2; iteration++)
         {
-            foreach (var row in initial)
+            Deploy();
+            await using var context = new AsapDbContext(new DbContextOptionsBuilder<AsapDbContext>().UseSqlServer(target).Options);
+            var tasks = await context.AdditionalCopyRequests.AsNoTracking().ToArrayAsync();
+            Assert.HasCount(2, tasks);
+            Assert.HasCount(1, tasks.Where(task => task.SourceTitleRequestId.HasValue).ToArray());
+            foreach (var task in tasks)
+            {
+                Assert.AreEqual(81, task.BibId);
+                Assert.AreEqual("0000123456", task.Identifier);
+                Assert.AreEqual("Fall", task.Publication);
+                Assert.IsNull(task.ExactPublicationDate);
+                Assert.IsNull(task.TrustedBibId);
+            }
+        }
+    }
+
+    [TestMethod]
+    public async Task StaffNoticeUpgradeOnlyRefreshesIntactHistoricalSystemPairs()
+    {
+        (string Key, string Subject, string Body)[] first =
+        [
+            ("staff_title_assignment", "ASAP request assigned",
+                "Hello {{recipientName}},\n\n{{title}} has been assigned to you.\n\nAssigned by: {{actorName}}\nAssignee: {{assigneeName}}\nLibrary: {{libraryName}}\nTitle request: {{requestId}}\n\nTitle: {{title}}\nAuthor/creator: {{author}}\nFormat: {{format}}\n\nView request: {{requestUrl}}"),
+            ("staff_purchase_reminder", "ASAP purchase reminder",
+                "Hello {{recipientName}},\n\nPurchase requested for {{title}}.\n\nRequested by: {{actorName}}\nLibrary: {{libraryName}}\nTitle request: {{requestId}}\n\nTitle: {{title}}\nAuthor/creator: {{author}}\nFormat: {{format}}\nBIB: {{bibId}}\n\nView request: {{requestUrl}}"),
+            ("staff_additional_copy_reminder", "ASAP additional-copy reminder",
+                "Hello {{recipientName}},\n\nAdditional-copy task {{taskId}} for {{title}} (BIB {{bibId}}) was created.\n\nCreated by: {{actorName}}\nLibrary: {{libraryName}}\nTitle request: {{requestId}}\n\nTitle: {{title}}\nAuthor/creator: {{author}}\nFormat: {{format}}\n\nView task: {{requestUrl}}"),
+            ("staff_additional_copy_assignment", "ASAP additional-copy task assigned",
+                "Hello {{recipientName}},\n\nAdditional-copy task {{taskId}} for {{title}} has been assigned to you.\n\nAssigned by: {{actorName}}\nAssignee: {{assigneeName}}\nLibrary: {{libraryName}}\nTitle request: {{requestId}}\n\nTitle: {{title}}\nAuthor/creator: {{author}}\nFormat: {{format}}\nBIB: {{bibId}}\n\nView task: {{requestUrl}}"),
+            ("staff_new_patron_request", "New purchase request: {{title}}",
+                "Hello {{recipientName}},\n\nA new patron purchase request was submitted to {{libraryName}}.\n\nTitle request: {{requestId}}\nTitle: {{title}}\nAuthor/creator: {{author}}\nFormat: {{format}}\n\nView request: {{requestUrl}}")
+        ];
+        (string Key, string Subject, string Body)[] beforeResearch =
+        [
+            ("staff_title_assignment", "Title request assigned: {{title}}",
+                "Hello {{recipientName}},\n\nA title request at {{libraryName}} has been assigned to you.\n\nAssigned by: {{actorName}}\nAssignee: {{assigneeName}}\n\nTitle: {{title}}\nAuthor / creator: {{author}}\nFormat: {{format}}\nRequest ID: {{requestId}}\n\nView request in ASAP: {{requestUrl}}"),
+            ("staff_new_patron_request", "New purchase request — {{title}}",
+                "Hello {{recipientName}},\n\nA patron submitted a new purchase request to {{libraryName}}.\n\nTitle: {{title}}\nAuthor / creator: {{author}}\nFormat: {{format}}\nRequest ID: {{requestId}}\n\nView request in ASAP: {{requestUrl}}")
+        ];
+        var previous = BuiltInEmailTemplateExpectations.PreviousStaff.Select(row => (row.Key, row.Subject, row.Body)).ToArray();
+        var initial = await ReadTemplatesAsync();
+        await using var connection = new SqlConnection(target);
+        await connection.OpenAsync();
+        await using var seed = new SqlCommand("""
+            INSERT INTO asap.Organization (Id, DisplayName, OrganizationCodeId, ParentOrganizationId, IsActive)
+            VALUES (2, N'Notice upgrade', 2, 1, 1);
+            INSERT INTO asap.EmailTemplate
+                (OrganizationId, SourceTemplateId, TemplateKey, SortOrder, SubjectTemplate, BodyTemplate, IsCustom, IsHidden)
+            SELECT 2, Id, TemplateKey, SortOrder, NULL, @body, 0, 0
+            FROM asap.EmailTemplate WHERE OrganizationId = 1 AND TemplateKey = N'staff_title_assignment';
+            """, connection);
+        seed.Parameters.AddWithValue("@body", beforeResearch[0].Body);
+        await seed.ExecuteNonQueryAsync();
+        var library = (await ReadTemplatesAsync()).Single(item => item.OrganizationId == 2);
+        foreach (var (pairs, change) in new[]
+        {
+            (first, ""), (beforeResearch, "subject"), (beforeResearch, ""),
+            (previous, "trailing subject"), (previous, "trailing body"), (previous, "subject"),
+            (previous, "body"), (previous, "hidden"), (previous, "")
+        })
+        {
+            foreach (var (key, subject, body) in pairs)
             {
                 await using var update = new SqlCommand("""
-                    UPDATE asap.EmailTemplate SET SubjectTemplate = @subject, BodyTemplate = @body WHERE Id = @id;
+                    UPDATE asap.EmailTemplate SET SubjectTemplate = @subject, BodyTemplate = @body, IsHidden = @hidden
+                    WHERE OrganizationId = 1 AND TemplateKey = @key;
                     """, connection);
-                update.Parameters.AddWithValue("@subject", customSubject ? row.Subject + "!" : row.Subject);
-                update.Parameters.AddWithValue("@body", row.Body!.Replace("{{researchLinks}}\n", ""));
-                update.Parameters.AddWithValue("@id", row.Id);
-                await update.ExecuteNonQueryAsync();
+                update.Parameters.AddWithValue("@subject", subject + (change switch { "trailing subject" => " ", "subject" => "!", _ => "" }));
+                update.Parameters.AddWithValue("@body", body + (change switch { "trailing body" => " ", "body" => "!", _ => "" }));
+                update.Parameters.AddWithValue("@hidden", change == "hidden");
+                update.Parameters.AddWithValue("@key", key);
+                Assert.AreEqual(1, await update.ExecuteNonQueryAsync());
             }
             var before = await ReadTemplatesAsync();
             Deploy();
             var after = await ReadTemplatesAsync();
-            foreach (var row in initial)
+            Assert.AreEqual(library, after.Single(item => item.OrganizationId == 2));
+            foreach (var pair in pairs)
             {
+                var row = initial.Single(item => item.Key == pair.Key);
+                var current = BuiltInEmailTemplateExpectations.Staff.Single(item => item.Key == pair.Key);
                 var result = after.Single(item => item.Id == row.Id);
-                Assert.AreEqual(customSubject ? before.Single(item => item.Id == row.Id) : row with { Version = result.Version },
-                    result, row.Key);
+                Assert.AreEqual(change.Length > 0 ? before.Single(item => item.Id == row.Id) :
+                    row with { Subject = current.Subject, Body = current.Body, Version = result.Version }, result, pair.Key + change);
             }
         }
+        var upgraded = await ReadTemplatesAsync();
+        Deploy();
+        CollectionAssert.AreEqual(upgraded, await ReadTemplatesAsync());
     }
 
     [TestMethod]
@@ -304,7 +391,8 @@ public sealed partial class EmailDefaultsDeploymentTests
             INSERT INTO [asap].[EmailTemplate]
                 (OrganizationId, SourceTemplateId, TemplateKey, DisplayName, SortOrder, SubjectTemplate, BodyTemplate, IsCustom, IsHidden)
             SELECT 2, Id, TemplateKey, DisplayName, SortOrder, NULL, @body, 0, 0 FROM [asap].[EmailTemplate] WHERE Id = @id;
-            UPDATE [asap].[EmailTemplate] SET BodyTemplate = @historical WHERE TemplateKey = 'suggestion_submitted';
+            UPDATE [asap].[EmailTemplate] SET SubjectTemplate = N'Suggestion received: {{title}}',
+                BodyTemplate = @historical WHERE TemplateKey = 'suggestion_submitted';
             """, connection);
         seed.Parameters.AddWithValue("@id", system.Id);
         seed.Parameters.AddWithValue("@body", priorBody);

@@ -898,7 +898,8 @@ public sealed partial class PatronJourneyTests
             dispatcher,
             timeProvider!,
             NullLogger<AdditionalCopyService>.Instance,
-            services.GetRequiredService<StaffEligibilityService>());
+            services.GetRequiredService<StaffEligibilityService>(),
+            services.GetRequiredService<ExternalConfiguration>());
     }
 
     private EmailOperationsService CreatePostCommitEmailOperationsService(

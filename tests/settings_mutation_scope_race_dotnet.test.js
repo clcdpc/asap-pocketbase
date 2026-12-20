@@ -498,6 +498,30 @@ async function flush() {
       await controller.activate();
       const scope = document.getElementById('settings-scope');
       const form = document.getElementById('settings-form');
+      const checkGuidance = system => {
+        const help = id => document.getElementById(id)?.textContent || '';
+        assert.match(help('settings-scope-help'), system ? /Configure shared settings/ : /Configure settings for this library/);
+        assert.match(help('custom-fields-help'), system ? /Select a library/ : /New fields are hidden by default/);
+        assert.match(help('material-formats-help'), system ? /Set the default labels/ : /add a format just for this library/);
+        assert.match(help('auto-claim-rules-help'), system ? /Select a library/ : /one rule per format/);
+        assert.match(help('providers-scope-help'), system ? /Add, remove and reorder/ : /Change the label/);
+        assert.match(help('publication-options-help'), system ? /Each library/ : /replaces the entire system list/);
+        assert.match(help('common-creators-help'), system ? /Each library/ : /replaces the entire system list/);
+        assert.match(help('patron-codes-help'), system ? /Each library/ : /replaces the system selection/);
+        assert.match(help('staff-roster-help'), system ? /Selecting a library filters/ : /filtered to this library/);
+        assert.match(help('staff-roster-help'), /Resetting library settings does not reset staff accounts/);
+        assert.match(help('sender-scope-help'), system ? /Each library/ : /this library/);
+        assert.match(help('sender-scope-help'), /share the system’s Postmark connection/);
+        for (const id of ['add-custom-field', 'add-material-format', 'add-auto-claim-rule']) {
+          assert.equal(document.getElementById(id).hidden, system);
+        }
+        assert.equal(document.getElementById('add-provider').hidden, !system);
+        assert.equal(document.getElementById('add-email-template').hidden, false);
+        for (const id of ['additional-fields-editor', 'format-claim-rules-editor']) {
+          assert.equal(document.getElementById(id).querySelectorAll('.settings-empty').length, system ? 0 : 1);
+        }
+      };
+      checkGuidance(true);
       scope.value = '2';
       scope.dispatchEvent(new dom.window.Event('change', { bubbles: true }));
       await flush();
@@ -508,11 +532,13 @@ async function flush() {
       await flush();
       assert.strictEqual(form.hidden, false, 'the source stays mounted until the replacement is ready');
       assert.strictEqual(scope.value, '2', 'the source scope stays authoritative during target loading');
+      checkGuidance(false);
       assert.strictEqual(document.getElementById('branding-alt').value, 'Two logo');
       assert.strictEqual(controller.isDirty(), false, 'the unchanged source remains clean');
       releaseFailedScope();
       await flush();
       assert.strictEqual(form.hidden, false, 'failed scope load retains the source owner');
+      checkGuidance(false);
       assert.strictEqual(scope.value, '2');
       assert.strictEqual(document.getElementById('branding-alt').value, 'Two logo');
       assert.strictEqual(document.getElementById('settings-refresh').disabled, false);
@@ -521,6 +547,22 @@ async function flush() {
       await flush();
       assert.strictEqual(form.hidden, false);
       assert.strictEqual(document.getElementById('branding-alt').value, 'Three logo');
+      scope.value = 'system';
+      scope.dispatchEvent(new dom.window.Event('change', { bubbles: true }));
+      await flush();
+      assert.equal(scope.value, 'system');
+      checkGuidance(true);
+      allowThree = false;
+      releaseFailedScope = null;
+      scope.value = '3';
+      scope.dispatchEvent(new dom.window.Event('change', { bubbles: true }));
+      await flush();
+      assert.equal(scope.value, 'system');
+      checkGuidance(true);
+      releaseFailedScope();
+      await flush();
+      assert.equal(scope.value, 'system');
+      checkGuidance(true);
       dom.window.close();
     }
 

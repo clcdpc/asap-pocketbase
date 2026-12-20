@@ -5,6 +5,7 @@ const { decideConfirmation, answerNextConfirmation, waitForConfirmation, rejectN
 
 const assert = require('node:assert/strict');
 const nextCopyCounts = require('./copy-counts.cjs');
+const patronPlaceholders = require('./patron-email-placeholders.cjs');
 const fs = require('node:fs/promises');
 const path = require('node:path');
 const { URL } = require('node:url');
@@ -3904,7 +3905,7 @@ async function runNavigationSupport(browser, args, axeSource, report) {
     assert.equal(await placeholderTrigger.getAttribute('aria-expanded'), 'true');
     assert.deepEqual(await placeholderPicker.locator('button[data-placeholder-key]:visible')
       .evaluateAll(buttons => buttons.map(button => button.dataset.placeholderKey)),
-      ['name', 'title', 'author', 'format', 'barcode', 'firstName', 'lastName']);
+      patronPlaceholders.suggestion_submitted);
     await placeholderPicker.locator('[data-placeholder-key="name"]').click();
     assert.equal(await page.locator('#email-submit-subject').inputValue(), `{{name}}${originalSubject}`);
     assert.equal(await placeholderPicker.evaluate(node => node.matches(':popover-open')), false);

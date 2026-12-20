@@ -594,8 +594,7 @@ public sealed partial class TitleRequestMutationService
         if (input.Action == "purchase" && targetStatus == RequestStatus.OutstandingPurchase ||
             input.Action == "alreadyOwn")
         {
-            var templateKey = input.Action == "purchase" ? "purchase_approved" : "already_owned";
-            var outbox = await AddPatronActionEmailAsync(context, request, currentPatron, templateKey,
+            var outbox = await AddPatronActionEmailAsync(context, request, currentPatron, targetStatus,
                 expectedVersion, transportConfigured, cancellationToken);
             if (outbox.Status == "pending")
             {
