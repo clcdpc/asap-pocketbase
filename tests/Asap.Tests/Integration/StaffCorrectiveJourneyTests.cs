@@ -104,9 +104,10 @@ public sealed partial class PatronJourneyTests
         var actor = await ReadConfiguredSuperAdminAsync();
         var target = await CreateCorrectiveStaffAsync(actor, "staff", 2);
         Assert.IsTrue(target.NewPatronRequestEmailEnabled, "Newly provisioned staff subscribe by default.");
+        Assert.IsTrue(target.AutomaticAssignmentEmailEnabled, "Newly provisioned staff subscribe by default.");
         var profile = await factory.Services.GetRequiredService<StaffProfileService>().UpdateAsync(
             await ReadCorrectiveStaffAsync(target),
-            new StaffProfileInput(StaffVersion.Encode(target.RowVersion), false, null, false, false, false, false),
+            new StaffProfileInput(StaffVersion.Encode(target.RowVersion), false, null, false, false, false, false, false),
             CancellationToken.None);
         Assert.AreEqual("updated", profile.Code);
         var newObjectId = Guid.NewGuid();
@@ -128,6 +129,7 @@ public sealed partial class PatronJourneyTests
         Assert.AreEqual("Current identity", persisted.DisplayName);
         Assert.AreEqual(target.NotificationEmail, persisted.NotificationEmail);
         Assert.IsFalse(persisted.NewPatronRequestEmailEnabled, "Sign-in preserves the saved opt-out.");
+        Assert.IsFalse(persisted.AutomaticAssignmentEmailEnabled, "Sign-in preserves the saved opt-out.");
         Assert.IsNotNull(persisted.LastLoginUtc);
 
         var laterObjectId = Guid.NewGuid();
@@ -307,6 +309,10 @@ public sealed partial class PatronJourneyTests
             var submitted = await context.TitleRequests.AsNoTracking().SingleAsync(item => item.Id == result.Id);
             Assert.AreEqual(historical.Id, submitted.ClaimedByStaffUserId);
             Assert.AreEqual(historicalRule.Id, submitted.ClaimRuleId);
+            var automaticNotice = await context.EmailOutbox.SingleAsync(item =>
+                item.TitleRequestId == result.Id && item.RecipientStaffUserId == historical.Id);
+            Assert.AreEqual("automatic_assignment", automaticNotice.MessageKind);
+            Assert.IsFalse(automaticNotice.BodyText!.Contains(historical.UserPrincipalName!, StringComparison.OrdinalIgnoreCase));
         }
         finally
         {
@@ -456,7 +462,7 @@ public sealed partial class PatronJourneyTests
         var staff = await CreateCorrectiveStaffAsync(superAdmin, "staff", organization.Id);
         var actor = await ReadCorrectiveStaffAsync(staff);
         var profiles = factory.Services.GetRequiredService<StaffProfileService>();
-        var input = new StaffProfileInput(StaffVersion.Encode(staff.RowVersion), true, "profile@example.org", true, true, true, false);
+        var input = new StaffProfileInput(StaffVersion.Encode(staff.RowVersion), true, "profile@example.org", true, true, true, false, false);
         organization.IsActive = false;
         await context.SaveChangesAsync();
         var result = await profiles.UpdateAsync(actor, input, CancellationToken.None);
@@ -465,6 +471,7 @@ public sealed partial class PatronJourneyTests
         CollectionAssert.AreEqual(staff.RowVersion, unchanged.RowVersion, "Forbidden preference updates must not commit before reporting failure.");
         Assert.IsFalse(unchanged.WeeklyActionSummaryEnabled);
         Assert.IsTrue(unchanged.NewPatronRequestEmailEnabled);
+        Assert.IsTrue(unchanged.AutomaticAssignmentEmailEnabled);
         organization.IsActive = true;
         await context.SaveChangesAsync();
         var saved = await profiles.UpdateAsync(actor, input, CancellationToken.None);
@@ -472,6 +479,7 @@ public sealed partial class PatronJourneyTests
         Assert.IsTrue(saved.Staff!.WeeklyActionSummaryEnabled);
         Assert.AreEqual("profile@example.org", saved.Staff.WeeklyActionSummaryEmail);
         Assert.IsFalse(saved.Staff.NewPatronRequestEmailEnabled);
+        Assert.IsFalse(saved.Staff.AutomaticAssignmentEmailEnabled);
         Assert.AreEqual("stale_version", (await profiles.UpdateAsync(actor, input, CancellationToken.None)).Code);
     }
 
@@ -688,6 +696,7 @@ public sealed partial class PatronJourneyTests
             CancellationToken.None);
         Assert.AreEqual("created", provisionedDefault.Code);
         Assert.IsTrue(provisionedDefault.User!.NewPatronRequestEmailEnabled);
+        Assert.IsTrue(provisionedDefault.User!.AutomaticAssignmentEmailEnabled);
         var disabledDefault = await service.DeactivateAsync(
             superAdmin,
             provisionedDefault.User.Id,
@@ -707,7 +716,7 @@ public sealed partial class PatronJourneyTests
 
         var profile = await factory.Services.GetRequiredService<StaffProfileService>().UpdateAsync(
             await ReadCorrectiveStaffAsync(target),
-            new StaffProfileInput(StaffVersion.Encode(target.RowVersion), true, "weekly@example.org", true, true, false, false),
+            new StaffProfileInput(StaffVersion.Encode(target.RowVersion), true, "weekly@example.org", true, true, false, false, false),
             CancellationToken.None);
         Assert.AreEqual("updated", profile.Code);
         var deactivated = await service.DeactivateAsync(
@@ -723,6 +732,7 @@ public sealed partial class PatronJourneyTests
         Assert.AreEqual("created", reactivated.Code);
         Assert.AreEqual(target.Id, reactivated.User!.Id);
         Assert.IsFalse(reactivated.User.NewPatronRequestEmailEnabled, "Reactivation preserves an explicit opt-out.");
+        Assert.IsFalse(reactivated.User.AutomaticAssignmentEmailEnabled, "Reactivation preserves an explicit opt-out.");
         Assert.IsTrue(reactivated.User.WeeklyActionSummaryEnabled);
         Assert.AreEqual("weekly@example.org", reactivated.User.WeeklyActionSummaryEmail);
 

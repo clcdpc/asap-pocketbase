@@ -17,10 +17,13 @@ public sealed partial class PatronJourneyTests
     private const string PreviewEndpoint = "/api/asap/staff/settings/email-preview";
 
     private async Task<RenderedEmailTemplate> PreviewDraftAsync(HttpClient client, string orgId, bool completeExample,
-        string templateKey, string subject, string body)
+        string templateKey, string subject, string body, bool? autoAssigned = null)
     {
         var token = TestContext.CancellationToken;
-        using var response = await client.PostAsJsonAsync(PreviewEndpoint, new { orgId, completeExample, templateKey, subject, body }, token);
+        object draft = autoAssigned is null
+            ? new { orgId, completeExample, templateKey, subject, body }
+            : new { orgId, completeExample, templateKey, subject, body, autoAssigned };
+        using var response = await client.PostAsJsonAsync(PreviewEndpoint, draft, token);
         response.EnsureSuccessStatusCode();
         return (await response.Content.ReadFromJsonAsync<RenderedEmailTemplate>(token))!;
     }
@@ -61,7 +64,8 @@ public sealed partial class PatronJourneyTests
         client.DefaultRequestHeaders.Add("X-ASAP-Antiforgery", await ReadAntiforgeryTokenAsync(client));
         try
         {
-            foreach (var key in new[] { "hold_placed", "rejected", "staff_weekly_summary", "staff_title_assignment" })
+            foreach (var key in new[] { "hold_placed", "rejected", "staff_weekly_summary", "staff_title_assignment",
+                "staff_automatic_assignment", "staff_new_patron_request" })
             {
                 foreach (var (orgId, expected) in new[] { ("system", HttpStatusCode.Forbidden),
                     ("99331", HttpStatusCode.Forbidden), ("bad", HttpStatusCode.BadRequest), ("2", HttpStatusCode.OK) })
@@ -75,6 +79,35 @@ public sealed partial class PatronJourneyTests
         finally
         {
             await DeactivateCorrectiveStaffAsync(actor.Id);
+        }
+    }
+
+    [TestMethod]
+    [DataRow(true, true, "Auto-assigned to Casey Reed")]
+    [DataRow(false, true, "Auto-assigned")]
+    [DataRow(true, false, "Unclaimed")]
+    [DataRow(false, false, "Unclaimed")]
+    public async Task EmailPreviewSeparatesAssignmentFromOptionalDetails(bool complete, bool autoAssigned, string assignment)
+    {
+        using var client = await CreateAuthenticatedStaffClientAsync(factory!, await ReadConfiguredSuperAdminAsync());
+        foreach (var scope in new[] { "system", "2" })
+        {
+            var actual = await PreviewDraftAsync(client, scope, complete, "staff_new_patron_request",
+                "{{assignmentStatus}} • {{title}}", "Assignment: {{assignmentStatus}}\nEdition: {{publication}}\nHold: {{autoHold}}", autoAssigned);
+            var text = "Assignment: " + assignment + (complete ? "\nEdition: October 15, 2026\nHold: Yes" : "\nHold: No");
+            Assert.AreEqual(new RenderedEmailTemplate(assignment + " • Example title", text, text.Replace("\n", "<br>")), actual, scope);
+        }
+    }
+
+    [TestMethod]
+    public async Task EmailPreviewRejectsAssignmentChoicesOnUnrelatedTemplates()
+    {
+        using var client = await CreateAuthenticatedStaffClientAsync(factory!, await ReadConfiguredSuperAdminAsync());
+        foreach (var templateKey in new[] { "staff_automatic_assignment", "staff_title_assignment", "suggestion_submitted", "staff_weekly_summary" })
+        {
+            using var response = await client.PostAsJsonAsync(PreviewEndpoint,
+                new { orgId = "2", templateKey, subject = "Draft", body = "Draft", autoAssigned = false }, TestContext.CancellationToken);
+            Assert.AreEqual(HttpStatusCode.BadRequest, response.StatusCode, templateKey);
         }
     }
 
@@ -104,6 +137,7 @@ public sealed partial class PatronJourneyTests
             var sent = sender.Envelopes.Count;
             var provider = factory.Services.GetRequiredService<DeterministicTestingPatronProvider>();
             var calls = provider.Calls.ToArray();
+            Assert.AreEqual(13, BuiltInEmailTemplateExpectations.All.Length + BuiltInEmailTemplateExpectations.Staff.Length);
             foreach (var scope in new[] { "system", "2" })
             {
                 using var before = await ReadSettingsDocumentAsync(client, scope);
@@ -156,6 +190,7 @@ public sealed partial class PatronJourneyTests
                         {
                             CreatedDate = created, NotificationDate = notified, AssignmentDate = notified,
                             Identifier = identifier, ExactPublicationDate = complete ? new DateOnly(2026, 10, 15) : null,
+                            AssignmentStatus = complete ? "Auto-assigned to Casey Reed" : "Unclaimed",
                             AutoHold = complete, TrustedBibId = complete ? 123456 : null, LeapBibUrlPattern = system.LeapBibUrlPattern
                         });
                     var actual = await PreviewDraftAsync(client, scope, complete, stock.Key, stock.Subject, stock.Body);

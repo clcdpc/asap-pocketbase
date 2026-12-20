@@ -17,7 +17,8 @@ public sealed partial class AdministrationService
             return (null, failure);
         }
         var patron = PatronEmailTemplateRenderer.SupportedPlaceholders.ContainsKey(draft.TemplateKey);
-        if (!patron && StaffEmailTemplateCatalog.Find(draft.TemplateKey) is null)
+        if ((!patron && StaffEmailTemplateCatalog.Find(draft.TemplateKey) is null) ||
+            (draft.AutoAssigned.HasValue && draft.TemplateKey != StaffEmailTemplateCatalog.NewPatronRequest))
         {
             return (null, new AdministrationResult("template_invalid"));
         }
@@ -92,6 +93,12 @@ public sealed partial class AdministrationService
             AssignmentDate = notified,
             NotificationDate = notified,
             AutoHold = complete,
+            AssignmentStatus = (draft.AutoAssigned ?? complete, complete) switch
+            {
+                (false, _) => "Unclaimed",
+                (true, false) => "Auto-assigned",
+                (true, true) => "Auto-assigned to Casey Reed"
+            },
             TrustedBibId = complete ? 123456 : null,
             LeapBibUrlPattern = system.LeapBibUrlPattern
         };

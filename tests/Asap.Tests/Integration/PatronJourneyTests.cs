@@ -2677,6 +2677,7 @@ public sealed partial class PatronJourneyTests : PolarisProtocolTestSupport
             {
                 version,
                 newPatronRequestEmailEnabled = true,
+                automaticAssignmentEmailEnabled = true,
                 weeklyActionSummaryEnabled = true,
                 weeklyActionSummaryEmail = "weekly@example.org",
                 purchaseReminderDefault = true,
@@ -2693,6 +2694,7 @@ public sealed partial class PatronJourneyTests : PolarisProtocolTestSupport
             {
                 version,
                 newPatronRequestEmailEnabled = true,
+                automaticAssignmentEmailEnabled = true,
                 weeklyActionSummaryEnabled = true,
                 weeklyActionSummaryEmail = " weekly@example.org ",
                 purchaseReminderDefault = true,
@@ -2703,6 +2705,7 @@ public sealed partial class PatronJourneyTests : PolarisProtocolTestSupport
         using var updateBody = JsonDocument.Parse(await update.Content.ReadAsStringAsync());
         var updated = updateBody.RootElement.GetProperty("staff");
         Assert.IsTrue(updated.GetProperty("newPatronRequestEmailEnabled").GetBoolean());
+        Assert.IsTrue(updated.GetProperty("automaticAssignmentEmailEnabled").GetBoolean());
         Assert.IsTrue(updated.GetProperty("weeklyActionSummaryEnabled").GetBoolean());
         Assert.AreEqual("weekly@example.org", updated.GetProperty("weeklyActionSummaryEmail").GetString());
         Assert.IsTrue(updated.GetProperty("purchaseReminderDefault").GetBoolean());
@@ -2715,6 +2718,7 @@ public sealed partial class PatronJourneyTests : PolarisProtocolTestSupport
             {
                 version = updated.GetProperty("version").GetString(),
                 newPatronRequestEmailEnabled = true,
+                automaticAssignmentEmailEnabled = true,
                 weeklyActionSummaryEnabled = true,
                 weeklyActionSummaryEmail = (string?)null,
                 purchaseReminderDefault = true,
@@ -2733,6 +2737,7 @@ public sealed partial class PatronJourneyTests : PolarisProtocolTestSupport
             {
                 version,
                 newPatronRequestEmailEnabled = true,
+                automaticAssignmentEmailEnabled = true,
                 weeklyActionSummaryEnabled = false,
                 weeklyActionSummaryEmail = "stale@example.org",
                 purchaseReminderDefault = false,
@@ -2747,6 +2752,7 @@ public sealed partial class PatronJourneyTests : PolarisProtocolTestSupport
             {
                 version = cleared.GetProperty("version").GetString(),
                 newPatronRequestEmailEnabled = true,
+                automaticAssignmentEmailEnabled = true,
                 weeklyActionSummaryEnabled = true,
                 weeklyActionSummaryEmail = "legacy@staff.asap.local",
                 purchaseReminderDefault = false,

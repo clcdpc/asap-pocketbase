@@ -9,7 +9,7 @@ namespace Asap.Web.Features.Administration;
 
 public sealed record AdministrationVersionInput(string? Version);
 public sealed record EmailTemplatePreviewInput(string TemplateKey, string Subject, string Body,
-    string? OrgId = null, bool CompleteExample = false);
+    string? OrgId = null, bool CompleteExample = false, bool? AutoAssigned = null);
 public sealed record EmailTestIntentInput(string? ConfigurationVersion, string? IntendedDeliveryMode);
 
 public static class AdministrationEndpoints

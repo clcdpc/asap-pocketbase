@@ -276,12 +276,13 @@ public sealed partial class PatronJourneyTests
             Assert.AreEqual(1, sender.ReadinessCalls);
             Assert.IsFalse(await verify.TitleRequests.AnyAsync(item => item.LibraryOrganizationId == library && item.Barcode == barcode + "-late-denied"));
             var quickCreateNotices = await verify.EmailOutbox.AsNoTracking()
-                .Where(item => item.TitleRequestId == created.Id && item.MessageKind == "new_patron_request")
+                .Where(item => item.TitleRequestId == created.Id && item.RecipientStaffUserId == claimantId)
                 .ToArrayAsync();
             Assert.IsFalse(await verify.EmailOutbox.AsNoTracking().AnyAsync(item =>
                 item.TitleRequestId == created.Id && item.MessageKind == "confirmation"),
                 "The quick-create opt-out remains specific to patron confirmation.");
-            Assert.IsTrue(quickCreateNotices.Any(item => item.RecipientStaffUserId == claimantId &&
+            Assert.HasCount(1, quickCreateNotices);
+            Assert.IsTrue(quickCreateNotices.Any(item => item.MessageKind == "automatic_assignment" &&
                 item.Status == "suppressed" && item.SuppressionReason == "recipient_missing"),
                 "The successful staff quick-create has its own missing-address suppression evidence, independent of patron confirmation.");
             var listActions = report.RootElement.GetProperty("listActions").EnumerateArray().ToArray();

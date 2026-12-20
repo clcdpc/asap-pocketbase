@@ -48,6 +48,7 @@ public sealed class StaffUser
     public int OrganizationId { get; set; }
     public bool IsActive { get; set; }
     public bool NewPatronRequestEmailEnabled { get; set; } = true;
+    public bool AutomaticAssignmentEmailEnabled { get; set; } = true;
     public bool WeeklyActionSummaryEnabled { get; set; }
     public string? WeeklyActionSummaryEmail { get; set; }
     public bool PurchaseReminderDefault { get; set; }

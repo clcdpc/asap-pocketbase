@@ -34,6 +34,9 @@ function readHistoryPage(data, scope, requestedPage = 1, query = new URLSearchPa
       : created > previousDate || created === previousDate && id > previousId)) return false;
     previousDate = created; previousId = id;
     const typeLabel = types.find(type => type.value === row.deliveryClass)?.label;
+    if (row.notificationLabel != null && !(row.deliveryClass === 'staff_authorization_sensitive' &&
+        (row.recipientAddressKind === 'automatic_assignment' && row.notificationLabel === 'Automatic assignment notification' ||
+         row.recipientAddressKind === 'new_request' && row.notificationLabel === 'New patron purchase request notification'))) return false;
     const codes = [row.lastErrorCode, row.suppressionReason].filter(code => code != null);
     if (codes.some(code => typeof code !== 'string' || !Object.hasOwn(historyDetails, code))) return false;
     const labels = [...new Set(codes.map(code => historyDetails[code]))];
@@ -164,6 +167,7 @@ export function createEmailHistory({ root, sessionIdentity, request = authorized
         element('td', {}, element('time', { text: dateTime(row.createdUtc), datetime: row.createdUtc })),
         element('td', { text: emailOperationStatusLabel(row) }),
         element('td', {}, [element('div', { text: row.typeLabel || types.find(type => type.value === row.deliveryClass)?.label || 'Unknown message type' }),
+          row.notificationLabel ? element('div', { className: 'operations-meta', text: row.notificationLabel }) : null,
           row.detailLabel ? element('div', { className: 'operations-meta', text: row.detailLabel }) : null]), element('td', {}, action));
       body.append(tr);
     }

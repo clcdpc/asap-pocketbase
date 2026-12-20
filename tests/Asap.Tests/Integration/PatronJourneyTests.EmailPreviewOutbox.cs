@@ -106,9 +106,11 @@ public sealed partial class PatronJourneyTests
     }
 
     [TestMethod]
-    [DataRow(true)]
-    [DataRow(false)]
-    public async Task EmailPreviewMatchesSubmissionBroadcastAndHoldOutbox(bool complete)
+    [DataRow(true, false)]
+    [DataRow(false, false)]
+    [DataRow(true, true)]
+    [DataRow(false, true)]
+    public async Task EmailPreviewMatchesSubmissionBroadcastAndHoldOutbox(bool complete, bool assigned)
     {
         var token = TestContext.CancellationToken;
         var actor = await ReadConfiguredSuperAdminAsync();
@@ -127,17 +129,29 @@ public sealed partial class PatronJourneyTests
         var bodies = new Dictionary<string, string>
         {
             ["suggestion_submitted"] = shared + "\nPreference: {{preferredPickupLocation}}\nCard: {{maskedBarcode}}\nEnd",
-            ["staff_new_patron_request"] = shared + "\n{{libraryName}}",
+            ["staff_new_patron_request"] = shared + "\nAssignment: {{assignmentStatus}}\n{{libraryName}}",
             ["hold_placed"] = "  {{libraryName}}\nLocation: {{pickupLocation}}\nPlease wait for your pickup notice before visiting the library."
         };
+        if (assigned)
+        {
+            bodies["staff_automatic_assignment"] = "Assigned automatically\nSubmitted: {{submissionDate}}\nCode: {{identifier}}";
+        }
         var overrides = bodies.Select(pair => new EmailTemplate { TemplateKey = pair.Key, OrganizationId = 2,
             SourceTemplateId = parent[pair.Key].Id, SubjectTemplate = subject, BodyTemplate = pair.Value }).ToArray();
         var workflow = await db.WorkflowSettings.SingleAsync(item => item.OrganizationId == 1, token);
         var oldOptOut = workflow.AllowPatronAutoholdOptOut;
         var any = workflow.AllowAnyRegisteredCardLogin;
         long? requestId = null, sessionId = null;
+        var target = assigned ? await CreateCorrectiveStaffAsync(actor, StaffRole.Staff, 2) : null;
         try
         {
+            if (target is not null)
+            {
+                db.Attach(target);
+                target.DisplayName = complete ? "Casey Reed" : target.UserPrincipalName;
+                target.NotificationEmail = "casey@example.org";
+                await AddNoticeRuleAsync(db, target.Id);
+            }
             const int actual = 99085;
             await UpsertTestOrganizationAsync(home, "Different home", "DIF");
             workflow.AllowAnyRegisteredCardLogin = true;
@@ -150,24 +164,43 @@ public sealed partial class PatronJourneyTests
             var expected = new Dictionary<string, RenderedEmailTemplate>();
             foreach (var (key, body) in bodies)
             {
-                expected[key] = await PreviewDraftAsync(client, "2", complete, key, subject, body);
+                expected[key] = await PreviewDraftAsync(client, "2", complete, key, subject, body,
+                    key == "staff_new_patron_request" ? assigned : null);
                 Assert.AreEqual("Request Test Library", expected[key].Subject);
             }
             Assert.AreEqual("Submitted: November 5, 2026\nHold: " + (complete ? "Yes\nPreference: South Branch\nCard: ••••0000" : "No") + "\nEnd",
                 expected["suggestion_submitted"].BodyText);
             Assert.AreEqual("  Test Library" + (complete ? "<br>Location: North Branch" : "") +
                 "<br><strong>Please wait for your pickup notice before visiting the library.</strong>", expected["hold_placed"].BodyHtml);
+            var status = !assigned ? "Unclaimed" : complete ? "Auto-assigned to Casey Reed" : "Auto-assigned";
+            Assert.AreEqual("Submitted: November 5, 2026\nHold: " + (complete ? "Yes" : "No") +
+                "\nAssignment: " + status + "\nTest Library", expected["staff_new_patron_request"].BodyText);
             Assert.IsEmpty(dispatch.EnqueuedIds);
             var session = await IssueNativePatronSessionAsync(factory.Services, barcode, 7105, 2, home);
             sessionId = session.Context.Id;
             var result = await CreatePostCommitSuggestionService(provider, dispatch).CreateAsync(session.Context,
-                Suggestion("Example title") with { Autohold = complete }, token);
+                Suggestion("Example title") with { Autohold = complete, Isbn = assigned ? "012345678X" : null }, token);
             requestId = result.Id;
             AssertPreviewMail(await db.EmailOutbox.SingleAsync(row => row.TitleRequestId == requestId && row.MessageKind == "confirmation", token),
                 expected["suggestion_submitted"]);
             AssertPreviewMail(await db.EmailOutbox.SingleAsync(row => row.TitleRequestId == requestId && row.MessageKind == "new_patron_request" &&
                 row.RecipientStaffUserId == actor.Id, token), expected["staff_new_patron_request"]);
             var request = await db.TitleRequests.SingleAsync(row => row.Id == requestId, token);
+            Assert.AreEqual(target?.Id, request.ClaimedByStaffUserId);
+            var assignments = await db.EmailOutbox.Where(row => row.TitleRequestId == requestId &&
+                (row.MessageKind == "automatic_assignment" || row.MessageKind == "assignment")).ToArrayAsync(token);
+            if (target is null)
+            {
+                Assert.IsEmpty(assignments);
+            }
+            else
+            {
+                var notice = assignments.Single();
+                Assert.AreEqual("automatic_assignment", notice.MessageKind);
+                Assert.AreEqual(target.Id, notice.RecipientStaffUserId);
+                Assert.AreEqual("Assigned automatically\nSubmitted: November 5, 2026\nCode: 012345678X", notice.BodyText);
+                AssertPreviewMail(notice, expected["staff_automatic_assignment"]);
+            }
             Assert.AreEqual("Example Title", request.Title);
             Assert.AreEqual(home, request.PatronOrganizationId);
             Assert.AreEqual(complete, request.AutoHold);
@@ -196,6 +229,11 @@ public sealed partial class PatronJourneyTests
             if (sessionId.HasValue)
             {
                 await DeleteTestPatronSessionAsync(sessionId.Value);
+            }
+            if (target is not null)
+            {
+                await db.FormatAutoClaimRules.Where(row => row.StaffUserId == target.Id).ExecuteDeleteAsync();
+                await DeactivateCorrectiveStaffAsync(target.Id);
             }
             await SetNewRequestRecipientAsync(actor.Id, enabled: actor.NewPatronRequestEmailEnabled);
             await db.EmailTemplates.Where(t => t.OrganizationId == 2 && overrides.Select(o => o.Id).Contains(t.Id)).ExecuteDeleteAsync();

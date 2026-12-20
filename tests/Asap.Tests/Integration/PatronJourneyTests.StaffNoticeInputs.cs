@@ -12,8 +12,11 @@ public sealed partial class PatronJourneyTests
     [TestMethod]
     [DataRow("staff_title_assignment", "Submitted: {{submissionDate}}\nAssigned: {{assignmentDate}}\nHold: {{autoHold}}\nAge: {{daysOpen}}",
         "Submitted: November 5, 2026\nAssigned: November 7, 2026\nHold: Yes\nAge: 2", "Submitted: November 5, 2026\nAssigned: November 5, 2026\nHold: No\nAge: 0")]
-    [DataRow("staff_new_patron_request", "Submitted: {{submissionDate}}\nHold: {{autoHold}}",
-        "Submitted: November 5, 2026\nHold: Yes", "Submitted: November 5, 2026\nHold: No")]
+    [DataRow("staff_new_patron_request", "Submitted: {{submissionDate}}\nHold: {{autoHold}}\nAssignment: {{assignmentStatus}}",
+        "Submitted: November 5, 2026\nHold: Yes\nAssignment: Auto-assigned to Casey Reed",
+        "Submitted: November 5, 2026\nHold: No\nAssignment: Unclaimed")]
+    [DataRow("staff_automatic_assignment", "Assigned to you\nSubmitted: {{submissionDate}}",
+        "Assigned to you\nSubmitted: November 5, 2026", "Assigned to you\nSubmitted: November 5, 2026")]
     [DataRow("staff_purchase_reminder", "Submitted: {{submissionDate}}\nAge: {{daysOpen}}",
         "Submitted: November 5, 2026\nAge: 2", "Submitted: November 5, 2026\nAge: 0")]
     [DataRow("staff_additional_copy_reminder", "Created: {{taskCreatedDate}}\nAge: {{daysOpen}}\nSource: {{requestId}}",
@@ -25,7 +28,7 @@ public sealed partial class PatronJourneyTests
     {
         using var client = await PolarisQueueClientAsync(await ReadConfiguredSuperAdminAsync());
         const string subject = "Edition {{identifier}}";
-        var supportsLeap = templateKey != "staff_new_patron_request";
+        var supportsLeap = templateKey is not ("staff_new_patron_request" or "staff_automatic_assignment");
         var token = TestContext.CancellationToken;
         await using var db = await ActivityContexts().CreateDbContextAsync(token);
         var system = await db.SystemSettings.SingleAsync(token);

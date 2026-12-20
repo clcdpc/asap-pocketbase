@@ -136,6 +136,67 @@ async function main() {
     }
     await html.waitFor();
     const scenario = card.locator('.settings-template-scenario');
+    async function assignmentExamples(scope) {
+      const notice = field('staff_new_patron_request');
+      const assignment = notice.getByRole('combobox', { name: 'Assignment at submission', exact: true });
+      const example = notice.locator('.settings-template-scenario');
+      const delivered = notice.locator('.settings-template-delivered-html');
+      const automatic = field('staff_automatic_assignment'), manual = field('staff_title_assignment');
+      if (scope === library) {
+        for (const row of [notice, automatic, manual]) await row.locator('[data-template-toggle]').click();
+      }
+      assert.equal(await page.locator('select.settings-template-assignment').count(), 1, 'Only New request has an assignment choice.');
+      assert.equal(await assignment.inputValue(), 'assigned');
+      assert.equal(await example.inputValue(), 'complete');
+      async function check(status, complete) {
+        await delivered.waitFor();
+        const line = 'Assignment: ' + status;
+        const text = await notice.locator('.settings-template-delivered-text').textContent();
+        assert.ok(text.includes('\n' + line + '\nAutomatic hold requested: ' + (complete ? 'Yes' : 'No') + '\n'), text);
+        assert.ok((await delivered.textContent()).includes(line + 'Automatic hold requested: '));
+        assert.equal(text.includes("Author / creator: O'Brien & D’Arcy"), complete);
+        assert.equal(await notice.locator('.settings-template-preview-diagnostics').textContent(), '');
+        assert.equal(await page.locator('#settings-save').isDisabled(), true);
+      }
+      await check('Auto-assigned to Casey Reed', true);
+      const stale = await holdResponse(draft => draft.templateKey === 'staff_new_patron_request' &&
+        draft.autoAssigned && !draft.completeExample);
+      await example.press('End');
+      await stale.held;
+      assert.equal(await delivered.count(), 0);
+      await assignment.press('End');
+      await delivered.waitFor();
+      await stale.finish();
+      await check('Unclaimed', false);
+      assert.equal(await assignment.evaluate(node => node === document.activeElement), true);
+      await example.press('Home');
+      await check('Unclaimed', true);
+      await assignment.press('Home');
+      await example.press('End');
+      await check('Auto-assigned', false);
+      await assignment.press('End');
+      await check('Unclaimed', false);
+
+      for (const [row, subject, description] of [
+        [automatic, 'Automatically assigned to you', 'automatically assigned to you based on the material format rules'],
+        [manual, 'Assigned to you', 'Morgan Staff assigned request #9007199254740993 to you']
+      ]) {
+        for (const complete of [true, false]) {
+          await row.locator('.settings-template-scenario').selectOption(complete ? 'complete' : 'missing');
+          const html = row.locator('.settings-template-delivered-html');
+          await html.waitFor();
+          assert.equal(await row.locator('.settings-template-preview-subject').textContent(),
+            subject + ' • #9007199254740993 • Example title');
+          const text = await row.locator('.settings-template-delivered-text').textContent();
+          assert.ok(text.includes(description));
+          assert.equal(text.includes('Publication: October 15, 2026'), complete);
+          assert.equal((await html.textContent()).includes("Author / creator: O'Brien & D’Arcy"), complete);
+          assert.equal(await html.locator('a, [href]').count(), 0);
+          assert.equal(await row.locator('.settings-template-preview-diagnostics').textContent(), '');
+        }
+      }
+    }
+    await assignmentExamples('system');
     const pending = await holdResponse(draft => draft.templateKey === 'suggestion_submitted' &&
       draft.orgId === 'system' && !draft.completeExample);
     await scenario.selectOption('missing');
@@ -160,6 +221,7 @@ async function main() {
     assert.equal(await warning.textContent(), '');
     assert.equal(await page.locator('#settings-save').isDisabled(), true);
 
+    await assignmentExamples(library);
     const older = await holdResponse(draft => draft.body === 'Old {{unknown}}');
     await body.fill('Old {{unknown}}');
     await older.held;
@@ -205,6 +267,12 @@ async function main() {
     assert.equal(await warning.textContent(), '');
     assert.equal(await subject.inputValue(), 'Updated {{title}}');
     await checkCustomExamples();
+    const automatic = field('staff_automatic_assignment');
+    await automatic.locator('textarea').fill('Assigned: {{assignmentStatus}}');
+    await automatic.locator('.settings-template-delivered-html').waitFor();
+    assert.match(await automatic.locator('.settings-template-preview-diagnostics').textContent(), /Body: .*{{assignmentStatus}}/);
+    assert.ok(previews.every(draft => draft.templateKey === 'staff_new_patron_request'
+      ? typeof draft.autoAssigned === 'boolean' : !Object.hasOwn(draft, 'autoAssigned')));
     assert.deepEqual(writes, []);
     page.off('request', track);
   }
@@ -404,7 +472,7 @@ async function main() {
     assert.equal(layout.imagesLoaded, true, `Missing image: ${name}`);
   }
   async function checkResearchPickers() {
-    for (const key of ['staff_title_assignment', 'staff_new_patron_request']) {
+    for (const key of ['staff_title_assignment', 'staff_new_patron_request', 'staff_automatic_assignment']) {
       const card = field(key);
       const body = card.locator('textarea');
       const before = await body.inputValue();
@@ -444,7 +512,8 @@ async function main() {
   async function checkStaffItemPickers() {
     const additions = {
       staff_title_assignment: ['submissionDate', 'assignmentDate', 'daysOpen', 'autoHold', 'leapBibUrl'],
-      staff_new_patron_request: ['submissionDate', 'autoHold'],
+      staff_new_patron_request: ['submissionDate', 'autoHold', 'assignmentStatus'],
+      staff_automatic_assignment: ['submissionDate'],
       staff_purchase_reminder: ['submissionDate', 'daysOpen', 'leapBibUrl'],
       staff_additional_copy_assignment: ['taskCreatedDate', 'assignmentDate', 'daysOpen', 'leapBibUrl'],
       staff_additional_copy_reminder: ['taskCreatedDate', 'daysOpen', 'leapBibUrl']
@@ -467,12 +536,32 @@ async function main() {
       }
     }
   }
+  async function insertAssignmentStatus() {
+    const card = field('staff_new_patron_request');
+    for (const [index, selector] of ['input[type=text]', 'textarea'].entries()) {
+      const input = card.locator(selector);
+      const before = await input.inputValue();
+      await input.evaluate(node => node.setSelectionRange(node.value.length, node.value.length));
+      await card.locator('.template-placeholder-trigger').nth(index).press('Enter');
+      const picker = card.locator('.template-placeholder-picker:popover-open');
+      const steps = await picker.locator('button').evaluateAll(buttons =>
+        buttons.findIndex(button => button.dataset.placeholderKey === 'assignmentStatus'));
+      assert.ok(steps >= 0);
+      for (let i = 0; i < steps; i++) await page.keyboard.press('Tab');
+      assert.equal(await picker.locator('[data-placeholder-key="assignmentStatus"]').evaluate(node => node === document.activeElement), true);
+      await page.keyboard.press('Enter');
+      assert.equal(await input.inputValue(), before + '{{assignmentStatus}}');
+      assert.equal(await input.evaluate(node => node === document.activeElement), true);
+      await input.fill(before);
+    }
+  }
   try {
     await open('system');
     await checkPreviewLifecycle();
     await open('system');
     await checkPatronPickers();
     await checkStaffItemPickers();
+    await insertAssignmentStatus();
     await checkHoldPreview(true);
     for (const item of patronExpected) {
       assert.equal(await field(item.key).locator('input[type=text]').inputValue(), item.subject);
@@ -484,7 +573,7 @@ async function main() {
       assert.equal(await field(item.key).locator('input[type=text]').inputValue(), item.subject);
       assert.equal(await field(item.key).locator('textarea').inputValue(), item.body);
       const preview = await field(item.key).locator('.settings-template-delivered-text').textContent();
-      if (['staff_title_assignment', 'staff_new_patron_request', 'staff_purchase_reminder'].includes(item.key)) {
+      if (['staff_title_assignment', 'staff_new_patron_request', 'staff_automatic_assignment', 'staff_purchase_reminder'].includes(item.key)) {
         assert.doesNotMatch(preview, /Search the catalog|catalog\.example\.org/);
         assert.match(preview, /Search Amazon: https:\/\/www\.amazon\.com\/s\?k=Example%20title/);
         assert.match(preview, /Search WorldCat: https:\/\/www\.worldcat\.org\/search\?q=Example%20title/);
@@ -620,9 +709,11 @@ async function main() {
     assert.deepEqual(inherited, overridden, 'A System edit must preserve the library override identity, version and sparse content.');
     await scan('library-desktop');
     await checkStaffItemPickers();
+    await insertAssignmentStatus();
     await checkResearchPickers();
     await page.setViewportSize({ width: 390, height: 844 });
     await checkResearchPickers();
+    await insertAssignmentStatus();
     const notice = field('staff_new_patron_request');
     const longTitle = 'X'.repeat(400);
     await notice.locator('textarea').fill('Hello {{recipientName}},\n\nTitle: {{title}} <' + longTitle +

@@ -13,6 +13,7 @@ internal static class RequestEmailEvidence
     {
         ["confirmation"] = "Patron confirmation",
         ["assignment"] = "Staff assignment notification",
+        ["automatic_assignment"] = "Automatic assignment notification",
         ["purchase_reminder"] = "Purchase reminder",
         ["purchase_approved"] = "Purchase approved notification",
         ["already_owned"] = "Already owned notification",

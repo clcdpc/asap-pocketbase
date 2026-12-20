@@ -67,6 +67,7 @@ async function flush() {
       submissionDate: ['Submission date', 'Original submission.', 'November 5, 2026'],
       taskCreatedDate: ['Task creation date', 'Task creation.', 'November 6, 2026'],
       assignmentDate: ['Assignment date', 'Current assignment.', 'November 7, 2026'],
+      assignmentStatus: ['Assignment status', 'Assignment at submission.', 'Auto-assigned to Casey Reed'],
       daysOpen: ['Days open', 'Local calendar days.', '2'],
       autoHold: ['Automatic hold requested', 'Preference.', 'Yes'],
       leapBibUrl: ['LEAP BIB URL', 'Verified record.', 'https://leap.example.org/record/123456'],
@@ -93,8 +94,10 @@ async function flush() {
     const staffDefinitionSeeds = [
       ['staff_title_assignment', 'Title request assigned', 'Sent when a staff member explicitly assigns a title request.',
         ['recipientName', 'actorName', 'assigneeName', 'libraryName', 'requestId', 'bibId', 'title', 'author', 'format', 'identifier', 'publication', 'submissionDate', 'assignmentDate', 'daysOpen', 'autoHold', 'leapBibUrl', 'researchLinks', 'requestUrl']],
-      ['staff_new_patron_request', 'New patron purchase request', 'Sent to subscribed staff who can view a newly submitted patron purchase request.',
-        ['recipientName', 'libraryName', 'requestId', 'title', 'author', 'format', 'identifier', 'publication', 'submissionDate', 'autoHold', 'researchLinks', 'requestUrl']],
+      ['staff_new_patron_request', 'New patron purchase request', 'Sent to subscribed staff unless they receive an automatic assignment email for the same submission.',
+        ['recipientName', 'libraryName', 'requestId', 'title', 'author', 'format', 'identifier', 'publication', 'submissionDate', 'researchLinks', 'requestUrl', 'autoHold', 'assignmentStatus']],
+      ['staff_automatic_assignment', 'Automatic assignment', 'Sent to opted-in staff when a format rule assigns them an active request.',
+        ['recipientName', 'libraryName', 'requestId', 'title', 'author', 'format', 'identifier', 'publication', 'submissionDate', 'researchLinks', 'requestUrl']],
       ['staff_purchase_reminder', 'Purchase reminder', 'Sent when staff request a reminder while recording a purchase.',
         ['recipientName', 'actorName', 'libraryName', 'requestId', 'bibId', 'title', 'author', 'format', 'identifier', 'publication', 'submissionDate', 'daysOpen', 'leapBibUrl', 'researchLinks', 'requestUrl']],
       ['staff_additional_copy_reminder', 'Additional-copy reminder', 'Sent when staff request a reminder after creating an additional-copy task.',
@@ -120,7 +123,7 @@ async function flush() {
       body: definition.templateKey === 'staff_additional_copy_reminder' ||
         definition.templateKey === 'staff_additional_copy_assignment'
         ? 'Task {{taskId}} for {{title}}. {{requestUrl}}'
-        : definition.templateKey === 'staff_new_patron_request'
+        : ['staff_new_patron_request', 'staff_automatic_assignment'].includes(definition.templateKey)
           ? 'Hello {{recipientName}}. {{title}} at {{libraryName}}. {{requestUrl}}'
         : definition.templateKey === 'staff_weekly_summary'
           ? '{{periodStart}}–{{periodEnd}}: {{submissionCount}}. {{submissionItems}} {{submissionQueueUrl}}\n' +

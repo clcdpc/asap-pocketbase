@@ -293,7 +293,8 @@ export function createEmailTemplatePlaceholders({ root, panel, listen, captureCo
       cancelPreview(card);
     } else {
       schedulePreview(card, { templateKey: rejection ? 'rejected' : target.key, subject, body,
-        completeExample: card.scenario.value === 'complete' }, keys);
+        completeExample: card.scenario.value === 'complete',
+        ...(card.assignment ? { autoAssigned: card.assignment.value === 'assigned' } : {}) }, keys);
     }
     for (const entry of card.entries) {
       entry.trigger.disabled = !editable(entry) || !keys.length;
@@ -544,6 +545,10 @@ export function createEmailTemplatePlaceholders({ root, panel, listen, captureCo
     card.options = make('div', 'settings-template-options');
     card.scenario = previewOption(card, 'scenario', 'Scenario',
       [['complete', 'Complete example'], ['missing', 'Missing optional information']]);
+    if (owner.dataset.templateKey === 'staff_new_patron_request') {
+      card.assignment = previewOption(card, 'assignment', 'Assignment at submission',
+        [['assigned', 'Auto-assigned'], ['unclaimed', 'Unclaimed']]);
+    }
     card.format = previewOption(card, 'format', 'Preview format', [['html', 'HTML'], ['text', 'Plain text']]);
     listen(card.format, 'change', () => showFormat(card));
     card.previewStatus = make('p', 'field-help settings-template-preview-status');
@@ -634,6 +639,7 @@ export function createEmailTemplatePlaceholders({ root, panel, listen, captureCo
       if (reset) {
         clearCardError(card);
         card.scenario.value = 'complete';
+        if (card.assignment) card.assignment.value = 'assigned';
         card.format.value = 'html';
         setExpanded(card, false);
         for (const entry of card.entries) entry.scrollBeforeBlur = null;

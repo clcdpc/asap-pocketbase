@@ -161,7 +161,7 @@ public sealed partial class PatronJourneyTests
                 Assert.IsTrue(dispatch.EnqueuedIds.Contains(row.Id));
                 Assert.AreEqual($"New suggestion • #{accepted.Id} • {persistedTitle}", row.Subject);
                 StringAssert.Contains(row.BodyText!, "\n\nTest Library received a purchase suggestion on November 5, 2026.");
-                StringAssert.Contains(row.BodyText!, $"ISBN/UPC: 012345678X\nPublication: March 10, 2027\nRequest #{accepted.Id}\nAutomatic hold requested: No");
+                StringAssert.Contains(row.BodyText!, $"ISBN/UPC: 012345678X\nPublication: March 10, 2027\nRequest #{accepted.Id}\nAssignment: Unclaimed\nAutomatic hold requested: No");
                 StringAssert.Contains(row.BodyHtml!, "ISBN/UPC: 012345678X<br>Publication: March 10, 2027");
                 StringAssert.Contains(row.BodyHtml!, "<br><br>Title:");
                 StringAssert.Contains(row.BodyText!, persistedTitle);
@@ -225,15 +225,19 @@ public sealed partial class PatronJourneyTests
     }
 
     [TestMethod]
-    [DataRow("public")]
-    [DataRow("staff")]
-    public async Task NewPatronRequestNotificationEvidenceRollsBackWithEitherSubmissionPath(string caller)
+    [DataRow("public", "new_patron_request")]
+    [DataRow("staff", "new_patron_request")]
+    [DataRow("public", "automatic_assignment")]
+    [DataRow("staff", "automatic_assignment")]
+    public async Task NewPatronRequestNotificationEvidenceRollsBackWithEitherSubmissionPath(string caller, string kind)
     {
         var patron = AddPostCommitCancellationPatron();
         var session = caller == "public" ? await IssueTestPatronSessionAsync(patron.Barcode) : null;
         var actor = await ReadConfiguredSuperAdminAsync();
         var title = $"New request evidence rollback {caller} {Guid.NewGuid():N}";
         var trigger = $"NewRequestEvidenceFailure_{Guid.NewGuid():N}";
+        await using var rules = await ActivityContexts().CreateDbContextAsync();
+        var rule = kind == "automatic_assignment" ? await AddNoticeRuleAsync(rules, actor.Id) : null;
         var dispatch = new RecordingOutboxDispatcher();
         var service = CreatePostCommitSuggestionService(patron.Provider, dispatch);
         int requestCountBefore;
@@ -254,7 +258,7 @@ public sealed partial class PatronJourneyTests
                 (
                     SELECT 1 FROM inserted AS event
                     INNER JOIN [asap].[EmailOutbox] AS outbox ON outbox.[Id] = event.[EmailOutboxId]
-                    WHERE outbox.[MessageKind] = N'new_patron_request' AND event.[LocalEventKey] = N'initial'
+                    WHERE outbox.[MessageKind] = N'{kind}' AND event.[LocalEventKey] = N'initial'
                 )
                     THROW 51247, 'Injected new-request outbox evidence failure.', 1;
                 """);
@@ -281,11 +285,17 @@ public sealed partial class PatronJourneyTests
         {
             await ExecuteNonQueryAsync($"DROP TRIGGER IF EXISTS [asap].[{trigger}];");
             await DeletePostCommitSuggestionAsync(title, session?.Id);
+            if (rule is not null)
+            {
+                await rules.FormatAutoClaimRules.Where(item => item.Id == rule.Id).ExecuteDeleteAsync();
+            }
         }
     }
 
     [TestMethod]
-    public async Task ConcurrentPublicSubmissionsCreateOneRequestAndOneNotificationPerRecipient()
+    [DataRow(false)]
+    [DataRow(true)]
+    public async Task ConcurrentPublicSubmissionsCreateOneRequestAndOneNotificationPerRecipient(bool automatic)
     {
         timeProvider!.SetUtcNow(new DateTimeOffset(2026, 11, 6, 4, 59, 0, TimeSpan.Zero));
         var patron = AddPostCommitCancellationPatron();
@@ -293,6 +303,8 @@ public sealed partial class PatronJourneyTests
         var title = $"Concurrent new request {Guid.NewGuid():N}";
         var dispatch = new RecordingOutboxDispatcher();
         var service = CreatePostCommitSuggestionService(patron.Provider, dispatch);
+        await using var context = await ActivityContexts().CreateDbContextAsync();
+        var assignee = automatic ? await CreateCorrectiveStaffAsync(await ReadConfiguredSuperAdminAsync(), StaffRole.Staff, 2) : null;
 
         async Task<(PatronSuggestionResult? Result, PatronFlowException? Failure)> SubmitAsync()
         {
@@ -308,23 +320,36 @@ public sealed partial class PatronJourneyTests
 
         try
         {
+            if (assignee is not null)
+            {
+                await context.StaffUsers.Where(row => row.Id == assignee.Id)
+                    .ExecuteUpdateAsync(update => update.SetProperty(row => row.DisplayName, (string?)null));
+                await AddNoticeRuleAsync(context, assignee.Id);
+            }
             var attempts = await Task.WhenAll(Task.Run(SubmitAsync), Task.Run(SubmitAsync));
             Assert.AreEqual(1, attempts.Count(item => item.Result is not null));
             var rejected = attempts.Single(item => item.Failure is not null).Failure!;
             Assert.AreEqual(409, rejected.StatusCode);
 
-            await using var context = await ActivityContexts().CreateDbContextAsync();
             var requests = await context.TitleRequests.AsNoTracking().Where(item => item.Title == title).ToArrayAsync();
             Assert.AreEqual(1, requests.Length);
-            var notifications = await context.EmailOutbox.AsNoTracking().Where(item =>
-                item.TitleRequestId == requests[0].Id && item.MessageKind == "new_patron_request").ToArrayAsync();
+            Assert.AreEqual(assignee?.Id, requests[0].ClaimedByStaffUserId);
+            var staffMail = await context.EmailOutbox.AsNoTracking().Where(item =>
+                item.TitleRequestId == requests[0].Id && item.DeliveryClass == "staff_authorization_sensitive").ToArrayAsync();
+            Assert.AreEqual(staffMail.Length, staffMail.Select(item => item.RecipientStaffUserId).Distinct().Count());
+            Assert.AreEqual(automatic ? 1 : 0, staffMail.Count(item => item.MessageKind == "automatic_assignment"));
+            if (assignee is not null)
+            {
+                Assert.AreEqual("automatic_assignment", staffMail.Single(item => item.RecipientStaffUserId == assignee.Id).MessageKind);
+            }
+            var notifications = staffMail.Where(item => item.MessageKind == "new_patron_request").ToArray();
             Assert.IsGreaterThanOrEqualTo(1, notifications.Length);
-            Assert.AreEqual(notifications.Length, notifications.Select(item => item.RecipientStaffUserId).Distinct().Count());
-            Assert.AreEqual(notifications.Length, notifications.Select(item => item.BusinessKey).Distinct().Count());
-            Assert.IsTrue(notifications.All(item => item.BodyText!.Contains($"Request #{requests[0].Id}\nAutomatic hold requested: Yes", StringComparison.Ordinal)));
+            Assert.AreEqual(staffMail.Length, staffMail.Select(item => item.BusinessKey).Distinct().Count());
+            var status = assignee is null ? "Unclaimed" : "Auto-assigned";
+            Assert.IsTrue(notifications.All(item => item.BodyText!.Contains($"Request #{requests[0].Id}\nAssignment: {status}\nAutomatic hold requested: Yes", StringComparison.Ordinal)));
             Assert.IsTrue(notifications.All(item => item.BodyText!.Contains("ISBN/UPC: 000123456789\nPublication: Coming soon") &&
                 item.BodyHtml!.Contains("Test Library received a purchase suggestion on November 5, 2026.")));
-            Assert.IsTrue(notifications.All(item => item.BusinessKey ==
+            Assert.IsTrue(staffMail.All(item => item.BusinessKey ==
                 $"new-patron-request:{requests[0].Id}:{item.RecipientStaffUserId}"));
             Assert.AreEqual(1, await context.EmailOutbox.CountAsync(item =>
                 item.TitleRequestId == requests[0].Id && item.MessageKind == "confirmation"));
@@ -332,6 +357,11 @@ public sealed partial class PatronJourneyTests
         finally
         {
             await DeletePostCommitSuggestionAsync(title, session.Id);
+            if (assignee is not null)
+            {
+                await context.FormatAutoClaimRules.Where(row => row.StaffUserId == assignee.Id).ExecuteDeleteAsync();
+                await DeactivateCorrectiveStaffAsync(assignee.Id);
+            }
         }
     }
 
