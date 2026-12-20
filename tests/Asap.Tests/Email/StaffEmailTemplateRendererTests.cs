@@ -109,6 +109,79 @@ public sealed class StaffEmailTemplateRendererTests
     }
 
     [TestMethod]
+    public void CustomTaskLinesUseTheEditedTextAndDropOnlyUnavailableDetailsAndLinks()
+    {
+        var template = new EffectiveStaffEmailTemplate(StaffEmailTemplateCatalog.AdditionalCopyReminder, "{{recipientName}}",
+            "Task: {{taskId}}\r\nWritten by: {{author}}\r\nMedia & type: {{format}}\r\nCatalog: {{bibId}}\r\n" +
+            "Related request: {{requestId}}\r\n\r\nOpen task in ASAP: {{requestUrl}}\r\nEnd", false);
+        var task = new StaffEmailRequestValues(3, "https://staff.example.org/staff/", null, null, null,
+            "Library", "17", "24", "suggestion", "45", "Book", "A & B", "<Print>");
+        const string url = "https://staff.example.org/staff/?request=24&stage=additional_copies&scope=3";
+        const string anchor = "<a href=\"https://staff.example.org/staff/?request=24&amp;stage=additional_copies&amp;scope=3\">Open task in ASAP</a>";
+
+        var complete = StaffEmailTemplateRenderer.RenderRequest(template, task);
+        Assert.AreEqual("Staff member", complete.Subject);
+        Assert.AreEqual("Task: 24\nWritten by: A & B\nMedia & type: <Print>\nCatalog: 45\nRelated request: 17\n\n" +
+            "Open task in ASAP: " + url + "\nEnd", complete.BodyText);
+        Assert.AreEqual("Task: 24<br>Written by: A &amp; B<br>Media &amp; type: &lt;Print&gt;<br>Catalog: 45<br>" +
+            "Related request: 17<br><br>" + anchor + "<br>End", complete.BodyHtml);
+
+        var unlinked = task with { RequestId = null, Author = " \u00A0 ", Format = "", BibId = null };
+        var missing = StaffEmailTemplateRenderer.RenderRequest(template, unlinked);
+        Assert.AreEqual("Task: 24\n\nOpen task in ASAP: " + url + "\nEnd", missing.BodyText);
+        Assert.AreEqual("Task: 24<br><br>" + anchor + "<br>End", missing.BodyHtml);
+
+        var unavailable = StaffEmailTemplateRenderer.RenderRequest(template, unlinked with { StaffUrl = null });
+        Assert.AreEqual("Task: 24\n\nEnd", unavailable.BodyText);
+        Assert.AreEqual("Task: 24<br><br>End", unavailable.BodyHtml);
+    }
+
+    [TestMethod]
+    public void OnlyStandaloneLabelsReplaceLinkWordingOrOmitDetails()
+    {
+        var template = new EffectiveStaffEmailTemplate(StaffEmailTemplateCatalog.TitleAssignment, "Go: {{requestUrl}}",
+            "Lire: <ici> & \"là\":\t{{requestUrl}}  \nWritten by:\t{{author}} \n" +
+            "Written by {{author}}\nBy: {{author}}.\n{{author}} and: {{author}}\n{{title}}: {{requestUrl}}\n" +
+            "See: {{requestUrl}} today\n{{unknown}}: {{author}}\nSearch: {{researchLinks}}", false);
+        var values = new StaffEmailRequestValues(2, "https://staff.example.org/staff/", null, null, null, null,
+            "17", null, "suggestion", null, "Book", null, null, [new("Local & partners", "https://catalog.test/")]);
+        const string url = "https://staff.example.org/staff/?request=17&stage=suggestion&scope=2";
+        const string start = "<a href=\"https://staff.example.org/staff/?request=17&amp;stage=suggestion&amp;scope=2\">";
+        const string inline = start + "View request in ASAP</a>";
+
+        var mail = StaffEmailTemplateRenderer.RenderRequest(template, values);
+        Assert.AreEqual("Go: " + url, mail.Subject);
+        Assert.AreEqual("Lire: <ici> & \"là\":\t" + url + "  \nWritten by \nBy: .\n and: \nBook: " + url +
+            "\nSee: " + url + " today\n{{unknown}}: \nSearch: Local & partners: https://catalog.test/", mail.BodyText);
+        Assert.AreEqual(start + "Lire: &lt;ici&gt; &amp; &quot;l&#xE0;&quot;</a><br>Written by <br>By: .<br> and: <br>Book: " + inline +
+            "<br>See: " + inline + " today<br>{{unknown}}: <br>Search: <a href=\"https://catalog.test/\">Local &amp; partners</a>", mail.BodyHtml);
+    }
+
+    [TestMethod]
+    public void CustomWeeklyLabelsPreserveScopeAndZeroCountsAndOmitUnavailableLinks()
+    {
+        var template = new EffectiveStaffEmailTemplate(StaffEmailTemplateCatalog.WeeklySummary, "Weekly",
+            "Total: {{submissionCount}}\nView suggestions: {{submissionQueueUrl}}\nView purchases: {{purchaseQueueUrl}}\n" +
+            "View additional-copy tasks: {{additionalCopiesQueueUrl}}\n\nRecent: {{submissionItems}}", false);
+        var summary = new StaffEmailWeeklyValues(LibraryScope.SystemOrganizationId, "https://staff.example.org/staff/",
+            null, null, new DateTime(2026, 11, 5), new DateTime(2026, 11, 12), 0, [], 0, [], 0, []);
+
+        var weekly = StaffEmailTemplateRenderer.RenderWeekly(template, summary);
+        Assert.AreEqual("Total: 0\nView suggestions: https://staff.example.org/staff/?stage=submitted&scope=system\n" +
+            "View purchases: https://staff.example.org/staff/?stage=purchased_waiting_for_bib&scope=system\n" +
+            "View additional-copy tasks: https://staff.example.org/staff/?stage=additional_copies&scope=system\n\nRecent: None",
+            weekly.BodyText);
+        Assert.AreEqual("Total: 0<br><a href=\"https://staff.example.org/staff/?stage=submitted&amp;scope=system\">View suggestions</a><br>" +
+            "<a href=\"https://staff.example.org/staff/?stage=purchased_waiting_for_bib&amp;scope=system\">View purchases</a><br>" +
+            "<a href=\"https://staff.example.org/staff/?stage=additional_copies&amp;scope=system\">View additional-copy tasks</a><br><br>Recent: None",
+            weekly.BodyHtml);
+
+        var unavailable = StaffEmailTemplateRenderer.RenderWeekly(template, summary with { StaffUrl = "//invalid.test/" });
+        Assert.AreEqual("Total: 0\n\nRecent: None", unavailable.BodyText);
+        Assert.AreEqual("Total: 0<br><br>Recent: None", unavailable.BodyHtml);
+    }
+
+    [TestMethod]
     public void RequestTemplatesUseStaffTokensTypedScopedLinksAndSafeHtml()
     {
         var template = new EffectiveStaffEmailTemplate(
@@ -181,6 +254,12 @@ public sealed class StaffEmailTemplateRendererTests
         Assert.AreEqual(string.Empty, invalid.BodyText);
         Assert.IsFalse(invalid.BodyText.Contains("attacker.example", StringComparison.Ordinal));
         Assert.AreEqual(string.Empty, invalid.BodyHtml);
+
+        var unavailable = StaffEmailTemplateRenderer.RenderRequest(
+            template with { Body = "Start\n{{requestUrl}}\n\nSee {{requestUrl}} here\nEnd" },
+            values with { StaffUrl = null });
+        Assert.AreEqual("Start\n\nSee  here\nEnd", unavailable.BodyText);
+        Assert.AreEqual("Start<br><br>See  here<br>End", unavailable.BodyHtml);
     }
 
     [TestMethod]
