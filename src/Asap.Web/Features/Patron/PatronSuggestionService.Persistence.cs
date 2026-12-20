@@ -222,6 +222,7 @@ public sealed partial class PatronSuggestionService
             connection,
             transaction,
             requestId,
+            createdUtc,
             currentConfiguration,
             currentSuggestion,
             emailTransportReadiness,
@@ -402,6 +403,7 @@ public sealed partial class PatronSuggestionService
             connection,
             transaction,
             requestId,
+            createdUtc,
             configuration,
             suggestion,
             emailTransportReadiness,
@@ -1110,6 +1112,7 @@ public sealed partial class PatronSuggestionService
         SqlConnection connection,
         SqlTransaction transaction,
         long requestId,
+        DateTime createdUtc,
         EffectivePatronConfiguration configuration,
         ValidatedSuggestion suggestion,
         EmailTransportReadiness emailTransportReadiness,
@@ -1166,7 +1169,14 @@ public sealed partial class PatronSuggestionService
                     null,
                     suggestion.Title,
                     suggestion.Author,
-                    suggestion.Format.Label, researchLinks));
+                    suggestion.Format.Label, researchLinks)
+                {
+                    Identifier = suggestion.Identifier,
+                    Publication = suggestion.Publication,
+                    ExactPublicationDate = suggestion.ExactPublicationDate,
+                    CreatedDate = StaffEmailRequestValues.LocalDate(createdUtc, businessTimeZone),
+                    AutoHold = suggestion.AutoHold
+                });
         }
 
         var outboxIds = new List<long>(recipients.Length);

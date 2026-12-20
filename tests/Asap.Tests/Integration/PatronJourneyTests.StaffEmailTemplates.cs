@@ -249,7 +249,9 @@ public sealed partial class PatronJourneyTests
 
         async Task CheckPreviewAsync(string orgId, bool completeExample, StaffResearchLink[] links)
         {
-            foreach (var key in new[] { StaffEmailTemplateCatalog.NewPatronRequest, StaffEmailTemplateCatalog.TitleAssignment })
+            foreach (var key in new[] { StaffEmailTemplateCatalog.NewPatronRequest, StaffEmailTemplateCatalog.TitleAssignment,
+                StaffEmailTemplateCatalog.PurchaseReminder, StaffEmailTemplateCatalog.AdditionalCopyReminder,
+                StaffEmailTemplateCatalog.AdditionalCopyAssignment })
             {
                 var template = new EffectiveStaffEmailTemplate(key, "Preview", body, false);
                 var delivery = StaffEmailTemplateRenderer.RenderRequest(template, new StaffEmailRequestValues(

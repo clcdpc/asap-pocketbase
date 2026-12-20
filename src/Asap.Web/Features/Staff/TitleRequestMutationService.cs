@@ -883,38 +883,35 @@ public sealed partial class TitleRequestMutationService(
             .Where(item => item.Id == request.LibraryOrganizationId)
             .Select(item => item.DisplayName)
             .SingleOrDefaultAsync(cancellationToken);
-        var formatId = additionalCopy?.MaterialFormatId ?? request.MaterialFormatId;
-        var format = await context.MaterialFormats.AsNoTracking()
-            .Where(item => item.Id == formatId)
-            .Select(item => item.Label)
-            .SingleOrDefaultAsync(cancellationToken);
         var template = await StaffEmailTemplateCatalog.LoadEffectiveAsync(
             context, request.LibraryOrganizationId, templateKey, cancellationToken);
-        IReadOnlyList<StaffResearchLink> researchLinks = [];
-        if (template is not null && templateKey == StaffEmailTemplateCatalog.TitleAssignment)
+        var now = timeProvider.GetUtcNow().UtcDateTime;
+        RenderedEmailTemplate? rendered = null;
+        if (template is not null)
         {
-            var providers = await PatronConfigurationService.LoadExternalSearchProvidersAsync(
-                context, [request.LibraryOrganizationId], cancellationToken);
-            researchLinks = StaffSearchProvider.Resolve(providers[request.LibraryOrganizationId],
-                request.Title, request.Identifier, request.Author);
+            var values = additionalCopy is not null
+                ? StaffEmailRequestValues.ForTask(additionalCopy, request.Id, systemSettings, libraryName,
+                    recipient.DisplayName, actor.DisplayName, now, businessTimeZone)
+                : new StaffEmailRequestValues(request.LibraryOrganizationId, systemSettings?.StaffApplicationUrl,
+                    recipient.DisplayName, actor.DisplayName, recipient.DisplayName, libraryName,
+                    request.Id.ToString(CultureInfo.InvariantCulture), null, request.Status,
+                    request.BibId?.ToString(CultureInfo.InvariantCulture), request.Title, request.Author,
+                    await context.MaterialFormats.AsNoTracking().Where(item => item.Id == request.MaterialFormatId)
+                        .Select(item => item.Label).SingleOrDefaultAsync(cancellationToken))
+                {
+                    Identifier = request.Identifier,
+                    Publication = request.Publication,
+                    ExactPublicationDate = request.ExactPublicationDate,
+                    CreatedDate = StaffEmailRequestValues.LocalDate(request.CreatedUtc, businessTimeZone),
+                    AssignmentDate = request.ClaimedAtUtc is { } assigned
+                        ? StaffEmailRequestValues.LocalDate(assigned, businessTimeZone) : null,
+                    NotificationDate = StaffEmailRequestValues.LocalDate(now, businessTimeZone),
+                    AutoHold = request.AutoHold,
+                    TrustedBibId = request.HasTrustedBib ? request.BibId : null,
+                    LeapBibUrlPattern = systemSettings?.LeapBibUrlPattern
+                };
+            rendered = await StaffEmailTemplateRenderer.RenderRequestAsync(context, template, values, cancellationToken);
         }
-        var rendered = template is null ? null : StaffEmailTemplateRenderer.RenderRequest(template,
-            new StaffEmailRequestValues(
-                request.LibraryOrganizationId,
-                systemSettings?.StaffApplicationUrl,
-                recipient.DisplayName,
-                actor.DisplayName,
-                recipient.DisplayName,
-                libraryName,
-                request.Id.ToString(CultureInfo.InvariantCulture),
-                additionalCopy?.Id.ToString(CultureInfo.InvariantCulture),
-                request.Status,
-                additionalCopy is null
-                    ? request.BibId?.ToString(CultureInfo.InvariantCulture)
-                    : additionalCopy.BibId.ToString(CultureInfo.InvariantCulture),
-                additionalCopy is null ? request.Title : additionalCopy.Title,
-                additionalCopy is null ? request.Author : additionalCopy.Author,
-                additionalCopy?.FormatSnapshot ?? format, researchLinks));
         string? suppressionReason = null;
         if (!StaffEmail.TryNormalize(recipient.NotificationEmail, out var toAddress) || toAddress is null)
         {
@@ -944,7 +941,6 @@ public sealed partial class TitleRequestMutationService(
         {
             suppressionReason = "template_blank";
         }
-        var now = timeProvider.GetUtcNow().UtcDateTime;
         var outbox = new EmailOutbox
         {
             OrganizationId = request.LibraryOrganizationId,

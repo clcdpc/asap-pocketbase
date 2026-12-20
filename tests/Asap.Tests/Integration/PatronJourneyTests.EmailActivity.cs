@@ -73,6 +73,7 @@ public sealed partial class PatronJourneyTests
     [TestMethod]
     public async Task NewPatronRequestNotificationsUseEligibleLibraryAndSystemRecipients()
     {
+        timeProvider!.SetUtcNow(new DateTimeOffset(2026, 11, 6, 4, 59, 0, TimeSpan.Zero));
         var super = await ReadConfiguredSuperAdminAsync();
         var originalSuperPreference = super.NewPatronRequestEmailEnabled;
         var foreignLibraryId = await ReserveSettingsCourseLibraryIdAsync();
@@ -127,7 +128,8 @@ public sealed partial class PatronJourneyTests
             var accepted = await service.CreateForStaffAsync(actor, 2,
                 ActivitySuggestion(patron.Barcode, title, confirmation: false) with
                 {
-                    Author = "O'Brien & D’Arcy", Identifier = "012345678X"
+                    Author = "O'Brien & D’Arcy", Identifier = "012345678X", Autohold = false,
+                    ExactPublicationDate = new DateOnly(2027, 3, 10)
                 }, CancellationToken.None);
             Assert.AreEqual("not_requested", accepted.NotificationStatus,
                 "Staff notifications do not change the optional patron-confirmation result.");
@@ -157,7 +159,10 @@ public sealed partial class PatronJourneyTests
                 Assert.AreEqual("pending", row.Status);
                 Assert.AreEqual(1, await context.EmailDeliveryEvents.CountAsync(item => item.EmailOutboxId == row.Id));
                 Assert.IsTrue(dispatch.EnqueuedIds.Contains(row.Id));
-                StringAssert.Contains(row.BodyText!, "\n\nA patron submitted a new purchase request to Test Library.");
+                Assert.AreEqual($"New suggestion • #{accepted.Id} • {persistedTitle}", row.Subject);
+                StringAssert.Contains(row.BodyText!, "\n\nTest Library received a purchase suggestion on November 5, 2026.");
+                StringAssert.Contains(row.BodyText!, $"ISBN/UPC: 012345678X\nPublication: March 10, 2027\nRequest #{accepted.Id}\nAutomatic hold requested: No");
+                StringAssert.Contains(row.BodyHtml!, "ISBN/UPC: 012345678X<br>Publication: March 10, 2027");
                 StringAssert.Contains(row.BodyHtml!, "<br><br>Title:");
                 StringAssert.Contains(row.BodyText!, persistedTitle);
                 StringAssert.Contains(row.BodyText!, $"Search the local collection: {catalogUrl}");
@@ -282,6 +287,7 @@ public sealed partial class PatronJourneyTests
     [TestMethod]
     public async Task ConcurrentPublicSubmissionsCreateOneRequestAndOneNotificationPerRecipient()
     {
+        timeProvider!.SetUtcNow(new DateTimeOffset(2026, 11, 6, 4, 59, 0, TimeSpan.Zero));
         var patron = AddPostCommitCancellationPatron();
         var session = await IssueTestPatronSessionAsync(patron.Barcode);
         var title = $"Concurrent new request {Guid.NewGuid():N}";
@@ -292,7 +298,7 @@ public sealed partial class PatronJourneyTests
         {
             try
             {
-                return (await service.CreateAsync(session, Suggestion(title), CancellationToken.None), null);
+                return (await service.CreateAsync(session, Suggestion(title) with { Isbn = "000123456789" }, CancellationToken.None), null);
             }
             catch (PatronFlowException exception)
             {
@@ -315,6 +321,9 @@ public sealed partial class PatronJourneyTests
             Assert.IsGreaterThanOrEqualTo(1, notifications.Length);
             Assert.AreEqual(notifications.Length, notifications.Select(item => item.RecipientStaffUserId).Distinct().Count());
             Assert.AreEqual(notifications.Length, notifications.Select(item => item.BusinessKey).Distinct().Count());
+            Assert.IsTrue(notifications.All(item => item.BodyText!.Contains($"Request #{requests[0].Id}\nAutomatic hold requested: Yes", StringComparison.Ordinal)));
+            Assert.IsTrue(notifications.All(item => item.BodyText!.Contains("ISBN/UPC: 000123456789\nPublication: Coming soon") &&
+                item.BodyHtml!.Contains("Test Library received a purchase suggestion on November 5, 2026.")));
             Assert.IsTrue(notifications.All(item => item.BusinessKey ==
                 $"new-patron-request:{requests[0].Id}:{item.RecipientStaffUserId}"));
             Assert.AreEqual(1, await context.EmailOutbox.CountAsync(item =>

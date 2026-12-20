@@ -237,9 +237,36 @@ async function main() {
       await body.fill(before);
     }
   }
+  async function checkStaffItemPickers() {
+    const additions = {
+      staff_title_assignment: ['submissionDate', 'assignmentDate', 'daysOpen', 'autoHold', 'leapBibUrl'],
+      staff_new_patron_request: ['submissionDate', 'autoHold'],
+      staff_purchase_reminder: ['submissionDate', 'daysOpen', 'leapBibUrl'],
+      staff_additional_copy_assignment: ['taskCreatedDate', 'assignmentDate', 'daysOpen', 'leapBibUrl'],
+      staff_additional_copy_reminder: ['taskCreatedDate', 'daysOpen', 'leapBibUrl']
+    };
+    const all = new Set(Object.values(additions).flat().concat(['identifier', 'publication', 'researchLinks', 'assignmentStatus']));
+    for (const [key, extras] of Object.entries(additions)) {
+      const expectedKeys = ['identifier', 'publication', 'researchLinks', ...extras].sort();
+      for (const trigger of await field(key).locator('.template-placeholder-trigger').all()) {
+        await trigger.press('Enter');
+        const picker = field(key).locator('.template-placeholder-picker:popover-open');
+        const fields = await picker.locator('[data-placeholder-key]').evaluateAll(options => options.map(option =>
+          [option.dataset.placeholderKey, option.querySelector('small').textContent]));
+        assert.deepEqual(fields.map(([name]) => name).filter(name => all.has(name)).sort(), expectedKeys, key);
+        for (const [name, help] of fields) {
+          if (all.has(name)) assert.match(help, /.+ Example: .+/, key + ' ' + name);
+          if (name === 'identifier') assert.match(help, /ISBN\/UPC.*012345678X/);
+        }
+        await page.keyboard.press('Escape');
+        assert.equal(await trigger.evaluate(button => button === document.activeElement), true);
+      }
+    }
+  }
   try {
     await open('system');
     await checkPatronPickers();
+    await checkStaffItemPickers();
     await checkHoldPreview(true);
     for (const item of patronExpected) {
       assert.equal(await field(item.key).locator('input[type=text]').inputValue(), item.subject);
@@ -251,7 +278,7 @@ async function main() {
       assert.equal(await field(item.key).locator('input[type=text]').inputValue(), item.subject);
       assert.equal(await field(item.key).locator('textarea').inputValue(), item.body);
       const preview = await field(item.key).locator('.settings-template-preview-body').textContent();
-      if (['staff_title_assignment', 'staff_new_patron_request'].includes(item.key)) {
+      if (['staff_title_assignment', 'staff_new_patron_request', 'staff_purchase_reminder'].includes(item.key)) {
         assert.doesNotMatch(preview, /Search the catalog|catalog\.example\.org/);
         assert.match(preview, /Search Amazon: https:\/\/www\.amazon\.com\/s\?k=Example%20title/);
         assert.match(preview, /Search WorldCat: https:\/\/www\.worldcat\.org\/search\?q=Example%20title/);
@@ -280,7 +307,7 @@ async function main() {
       const insertion = assignment.locator('.template-placeholder-trigger').nth(1);
       await insertion.focus();
       await insertion.press('Enter');
-      const picker = assignment.locator('.template-placeholder-picker');
+      const picker = assignment.locator('.template-placeholder-picker:popover-open');
       const tokens = await picker.locator('[data-placeholder-key]')
         .evaluateAll(nodes => nodes.map(node => node.dataset.placeholderKey));
       assert.ok(tokens.includes('requestUrl'));
@@ -384,6 +411,7 @@ async function main() {
     const inherited = (await snapshot(library)).stored.templates.find(row => String(row.organizationId) === library && row.templateKey === 'suggestion_submitted');
     assert.deepEqual(inherited, overridden, 'A System edit must preserve the library override identity, version and sparse content.');
     await scan('library-desktop');
+    await checkStaffItemPickers();
     await checkResearchPickers();
     await page.setViewportSize({ width: 390, height: 844 });
     await checkResearchPickers();

@@ -862,7 +862,7 @@ public sealed partial class PatronJourneyTests : PolarisProtocolTestSupport
                    AND [EventType]=N'additional_copy_created'
                    AND [Message] LIKE N'%BIB 92905%'),
                 (SELECT COUNT(*) FROM [asap].[EmailOutbox]
-                 WHERE [Subject]=N'Additional-copy reminder: Browser additional copy source'
+                 WHERE [Subject]=N'Purchase reminder • Additional copy of Browser additional copy source'
                    AND [BodyText] LIKE N'%Title: Browser additional copy source%'
                    AND [BodyText] LIKE N'%BIB: 92905%'
                    AND [DeliveryClass]=N'staff_authorization_sensitive'),
@@ -3832,6 +3832,11 @@ public sealed partial class PatronJourneyTests : PolarisProtocolTestSupport
         await using (var connection = new SqlConnection(databaseConnectionString))
         {
             await connection.OpenAsync();
+            await using var evidence = new SqlCommand(
+                "SELECT [TrustedBibId] FROM [asap].[AdditionalCopyRequest] WHERE [Id]=@id;", connection);
+            evidence.Parameters.AddWithValue("@id", created.RequestId.Value);
+            Assert.AreEqual(DBNull.Value, await evidence.ExecuteScalarAsync(),
+                "A positive legacy BIB and found status do not establish verification.");
             await using var mutateSource = new SqlCommand(
                 "UPDATE [asap].[TitleRequest] SET [Title]=N'Changed source title', [LibraryNameSnapshot]=N'Changed source library', [UpdatedUtc]=SYSUTCDATETIME() WHERE [Id]=@id;",
                 connection);

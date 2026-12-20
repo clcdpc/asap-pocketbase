@@ -267,12 +267,12 @@ VALUES
         N'Assigned by: {{actorName}}' + @lf + N'Assignee: {{assigneeName}}' + @lf + N'Library: {{libraryName}}' + @lf + N'Title request: {{requestId}}' + @paragraph +
         N'Title: {{title}}' + @lf + N'Author/creator: {{author}}' + @lf + N'Format: {{format}}' + @paragraph +
         N'View request: {{requestUrl}}',
-     N'Title request assigned: {{title}}',
+     N'Assigned to you • #{{requestId}} • {{title}}',
      N'Hello {{recipientName}},' + @paragraph +
-        N'A title request at {{libraryName}} has been assigned to you.' + @paragraph +
-        N'Assigned by: {{actorName}}' + @lf + N'Assignee: {{assigneeName}}' + @paragraph +
-        N'Title: {{title}}' + @lf + N'Author / creator: {{author}}' + @lf + N'{{researchLinks}}' + @lf + N'Format: {{format}}' + @lf + N'Request ID: {{requestId}}' + @paragraph +
-        N'View request in ASAP: {{requestUrl}}'),
+        N'{{actorName}} assigned request #{{requestId}} to you at {{libraryName}} on {{assignmentDate}}.' + @paragraph +
+        N'Title: {{title}}' + @lf + N'Author / creator: {{author}}' + @lf + N'Format: {{format}}' + @lf +
+        N'ISBN/UPC: {{identifier}}' + @lf + N'Publication: {{publication}}' + @lf + N'Submitted: {{submissionDate}}' + @paragraph +
+        N'Open request in ASAP: {{requestUrl}}' + @lf + N'{{researchLinks}}'),
     (N'staff_purchase_reminder', N'Purchase reminder', 70,
      N'ASAP purchase reminder',
      N'Hello {{recipientName}},' + @paragraph +
@@ -280,11 +280,13 @@ VALUES
         N'Requested by: {{actorName}}' + @lf + N'Library: {{libraryName}}' + @lf + N'Title request: {{requestId}}' + @paragraph +
         N'Title: {{title}}' + @lf + N'Author/creator: {{author}}' + @lf + N'Format: {{format}}' + @lf + N'BIB: {{bibId}}' + @paragraph +
         N'View request: {{requestUrl}}',
-     N'Purchase reminder: {{title}}',
+     N'Purchase reminder • #{{requestId}} • {{title}}',
      N'Hello {{recipientName}},' + @paragraph +
-        N'Please follow up on this purchase for {{libraryName}}.' + @paragraph +
-        N'Requested by: {{actorName}}' + @lf + N'Title: {{title}}' + @lf + N'Author / creator: {{author}}' + @lf + N'Format: {{format}}' + @lf + N'BIB: {{bibId}}' + @lf + N'Request ID: {{requestId}}' + @paragraph +
-        N'View request in ASAP: {{requestUrl}}'),
+        N'You asked for a reminder to follow up on this approved purchase for {{libraryName}}.' + @paragraph +
+        N'Title: {{title}}' + @lf + N'Author / creator: {{author}}' + @lf + N'Format: {{format}}' + @lf +
+        N'ISBN/UPC: {{identifier}}' + @lf + N'Publication: {{publication}}' + @lf +
+        N'Request #{{requestId}}' + @lf + N'Submitted: {{submissionDate}}' + @paragraph +
+        N'Open purchase in ASAP: {{requestUrl}}' + @lf + N'View record in LEAP: {{leapBibUrl}}' + @lf + N'{{researchLinks}}'),
     (N'staff_additional_copy_reminder', N'Additional-copy reminder', 80,
      N'ASAP additional-copy reminder',
      N'Hello {{recipientName}},' + @paragraph +
@@ -292,11 +294,13 @@ VALUES
         N'Created by: {{actorName}}' + @lf + N'Library: {{libraryName}}' + @lf + N'Title request: {{requestId}}' + @paragraph +
         N'Title: {{title}}' + @lf + N'Author/creator: {{author}}' + @lf + N'Format: {{format}}' + @paragraph +
         N'View task: {{requestUrl}}',
-     N'Additional-copy reminder: {{title}}',
+     N'Purchase reminder • Additional copy of {{title}}',
      N'Hello {{recipientName}},' + @paragraph +
-        N'An additional-copy task was created for {{libraryName}}. Please review the purchase details.' + @paragraph +
-        N'Created by: {{actorName}}' + @lf + N'Title: {{title}}' + @lf + N'Author / creator: {{author}}' + @lf + N'Format: {{format}}' + @lf + N'BIB: {{bibId}}' + @lf + N'Task ID: {{taskId}}' + @lf + N'Request ID: {{requestId}}' + @paragraph +
-        N'View additional-copy task in ASAP: {{requestUrl}}'),
+        N'You asked for a reminder to follow up on an additional copy for {{libraryName}}.' + @paragraph +
+        N'Title: {{title}}' + @lf + N'Author / creator: {{author}}' + @lf + N'Format: {{format}}' + @lf +
+        N'ISBN/UPC: {{identifier}}' + @lf + N'BIB: {{bibId}}' + @lf + N'Task #{{taskId}}' + @lf +
+        N'Created: {{taskCreatedDate}}' + @lf + N'Related request: {{requestId}}' + @paragraph +
+        N'Open task in ASAP: {{requestUrl}}' + @lf + N'View record in LEAP: {{leapBibUrl}}'),
     (N'staff_additional_copy_assignment', N'Additional-copy task assigned', 90,
      N'ASAP additional-copy task assigned',
      N'Hello {{recipientName}},' + @paragraph +
@@ -304,23 +308,25 @@ VALUES
         N'Assigned by: {{actorName}}' + @lf + N'Assignee: {{assigneeName}}' + @lf + N'Library: {{libraryName}}' + @lf + N'Title request: {{requestId}}' + @paragraph +
         N'Title: {{title}}' + @lf + N'Author/creator: {{author}}' + @lf + N'Format: {{format}}' + @lf + N'BIB: {{bibId}}' + @paragraph +
         N'View task: {{requestUrl}}',
-     N'Additional-copy task assigned: {{title}}',
+     N'Assigned to you • Additional copy of {{title}}',
      N'Hello {{recipientName}},' + @paragraph +
-        N'An additional-copy task at {{libraryName}} has been assigned to you.' + @paragraph +
-        N'Assigned by: {{actorName}}' + @lf + N'Assignee: {{assigneeName}}' + @paragraph +
-        N'Title: {{title}}' + @lf + N'Author / creator: {{author}}' + @lf + N'Format: {{format}}' + @lf + N'BIB: {{bibId}}' + @lf + N'Task ID: {{taskId}}' + @lf + N'Request ID: {{requestId}}' + @paragraph +
-        N'View additional-copy task in ASAP: {{requestUrl}}'),
+        N'{{actorName}} assigned you task #{{taskId}} on {{assignmentDate}}. Please review the additional copy request for {{libraryName}}.' + @paragraph +
+        N'Title: {{title}}' + @lf + N'Author / creator: {{author}}' + @lf + N'Format: {{format}}' + @lf +
+        N'ISBN/UPC: {{identifier}}' + @lf + N'BIB: {{bibId}}' + @lf + N'Related request: {{requestId}}' + @paragraph +
+        N'Open task in ASAP: {{requestUrl}}' + @lf + N'View record in LEAP: {{leapBibUrl}}'),
     (N'staff_new_patron_request', N'New patron purchase request', 65,
      N'New purchase request: {{title}}',
      N'Hello {{recipientName}},' + @paragraph +
         N'A new patron purchase request was submitted to {{libraryName}}.' + @paragraph +
         N'Title request: {{requestId}}' + @lf + N'Title: {{title}}' + @lf + N'Author/creator: {{author}}' + @lf + N'Format: {{format}}' + @paragraph +
         N'View request: {{requestUrl}}',
-     N'New purchase request — {{title}}',
+     N'New suggestion • #{{requestId}} • {{title}}',
      N'Hello {{recipientName}},' + @paragraph +
-        N'A patron submitted a new purchase request to {{libraryName}}.' + @paragraph +
-        N'Title: {{title}}' + @lf + N'Author / creator: {{author}}' + @lf + N'{{researchLinks}}' + @lf + N'Format: {{format}}' + @lf + N'Request ID: {{requestId}}' + @paragraph +
-        N'View request in ASAP: {{requestUrl}}'),
+        N'{{libraryName}} received a purchase suggestion on {{submissionDate}}.' + @paragraph +
+        N'Title: {{title}}' + @lf + N'Author / creator: {{author}}' + @lf + N'Format: {{format}}' + @lf +
+        N'ISBN/UPC: {{identifier}}' + @lf + N'Publication: {{publication}}' + @lf +
+        N'Request #{{requestId}}' + @lf + N'Automatic hold requested: {{autoHold}}' + @paragraph +
+        N'Review suggestion in ASAP: {{requestUrl}}' + @lf + N'{{researchLinks}}'),
     (N'staff_weekly_summary', N'Weekly action summary', 100,
      N'Weekly ASAP action summary: {{submissionCount}} new, {{purchaseCount}} awaiting bibs, {{additionalCopyCount}} additional copies',
      N'Hello {{recipientName}},' + @paragraph +
@@ -437,8 +443,50 @@ CROSS APPLY (
         N'After review, we are unable to add it at this time. We appreciate your suggestion.'
     WHERE d.TemplateKey = N'rejected'
     UNION ALL
-    SELECT d.Subject, REPLACE(d.Body, N'{{researchLinks}}' + @lf, N'')
-    WHERE d.TemplateKey IN (N'staff_new_patron_request', N'staff_title_assignment')
+    SELECT N'Title request assigned: {{title}}', N'Hello {{recipientName}},' + @paragraph +
+        N'A title request at {{libraryName}} has been assigned to you.' + @paragraph +
+        N'Assigned by: {{actorName}}' + @lf + N'Assignee: {{assigneeName}}' + @paragraph +
+        N'Title: {{title}}' + @lf + N'Author / creator: {{author}}' + @lf + N'Format: {{format}}' + @lf + N'Request ID: {{requestId}}' + @paragraph +
+        N'View request in ASAP: {{requestUrl}}'
+    WHERE d.TemplateKey = N'staff_title_assignment'
+    UNION ALL
+    SELECT N'Title request assigned: {{title}}', N'Hello {{recipientName}},' + @paragraph +
+        N'A title request at {{libraryName}} has been assigned to you.' + @paragraph +
+        N'Assigned by: {{actorName}}' + @lf + N'Assignee: {{assigneeName}}' + @paragraph +
+        N'Title: {{title}}' + @lf + N'Author / creator: {{author}}' + @lf + N'{{researchLinks}}' + @lf + N'Format: {{format}}' + @lf + N'Request ID: {{requestId}}' + @paragraph +
+        N'View request in ASAP: {{requestUrl}}'
+    WHERE d.TemplateKey = N'staff_title_assignment'
+    UNION ALL
+    SELECT N'Purchase reminder: {{title}}', N'Hello {{recipientName}},' + @paragraph +
+        N'Please follow up on this purchase for {{libraryName}}.' + @paragraph +
+        N'Requested by: {{actorName}}' + @lf + N'Title: {{title}}' + @lf + N'Author / creator: {{author}}' + @lf + N'Format: {{format}}' + @lf + N'BIB: {{bibId}}' + @lf + N'Request ID: {{requestId}}' + @paragraph +
+        N'View request in ASAP: {{requestUrl}}'
+    WHERE d.TemplateKey = N'staff_purchase_reminder'
+    UNION ALL
+    SELECT N'Additional-copy reminder: {{title}}', N'Hello {{recipientName}},' + @paragraph +
+        N'An additional-copy task was created for {{libraryName}}. Please review the purchase details.' + @paragraph +
+        N'Created by: {{actorName}}' + @lf + N'Title: {{title}}' + @lf + N'Author / creator: {{author}}' + @lf + N'Format: {{format}}' + @lf + N'BIB: {{bibId}}' + @lf + N'Task ID: {{taskId}}' + @lf + N'Request ID: {{requestId}}' + @paragraph +
+        N'View additional-copy task in ASAP: {{requestUrl}}'
+    WHERE d.TemplateKey = N'staff_additional_copy_reminder'
+    UNION ALL
+    SELECT N'Additional-copy task assigned: {{title}}', N'Hello {{recipientName}},' + @paragraph +
+        N'An additional-copy task at {{libraryName}} has been assigned to you.' + @paragraph +
+        N'Assigned by: {{actorName}}' + @lf + N'Assignee: {{assigneeName}}' + @paragraph +
+        N'Title: {{title}}' + @lf + N'Author / creator: {{author}}' + @lf + N'Format: {{format}}' + @lf + N'BIB: {{bibId}}' + @lf + N'Task ID: {{taskId}}' + @lf + N'Request ID: {{requestId}}' + @paragraph +
+        N'View additional-copy task in ASAP: {{requestUrl}}'
+    WHERE d.TemplateKey = N'staff_additional_copy_assignment'
+    UNION ALL
+    SELECT N'New purchase request — {{title}}', N'Hello {{recipientName}},' + @paragraph +
+        N'A patron submitted a new purchase request to {{libraryName}}.' + @paragraph +
+        N'Title: {{title}}' + @lf + N'Author / creator: {{author}}' + @lf + N'Format: {{format}}' + @lf + N'Request ID: {{requestId}}' + @paragraph +
+        N'View request in ASAP: {{requestUrl}}'
+    WHERE d.TemplateKey = N'staff_new_patron_request'
+    UNION ALL
+    SELECT N'New purchase request — {{title}}', N'Hello {{recipientName}},' + @paragraph +
+        N'A patron submitted a new purchase request to {{libraryName}}.' + @paragraph +
+        N'Title: {{title}}' + @lf + N'Author / creator: {{author}}' + @lf + N'{{researchLinks}}' + @lf + N'Format: {{format}}' + @lf + N'Request ID: {{requestId}}' + @paragraph +
+        N'View request in ASAP: {{requestUrl}}'
+    WHERE d.TemplateKey = N'staff_new_patron_request'
     UNION ALL
     SELECT d.PriorSubject, N'Hello {{name}},' + @paragraph +
         N'Thank you for suggesting {{title}} by {{author}} in {{format}} format. Our collection development team has received your request and will review it.' + @paragraph +

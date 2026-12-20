@@ -36,7 +36,8 @@ public sealed class StaffEmailTemplateRendererTests
     [TestMethod]
     [DataRow(StaffEmailTemplateCatalog.TitleAssignment)]
     [DataRow(StaffEmailTemplateCatalog.NewPatronRequest)]
-    public void SuggestionTemplatesRenderOnlyApplicableSearchesBesideTheTitle(string key)
+    [DataRow(StaffEmailTemplateCatalog.PurchaseReminder)]
+    public void RequestDefaultsRenderOnlyApplicableSearchesAfterTheScopedLink(string key)
     {
         var stock = BuiltInEmailTemplateExpectations.Staff.Single(item => item.Key == key);
         var template = new EffectiveStaffEmailTemplate(key, stock.Subject, stock.Body, false);
@@ -57,12 +58,20 @@ public sealed class StaffEmailTemplateRendererTests
         var local = "https://local.test/?q=" + encoded;
         CollectionAssert.AreEqual(new[] { new StaffResearchLink("Library catalog", catalog),
             new StaffResearchLink("Search <Local> & partners", local + "&lang=en") }, links.ToArray());
+        var stage = key == StaffEmailTemplateCatalog.PurchaseReminder ? "outstanding_purchase" : "suggestion";
         var request = new StaffEmailRequestValues(2, "https://staff.example.org/staff/", "Casey", null, null,
-            "Local", "17", null, "suggestion", null, title, null, "Print", links);
+            "Local", "17", null, stage, null, title, null, "Print", links);
         var mail = StaffEmailTemplateRenderer.RenderRequest(template, request);
-        StringAssert.Contains(mail.BodyText, $"Title: {title}\nLibrary catalog: {catalog}\nSearch <Local> & partners: {local}&lang=en\nFormat: Print");
-        StringAssert.Contains(mail.BodyHtml, $"<a href=\"{System.Text.Encodings.Web.HtmlEncoder.Default.Encode(catalog)}\">Library catalog</a> · <a href=\"{local}&amp;lang=en\">Search &lt;Local&gt; &amp; partners</a><br>Format: Print");
-        StringAssert.Contains(mail.BodyHtml, "<a href=\"https://staff.example.org/staff/?request=17&amp;stage=suggestion&amp;scope=2\">View request in ASAP</a>");
+        var label = key switch
+        {
+            StaffEmailTemplateCatalog.NewPatronRequest => "Review suggestion in ASAP",
+            StaffEmailTemplateCatalog.PurchaseReminder => "Open purchase in ASAP",
+            _ => "Open request in ASAP"
+        };
+        StringAssert.Contains(mail.BodyText, $"Title: {title}\nFormat: Print");
+        StringAssert.EndsWith(mail.BodyText, $"{label}: https://staff.example.org/staff/?request=17&stage={stage}&scope=2\nLibrary catalog: {catalog}\nSearch <Local> & partners: {local}&lang=en");
+        StringAssert.EndsWith(mail.BodyHtml, $"<a href=\"https://staff.example.org/staff/?request=17&amp;stage={stage}&amp;scope=2\">{label}</a><br>" +
+            $"<a href=\"{System.Text.Encodings.Web.HtmlEncoder.Default.Encode(catalog)}\">Library catalog</a> · <a href=\"{local}&amp;lang=en\">Search &lt;Local&gt; &amp; partners</a>");
         var empty = StaffEmailTemplateRenderer.RenderRequest(template, request with { ResearchLinks = [] });
         StringAssert.Contains(empty.BodyText, $"Title: {title}\nFormat: Print");
         Assert.IsFalse(empty.BodyHtml.Contains(" · "));
@@ -109,7 +118,60 @@ public sealed class StaffEmailTemplateRendererTests
             new StaffResearchLink("Title", "https://192.0.2.1/?q=Book") },
             StaffSearchProvider.Resolve(providers, "Book", "123", "Someone").ToArray());
         Assert.AreEqual("researchLinks", StaffEmailTemplateCatalog.FindUnsupportedPlaceholder(
-            StaffEmailTemplateCatalog.PurchaseReminder, "{{researchLinks}}"));
+            StaffEmailTemplateCatalog.WeeklySummary, "{{researchLinks}}"));
+    }
+
+    [TestMethod]
+    [DataRow("staff_title_assignment", "submissionDate assignmentDate daysOpen autoHold leapBibUrl")]
+    [DataRow("staff_new_patron_request", "submissionDate autoHold")]
+    [DataRow("staff_purchase_reminder", "submissionDate daysOpen leapBibUrl")]
+    [DataRow("staff_additional_copy_assignment", "taskCreatedDate assignmentDate daysOpen leapBibUrl")]
+    [DataRow("staff_additional_copy_reminder", "taskCreatedDate daysOpen leapBibUrl")]
+    public void StaffItemFieldsAreOfferedAndValidatedOnlyForTheirOwnWorkflows(string key, string extra)
+    {
+        var expected = ("identifier publication researchLinks " + extra).Split(' ');
+        foreach (var field in "identifier publication researchLinks submissionDate taskCreatedDate assignmentDate daysOpen autoHold leapBibUrl assignmentStatus".Split(' '))
+        {
+            var token = "{{" + field + "}}";
+            Assert.AreEqual(expected.Contains(field) ? null : field, StaffEmailTemplateCatalog.FindUnsupportedPlaceholder(key, token));
+            Assert.AreEqual(field, StaffEmailTemplateCatalog.FindUnsupportedPlaceholder(StaffEmailTemplateCatalog.WeeklySummary, token));
+        }
+        var missing = StaffEmailTemplateRenderer.RenderRequest(new(key, "Subject",
+            "Start\n" + string.Join("\n", expected.Where(field => field != "researchLinks").Select(field => "Label: {{" + field + "}}")) +
+            "\n{{researchLinks}}\n\nEnd", false), new(2, null, null, null, null, null, null, null, null, null, null, null, null));
+        Assert.AreEqual("Start\n\nEnd", missing.BodyText);
+        Assert.AreEqual("Start<br><br>End", missing.BodyHtml);
+    }
+
+    [TestMethod]
+    public void LeapLinksRequireMatchingEvidenceAndASafeBibliographicPattern()
+    {
+        var template = new EffectiveStaffEmailTemplate(StaffEmailTemplateCatalog.AdditionalCopyAssignment,
+            "{{identifier}}", "Edition: {{publication}}\nISBN: {{identifier}}\nRelated: {{requestId}}\n" +
+                "Check & open: {{leapBibUrl}}\nTask: {{requestUrl}}", false);
+        var item = new StaffEmailRequestValues(2, "https://staff.example.org/staff/", null, null, null, null,
+            null, "37", "additional_copies", "324", "Title", null, null)
+        {
+            Identifier = "000123456789", Publication = "Fall <2027>", TrustedBibId = 324,
+            LeapBibUrlPattern = "https://leap.example.test/#bib/{{bibid}}/{{bibid}}"
+        };
+        const string url = "https://leap.example.test/#bib/324/324";
+        const string taskUrl = "https://staff.example.org/staff/?request=37&stage=additional_copies&scope=2";
+        const string htmlLink = "<a href=\"https://staff.example.org/staff/?request=37&amp;stage=additional_copies&amp;scope=2\">Task</a>";
+        var rendered = StaffEmailTemplateRenderer.RenderRequest(template, item);
+        Assert.AreEqual("000123456789", rendered.Subject);
+        Assert.AreEqual($"Edition: Fall <2027>\nISBN: 000123456789\nCheck & open: {url}\nTask: {taskUrl}", rendered.BodyText);
+        Assert.AreEqual($"Edition: Fall &lt;2027&gt;<br>ISBN: 000123456789<br><a href=\"{url}\">Check &amp; open</a><br>{htmlLink}", rendered.BodyHtml);
+        foreach (var invalid in new[] { item with { TrustedBibId = null }, item with { TrustedBibId = 325 },
+            item with { BibId = "0", TrustedBibId = 0 }, item with { LeapBibUrlPattern = null },
+            item with { LeapBibUrlPattern = "javascript:{{bibid}}" }, item with { LeapBibUrlPattern = "https://test/{{patron-id}}/{{bibid}}" },
+            item with { LeapBibUrlPattern = "https://{{bibid}}.test/" }, item with { LeapBibUrlPattern = "https://user@host/{{bibid}}" },
+            item with { LeapBibUrlPattern = "https://host.test/no-token" } })
+        {
+            var omitted = StaffEmailTemplateRenderer.RenderRequest(template, invalid);
+            Assert.AreEqual("Edition: Fall <2027>\nISBN: 000123456789\nTask: " + taskUrl, omitted.BodyText);
+            Assert.AreEqual("Edition: Fall &lt;2027&gt;<br>ISBN: 000123456789<br>" + htmlLink, omitted.BodyHtml);
+        }
     }
 
     [TestMethod]
