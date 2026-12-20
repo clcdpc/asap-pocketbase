@@ -247,11 +247,12 @@ VALUES
         N'Thank you for suggesting {{title}} by {{author}} in {{format}} format.' + @paragraph +
         N'After review, we are not able to add this item to the collection at this time. We appreciate you taking the time to share your suggestion with us.' + @paragraph +
         N'Thank you for helping us build a collection that reflects our community.',
-     N'Update on your suggestion: {{title}}',
+     N'An update on your suggestion • Request #{{requestId}}',
      N'Hello {{name}},' + @paragraph +
-        N'Thank you for suggesting this item for the collection.' + @paragraph +
-        N'Title: {{title}} by {{author}}' + @lf + N'Format: {{format}}' + @paragraph +
-        N'After review, we are unable to add it at this time. We appreciate your suggestion.'),
+        N'Thank you for suggesting this item to {{libraryName}}.' + @paragraph +
+        N'{{title}} by {{author}}' + @lf + N'Format: {{format}}' + @paragraph +
+        N'We’re unable to add it to the collection at this time. We’ve closed request #{{requestId}}.' + @paragraph +
+        N'We welcome your suggestions for future purchases.'),
     (N'staff_title_assignment', N'Title request assigned', 60,
      N'ASAP request assigned',
      N'Hello {{recipientName}},' + @paragraph +
@@ -332,6 +333,12 @@ FROM [asap].[EmailTemplate] AS t
 JOIN @emailDefaults AS d ON t.TemplateKey = d.TemplateKey
 CROSS APPLY (
     SELECT d.PriorSubject, d.PriorBody
+    UNION ALL
+    SELECT N'Update on your suggestion: {{title}}', N'Hello {{name}},' + @paragraph +
+        N'Thank you for suggesting this item for the collection.' + @paragraph +
+        N'Title: {{title}} by {{author}}' + @lf + N'Format: {{format}}' + @paragraph +
+        N'After review, we are unable to add it at this time. We appreciate your suggestion.'
+    WHERE d.TemplateKey = N'rejected'
     UNION ALL
     SELECT d.Subject, REPLACE(d.Body, N'{{researchLinks}}' + @lf, N'')
     WHERE d.TemplateKey IN (N'staff_new_patron_request', N'staff_title_assignment')

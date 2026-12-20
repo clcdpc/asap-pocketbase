@@ -546,8 +546,8 @@ async function flush() {
       assert.strictEqual(fieldPopup.querySelector('details, summary, dl'), null);
       assert.doesNotMatch(fieldPopup.textContent, /What (each placeholder|this) means/);
       assert.deepStrictEqual([...fieldPopup.querySelectorAll('[data-placeholder-key]')]
-        .map(button => button.dataset.placeholderKey), ['title']);
-      const button = fieldPopup.querySelector('button');
+        .map(button => button.dataset.placeholderKey), ['name', 'title']);
+      const button = fieldPopup.querySelector('[data-placeholder-key="title"]');
       assert.strictEqual(button.getAttribute('aria-label'), 'Insert Requested title — {{title}}');
       assert.strictEqual(button.querySelector('span').textContent, 'Requested title');
       assert.strictEqual(button.querySelector('code').textContent, '{{title}}');
