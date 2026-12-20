@@ -43,6 +43,7 @@ public sealed record StaffEmailRequestValues(
     public DateOnly? AssignmentDate { get; init; }
     public DateOnly? NotificationDate { get; init; }
     public bool? AutoHold { get; init; }
+    public string? AssignmentStatus { get; init; }
     public int? TrustedBibId { get; init; }
     public string? LeapBibUrlPattern { get; init; }
 
@@ -100,6 +101,7 @@ public static partial class StaffEmailTemplateCatalog
     public const string AdditionalCopyReminder = "staff_additional_copy_reminder";
     public const string AdditionalCopyAssignment = "staff_additional_copy_assignment";
     public const string NewPatronRequest = "staff_new_patron_request";
+    public const string AutomaticAssignment = "staff_automatic_assignment";
     public const string WeeklySummary = "staff_weekly_summary";
     internal const string ExampleTitle = "Example title";
     internal const string ExampleAuthor = "O'Brien & D’Arcy";
@@ -160,9 +162,15 @@ public static partial class StaffEmailTemplateCatalog
     private static readonly StaffEmailPlaceholderDefinition[] AdditionalCopyReminderPlaceholders =
         AdditionalCopyAssignmentPlaceholders.Where(item => item.Key is not ("assigneeName" or "assignmentDate")).ToArray();
 
-    private static readonly StaffEmailPlaceholderDefinition[] NewPatronRequestPlaceholders =
+    private static readonly StaffEmailPlaceholderDefinition[] AutomaticAssignmentPlaceholders =
         RequestPlaceholders.Where(item => item.Key is "recipientName" or "libraryName" or "requestId" or "title" or "author" or "format" or "identifier" or "publication")
-            .Concat([SubmissionDate, AutoHold, ResearchLinksPlaceholder, RequestUrlPlaceholder("suggestion", "9007199254740993")]).ToArray();
+            .Concat([SubmissionDate, ResearchLinksPlaceholder, RequestUrlPlaceholder("suggestion", "9007199254740993")]).ToArray();
+
+    private static readonly StaffEmailPlaceholderDefinition[] NewPatronRequestPlaceholders =
+    [
+        .. AutomaticAssignmentPlaceholders, AutoHold,
+        new("assignmentStatus", "Assignment status", "Assignment when the suggestion was submitted, including the assignee’s display name when available. Otherwise Unclaimed or Auto-assigned.", "Auto-assigned to Casey Reed")
+    ];
 
     private static readonly StaffEmailPlaceholderDefinition[] WeeklyPlaceholders =
     [
@@ -193,7 +201,8 @@ public static partial class StaffEmailTemplateCatalog
         new(PurchaseReminder, "Purchase reminder", "Sent when staff request a reminder while recording a purchase.", PurchaseReminderPlaceholders),
         new(AdditionalCopyReminder, "Additional-copy reminder", "Sent when staff request a reminder after creating an additional-copy task.", AdditionalCopyReminderPlaceholders),
         new(AdditionalCopyAssignment, "Additional-copy task assigned", "Sent when an additional-copy task is assigned to a staff member.", AdditionalCopyAssignmentPlaceholders),
-        new(NewPatronRequest, "New patron purchase request", "Sent to subscribed staff who can view a newly submitted patron purchase request.", NewPatronRequestPlaceholders),
+        new(NewPatronRequest, "New patron purchase request", "Sent to subscribed staff unless they receive an automatic assignment email for the same submission.", NewPatronRequestPlaceholders),
+        new(AutomaticAssignment, "Automatic assignment", "Sent to opted-in staff when a format rule assigns them an active request.", AutomaticAssignmentPlaceholders),
         new(WeeklySummary, "Weekly action summary", "Sent weekly to staff who sign up. The summary covers one library or all libraries, depending on access.", WeeklyPlaceholders)
     ];
 
@@ -310,6 +319,7 @@ public static partial class StaffEmailTemplateRenderer
             ["daysOpen"] = Number(request.NotificationDate is { } sent && request.CreatedDate is { } created
                 ? Math.Max(0, sent.DayNumber - created.DayNumber) : null),
             ["autoHold"] = Value(request.AutoHold switch { true => "Yes", false => "No", null => null }),
+            ["assignmentStatus"] = Value(request.AssignmentStatus),
             ["leapBibUrl"] = Link(leapUrl, "View record in LEAP"),
             ["researchLinks"] = ResearchLinks(request.ResearchLinks ?? []),
             ["requestUrl"] = Link(requestUrl, request.TaskId is null ? "View request in ASAP" : "View additional-copy task in ASAP")
@@ -366,7 +376,7 @@ public static partial class StaffEmailTemplateRenderer
             {
                 var omitWhenBlank = value.IsLink || field.Key is "oldestSubmissionDays" or "oldestAdditionalCopyDays" or "researchLinks" ||
                     field.Label is not null && field.Key is "author" or "format" or "bibId" or "requestId" or "identifier" or
-                        "publication" or "submissionDate" or "taskCreatedDate" or "assignmentDate" or "daysOpen" or "autoHold";
+                        "publication" or "submissionDate" or "taskCreatedDate" or "assignmentDate" or "daysOpen" or "autoHold" or "assignmentStatus";
                 if (omitWhenBlank && string.IsNullOrWhiteSpace(value.Text))
                 {
                     continue;

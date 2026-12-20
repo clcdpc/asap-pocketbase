@@ -38,7 +38,8 @@ public sealed record CurrentStaff(
     bool DefaultMineUnclaimedFilter,
     byte[] RowVersion,
     int? OrganizationCodeId = null,
-    bool NewPatronRequestEmailEnabled = true);
+    bool NewPatronRequestEmailEnabled = true,
+    bool AutomaticAssignmentEmailEnabled = true);
 
 public sealed record StaffEligibilityResult(
     StaffEligibilityOutcome Outcome,
@@ -238,7 +239,8 @@ public sealed class StaffEligibilityService(
             row.DefaultMineUnclaimedFilter,
             row.RowVersion,
             organization.OrganizationCodeId,
-            row.NewPatronRequestEmailEnabled);
+            row.NewPatronRequestEmailEnabled,
+            row.AutomaticAssignmentEmailEnabled);
 
         var result = await EvaluateLoadedAsync(
             context,
@@ -360,7 +362,8 @@ public sealed class StaffEligibilityService(
                 loaded.Staff.DefaultMineUnclaimedFilter,
                 loaded.Staff.RowVersion,
                 loaded.Organization.OrganizationCodeId,
-                loaded.Staff.NewPatronRequestEmailEnabled)
+                loaded.Staff.NewPatronRequestEmailEnabled,
+                loaded.Staff.AutomaticAssignmentEmailEnabled)
             : null;
 
     private static bool HasValidAuthenticationEmail(StaffUser row) =>

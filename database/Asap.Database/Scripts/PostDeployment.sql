@@ -325,8 +325,16 @@ VALUES
         N'{{libraryName}} received a purchase suggestion on {{submissionDate}}.' + @paragraph +
         N'Title: {{title}}' + @lf + N'Author / creator: {{author}}' + @lf + N'Format: {{format}}' + @lf +
         N'ISBN/UPC: {{identifier}}' + @lf + N'Publication: {{publication}}' + @lf +
-        N'Request #{{requestId}}' + @lf + N'Automatic hold requested: {{autoHold}}' + @paragraph +
+        N'Request #{{requestId}}' + @lf + N'Assignment: {{assignmentStatus}}' + @lf + N'Automatic hold requested: {{autoHold}}' + @paragraph +
         N'Review suggestion in ASAP: {{requestUrl}}' + @lf + N'{{researchLinks}}'),
+    (N'staff_automatic_assignment', N'Automatic assignment', 66, NULL, NULL,
+     N'Automatically assigned to you • #{{requestId}} • {{title}}',
+     N'Hello {{recipientName}},' + @paragraph +
+        N'A purchase suggestion has been automatically assigned to you based on the material format rules for {{libraryName}}.' + @paragraph +
+        N'Title: {{title}}' + @lf + N'Author / creator: {{author}}' + @lf + N'Format: {{format}}' + @lf +
+        N'ISBN/UPC: {{identifier}}' + @lf + N'Publication: {{publication}}' + @lf +
+        N'Request #{{requestId}}' + @lf + N'Submitted: {{submissionDate}}' + @paragraph +
+        N'Open request in ASAP: {{requestUrl}}' + @lf + N'{{researchLinks}}'),
     (N'staff_weekly_summary', N'Weekly action summary', 100,
      N'Weekly ASAP action summary: {{submissionCount}} new, {{purchaseCount}} awaiting bibs, {{additionalCopyCount}} additional copies',
      N'Hello {{recipientName}},' + @paragraph +
@@ -486,6 +494,14 @@ CROSS APPLY (
         N'A patron submitted a new purchase request to {{libraryName}}.' + @paragraph +
         N'Title: {{title}}' + @lf + N'Author / creator: {{author}}' + @lf + N'{{researchLinks}}' + @lf + N'Format: {{format}}' + @lf + N'Request ID: {{requestId}}' + @paragraph +
         N'View request in ASAP: {{requestUrl}}'
+    WHERE d.TemplateKey = N'staff_new_patron_request'
+    UNION ALL
+    SELECT N'New suggestion • #{{requestId}} • {{title}}', N'Hello {{recipientName}},' + @paragraph +
+        N'{{libraryName}} received a purchase suggestion on {{submissionDate}}.' + @paragraph +
+        N'Title: {{title}}' + @lf + N'Author / creator: {{author}}' + @lf + N'Format: {{format}}' + @lf +
+        N'ISBN/UPC: {{identifier}}' + @lf + N'Publication: {{publication}}' + @lf +
+        N'Request #{{requestId}}' + @lf + N'Automatic hold requested: {{autoHold}}' + @paragraph +
+        N'Review suggestion in ASAP: {{requestUrl}}' + @lf + N'{{researchLinks}}'
     WHERE d.TemplateKey = N'staff_new_patron_request'
     UNION ALL
     SELECT d.PriorSubject, N'Hello {{name}},' + @paragraph +

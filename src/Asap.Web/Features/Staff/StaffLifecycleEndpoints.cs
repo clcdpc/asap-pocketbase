@@ -167,6 +167,7 @@ public static class StaffLifecycleEndpoints
         organizationId = user.OrganizationId,
         active = user.IsActive,
         newPatronRequestEmailEnabled = user.NewPatronRequestEmailEnabled,
+        automaticAssignmentEmailEnabled = user.AutomaticAssignmentEmailEnabled,
         weeklyActionSummaryEnabled = user.WeeklyActionSummaryEnabled,
         weeklyActionSummaryEmail = user.WeeklyActionSummaryEmail,
         purchaseReminderDefault = user.PurchaseReminderDefault,

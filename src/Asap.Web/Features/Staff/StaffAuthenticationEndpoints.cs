@@ -165,6 +165,7 @@ public static class StaffAuthenticationEndpoints
         organizationId = staff.OrganizationId,
         organizationName = staff.OrganizationName,
         newPatronRequestEmailEnabled = staff.NewPatronRequestEmailEnabled,
+        automaticAssignmentEmailEnabled = staff.AutomaticAssignmentEmailEnabled,
         weeklyActionSummaryEnabled = staff.WeeklyActionSummaryEnabled,
         weeklyActionSummaryEmail = staff.WeeklyActionSummaryEmail,
         purchaseReminderDefault = staff.PurchaseReminderDefault,

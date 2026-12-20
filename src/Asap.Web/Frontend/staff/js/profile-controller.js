@@ -13,6 +13,8 @@ export function createProfileController({ root, sessionIdentity, announce,
     notificationEmail: root.querySelector('#notification-email'),
     weeklyEmail: root.querySelector('#weekly-email'),
     newPatronRequestEmailEnabled: root.querySelector('#new-patron-request-email-enabled'),
+    automaticAssignmentEmailEnabled: root.querySelector('#automatic-assignment-email-enabled'),
+    notificationExplanation: root.querySelector('#notification-explanation'),
     weeklyEnabled: root.querySelector('#weekly-enabled'),
     purchaseDefault: root.querySelector('#purchase-default'),
     additionalCopyDefault: root.querySelector('#additional-copy-default'),
@@ -40,6 +42,7 @@ export function createProfileController({ root, sessionIdentity, announce,
   function profileValues() {
     return {
       newPatronRequestEmailEnabled: dom.newPatronRequestEmailEnabled.checked,
+      automaticAssignmentEmailEnabled: dom.automaticAssignmentEmailEnabled.checked,
       weeklyActionSummaryEmail: dom.weeklyEmail.value,
       weeklyActionSummaryEnabled: dom.weeklyEnabled.checked,
       purchaseReminderDefault: dom.purchaseDefault.checked,
@@ -54,9 +57,22 @@ export function createProfileController({ root, sessionIdentity, announce,
     return Object.keys(current).some(key => current[key] !== state.profileBaseline[key]);
   }
 
+  function explainNotifications() {
+    const automatic = dom.automaticAssignmentEmailEnabled.checked;
+    dom.notificationExplanation.textContent = dom.newPatronRequestEmailEnabled.checked
+      ? automatic
+        ? 'You’ll receive one email per new request. If it’s automatically assigned to you, you’ll receive the assignment email instead.'
+        : 'You’ll receive all new request notifications, without separate automatic assignment emails.'
+      : automatic
+        ? 'You’ll receive notifications only when a request is automatically assigned to you.'
+        : 'You won’t receive new request or automatic assignment notifications.';
+  }
+
   function populateProfile(staff) {
     if (disposed) return;
     dom.newPatronRequestEmailEnabled.checked = staff?.newPatronRequestEmailEnabled !== false;
+    dom.automaticAssignmentEmailEnabled.checked = staff?.automaticAssignmentEmailEnabled !== false;
+    explainNotifications();
     dom.weeklyEmail.value = staff?.weeklyActionSummaryEmail || '';
     dom.weeklyEnabled.checked = Boolean(staff?.weeklyActionSummaryEnabled);
     dom.purchaseDefault.checked = Boolean(staff?.purchaseReminderDefault);
@@ -145,12 +161,8 @@ export function createProfileController({ root, sessionIdentity, announce,
         method: 'POST',
         body: {
           version: owner.version,
-          newPatronRequestEmailEnabled: dom.newPatronRequestEmailEnabled.checked,
-          weeklyActionSummaryEnabled: dom.weeklyEnabled.checked,
-          weeklyActionSummaryEmail: dom.weeklyEmail.value.trim() || null,
-          purchaseReminderDefault: dom.purchaseDefault.checked,
-          additionalCopyReminderDefault: dom.additionalCopyDefault.checked,
-          defaultMineUnclaimedFilter: dom.mineDefault.checked
+          ...profileValues(),
+          weeklyActionSummaryEmail: dom.weeklyEmail.value.trim() || null
         }
       });
       if (!result?.staff || String(result.staff.id) !== String(owner.id) ||
@@ -233,6 +245,9 @@ export function createProfileController({ root, sessionIdentity, announce,
   }
 
   dom.profile.addEventListener('submit', saveProfile, { signal: events.signal });
+  for (const checkbox of [dom.newPatronRequestEmailEnabled, dom.automaticAssignmentEmailEnabled]) {
+    checkbox.addEventListener('change', explainNotifications, { signal: events.signal });
+  }
   for (const name of ['input', 'change']) dom.profile.addEventListener(name, event => drafts.touch(event.target), { signal: events.signal });
   dom.profileRefresh.addEventListener('click', refreshUnconfirmedProfile, { signal: events.signal });
   return {

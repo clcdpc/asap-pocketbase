@@ -47,10 +47,10 @@ public sealed partial class EmailDefaultsDeploymentTests
     }
 
     [TestMethod]
-    public async Task FreshDacpacSeedsSixPatronAndSixStaffTemplatesAndRedeploymentPreservesCopies()
+    public async Task FreshDacpacSeedsSixPatronAndSevenStaffTemplatesAndRedeploymentPreservesCopies()
     {
         var initial = await ReadTemplatesAsync();
-        Assert.AreEqual(12, initial.Count);
+        Assert.AreEqual(13, initial.Count);
         var patron = new PatronSnapshot(7, "20000000000007", "reader@example.org", "Ada", "Reader",
             null, null, 2, 2, "Library Two", null);
         foreach (var expected in BuiltInEmailTemplateExpectations.All)
@@ -324,6 +324,11 @@ public sealed partial class EmailDefaultsDeploymentTests
                 "Hello {{recipientName}},\n\nA patron submitted a new purchase request to {{libraryName}}.\n\nTitle: {{title}}\nAuthor / creator: {{author}}\nFormat: {{format}}\nRequest ID: {{requestId}}\n\nView request in ASAP: {{requestUrl}}")
         ];
         var previous = BuiltInEmailTemplateExpectations.PreviousStaff.Select(row => (row.Key, row.Subject, row.Body)).ToArray();
+        (string Key, string Subject, string Body)[] beforeAssignmentStatus =
+        [
+            ("staff_new_patron_request", "New suggestion • #{{requestId}} • {{title}}",
+                "Hello {{recipientName}},\n\n{{libraryName}} received a purchase suggestion on {{submissionDate}}.\n\nTitle: {{title}}\nAuthor / creator: {{author}}\nFormat: {{format}}\nISBN/UPC: {{identifier}}\nPublication: {{publication}}\nRequest #{{requestId}}\nAutomatic hold requested: {{autoHold}}\n\nReview suggestion in ASAP: {{requestUrl}}\n{{researchLinks}}")
+        ];
         var initial = await ReadTemplatesAsync();
         await using var connection = new SqlConnection(target);
         await connection.OpenAsync();
@@ -333,16 +338,27 @@ public sealed partial class EmailDefaultsDeploymentTests
             INSERT INTO asap.EmailTemplate
                 (OrganizationId, SourceTemplateId, TemplateKey, SortOrder, SubjectTemplate, BodyTemplate, IsCustom, IsHidden)
             SELECT 2, Id, TemplateKey, SortOrder, NULL, @body, 0, 0
-            FROM asap.EmailTemplate WHERE OrganizationId = 1 AND TemplateKey = N'staff_title_assignment';
+            FROM asap.EmailTemplate WHERE OrganizationId = 1 AND TemplateKey = N'staff_title_assignment'
+            UNION ALL
+            SELECT 2, Id, TemplateKey, SortOrder, NULL, @beforeStatus, 0, 0
+            FROM asap.EmailTemplate WHERE OrganizationId = 1 AND TemplateKey = N'staff_new_patron_request'
+            UNION ALL
+            SELECT 2, Id, TemplateKey, SortOrder, SubjectTemplate, NULL, 0, 0
+            FROM asap.EmailTemplate WHERE OrganizationId = 1 AND TemplateKey = N'staff_automatic_assignment';
             """, connection);
         seed.Parameters.AddWithValue("@body", beforeResearch[0].Body);
+        seed.Parameters.AddWithValue("@beforeStatus", beforeAssignmentStatus[0].Body);
         await seed.ExecuteNonQueryAsync();
-        var library = (await ReadTemplatesAsync()).Single(item => item.OrganizationId == 2);
+        var library = (await ReadTemplatesAsync()).Where(item => item.OrganizationId == 2).ToArray();
+        Assert.HasCount(3, library);
         foreach (var (pairs, change) in new[]
         {
             (first, ""), (beforeResearch, "subject"), (beforeResearch, ""),
             (previous, "trailing subject"), (previous, "trailing body"), (previous, "subject"),
-            (previous, "body"), (previous, "hidden"), (previous, "")
+            (previous, "body"), (previous, "hidden"), (previous, ""),
+            (beforeAssignmentStatus, "trailing subject"), (beforeAssignmentStatus, "trailing body"),
+            (beforeAssignmentStatus, "subject"), (beforeAssignmentStatus, "body"),
+            (beforeAssignmentStatus, "hidden"), (beforeAssignmentStatus, "")
         })
         {
             foreach (var (key, subject, body) in pairs)
@@ -360,7 +376,7 @@ public sealed partial class EmailDefaultsDeploymentTests
             var before = await ReadTemplatesAsync();
             Deploy();
             var after = await ReadTemplatesAsync();
-            Assert.AreEqual(library, after.Single(item => item.OrganizationId == 2));
+            CollectionAssert.AreEqual(library, after.Where(item => item.OrganizationId == 2).ToArray());
             foreach (var pair in pairs)
             {
                 var row = initial.Single(item => item.Key == pair.Key);
@@ -440,6 +456,46 @@ public sealed partial class EmailDefaultsDeploymentTests
     }
 
     [TestMethod]
+    public async Task AutomaticAssignmentUpgradePreservesExistingSubscriptionsAndIndependentOptOuts()
+    {
+        await using var connection = new SqlConnection(target);
+        await connection.OpenAsync();
+        await using var prepare = new SqlCommand("""
+            ALTER TABLE asap.StaffUser DROP CONSTRAINT DF_StaffUser_AutomaticAssignmentEmailEnabled;
+            ALTER TABLE asap.StaffUser DROP COLUMN AutomaticAssignmentEmailEnabled;
+            INSERT INTO asap.StaffUser (UserPrincipalName, NormalizedUserPrincipalName, Role, OrganizationId, IsActive,
+                NewPatronRequestEmailEnabled)
+            VALUES ('first@example.org', 'FIRST@EXAMPLE.ORG', 'super_admin', 1, 1, 0),
+                   ('second@example.org', 'SECOND@EXAMPLE.ORG', 'super_admin', 1, 0, 1);
+            DELETE FROM asap.EmailTemplate WHERE TemplateKey = 'staff_automatic_assignment';
+            """, connection);
+        await prepare.ExecuteNonQueryAsync();
+        Deploy();
+        await using var db = new AsapDbContext(new DbContextOptionsBuilder<AsapDbContext>().UseSqlServer(target).Options);
+        var users = await db.StaffUsers.OrderBy(item => item.Id).ToArrayAsync();
+        Assert.IsFalse(users[0].NewPatronRequestEmailEnabled);
+        Assert.IsTrue(users[1].NewPatronRequestEmailEnabled);
+        Assert.IsTrue(users.All(item => item.AutomaticAssignmentEmailEnabled));
+        users[1].AutomaticAssignmentEmailEnabled = false;
+        var automatic = await db.EmailTemplates.SingleAsync(item => item.TemplateKey == "staff_automatic_assignment");
+        var stock = BuiltInEmailTemplateExpectations.Staff.Single(item => item.Key == automatic.TemplateKey);
+        Assert.AreEqual(stock.Subject, automatic.SubjectTemplate);
+        Assert.AreEqual(stock.Body, automatic.BodyTemplate);
+        automatic.SubjectTemplate = "Edited {{title}} ";
+        automatic.IsHidden = true;
+        await db.SaveChangesAsync();
+        var templates = await ReadTemplatesAsync();
+        Deploy();
+        Deploy();
+        CollectionAssert.AreEqual(templates, await ReadTemplatesAsync());
+        var saved = await db.StaffUsers.AsNoTracking().OrderBy(item => item.Id).ToArrayAsync();
+        Assert.IsFalse(saved[0].NewPatronRequestEmailEnabled);
+        Assert.IsTrue(saved[0].AutomaticAssignmentEmailEnabled);
+        Assert.IsTrue(saved[1].NewPatronRequestEmailEnabled);
+        Assert.IsFalse(saved[1].AutomaticAssignmentEmailEnabled);
+    }
+
+    [TestMethod]
     public async Task StaffRequestPreferenceBackfillsExistingAccountsAndRedeploymentPreservesOptOuts()
     {
         await using var connection = new SqlConnection(target);
@@ -494,10 +550,13 @@ public sealed partial class EmailDefaultsDeploymentTests
                 Role = StaffRole.SuperAdmin,
                 OrganizationId = 1,
                 IsActive = true,
-                NewPatronRequestEmailEnabled = false
+                NewPatronRequestEmailEnabled = false,
+                AutomaticAssignmentEmailEnabled = false
             };
             context.StaffUsers.AddRange(newDefault, newOptOut);
             await context.SaveChangesAsync();
+            Assert.IsTrue((await context.StaffUsers.AsNoTracking().SingleAsync(item => item.Id == newDefault.Id)).AutomaticAssignmentEmailEnabled);
+            Assert.IsFalse((await context.StaffUsers.AsNoTracking().SingleAsync(item => item.Id == newOptOut.Id)).AutomaticAssignmentEmailEnabled);
             Assert.IsTrue(await context.StaffUsers.AsNoTracking()
                 .Where(item => item.Id == newDefault.Id)
                 .Select(item => item.NewPatronRequestEmailEnabled)

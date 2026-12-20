@@ -20,6 +20,7 @@ public sealed partial class PatronJourneyTests
             await using var context = await contexts.CreateDbContextAsync();
             var row = await context.StaffUsers.AsNoTracking().SingleAsync(item => item.Id == id);
             var actor = await ReadCorrectiveStaffAsync(row);
+            var outboxCount = await context.EmailOutbox.CountAsync();
             var root = Path.GetDirectoryName(TestArtifactPaths.FindRepositoryFile("Asap.sln"))!;
             var artifacts = Path.Combine(root, ".artifacts", "browser", $"weekly-profile-{Guid.NewGuid():N}");
             Directory.CreateDirectory(artifacts);
@@ -34,6 +35,8 @@ public sealed partial class PatronJourneyTests
             var saved = await context.StaffUsers.AsNoTracking().SingleAsync(item => item.Id == id);
             Assert.AreEqual("primary@example.org", saved.NotificationEmail);
             Assert.IsFalse(saved.NewPatronRequestEmailEnabled);
+            Assert.IsTrue(saved.AutomaticAssignmentEmailEnabled);
+            Assert.AreEqual(outboxCount, await context.EmailOutbox.CountAsync());
             Assert.AreEqual("additional@example.org", saved.WeeklyActionSummaryEmail);
             Assert.IsFalse(saved.WeeklyActionSummaryEnabled);
         });
