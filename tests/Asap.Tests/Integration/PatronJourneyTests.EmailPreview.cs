@@ -65,7 +65,7 @@ public sealed partial class PatronJourneyTests
         try
         {
             foreach (var key in new[] { "hold_placed", "rejected", "staff_weekly_summary", "staff_title_assignment",
-                "staff_automatic_assignment", "staff_new_patron_request" })
+                "staff_purchase_reminder", "staff_additional_copy_reminder", "staff_automatic_assignment", "staff_new_patron_request" })
             {
                 foreach (var (orgId, expected) in new[] { ("system", HttpStatusCode.Forbidden),
                     ("99331", HttpStatusCode.Forbidden), ("bad", HttpStatusCode.BadRequest), ("2", HttpStatusCode.OK) })
@@ -163,6 +163,26 @@ public sealed partial class PatronJourneyTests
                 Assert.AreEqual(complete ? new RenderedEmailTemplate("North Branch", "North Branch", "North Branch")
                     : new RenderedEmailTemplate("", "", ""), missing);
 
+                // Only rejection subjects are trimmed before the optional by-author phrase is removed.
+                var byTitle = complete ? "By Example creator • Example title" : "By  • Example title";
+                foreach (var (subject, expected) in new[]
+                {
+                    (" by {{author}} ", complete ? "by Example creator" : "by"),
+                    ("\u0085By {{author}} • {{title}}", byTitle),
+                    ("By {{author}} • {{title}}", byTitle),
+                    (" {{title}} by {{author}} ", complete ? "Example title by Example creator" : "Example title"),
+                    ("\uFEFF By {{author}} • {{title}}", complete ? "\uFEFF By Example creator • Example title" : "\uFEFF • Example title"),
+                    ("{{author}}", complete ? "Example creator" : ""),
+                    ("\u0085", "")
+                })
+                {
+                    var rejection = await PreviewDraftAsync(client, scope, complete, "rejected", subject, " by {{author}} / {{title}} ");
+                    var body = complete ? " by Example creator / Example title " : " / Example title ";
+                    Assert.AreEqual(new RenderedEmailTemplate(expected, body, body), rejection, subject);
+                }
+                var ordinary = await PreviewDraftAsync(client, scope, complete, "purchase_approved", " by {{author}}", "Decision");
+                Assert.AreEqual(complete ? "by Example creator" : "", ordinary.Subject);
+
                 var request = scope == "system" ? 1 : 2;
                 var providers = await PatronConfigurationService.LoadExternalSearchProvidersAsync(db, [request], token);
                 const string title = "Example title", identifier = "012345678X", id = "9007199254740993", task = "9007199254740994";
@@ -177,12 +197,13 @@ public sealed partial class PatronJourneyTests
                 {
                     var template = new EffectiveStaffEmailTemplate(stock.Key, stock.Subject, stock.Body, false);
                     var isTask = stock.Key.StartsWith("staff_additional_copy_", StringComparison.Ordinal);
+                    var isReminder = stock.Key is "staff_purchase_reminder" or "staff_additional_copy_reminder";
                     var created = new DateOnly(2026, 11, isTask ? 6 : 5);
                     var notified = complete ? new DateOnly(2026, 11, 7) : created;
                     var expected = stock.Key == "staff_weekly_summary"
                         ? StaffEmailTemplateRenderer.RenderWeekly(template, weekly)
                         : StaffEmailTemplateRenderer.RenderRequest(template, new StaffEmailRequestValues(
-                            2, url, "Casey Staff", "Morgan Staff", "Casey Staff", library,
+                            2, url, "Casey Staff", isReminder ? "Casey Staff" : "Morgan Staff", "Casey Staff", library,
                             isTask && !complete ? null : id, isTask ? task : null,
                             stock.Key == "staff_purchase_reminder" ? "outstanding_purchase" : "suggestion",
                             isTask || complete ? "123456" : null, title, author, "Print",
@@ -196,6 +217,13 @@ public sealed partial class PatronJourneyTests
                     var actual = await PreviewDraftAsync(client, scope, complete, stock.Key, stock.Subject, stock.Body);
                     Assert.AreEqual(expected, actual, stock.Key);
                     Assert.IsFalse(actual.BodyText.Contains("{{"));
+                    if (isReminder)
+                    {
+                        const string names = "{{recipientName}} / {{actorName}}";
+                        const string self = "Casey Staff / Casey Staff";
+                        var reminder = await PreviewDraftAsync(client, scope, complete, stock.Key, names, names);
+                        Assert.AreEqual(new RenderedEmailTemplate(self, self, self), reminder, stock.Key);
+                    }
                 }
                 var lists = new EffectiveStaffEmailTemplate("staff_weekly_summary", "{{submissionCount}}/{{purchaseCount}}/{{additionalCopyCount}}",
                     "{{submissionItems}}\n{{purchaseItems}}\n{{additionalCopyItems}}", false);

@@ -266,7 +266,7 @@ async function main() {
     assert.equal(await plain.textContent(), '');
     assert.equal(await warning.textContent(), '');
     assert.equal(await subject.inputValue(), 'Updated {{title}}');
-    await checkCustomExamples();
+    await checkCustomExamples(previews);
     const automatic = field('staff_automatic_assignment');
     await automatic.locator('textarea').fill('Assigned: {{assignmentStatus}}');
     await automatic.locator('.settings-template-delivered-html').waitFor();
@@ -277,7 +277,7 @@ async function main() {
     page.off('request', track);
   }
 
-  async function checkCustomExamples() {
+  async function checkCustomExamples(previews) {
     const receipt = field('suggestion_submitted');
     for (const key of ['rejected', 'staff_additional_copy_assignment', 'staff_weekly_summary']) {
       await field(key).locator('[data-template-toggle]').click();
@@ -343,6 +343,24 @@ async function main() {
       assert.equal(detached.includes('Title and author: https://example.com/search?title=Example%20title&author='), complete);
       assert.equal(detached.includes('Open <record> & details: https://leap.example.org/record/123456?id=123456&view=bib'), complete);
       assert.equal(await html(task).locator('u').filter({ hasText: 'Open <record> & details' }).count(), complete ? 1 : 0);
+    }
+    for (const row of rejected) {
+      const subject = row.locator('[data-template-field="subject"]');
+      const status = row.locator('.settings-template-preview-status');
+      await subject.fill('{{author}}');
+      await html(row).waitFor();
+      assert.match(await status.textContent(), /blank subject/);
+      assert.equal(await row.locator('.settings-template-preview-diagnostics').textContent(), '');
+      const raw = ' by {{author}}';
+      const start = previews.length;
+      await subject.fill(raw);
+      await html(row).waitFor();
+      assert.ok(previews.slice(start).some(draft => draft.templateKey === 'rejected' && draft.orgId === library &&
+        !draft.completeExample && draft.subject === raw));
+      assert.equal(await subject.inputValue(), raw);
+      assert.equal(await row.locator('.settings-template-preview-subject').textContent(), 'by');
+      assert.equal(await status.textContent(), 'Preview updated.');
+      assert.equal(await row.locator('.settings-template-preview-diagnostics').textContent(), '');
     }
   }
 

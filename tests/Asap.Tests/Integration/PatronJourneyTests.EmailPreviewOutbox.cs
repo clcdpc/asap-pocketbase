@@ -257,8 +257,11 @@ public sealed partial class PatronJourneyTests
         await using var task = await SeedPolarisQueueAsync("pending_hold", true);
         await using var db = await ActivityContexts().CreateDbContextAsync(token);
         var parent = await db.EmailTemplates.Where(t => t.OrganizationId == 1).ToDictionaryAsync(t => t.TemplateKey, token);
-        const string subject = "{{title}} • {{identifier}}";
-        const string details = "Author: {{author}}\nISBN: {{identifier}}\n{{researchLinks}}";
+        const string subject = "{{title}} • {{identifier}} • {{recipientName}} / {{actorName}}";
+        const string details = "Recipient: {{recipientName}}\nActor: {{actorName}}\nAuthor: {{author}}\nISBN: {{identifier}}\n{{researchLinks}}";
+        var users = await db.StaffUsers.Where(row => row.Id == admin.Id || row.Id == title.Actor.Id || row.Id == task.Actor.Id)
+            .ToArrayAsync(token);
+        var names = users.ToDictionary(row => row.Id, row => row.DisplayName);
         var bodies = new Dictionary<string, string>
         {
             ["staff_title_assignment"] = "Assigned\nSubmitted: {{submissionDate}}\n" + details,
@@ -272,6 +275,10 @@ public sealed partial class PatronJourneyTests
         long? taskId = null, assignmentId = null;
         try
         {
+            foreach (var user in users)
+            {
+                user.DisplayName = user.Id == admin.Id ? "Morgan Staff" : "Casey Staff";
+            }
             db.EmailTemplates.AddRange(overrides);
             foreach (var item in new[] { title.Source, task.Source })
             {
@@ -290,7 +297,6 @@ public sealed partial class PatronJourneyTests
             foreach (var (key, body) in bodies)
             {
                 var preview = await PreviewDraftAsync(client, "2", complete, key, subject, body);
-                Assert.AreEqual("Example title • 012345678X", preview.Subject);
                 Assert.AreEqual(complete, preview.BodyText.Contains("Author: O'Brien & D’Arcy"));
                 StringAssert.Contains(preview.BodyText, "Search WorldCat: https://www.worldcat.org/search?q=Example%20title");
                 expected.Add(key, preview);
@@ -324,17 +330,36 @@ public sealed partial class PatronJourneyTests
             assignmentId = assignment.DispatchOutboxId;
             var assignedTask = await db.EmailOutbox.SingleAsync(row => row.Id == assignmentId, token);
             Assert.AreEqual(complete ? task.Source.Id : (long?)null, assignedTask.TitleRequestId);
-            AssertPreviewMail(assignedTask, expected["staff_additional_copy_assignment"]);
-            foreach (var (key, kind, request) in new[] { ("staff_title_assignment", "assignment", title.Source.Id),
-                ("staff_purchase_reminder", "purchase_reminder", title.Source.Id),
-                ("staff_additional_copy_reminder", "additional_copy_reminder", task.Source.Id) })
+            Assert.AreEqual(complete ? "additional_copy_assignment" : null, assignedTask.MessageKind);
+            Assert.AreEqual($"additional-copy-assignment:{copy.Id}:{Convert.ToHexString(copy.RowVersion)}:{task.Actor.Id}", assignedTask.BusinessKey);
+            AssertNotice(assignedTask, "staff_additional_copy_assignment", task.Actor.Id, "Morgan Staff");
+            foreach (var (key, kind, fixture, actorName) in new[]
             {
-                AssertPreviewMail(await db.EmailOutbox.SingleAsync(row => row.TitleRequestId == request && row.MessageKind == kind, token),
-                    expected[key]);
+                ("staff_title_assignment", "assignment", title, "Morgan Staff"),
+                ("staff_purchase_reminder", "purchase_reminder", title, "Casey Staff"),
+                ("staff_additional_copy_reminder", "additional_copy_reminder", task, "Casey Staff")
+            })
+            {
+                var mail = await db.EmailOutbox.SingleAsync(row => row.TitleRequestId == fixture.Source.Id && row.MessageKind == kind, token);
+                AssertNotice(mail, key, fixture.Actor.Id, actorName);
+            }
+
+            void AssertNotice(EmailOutbox mail, string key, long recipientId, string actorName)
+            {
+                Assert.AreEqual(recipientId, mail.RecipientStaffUserId);
+                Assert.AreEqual("Example title • 012345678X • Casey Staff / " + actorName, mail.Subject);
+                StringAssert.Contains(mail.BodyText!, "Recipient: Casey Staff\nActor: " + actorName);
+                StringAssert.Contains(mail.BodyHtml!, "Recipient: Casey Staff<br>Actor: " + actorName);
+                AssertPreviewMail(mail, expected[key]);
             }
         }
         finally
         {
+            foreach (var user in users)
+            {
+                user.DisplayName = names[user.Id];
+            }
+            await db.SaveChangesAsync();
             await DeleteOwnedEmailFixtureAsync(db, db.EmailOutbox.Where(row =>
                 row.TitleRequestId == title.Source.Id || row.TitleRequestId == task.Source.Id || row.Id == assignmentId));
             await db.AdditionalCopyRequests.Where(row => row.Id == taskId).ExecuteDeleteAsync();
@@ -352,7 +377,7 @@ public sealed partial class PatronJourneyTests
         WithTimeoutSuggestionAsync(async (db, settings, timeout) =>
         {
             const int library = TimeoutNotificationLibrary;
-            const string subject = "Decision\r\n{{title}} • {{libraryName}}";
+            const string decision = "Decision\r\n{{title}} • {{libraryName}}";
             const string body = "  {{title}} by {{author}} <&>\\nPortal: {{patronPortalUrl}}\nEnd";
             var token = TestContext.CancellationToken;
             var provider = new ActionPatronEmailProvider();
@@ -375,16 +400,22 @@ public sealed partial class PatronJourneyTests
             {
                 var named = additional && action == "reject";
                 var source = await db.EmailTemplates.SingleAsync(t => t.OrganizationId == 1 && t.TemplateKey == key, token);
+                var subject = action == "reject" ? " By {{author}} • " + decision : decision;
+                var inherited = key == "rejected" && !named;
+                if (inherited)
+                {
+                    source.SubjectTemplate = subject;
+                }
                 var template = new EmailTemplate
                 {
                     OrganizationId = library, IsCustom = named, SourceTemplateId = named ? null : source.Id,
-                    TemplateKey = named ? TimeoutTemplateKey : key, SubjectTemplate = subject, BodyTemplate = key + "\n" + body
+                    TemplateKey = named ? TimeoutTemplateKey : key, SubjectTemplate = inherited ? "\u0085" : subject,
+                    BodyTemplate = key + "\n" + body
                 };
                 db.EmailTemplates.Add(template);
                 await db.SaveChangesAsync(token);
                 var preview = await PreviewDraftAsync(client, library.ToString(CultureInfo.InvariantCulture), complete,
                     key, subject, template.BodyTemplate);
-                Assert.AreEqual("Decision Example title • Timeout notification library", preview.Subject);
                 Assert.AreEqual(key + "\n  Example title" + (complete ? " by Example creator" : "") + " <&>" +
                     (complete ? "\nPortal: https://example.org/patron/?libraryOrgId=99280" : "") + "\nEnd", preview.BodyText);
                 var manual = (TitleRequest)db.Entry(timeout).CurrentValues.ToObject();
@@ -403,7 +434,6 @@ public sealed partial class PatronJourneyTests
                     RejectionTemplateId = named ? template.Id.ToString(CultureInfo.InvariantCulture) : null
                 }.ToCommand(), token);
                 Assert.AreEqual("updated", result.Code);
-                AssertPreviewMail(await db.EmailOutbox.SingleAsync(row => row.TitleRequestId == manual.Id, token), preview);
                 if (action == "reject")
                 {
                     settings.OutstandingTimeoutRejectionTemplateId = named ? template.Id : null;
@@ -412,6 +442,9 @@ public sealed partial class PatronJourneyTests
                     Assert.AreEqual("completed", (await jobs.ProcessWorkflowAsync(library, token)).Code);
                     AssertPreviewMail(await db.EmailOutbox.SingleAsync(row => row.TitleRequestId == timeout.Id, token), preview);
                 }
+                AssertPreviewMail(await db.EmailOutbox.SingleAsync(row => row.TitleRequestId == manual.Id, token), preview);
+                var prefix = action != "reject" ? "" : complete ? "By Example creator • " : "By  • ";
+                Assert.AreEqual(prefix + "Decision Example title • Timeout notification library", preview.Subject);
             }
         });
 }

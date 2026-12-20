@@ -62,15 +62,20 @@ public sealed partial class AdministrationService
                 9007199254740993, new DateOnly(2026, 11, 5), PickupLocation: complete ? "North Branch" : null,
                 AutoHold: complete, PreferredPickupLocation: complete ? "South Branch" : null,
                 Identifier: complete ? "012345678X" : null, Publication: complete ? "Coming soon" : null);
-            return (PatronEmailTemplateRenderer.Render(new EffectiveEmailTemplate(draft.TemplateKey, draft.Subject, draft.Body),
+            // Manual and timeout rejections trim the effective subject before optional author phrases are removed.
+            var subject = draft.TemplateKey == "rejected"
+                ? EffectiveRejectionTemplate.Clean(draft.Subject) ?? string.Empty
+                : draft.Subject;
+            return (PatronEmailTemplateRenderer.Render(new EffectiveEmailTemplate(draft.TemplateKey, subject, draft.Body),
                 reader, "Example title", complete ? "Example creator" : null, "Video Game", reader.Barcode, request), null);
         }
 
         const string requestId = "9007199254740993", taskId = "9007199254740994";
+        const string recipient = "Casey Staff";
         var template = new EffectiveStaffEmailTemplate(draft.TemplateKey, draft.Subject, draft.Body, false);
         if (draft.TemplateKey == StaffEmailTemplateCatalog.WeeklySummary)
         {
-            var summary = new StaffEmailWeeklyValues(organizationId, system.StaffApplicationUrl, "Casey Staff", libraryName,
+            var summary = new StaffEmailWeeklyValues(organizationId, system.StaffApplicationUrl, recipient, libraryName,
                 new DateTime(2026, 11, 5), new DateTime(2026, 11, 12),
                 complete ? 1 : 0, complete ? [new(requestId, libraryId, "Example title", author, null, false, RequestStatus.Suggestion)] : [],
                 1, [new("9007199254740995", libraryId, "Example purchase", null, null, false, RequestStatus.OutstandingPurchase)],
@@ -80,10 +85,12 @@ public sealed partial class AdministrationService
         }
 
         var isTask = draft.TemplateKey is StaffEmailTemplateCatalog.AdditionalCopyReminder or StaffEmailTemplateCatalog.AdditionalCopyAssignment;
+        var isReminder = draft.TemplateKey is StaffEmailTemplateCatalog.PurchaseReminder or StaffEmailTemplateCatalog.AdditionalCopyReminder;
         var created = new DateOnly(2026, 11, isTask ? 6 : 5);
         var notified = complete ? new DateOnly(2026, 11, 7) : created;
-        var notice = new StaffEmailRequestValues(libraryId, system.StaffApplicationUrl, "Casey Staff", "Morgan Staff", "Casey Staff",
-            libraryName, isTask && !complete ? null : requestId, isTask ? taskId : null,
+        var notice = new StaffEmailRequestValues(libraryId, system.StaffApplicationUrl,
+            recipient, isReminder ? recipient : "Morgan Staff", recipient, libraryName,
+            isTask && !complete ? null : requestId, isTask ? taskId : null,
             draft.TemplateKey == StaffEmailTemplateCatalog.PurchaseReminder ? RequestStatus.OutstandingPurchase : RequestStatus.Suggestion,
             isTask || complete ? "123456" : null, StaffEmailTemplateCatalog.ExampleTitle, author, "Print", links)
         {
