@@ -154,7 +154,7 @@ function messageContent(data, openRequest) {
   return summary;
 }
 
-export function createEmailHistory({ root, sessionIdentity, request = authorizedJson, onRouteChange = () => {}, onOpenRequest,
+export function createEmailHistory({ root, sessionIdentity, currentEntry = () => null, request = authorizedJson, onRouteChange = () => {}, onOpenRequest,
   selectSnapshot = row => row, onRetry = () => {}, onInvalidate = () => {}, onRows = () => {}, isVisible = () => true }) {
   const get = id => root.querySelector(`#email-${id}`);
   const dom = Object.fromEntries(['search', 'status', 'type', 'from', 'through', 'sort', 'filters', 'clear',
@@ -166,7 +166,7 @@ export function createEmailHistory({ root, sessionIdentity, request = authorized
   let owner = null, active = false, disposed = false, searchTimer = null, page = 1, blocked = false, projection = null, failure = null;
   let invalidFilters = false;
   let revision = 0;
-  let selected = null, returnTo = null;
+  let selected = null, entry = null, searches = new WeakMap();
   const defaults = () => ({ search: '', scope: sessionIdentity.preferences()?.role === 'super_admin' ? 'all'
     : String(sessionIdentity.preferences()?.organizationId || ''), status: '', type: '', from: '', through: '', sort: 'newest', reference: '' });
   let filters = defaults();
@@ -212,16 +212,35 @@ export function createEmailHistory({ root, sessionIdentity, request = authorized
   }
   function queryKey() { return JSON.stringify([filters, page]); }
   function changed() { onRouteChange({ replace: true }); }
+  function rememberSearch() {
+    if (!entry || !sessionIdentity.isCurrent(owner)) return;
+    if (filters.search) searches.set(entry, { scope: filters.scope, search: filters.search });
+    else searches.delete(entry);
+  }
+  function acceptPush() {
+    const next = currentEntry();
+    // A new Operations entry keeps the visible filters, unless their owner
+    // was itself on the forward branch that this navigation just discarded.
+    if (entry && !entry.isRetained()) filters.search = dom.search.value = '';
+    entry = next;
+    rememberSearch();
+  }
+  function setStaff(staff) {
+    owner = staff;
+    entry = null;
+    searches = new WeakMap();
+    setRoute();
+  }
   function setRoute(value = {}, { restore = false } = {}) {
-    const currentSearch = filters.search;
     window.clearTimeout(searchTimer); filters = defaults(); page = 1;
     for (const field of [...fields, 'reference']) if (typeof value[field] === 'string') filters[field] = value[field];
-    const marker = window.history.state?.asapStaff;
-    if (restore && marker && returnTo && marker.session === returnTo.session && marker.index === returnTo.index) {
-      filters.search = currentSearch;
-    } else returnTo = null;
     if (filters.scope === '1') filters.scope = 'system';
     if (sessionIdentity.preferences()?.role !== 'super_admin' || !validScope(filters.scope)) filters.scope = defaults().scope;
+    if (restore) {
+      entry = currentEntry();
+      const saved = sessionIdentity.isCurrent(owner) && searches.get(entry);
+      filters.search = saved?.scope === filters.scope ? saved.search : '';
+    } else rememberSearch();
     if (!statuses.includes(filters.status)) filters.status = '';
     if (!types.some(type => type.value === filters.type)) filters.type = '';
     if (!['newest', 'oldest'].includes(filters.sort)) filters.sort = 'newest';
@@ -256,11 +275,8 @@ export function createEmailHistory({ root, sessionIdentity, request = authorized
       if (!current() || link.getAttribute('aria-disabled') === 'true') return;
       link.setAttribute('aria-disabled', 'true');
       dom['detail-status'].textContent = 'Opening request…';
-      const marker = window.history.state?.asapStaff;
-      returnTo = marker && { session: marker.session, index: marker.index };
       await onOpenRequest({ id: row.requestId, opener: link, isCurrent: current, signal: load.signal });
       if (current()) {
-        returnTo = null;
         link.removeAttribute('aria-disabled');
         dom['detail-status'].textContent = 'The request could not be opened.';
       }
@@ -413,7 +429,9 @@ export function createEmailHistory({ root, sessionIdentity, request = authorized
   listen(dom.detail, 'cancel', event => { event.preventDefault(); closeDetail(); });
   function filterChanged(field) {
     if (dom[field].validity.badInput) { void refresh(); return; }
-    filters[field] = dom[field].value; page = 1; window.clearTimeout(searchTimer); clearProjection(); changed();
+    filters[field] = dom[field].value; page = 1; window.clearTimeout(searchTimer);
+    if (field === 'search' || field === 'scope') rememberSearch();
+    clearProjection(); changed();
     if (field === 'search') searchTimer = window.setTimeout(() => void refresh(), 250);
     else void refresh();
   }
@@ -433,10 +451,10 @@ export function createEmailHistory({ root, sessionIdentity, request = authorized
         !dom[field].validity.badInput && dom[field].value === filters[field]);
     },
     setBlocked(value) { if (blocked !== value) { blocked = value; render(); } },
-    setStaff(staff) { owner = staff; setRoute(); },
-    activate() { active = true; },
+    setStaff, acceptPush,
+    activate() { active = true; entry ??= currentEntry(); },
     deactivate() { active = false; window.clearTimeout(searchTimer); clearProjection(); },
     invalidate: clearProjection,
-    dispose() { disposed = true; active = false; window.clearTimeout(searchTimer); clearProjection(); events.abort(); }
+    dispose() { disposed = true; active = false; setStaff(null); events.abort(); }
   };
 }

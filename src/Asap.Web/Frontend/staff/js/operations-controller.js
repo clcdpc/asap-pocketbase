@@ -14,7 +14,7 @@ const manualWorkflow = '/api/asap/staff/workflow/manual-runs';
 const legacyWorkflow = '/api/asap/staff/workflow/run-now';
 const operationIdPattern = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i;
 
-export function createOperationsController({ root, sessionIdentity, announce, onScopeChange, onOpenRequest,
+export function createOperationsController({ root, sessionIdentity, announce, onScopeChange, onOpenRequest, currentEntry,
   onReceipt, clearReceipt, onRouteChange = () => {}, request = authorizedJson }) {
   const state = { operationsScope: 'all', emailTestScope: '1', readinessScope: 'all', section: 'workflow', operationMutation: null };
   const reads = createLatestLoad();
@@ -38,7 +38,7 @@ export function createOperationsController({ root, sessionIdentity, announce, on
     emailTestScopeField: root.querySelector('#email-test-scope-field'),
   };
   const audit = createAdministrationAudit({ root, sessionIdentity, request, onRouteChange: options => onRouteChange(currentRoute(), options) });
-  const emailHistory = createEmailHistory({ root, sessionIdentity, request, onOpenRequest, selectSnapshot: listed => {
+  const emailHistory = createEmailHistory({ root, sessionIdentity, request, onOpenRequest, currentEntry, selectSnapshot: listed => {
     const row = currentEmailSnapshot(listed);
     return row.canRetry && !hasReviewScope(emailRowScope(row), sessionIdentity.preferences()) ? { ...row, canRetry: false } : row;
   },
@@ -75,7 +75,7 @@ export function createOperationsController({ root, sessionIdentity, announce, on
       if (chosen && focus) tab.focus();
     }
     if (selected === 'audit' && active) audit.activate();
-    if (write) routeChanged();
+    if (write) { routeChanged(); emailHistory.acceptPush(); }
   }
   const emailTest = createEmailTestController({ root: root.querySelector('#operations-email-test'), request,
     onSubmitted: () => loadOperations({ silent: true }),
@@ -1132,6 +1132,7 @@ export function createOperationsController({ root, sessionIdentity, announce, on
     },
     deactivate() { active = false; audit.deactivate(); emailHistory.deactivate(); emailTest.invalidate(); testSnapshot = null; clearOperations(); reads.begin('operations').abort(); },
     invalidate() { audit.invalidate(); emailTest.invalidate(); testSnapshot = null; clearOperations(); reads.begin('operations').abort(); },
+    refreshOnEntry() { emailHistory.acceptPush(); return loadOperations(); },
     refresh: loadOperations, run: runOperation,
     inspectDeparture,
     signedOut() { active = false; setStaff(null); },

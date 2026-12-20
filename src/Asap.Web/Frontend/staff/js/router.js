@@ -68,6 +68,25 @@ export function createRouter() {
   let closing = false;
   let closingOrigin = null;
   const events = new window.AbortController();
+  // Private view state can use an entry as a weak key. A replacement keeps
+  // that identity. A push after Back retires every displaced forward entry.
+  const entries = [];
+  let entrySession = null;
+  function currentEntry() {
+    const marker = window.history.state?.asapStaff;
+    if (!marker) return null;
+    if (entrySession !== marker.session) {
+      entries.length = 0;
+      entrySession = marker.session;
+    }
+    const { index } = marker;
+    if (!entries[index]) {
+      const entry = Object.freeze({ isRetained: () => entries[index] === entry });
+      entries[index] = entry;
+    }
+    return entries[index];
+  }
+
   function initializeStaffHistory() {
     if (!window.history.state?.asapStaff) {
       window.history.replaceState({ asapStaff: { session: window.crypto.randomUUID(), index: 0 } }, '', window.location.href);
@@ -96,6 +115,7 @@ export function createRouter() {
     if (!replace && path === currentPath) return;
     const marker = { session: previous.session, index: previous.index + (replace ? 0 : 1), detailOrigin };
     window.history[replace ? 'replaceState' : 'pushState']({ asapStaff: marker }, '', path);
+    if (!replace) entries.splice(marker.index);
   }
 
   function closeDetailHistory(stage, context = {}) {
@@ -184,6 +204,7 @@ export function createRouter() {
   }
   return {
     requested: () => parseStaffRoute(window.location.href),
+    currentEntry,
     snapshot: () => accepted,
     remember,
     replaceAcceptedQueue,
@@ -230,6 +251,6 @@ export function createRouter() {
         if (requestedStatusFromUrl() === 'settings' && !restoring && accepted?.href !== window.location.href) void onTraversal();
       }, { signal: events.signal });
     },
-    dispose() { events.abort(); }
+    dispose() { events.abort(); entries.length = 0; }
   };
 }

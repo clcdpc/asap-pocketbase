@@ -105,7 +105,7 @@ export function createWorkflowApp() {
         currentScope: () => settings.currentScope(), currentPanel: () => settings.currentPanel() },
       operations: { activate: () => operations.activate(router.requested().stage === 'operations' ? router.requested().operations : undefined), deactivate: () => operations.deactivate(),
         currentRoute: () => operations.currentRoute(),
-        refresh: options => operations.refresh(options), refreshOnEntry: () => operations.refresh() },
+        refresh: options => operations.refresh(options), refreshOnEntry: () => operations.refreshOnEntry() },
       profile: { activate: () => profile.activate(), deactivate: () => profile.deactivate() },
       analytics: { activate: () => analytics.activate(), deactivate: () => analytics.deactivate(),
         refresh: () => analytics.refresh(), refreshOnEntry: () => analytics.refresh() },
@@ -190,7 +190,7 @@ export function createWorkflowApp() {
     captureReview: navigation.captureClosedReview, reviewClosed: navigation.reviewClosed, onReceipt, clearReceipt,
     onSessionLost: () => session.lose(), onAccessUnavailable: () => session.accessUnavailable()
   });
-  const operations = createOperationsController({ root: get('#operations-view'), sessionIdentity, announce,
+  const operations = createOperationsController({ root: get('#operations-view'), sessionIdentity, announce, currentEntry: router.currentEntry,
     onOpenRequest: ({ id, opener, isCurrent, signal }) => titleDetail.open(id, opener,
       { history: 'push', align: true, searchIsCurrent: isCurrent, signal }),
     onScopeChange: shell.refreshReadiness, onReceipt, clearReceipt,

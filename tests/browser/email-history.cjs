@@ -53,7 +53,7 @@ async function main() {
     rejectNativeDialogs(page, report.pageErrors);
     page.on('request', request => {
       if (!isReadRequest(request, origin)) report.writes++;
-      assert.doesNotMatch(request.url(), /history\.reader|emailSearch=|email-operations[^?]*\?[^#]*\bsearch=/i);
+      assert.doesNotMatch(request.url(), /history\.reader|private-recipient|emailSearch=|email-operations[^?]*\?[^#]*\bsearch=/i);
     });
     page.on('response', response => {
       if (!listResponse(response)) return;
@@ -521,6 +521,36 @@ async function main() {
       { scope: 'system', status: 403, body: { code: 'staff_scope_forbidden' } }
     ], 'Direct API requests cannot expand a library administrator beyond their own scope.');
     report.races.directScopeDenied = true;
+    for (const [code, label] of [['template_hidden', 'Email template hidden'], ['template_blank', 'Email template blank'],
+      ['template_unavailable', 'Email template unavailable'], ['notification_dependency_unavailable', 'Notification service unavailable']]) {
+      const byCode = await readAfter(adminPage, () => adminPage.locator('#email-search').fill(code));
+      assert.equal(byCode.data.count, 1, code);
+      const byLabel = await readAfter(adminPage, () => adminPage.locator('#email-search').fill(label));
+      assert.deepEqual(byLabel.data.items, byCode.data.items);
+      const [item] = byLabel.data.items;
+      assert.equal(item.suppressionReason, code);
+      assert.equal(item.detailLabel, label);
+      assert.equal(item.recipientRestricted, true);
+      assert.equal(item.intendedRecipient, null);
+      const table = adminPage.locator('#email-operations-table');
+      await table.getByText(label, { exact: true }).waitFor();
+      assert.equal(await table.locator('[data-email-retry-id]').count(), 0);
+      const response = adminPage.waitForResponse(entry =>
+        new URL(entry.url()).pathname === `/api/asap/staff/email-operations/${item.id}/detail`);
+      await table.locator('[data-email-reference]').click();
+      const details = await (await response).json();
+      assert.deepEqual(details.operation, item);
+      assert.equal(details.subject, null);
+      assert.equal(details.preview, null);
+      assert.doesNotMatch(JSON.stringify(details), /private-recipient|hidden-subject|hidden-body|hidden-error-detail/);
+      const content = adminPage.locator('#email-detail[open] #email-detail-content');
+      await content.getByText(label, { exact: true }).waitFor();
+      assert.match(await content.textContent(), /Subject and message restricted/);
+      await adminPage.keyboard.press('Escape');
+    }
+    const unknownReason = await readAfter(adminPage, () => adminPage.locator('#email-search').fill('template_blank_private'));
+    assert.equal(unknownReason.data.count, 0, 'A private code sharing a known prefix cannot be searched.');
+    await readAfter(adminPage, () => adminPage.locator('#email-clear').click());
     await readAfter(adminPage, () => adminPage.locator('#email-status').selectOption('failed'),
       url => url.searchParams.get('status') === 'failed');
     await scan(adminPage, 'email-history-light-desktop');
@@ -588,6 +618,49 @@ async function main() {
     assert.equal(repeated.data.count, 0, 'Returning again respects the edited search and cannot resurrect the old address.');
     assert.equal(await adminPage.locator('#email-search').inputValue(), 'private-recipient@example.org');
     assert.doesNotMatch(adminPage.url(), /private-recipient|history\.reader|emailSearch/);
+    await readAfter(adminPage, () => adminPage.locator('#email-search').fill(address));
+    const cleared = await readAfter(adminPage, () => adminPage.locator('#email-clear').click());
+    assert.equal(cleared.data.count, 528);
+    assert.equal(await adminPage.locator('#email-search').inputValue(), '');
+    const edited = await readAfter(adminPage, () => adminPage.locator('#email-search').fill('private-recipient@example.org'));
+    assert.equal(edited.data.count, 0);
+    await adminPage.goForward();
+    await adminPage.locator('#request-dialog[open]').waitFor();
+    const afterClear = await readAfter(adminPage, () => adminPage.goBack());
+    assert.equal(searchTerm(afterClear.response.request()), 'private-recipient@example.org');
+    assert.equal(afterClear.data.count, 0);
+    assert.equal(await adminPage.locator('#email-search').inputValue(), 'private-recipient@example.org');
+    assert.equal(await adminPage.locator('[data-email-retry-id]').count(), 0);
+    assert.doesNotMatch(await adminPage.evaluate(() => JSON.stringify([location.href, history.state, sessionStorage, localStorage])),
+      /private-recipient|history\.reader|emailSearch/);
+
+    // A related request can open a different operation through Activity. That
+    // exact reference belongs to the nested entry, even after multiple returns.
+    await readAfter(adminPage, () => adminPage.locator('#email-search').fill(address));
+    const original = await nextPage(adminPage, 2);
+    await adminPage.goForward();
+    await adminPage.locator('#request-dialog[open]').waitFor();
+    await adminPage.locator('#request-' + expected.requestId + '-activity-tab').click();
+    const other = original.items[1].id;
+    const nested = await readAfter(adminPage, () => adminPage.getByRole('button',
+      { name: 'Open email operation ' + other, exact: true }).first().click(),
+      url => url.searchParams.get('reference') === other);
+    assert.deepEqual(nested.data.items.map(item => item.id), [other]);
+    assert.equal(searchTerm(nested.response.request()), null);
+    assert.equal(await adminPage.locator('#email-search').inputValue(), '');
+    await adminPage.goBack();
+    await adminPage.locator('#request-dialog[open]').waitFor();
+    const fromActivity = await readAfter(adminPage, () => adminPage.goBack());
+    assert.equal(searchTerm(fromActivity.response.request()), address);
+    assert.equal(fromActivity.query.has('reference'), false);
+    await assertPageState(adminPage, fromActivity.data, 2);
+    assert.deepEqual(fromActivity.data.items.map(item => item.id), original.items.map(item => item.id));
+    assert.equal(await adminPage.locator('#email-search').inputValue(), address);
+    await adminPage.locator('#operations-workflow-tab').click();
+    const fromWorkflow = await readAfter(adminPage, () => adminPage.goBack());
+    assert.equal(searchTerm(fromWorkflow.response.request()), address);
+    await assertPageState(adminPage, fromWorkflow.data, 2);
+    assert.deepEqual(fromWorkflow.data.items.map(item => item.id), original.items.map(item => item.id));
     report.races.privateSearchAndReturn = true;
 
     const extension = path.join(__dirname, 'native-zoom-extension');

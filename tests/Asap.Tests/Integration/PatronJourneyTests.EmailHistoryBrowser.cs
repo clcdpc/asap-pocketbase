@@ -131,6 +131,19 @@ public sealed partial class PatronJourneyTests
                 Assert.AreEqual(3, (await seed.Organizations.SingleAsync(row => row.Id == EmailHistoryOtherLibrary + 1)).OrganizationCodeId);
                 Assert.IsFalse(await seed.EmailOutbox.AnyAsync(row => baselineKeys.Contains(row.BusinessKey!)));
                 seed.EmailOutbox.AddRange(unrelated);
+                // A library admin may inspect the reason for a suppressed staff
+                // notification without seeing the super-admin's address or content.
+                string[] reasons = ["template_hidden", "template_blank", "template_unavailable",
+                    "notification_dependency_unavailable", "template_blank_private"];
+                var restricted = await seed.EmailOutbox.Where(item => item.OrganizationId == EmailHistoryLibrary &&
+                    item.DeliveryClass == "staff_authorization_sensitive" && item.Status == "suppressed" &&
+                    item.RecipientStaffUserId == superAdmin.Id && item.SuppressionReason == "recipient_domain_not_allowed")
+                    .OrderBy(item => item.Id).Take(reasons.Length).ToArrayAsync();
+                Assert.HasCount(reasons.Length, restricted);
+                for (var index = 0; index < reasons.Length; index++)
+                {
+                    restricted[index].SuppressionReason = reasons[index];
+                }
                 var messages = await seed.EmailOutbox.Where(item => item.OrganizationId == EmailHistoryLibrary &&
                     item.DeliveryClass == "business_event" && item.Status == "failed").OrderBy(item => item.Id).Take(28).ToArrayAsync();
                 Assert.HasCount(28, messages);
