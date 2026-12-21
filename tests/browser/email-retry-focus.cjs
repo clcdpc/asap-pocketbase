@@ -39,13 +39,84 @@ async function main() {
       await page.locator('#email-operations-table:not([aria-busy])').waitFor();
       await page.locator('#refresh-operations:not([disabled])').waitFor();
     };
+    const visibleFocus = locator => locator.evaluate(node => node === document.activeElement &&
+      node.matches(':focus-visible') && getComputedStyle(node).outlineStyle !== 'none' &&
+      parseFloat(getComputedStyle(node).outlineWidth) > 0);
+    async function beforeActivation(url, id, change) {
+      const held = Promise.withResolvers(), release = Promise.withResolvers();
+      releases.add(release.resolve);
+      // Keep this handler registered until fulfillment, including during list route changes.
+      const queue = '**/api/asap/staff/workflow/queues*';
+      await page.route(queue, async route => {
+        const response = await route.fetch();
+        held.resolve(response.status());
+        if (await release.promise) await route.fulfill({ response });
+      });
+      const initial = page.waitForResponse(list);
+      await page.goto(url);
+      assert.equal(await held.promise, 200);
+      const data = await (await initial).json(), listed = data.items.find(item => item.id === id);
+      assert.ok(listed.canRetry && listed.version);
+      const retry = page.locator(`[data-email-retry-id="${id}"]:enabled`);
+      await retry.waitFor();
+      assert.ok(await page.locator('#refresh-operations').isDisabled());
+      await page.locator(`[data-email-reference="${id}"]`).focus();
+      await page.keyboard.press('Tab');
+      assert.ok(await visibleFocus(retry));
+      const original = await retry.elementHandle();
+      const search = page.locator('#email-search'), scopeControl = page.locator('#email-view-scope');
+      let expected = retry;
+      if (change === 'away') {
+        await search.focus(); expected = search;
+      } else if (change === 'search' || change === 'scope') {
+        const read = page.waitForResponse(list);
+        expected = change === 'search' ? search : scopeControl;
+        await expected.focus();
+        if (change === 'search') await search.fill(id);
+        else await scopeControl.selectOption('system');
+        await read;
+      } else if (change !== 'same') {
+        // Re-read the same query with one authoritative result while the queue is pending.
+        const other = data.items.find(item => item.canRetry && item.id !== id);
+        const row = change === 'replaced' ? other : change === 'version'
+          ? { ...listed, version: '//////////8=' } : { ...listed, canRetry: false };
+        await page.route('**/api/asap/staff/email-operations?*', route =>
+          route.fulfill({ json: { ...data, count: 1, items: [row] } }), { times: 1 });
+        const read = page.waitForResponse(list);
+        await page.locator('#email-filters').evaluate(form => form.requestSubmit());
+        await read;
+        expected = page.locator('#email-operations-table');
+      }
+      await page.locator('#email-operations-table:not([aria-busy])').waitFor();
+      assert.equal(report.writes.length, 0);
+      release.resolve(true); releases.delete(release.resolve);
+      await settled();
+      await page.unroute(queue);
+      const replaced = !await original.evaluate(node => node.isConnected);
+      await original.dispose();
+      if (change === 'same' || change === 'version') assert.ok(await retry.isEnabled());
+      if (change === 'replaced') assert.ok(await page.locator('#email-operations-table tbody button').isEnabled());
+      if (change === 'revoked') assert.ok(await page.locator(`[data-email-reference="${id}"]`).isVisible());
+      if (change === 'replaced' || change === 'revoked') assert.equal(await retry.count(), 0);
+      assert.equal(report.writes.length, 0);
+      assert.ok(await visibleFocus(expected), `${change}: focus landed on ${await page.evaluate(() =>
+        document.activeElement.tagName)} after queue completion (button replaced: ${replaced})`);
+      return listed;
+    }
     for (const [index, movement] of movements.entries()) {
       const id = ids[index], url = new URL('/staff/', origin);
       for (const [key, value] of Object.entries({ stage: 'operations', opSection: 'email', emailScope: scope,
         emailStatus: 'failed', emailTestScope: '1' })) url.searchParams.set(key, value);
-      const initial = page.waitForResponse(list);
-      await page.goto(url.toString(), { waitUntil: 'networkidle' }); await settled();
-      const listed = (await (await initial).json()).items.find(item => item.id === id);
+      let listed;
+      if (index === 0) {
+        for (const change of ['away', 'search', 'scope', 'version', 'replaced', 'revoked', 'same']) {
+          listed = await beforeActivation(url.toString(), id, change);
+        }
+      } else {
+        const initial = page.waitForResponse(list);
+        await page.goto(url.toString(), { waitUntil: 'networkidle' }); await settled();
+        listed = (await (await initial).json()).items.find(item => item.id === id);
+      }
       const row = page.locator('#email-operations-table tbody tr').filter({ has: page.getByText(id, { exact: true }) });
       const retry = row.getByRole('button', { name: 'Retry', exact: true });
       assert.equal(await retry.count(), 1, `${movement}: the real SQL row has certified retry permission`);
@@ -65,7 +136,8 @@ async function main() {
         began(); await gate;
         try { await route.fulfill({ response }); } catch { /* Test teardown may close a failed scenario. */ }
       });
-      await retry.focus(); await retry.press('Enter');
+      if (index !== 0) await retry.focus();
+      await page.keyboard.press('Enter');
       await Promise.race([started, new Promise((_, reject) => {
         const timeout = setTimeout(() => reject(new Error(`${movement}: actual retry never reached the persisted boundary`)), 10000);
         started.finally(() => clearTimeout(timeout));
