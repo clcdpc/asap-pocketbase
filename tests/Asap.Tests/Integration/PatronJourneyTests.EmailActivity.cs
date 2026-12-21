@@ -1151,11 +1151,22 @@ public sealed partial class PatronJourneyTests
         var title = $"Email Activity lifecycle {Guid.NewGuid():N}";
         var accepted = await CreatePostCommitSuggestionService(patron.Provider, new RecordingOutboxDispatcher()).CreateForStaffAsync(
             await ReadConfiguredSuperAdminAsync(), 2, ActivitySuggestion(patron.Barcode, title, true), CancellationToken.None);
-        await using var context = await ActivityContexts().CreateDbContextAsync();
-        var outbox = await context.EmailOutbox.AsNoTracking().SingleAsync(item =>
-            item.TitleRequestId == accepted.Id && item.MessageKind == "confirmation");
-        Assert.AreEqual("pending", outbox.Status);
-        return (accepted.Id, outbox.Id, title);
+        try
+        {
+            await using var context = await ActivityContexts().CreateDbContextAsync(TestContext.CancellationToken);
+            var outbox = await context.EmailOutbox.AsNoTracking().SingleAsync(item =>
+                item.TitleRequestId == accepted.Id && item.MessageKind == "confirmation", TestContext.CancellationToken);
+            Assert.AreEqual("pending", outbox.Status);
+            return (accepted.Id, outbox.Id, title);
+        }
+        catch
+        {
+            // The caller cannot own cleanup until it receives the committed request ID.
+            await using var cleanup = await ActivityContexts().CreateDbContextAsync();
+            await DeleteOwnedEmailFixtureAsync(cleanup, cleanup.EmailOutbox.Where(item => item.TitleRequestId == accepted.Id));
+            await DeleteRequestAsync(accepted.Id);
+            throw;
+        }
     }
 
     private async Task<List<EmailDeliveryEvent>> ActivityEventsAsync(long id)
