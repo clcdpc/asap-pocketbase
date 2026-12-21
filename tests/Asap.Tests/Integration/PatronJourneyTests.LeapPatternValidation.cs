@@ -52,6 +52,8 @@ public sealed partial class PatronJourneyTests
                 ("leapBibUrlPattern", "https://leap\uFF20.example.test/#bib/{{bibid}}"),
                 ("leapBibUrlPattern", "https://leap\uFF0F.example.test/#bib/{{bibid}}"),
                 ("leapBibUrlPattern", "https://[::1]x/#bib/{{bibid}}"),
+                ("leapBibUrlPattern", "https://[::ffff:192.0.2.012]/#bib/{{bibid}}"),
+                ("leapBibUrlPattern", "https://[::ffff:192.0.2.09]/#bib/{{bibid}}"),
                 ("leapPatronUrlPattern", "https://leap.example.org/{{bibid}}"),
                 ("leapPatronUrlPattern", "data:text/plain,{{patron-id}}"),
                 ("leapPatronUrlPattern", "https://{{patron-id}}" + "\r\n" + "bad")
@@ -81,6 +83,8 @@ public sealed partial class PatronJourneyTests
             {
                 (" https://leap.example.org/#bib/{{bibid}}/{{bibid}} ", "http://leap.example.org/#patron/{{patron-id}}"),
                 ("http://leap.example.org/{{bibid}}", "https://leap.example.org/{{patronId}}/{{patronId}}"),
+                ("https://[::ffff:192.0.2.12]:8443/#bib/{{bibid}}", null),
+                ("https://[2001:db8::0001]/#bib/{{bibid}}", null),
                 ("", "   "), (null, null)
             })
             {

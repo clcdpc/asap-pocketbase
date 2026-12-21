@@ -41,7 +41,17 @@ public sealed partial record StaffSearchProvider(string Key, string Label, strin
             return null;
         }
         var template = pattern;
-        if (host.ValueSpan[0] != '[')
+        if (host.ValueSpan[0] == '[')
+        {
+            // Uri reads padded embedded IPv4 octets as decimal. Browsers can read them
+            // as octal or reject them, so require the dotted tail to round-trip exactly.
+            var tail = host.ValueSpan[(host.ValueSpan.LastIndexOf(':') + 1)..^1];
+            if (tail.Contains('.') && (!IPAddress.TryParse(tail, out var ipv4) || !tail.SequenceEqual(ipv4.ToString())))
+            {
+                return null;
+            }
+        }
+        else
         {
             try
             {

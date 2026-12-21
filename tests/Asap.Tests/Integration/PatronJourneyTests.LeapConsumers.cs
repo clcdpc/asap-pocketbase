@@ -91,10 +91,12 @@ public sealed partial class PatronJourneyTests
             await CheckBrowserAsync("valid");
 
             var token = TestContext.CancellationToken;
-            // URL parsers differ on malformed Punycode. Start with the stored pattern so the
+            // URL parsers differ on malformed hosts. Start with the stored pattern so the
             // browser consumes real staff projections for the same trusted records as above.
             const string malformedIdn = "https://xn--abc.test/#bib/{{bibid}}";
+            const string ambiguousIp = "https://[::ffff:192.0.2.012]/#bib/{{bibid}}";
             foreach (var historical in new[] { malformedIdn, "https://leap..example.test/#bib/{{bibid}}", "https://leap.０/#bib/{{bibid}}",
+                ambiguousIp, "https://[::ffff:192.0.2.09]/#bib/{{bibid}}",
                 "https://leap\u200E.example.test/#bib/{{bibid}}", "https://leap\uFF20.example.test/#bib/{{bibid}}" })
             {
                 system.LeapBibUrlPattern = historical;
@@ -113,9 +115,9 @@ public sealed partial class PatronJourneyTests
                     "Test", "Record: {{leapBibUrl}}\nKeep");
                 Assert.AreEqual("Keep", preview.BodyText);
                 Assert.AreEqual(historical, (await setup.SystemSettings.AsNoTracking().SingleAsync(token)).LeapBibUrlPattern);
-                if (historical == malformedIdn)
+                if (historical is malformedIdn or ambiguousIp)
                 {
-                    await CheckBrowserAsync("malformed-idn");
+                    await CheckBrowserAsync(historical == malformedIdn ? "malformed-idn" : "ambiguous-ip");
                 }
             }
         }

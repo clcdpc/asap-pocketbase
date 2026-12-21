@@ -42,7 +42,7 @@ const [baseURL, artifacts, staffId, tenantId, email, requestId, unverifiedReques
     await page.goto(`${baseURL}/staff/?stage=pending_hold&scope=2`);
     const titleRow = page.locator('#request-grid tr').filter({ has: page.locator(`a[data-request-id="${requestId}"]`) });
     const copyRow = page.locator('#additional-copy-grid tr').filter({ has: page.locator(`button[data-copy-id="${copyId}"]`) });
-    if (scenario === 'malformed-idn') {
+    if (scenario === 'malformed-idn' || scenario === 'ambiguous-ip') {
       await checkAnchor(titleRow.locator('a[href*="#patron/"]'), patron);
       assert.equal(await titleRow.locator('.request-bib-link').count(), 0);
       const configuration = page.waitForResponse(response =>
@@ -52,7 +52,7 @@ const [baseURL, artifacts, staffId, tenantId, email, requestId, unverifiedReques
       await page.locator('#request-dialog[open] .polaris-edit-tools').waitFor();
       assert.equal(await page.locator(`#request-${requestId}-bib-id`).inputValue(), '9001');
       assert.equal(await page.locator('#request-dialog a[href*="#bib/"], a[href*="xn--abc.test"]').count(), 0);
-      await scan('malformed-idn-editor');
+      await scan(`${scenario}-editor`);
       await page.keyboard.press('Escape');
       await page.locator('[data-view="additional-copies"]').click();
       await copyRow.waitFor();
@@ -61,9 +61,9 @@ const [baseURL, artifacts, staffId, tenantId, email, requestId, unverifiedReques
       await copyRow.locator('button.grid-open').click();
       await page.locator('#request-dialog[open] dd').filter({ hasText: '9001' }).waitFor();
       assert.equal(await page.locator('#request-dialog dd a[href*="#bib/"], a[href*="xn--abc.test"]').count(), 0);
-      await scan('malformed-idn-copy');
+      await scan(`${scenario}-copy`);
       assert.deepEqual(report.externalRequests, []); assert.deepEqual(report.errors, []);
-      await fs.writeFile(path.join(artifacts, 'malformed-idn-results.json'), JSON.stringify(report, null, 2));
+      await fs.writeFile(path.join(artifacts, `${scenario}-results.json`), JSON.stringify(report, null, 2));
       await context.close();
       return;
     }
