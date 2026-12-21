@@ -66,8 +66,8 @@ export function requestedOperationalScopeFromUrl(href) {
   return readUrl(href).searchParams.get('scope') || '';
 }
 
-const emailFields = ['search', 'status', 'type', 'from', 'through', 'sort', 'page', 'reference'];
-const operationsParameters = ['opSection', 'runScope', 'emailScope', 'emailTestScope', ...emailFields.map(field => `email${field[0].toUpperCase()}${field.slice(1)}`), 'auditScope', 'auditSearch', 'auditCategory', 'auditFrom', 'auditThrough', 'auditActor', 'auditSort', 'auditPage'];
+const emailFields = ['status', 'type', 'from', 'through', 'sort', 'page', 'reference'];
+const operationsParameters = ['opSection', 'runScope', 'emailScope', 'emailTestScope', 'emailSearch', ...emailFields.map(field => `email${field[0].toUpperCase()}${field.slice(1)}`), 'auditScope', 'auditSearch', 'auditCategory', 'auditFrom', 'auditThrough', 'auditActor', 'auditSort', 'auditPage'];
 
 export function requestedOperationsContextFromUrl(href) {
   const params = readUrl(href).searchParams;

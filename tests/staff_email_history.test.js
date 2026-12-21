@@ -7,10 +7,401 @@ const row = id => ({ id, organizationId: 2, status: 'failed', deliveryClass: 'bu
   lastErrorCode: 'mail_not_configured',
   createdUtc: '2026-11-01T06:30:00.1234567Z', canRetry: true, version: 'AAAAAAAAAAE=' });
 const page = (url, items, extra = {}) => emailHistoryPage({ items, libraries, ...extra }, url);
+const message = (operation, preview) => ({ operation, preview, subject: 'Recorded', fromAddress: 'sender@example.org',
+  fromName: null, providerMessageId: null, lastAttemptUtc: null, nextAttemptUtc: null, suppressedUtc: null,
+  deliveredUtc: null, incompleteHistory: true });
 const pageOf25 = url => page(url, Array.from({ length: 25 }, (_, i) =>
   row(String(25 * Number(new URL(url, 'https://localhost').searchParams.get('page')) + 24 - i))), { count: 60 });
 
 (async () => {
+  await fixture(async ({ load, get, dom }) => {
+    const { createSessionIdentity } = await load('session-identity');
+    const { createEmailHistory } = await load('email-history');
+    const { createRouter } = await load('router');
+    const router = createRouter();
+    dom.window.history.replaceState({ asapStaff: { session: 'session', index: 2 } }, '');
+    router.start(() => {});
+    const identity = createSessionIdentity(), owner = identity.accept(staff()), requests = [], retries = [];
+    const history = createEmailHistory({ root: get('#operations-view'), sessionIdentity: identity, currentEntry: router.currentEntry,
+      onRetry: item => retries.push([item.id, item.version]),
+      onOpenRequest: () => history.deactivate(),
+      request: (url, options) => new Promise(resolve => requests.push({ url, options, resolve })) });
+    history.setStaff(owner); history.activate();
+    const search = value => {
+      get('#email-search').value = value;
+      get('#email-search').dispatchEvent(new dom.window.Event('input'));
+      return history.refresh();
+    };
+    const first = search('earlier@example.org'), second = search('later@example.org');
+    assert.ok(requests[0].options.signal.aborted);
+    assert.equal(requests[1].options.method, 'POST');
+    assert.match(requests[1].url, /^\/api\/asap\/staff\/email-operations\/search\?/);
+    assert.doesNotMatch(requests[1].url, /earlier|later|search=/);
+    assert.deepEqual(requests[1].options.body, { search: 'later@example.org' });
+    assert.doesNotMatch(JSON.stringify(history.route()), /earlier|later/);
+    const current = { ...row('9007199254740995'), intendedRecipient: 'later@example.org', recipientRestricted: false, attemptCount: 1,
+      scopeName: 'Library Two', notificationLabel: 'Patron confirmation', requestId: '9007199254740999' };
+    const old = { ...current, id: '9007199254740993', intendedRecipient: 'earlier@example.org', version: 'AAAAAAAAAAI=' };
+    requests[1].resolve(page(requests[1].url, [current])); assert.equal(await second, true);
+    get('#email-operations-table [data-email-reference]').click();
+    const detail = requests[2];
+    assert.match(detail.url, /9007199254740995\/detail\?scope=all$/);
+    assert.equal(get('#email-detail').open, true);
+    get('#email-detail-close').click();
+    assert.equal(detail.options.signal.aborted, true);
+    assert.equal(dom.window.document.activeElement, get('#email-operations-table [data-email-reference]'));
+    const third = search('earlier@example.org');
+    requests[3].resolve(page(requests[3].url, [old])); await third;
+    get('#email-operations-table [data-email-reference]').click();
+    requests[4].resolve(message(current, 'Wrong message'));
+    detail.resolve(message(current, 'Late message'));
+    requests[0].resolve(page(requests[0].url, [{ ...old, id: '37', version: 'AAAAAAAAAAM=' }])); await first; await settle();
+    assert.match(get('#email-detail').textContent, /unavailable|unreadable/i);
+    assert.doesNotMatch(get('#email-detail').textContent, /Wrong message|Late message|later@example/);
+    get('#email-detail-close').click();
+    get('#email-operations-table [data-email-retry-id]').click();
+    assert.deepEqual(retries, [[old.id, old.version]]);
+    get('#email-operations-table [data-email-reference]').click();
+    requests[5].resolve(message(old, 'Stored body')); await settle();
+    assert.equal(get('#email-detail-content a').textContent, 'Open request #9007199254740999');
+    assert.match(get('#email-detail-content').textContent, /Stored body/);
+    get('#email-detail-close').click();
+    get('#email-operations-table [data-email-reference]').click();
+    requests[6].resolve(message({ ...old, version: 'AAAAAAAAAAM=', canRetry: false }, 'New version')); await settle();
+    assert.equal(get('#email-detail').open, false);
+    assert.equal(get('#email-operations-table [data-email-retry-id]'), null, 'A newer detail retires stale retry authority');
+    assert.doesNotMatch(get('#email-detail-content').textContent, /Stored body|New version/);
+    const recent = search('later@example.org');
+    requests[7].resolve(page(requests[7].url, [current])); await recent;
+    get('#email-operations-table [data-email-reference]').click();
+    requests[8].resolve(message(current, 'Recorded')); await settle();
+    get('#email-detail-content a').click(); await settle();
+    history.activate(); history.setRoute(history.route(), { restore: true });
+    assert.equal(get('#email-search').value, 'later@example.org');
+    get('#email-search').value = 'edited@example.org';
+    get('#email-search').dispatchEvent(new dom.window.Event('input'));
+    history.deactivate(); history.activate(); history.setRoute(history.route(), { restore: true });
+    assert.equal(get('#email-search').value, 'edited@example.org', 'Forward and Back cannot resurrect the previous private search');
+    dom.window.history.replaceState({ asapStaff: { session: 'other', index: 2 } }, '');
+    history.setRoute(history.route(), { restore: true });
+    assert.equal(get('#email-search').value, '', 'Other history entries never acquire the private search');
+    history.dispose(); router.dispose();
+  });
+  await fixture(async ({ load, get, dom }) => {
+    const { createSessionIdentity } = await load('session-identity');
+    const { createRouter } = await load('router');
+    const { createNavigationController } = await load('navigation');
+    const { createOperationsController } = await load('operations-controller');
+    const identity = createSessionIdentity(), router = createRouter(), reads = [], writes = [];
+    const detailReads = [];
+    let heldList;
+    const admin = { ...staff(), role: 'admin', organizationId: 2 };
+    const first = 'alpha@example.org', second = 'beta@example.org';
+    const rows = [first, second].map((intendedRecipient, index) => ({
+      ...row(index ? '29' : '31'), version: index ? 'AAAAAAAAAAI=' : 'AAAAAAAAAAE=',
+      scopeName: 'Library Two', intendedRecipient, recipientRestricted: false, requestId: '11',
+      notificationLabel: 'Patron confirmation', attemptCount: 1, deliveryMode: 'unknown',
+      typeLabel: 'Business event', detailLabel: 'Email transport not configured',
+      detailLabels: ['Email transport not configured'], organizationVersion: 'AAAAAAAAAAM=',
+      recipientAddressKind: null, suppressionReason: null, sentUtc: null
+    }));
+    const controller = createOperationsController({ root: get('#operations-view'), sessionIdentity: identity,
+      currentEntry: router.currentEntry, onRouteChange: router.pushOperationsRoute,
+      announce() {}, onScopeChange() {}, onReceipt() {}, clearReceipt() {},
+      request: async (path, init = {}) => {
+        const url = new URL(path, dom.window.location.origin);
+        const search = init.method === 'POST' && path.startsWith('/api/asap/staff/email-operations/search?');
+        if (search || (init.method || 'GET') === 'GET' && url.pathname === '/api/asap/staff/email-operations') {
+          const scope = url.searchParams.get('scope'), term = search ? init.body.search : '';
+          const reference = url.searchParams.get('reference');
+          reads.push({ scope, term });
+          const actor = identity.actor();
+          if (heldList && term === heldList.term) {
+            heldList.signal = init.signal;
+            await heldList.promise;
+          }
+          return page(path, rows.filter(item => (scope === 'all' || item.organizationId === Number(scope)) &&
+            (!reference || item.id === reference) &&
+            (!term || [item.id, item.intendedRecipient].includes(term))), {
+            libraries: libraries.filter(item => actor.role === 'super_admin' || item.id === actor.organizationId)
+          });
+        }
+        if (init.method === 'POST' && url.pathname.endsWith('/retry')) {
+          init.beforeDispatch();
+          writes.push([path, init.body]);
+          throw Object.assign(new Error('Already changed'), { status: 409, response: { code: 'stale_version', data: null } });
+        }
+        if (init.method && init.method !== 'GET') { writes.push(path); throw new Error('Unexpected mutation'); }
+        if (url.pathname.endsWith('/detail')) {
+          detailReads.push(path);
+          const id = url.pathname.split('/').at(-2);
+          return message(rows.find(item => item.id === id), `Retained ${id}`);
+        }
+        if (url.pathname.endsWith('/workflow/queues')) return queuePage(path);
+        if (url.pathname.endsWith('/organizations')) return { data: organizationCatalog(libraries) };
+        if (url.pathname.endsWith('/test-context')) return { code: 'ok', data: {
+          organizationId: Number(url.searchParams.get('organizationId')), scopeName: 'Saved context',
+          deliveryMode: 'postmark', state: 'ready', configurationVersion: 'A'.repeat(64) } };
+        throw new Error('Unexpected request');
+      } });
+    let preparing, detail;
+    const presented = [];
+    const navigation = createNavigationController({ router, sessionIdentity: identity,
+      getFeatures: () => [{ key: 'operations', inspectDeparture: controller.inspectDeparture }],
+      announce() {}, present() {}, closeTransient() {}, onContextChanged() {}, onInvalidate: controller.invalidate,
+      views: { profile: {}, queue: {
+        prepareDetail(id) { preparing.resolve(id); return detail.promise; },
+        prepare: async () => ({ scope: '2', isCurrent: () => true, accept() {} }),
+        presentDetail: target => presented.push(target.request.id)
+      }, operations: {
+        activate: () => controller.activate(router.requested().stage === 'operations' ? router.requested().operations : undefined),
+        deactivate: controller.deactivate, currentRoute: controller.currentRoute,
+        refresh: controller.refresh, refreshOnEntry: controller.refreshOnEntry
+      } }
+    });
+    const { history } = dom.window, input = get('#email-search');
+    history.replaceState(null, '', '/staff/?stage=operations&opSection=email&emailScope=2');
+    let traversed;
+    const activate = async () => assert.equal(await navigation.navigateFromUrl(), true);
+    router.start(() => traversed(navigation.navigateFromUrl()));
+    controller.setStaff(identity.accept(admin)); await activate();
+    const traverse = delta => new Promise((resolve, reject) => {
+      const timeout = setTimeout(() => reject(new Error('Operations history traversal did not occur')), 3000);
+      traversed = activation => { clearTimeout(timeout); resolve(activation); };
+      history.go(delta);
+    });
+    const visit = async delta => {
+      assert.equal(await traverse(delta), true);
+      assert.doesNotMatch(JSON.stringify([dom.window.location.href, history.state, dom.window.sessionStorage,
+        dom.window.localStorage, controller.currentRoute()]), /alpha|beta|emailSearch/);
+      return [input.value, reads.at(-1).term,
+        [...get('#email-operations-table').querySelectorAll('[data-email-retry-id]')].map(button => button.dataset.emailRetryId)];
+    };
+    const type = value => {
+      input.value = value;
+      input.dispatchEvent(new dom.window.Event('input'));
+    };
+    const workflow = () => get('#operations-workflow-tab').click();
+    const email = () => get('#operations-email-tab').click();
+    const waitForReturn = () => new Promise((resolve, reject) => {
+      const timeout = setTimeout(() => reject(new Error('Rejected traversal did not return to Email')), 3000);
+      dom.window.addEventListener('popstate', () => { clearTimeout(timeout); resolve(); }, { once: true });
+    });
+
+    // The browser moves before the title read settles. A replacement belongs
+    // to the mounted Email entry. A new tab push supersedes the traversal.
+    for (const outcome of ['rejected', 'back', 'workflow']) {
+      type(first); await controller.refresh();
+      router.pushRequest('11', 'suggestion', { scope: '2' }); router.remember();
+      assert.deepEqual(await visit(-1), [first, first, ['31']]);
+      preparing = Promise.withResolvers(); detail = Promise.withResolvers();
+      const forward = traverse(1);
+      assert.equal(await Promise.race([preparing.promise, forward]), '11');
+      const waiting = dom.window.location.href, marker = history.state.asapStaff;
+      assert.ok(marker.detailOrigin);
+      type(second);
+      const sort = get('#email-sort');
+      sort.value = 'oldest'; sort.dispatchEvent(new dom.window.Event('change')); await settle();
+      assert.equal(get('[data-email-reference]').dataset.emailReference, '29');
+      assert.equal(dom.window.location.href, waiting);
+      assert.deepEqual(history.state.asapStaff, marker);
+      assert.doesNotMatch(JSON.stringify([router.snapshot(), history.state, dom.window.sessionStorage,
+        dom.window.localStorage]), /alpha|beta|emailSearch/);
+      const restored = outcome === 'rejected' ? waitForReturn() : null;
+      if (outcome === 'back') assert.deepEqual(await visit(-1), [second, second, ['29']]);
+      if (outcome === 'workflow') workflow();
+      detail.resolve(outcome === 'rejected' ? null : {
+        request: { id: '11', status: 'suggestion', libraryOrgId: 2 }, isCurrent: () => true
+      });
+      assert.equal(await forward, false);
+      await restored;
+      assert.equal(router.busy(), false);
+      assert.deepEqual(presented, [], 'A superseded or rejected request cannot open');
+      if (outcome === 'workflow') {
+        assert.equal(router.requested().operations.section, 'workflow');
+        assert.deepEqual(await visit(-2), [second, second, ['29']]);
+      }
+      assert.equal(router.requested().operations.section, 'email');
+      assert.equal(router.requested().operations.email.sort, 'oldest');
+      assert.equal(router.snapshot().href, dom.window.location.href);
+      assert.equal(input.value, second);
+      assert.deepEqual(reads.at(-1), { scope: '2', term: second });
+      assert.equal(get('[data-email-reference]').dataset.emailReference, '29');
+      sort.value = 'newest'; sort.dispatchEvent(new dom.window.Event('change')); await settle();
+    }
+
+    // Back can displace the mounted Email entry when a section push wins.
+    // Exercise both completion orders and an older search arriving after an edit.
+    const submit = async term => {
+      type(term);
+      get('#email-filters').dispatchEvent(new dom.window.Event('submit', { bubbles: true, cancelable: true }));
+      await settle();
+    };
+    const table = get('#email-operations-table');
+    const assertLoading = () => {
+      assert.equal(table.getAttribute('aria-busy'), 'true');
+      assert.match(get('#email-history-status').textContent, /Loading email history/);
+      assert.equal(get('#email-count').textContent, '');
+      assert.equal(table.querySelector('[data-email-reference], [data-email-retry-id]'), null);
+    };
+    const title = { request: { id: '11', status: 'suggestion', libraryOrgId: 2 }, isCurrent: () => true };
+    const fromActivity = async () => {
+      router.pushRequest('11', 'suggestion', { scope: '2' }); router.remember();
+      detail = Promise.withResolvers(); detail.resolve(title);
+      await activate();
+      assert.equal(navigation.context().activeView, 'queue');
+      assert.ok(await navigation.switchView('operations'));
+      assert.ok(await controller.openEmailReference({ operationReference: '31', operationsScope: '2' }));
+      get('#email-reference-clear').click(); await settle();
+    };
+    for (const { term, viaWorkflow, pending, replacement, ids } of [
+      { term: '31', ids: ['31'] },
+      { term: second, viaWorkflow: true, ids: ['29'] },
+      { term: first, pending: true, ids: ['31'] },
+      { term: '29', viaWorkflow: true, pending: true, ids: ['29'] },
+      { term: first, viaWorkflow: true, pending: true, replacement: '29', ids: ['29'] },
+      { term: '29', pending: true, replacement: '', ids: ['31', '29'] },
+      { term: '31', viaWorkflow: true, replacement: 'missing@example.org', ids: [] }
+    ]) {
+      await fromActivity();
+      const priorRetry = get('[data-email-retry-id="31"]'), priorLink = get('[data-email-reference="31"]');
+      heldList = pending ? { ...Promise.withResolvers(), term } : null;
+      await submit(term);
+      if (pending) assertLoading();
+      const opened = presented.length;
+      preparing = Promise.withResolvers(); detail = Promise.withResolvers();
+      const back = traverse(-1);
+      assert.equal(await Promise.race([preparing.promise, back]), '11');
+      assert.equal(router.requested().requestId, '11');
+      if (replacement !== undefined) await submit(replacement);
+      const current = replacement ?? term;
+      const readCount = reads.length;
+      if (viaWorkflow) workflow();
+      email();
+      assert.equal(input.value, current);
+      assert.equal(router.requested().operations.section, 'email');
+      if (pending) {
+        assert.equal(heldList.signal.aborted, replacement !== undefined);
+        if (replacement === undefined) assertLoading();
+        if (viaWorkflow) { heldList.resolve(); await settle(); }
+      }
+      detail.resolve(title);
+      assert.equal(await back, false);
+      heldList?.resolve(); await settle();
+      heldList = null;
+      assert.equal(presented.length, opened);
+      assert.equal(navigation.context().activeView, 'operations');
+      assert.equal(router.snapshot().href, dom.window.location.href);
+      assert.equal(reads.length, readCount);
+      assert.deepEqual(reads.at(-1), { scope: '2', term: current });
+      assert.equal(input.value, current);
+      assert.equal(table.hasAttribute('aria-busy'), false);
+      assert.equal(get('#email-history-status').textContent, '');
+      assert.equal(get('#email-count').textContent, `${ids.length} matching ${ids.length === 1 ? 'operation' : 'operations'}`);
+      assert.deepEqual([...table.querySelectorAll('[data-email-reference]')].map(node => node.dataset.emailReference), ids);
+      assert.deepEqual([...table.querySelectorAll('[data-email-retry-id]:enabled')].map(node => node.dataset.emailRetryId), ids);
+      assert.doesNotMatch(JSON.stringify([router.snapshot(), history.state, controller.currentRoute(),
+        dom.window.sessionStorage, dom.window.localStorage]), /alpha|beta|missing@example|emailSearch/);
+      priorRetry.click(); priorLink.click(); await settle();
+      assert.deepEqual(writes, []); assert.deepEqual(detailReads, []);
+      if (!ids.length) continue;
+      const id = ids[0], link = get('[data-email-reference]');
+      link.click(); await settle();
+      assert.deepEqual(detailReads.splice(0), [`/api/asap/staff/email-operations/${id}/detail?scope=2`]);
+      assert.equal(get('#email-detail').open, true);
+      assert.match(get('#email-detail-content').textContent, new RegExp(`Retained ${id}`));
+      get('#email-detail-close').click();
+      assert.equal(dom.window.document.activeElement, link);
+      get('[data-email-retry-id]').click(); await settle();
+      assert.deepEqual(writes.splice(0), [[`/api/asap/staff/email-operations/${id}/retry`,
+        { version: id === '31' ? 'AAAAAAAAAAE=' : 'AAAAAAAAAAI=' }]]);
+    }
+    // Refreshing the active main view makes no push. It must not bind later
+    // edits to the request at the browser's provisional position.
+    await fromActivity();
+    await submit('31');
+    preparing = Promise.withResolvers(); detail = Promise.withResolvers();
+    const pendingBack = traverse(-1);
+    assert.equal(await Promise.race([preparing.promise, pendingBack]), '11');
+    assert.ok(await navigation.switchView('operations'));
+    const returned = waitForReturn();
+    detail.resolve(title);
+    assert.equal(await pendingBack, false);
+    await returned;
+    assert.equal(input.value, '31');
+    await submit('29');
+    assert.equal(await traverse(-1), true);
+    assert.deepEqual(await visit(1), ['29', '29', ['29']]);
+    assert.deepEqual(writes, []);
+
+    type('31'); await controller.refresh();
+    workflow();
+    const fromWorkflow = await visit(-1);
+    type(first); await controller.refresh();
+    const stale = get('[data-email-retry-id="31"]');
+    workflow(); email();
+    type(second); await controller.refresh();
+    const older = await visit(-2);
+    const newer = await visit(2);
+    stale.click();
+    get('#email-clear').click(); await settle();
+    const earlierAfterClear = await visit(-2);
+    const cleared = await visit(2);
+    type(second); await controller.refresh();
+    await visit(-2);
+    // Reuse both forward positions with new pushes. Capture the pending input
+    // before its first read, and return to a new entry with no explicit edits.
+    type('31'); workflow(); email();
+    const branchStart = await visit(-2);
+    const branchEnd = await visit(2);
+    assert.deepEqual({ fromWorkflow, older, newer, earlierAfterClear, cleared, branchStart, branchEnd }, {
+      fromWorkflow: ['31', '31', ['31']], older: [first, first, ['31']], newer: [second, second, ['29']],
+      earlierAfterClear: [first, first, ['31']], cleared: ['', '', ['31', '29']],
+      branchStart: ['31', '31', ['31']], branchEnd: ['31', '31', ['31']]
+    });
+    assert.deepEqual(writes, []);
+    // Returning via the main view tabs keeps live filters, but going Back
+    // first and then pushing discards the former Operations entry entirely.
+    assert.equal(await navigation.switchView('profile'), true);
+    assert.equal(input.value, '', 'A hidden main view keeps no private search in its controls');
+    assert.equal(await navigation.switchView('operations'), true); await settle();
+    assert.equal(input.value, '31');
+    type(second); await controller.refresh();
+    await visit(-1);
+    assert.equal(navigation.context().activeView, 'profile');
+    assert.equal(await navigation.switchView('operations'), true); await settle();
+    assert.equal(input.value, '');
+    assert.deepEqual(reads.at(-1), { scope: '2', term: '' }, 'A fresh push cannot resend the discarded entry’s private term');
+    controller.signedOut(); identity.clear();
+    controller.setStaff(identity.accept(admin));
+    assert.deepEqual(await visit(-2), ['', '', ['31', '29']], 'Reauthentication retires every saved search');
+    type(first); await controller.refresh();
+    controller.setStaff(identity.accept({ ...admin, id: '8' }));
+    await activate();
+    assert.equal(input.value, '', 'Another actor in the same library cannot inherit a search');
+    type(first); await controller.refresh();
+    controller.setStaff(identity.accept({ ...admin, id: '8', organizationId: 3 }));
+    await activate();
+    assert.equal(input.value, '', 'Reassigned staff cannot inherit their former library search');
+    assert.deepEqual(reads.at(-1), { scope: '3', term: '' });
+    controller.setStaff(identity.accept(staff()));
+    await activate();
+    assert.equal(controller.currentRoute().email.scope, '3');
+    type(first);
+    await activate();
+    assert.equal(input.value, first, 'Restoring the same scope preserves the pending search');
+    assert.deepEqual(reads.at(-1), { scope: '3', term: first });
+    assert.equal(get('#email-count').textContent, '0 matching operations');
+    router.pushOperationsRoute({ section: 'email', email: { scope: '2' } }, { replace: true });
+    await activate();
+    assert.equal(input.value, '', 'A restored route in another scope cannot inherit the term');
+    assert.deepEqual(reads.at(-1), { scope: '2', term: '' });
+    assert.equal(get('#email-count').textContent, '2 matching operations');
+    type(second);
+    controller.dispose(); navigation.dispose();
+    assert.equal(input.value, '', 'Disposal removes even an unsent private search');
+    assert.deepEqual(writes, []);
+  });
   await fixture(async ({ load }) => {
     const { requireEmailHistoryPage } = await load('email-history');
     const data = { scope: '2', page: 1, pageSize: 25, count: 1, items: [row('71')] };
@@ -101,8 +492,8 @@ const pageOf25 = url => page(url, Array.from({ length: 25 }, (_, i) =>
     const cancelled = { id: '9007199254740993', organizationId: 2, status: 'pending', attemptCount: 0,
       lastErrorCode: 'pre_send_cancelled', detailLabel: 'Pre-send cancelled; send not started',
       deliveryClass: 'business_event', typeLabel: 'Business event', canRetry: false, createdUtc: '2026-11-01T06:30:00Z' };
-    const history = createEmailHistory({ root: get('#operations-view'), sessionIdentity: identity, request: async url => {
-      assert.equal(new URL(url, 'https://localhost').searchParams.get('search'), 'pre_send_cancelled');
+    const history = createEmailHistory({ root: get('#operations-view'), sessionIdentity: identity, request: async (url, options) => {
+      assert.equal(options.body.search, 'pre_send_cancelled');
       return page(url, [cancelled]);
     } });
     history.setStaff(owner); history.activate(); history.setRoute({ search: 'pre_send_cancelled' }); await history.refresh();
@@ -123,8 +514,8 @@ const pageOf25 = url => page(url, Array.from({ length: 25 }, (_, i) =>
       onRouteChange: () => routes.push(history.route()), onRetry: value => retries.push(value), request: async (url, init) => {
         reads.push({ url: new URL(url, 'https://localhost'), init });
         const query = reads.at(-1).url.searchParams;
-        if (query.get('search') === 'missing') return page(url, [], { page: 1 });
-        if (query.get('search') === 'failure') throw new Error('History dependency failed');
+        if (init.body?.search === 'missing') return page(url, [], { page: 1 });
+        if (init.body?.search === 'failure') throw new Error('History dependency failed');
         if (query.get('reference') || query.get('scope') === 'system') return page(url, [], { page: 1 });
         const accepted = Math.min(Number(query.get('page')), 3);
         return page(url, rows.slice((accepted - 1) * 25, accepted * 25), { count: rows.length, page: accepted });
@@ -135,7 +526,7 @@ const pageOf25 = url => page(url, Array.from({ length: 25 }, (_, i) =>
     assert.equal(get('#email-operations-table').querySelectorAll('tbody tr').length, 25);
     assert.match(get('#email-operations-table').textContent, /9007199254740993/);
     assert.equal(get('#email-operations-table').querySelectorAll('img,b,script').length, 0);
-    assert.deepEqual([...get('#email-operations-table').querySelectorAll('th')].map(node => node.textContent), ['Reference', 'Created', 'Status', 'Type / detail', 'Action']);
+    assert.deepEqual([...get('#email-operations-table').querySelectorAll('th')].map(node => node.textContent), ['Reference', 'Created', 'Status', 'Type / detail', 'Library / recipient', 'Action']);
     get('#email-operations-table button').click(); assert.equal(retries[0].id, '9007199254740993');
     get('#email-next').click(); await settle();
     assert.equal(reads.at(-1).url.searchParams.get('page'), '2');
@@ -173,7 +564,8 @@ const pageOf25 = url => page(url, Array.from({ length: 25 }, (_, i) =>
     history.setRoute({ from: '2026-11-02', through: '2026-11-01' }); assert.equal(await history.refresh(), false);
     assert.equal(reads.length, beforeInvalid, 'invalid local date bounds never reach the API');
     assert.match(get('#email-history-status').textContent, /From must be on or before Through/);
-    assert.ok(reads.every(read => !read.init.method || read.init.method === 'GET'), 'history never requests sending, retries, or retirement');
+    assert.ok(reads.every(read => !read.init.method || read.init.method === 'GET' ||
+      read.init.method === 'POST' && read.url.pathname === '/api/asap/staff/email-operations/search'), 'history never requests sending, retries, or retirement');
     history.dispose();
   });
 

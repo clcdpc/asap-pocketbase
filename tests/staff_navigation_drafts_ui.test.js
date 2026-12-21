@@ -6567,6 +6567,217 @@ test('request email activity uses guarded reference navigation and preserves the
         version: 'AAAAAAAAAAE=' }] });
     } });
 });
+
+// The browser can already be at A while the accepted Email view is still
+// interactive. Keep both HTTP responses under test control, even after abort.
+for (const [direction, outcome] of [
+  ['control', 'back'], ['control', 'missing'], ['control', 'new selection'],
+  ['control', 'scope change'], ['control', 'session change'], ['control section', 'back'],
+  ['back', 'close'], ['back', 'back'], ['forward', 'close'], ['forward', 'back'],
+  ['back', 'missing'], ['forward', 'missing'], ['back', 'cancel'], ['forward', 'cancel'],
+  ['back', 'same request'], ['forward', 'new selection'], ['back', 'session change'],
+  ['forward', 'scope change'], ['back', 'lost marker'], ['forward', 'pending edit']
+]) {
+  test('Email request origin during ' + direction + ' with ' + outcome, () => {
+    const second = '9007199254740994', address = 'second@example.org';
+    const staff = { id: '20', tenantId: 'email-origin', authenticationEmail: 'staff@example.org',
+      role: outcome === 'scope change' ? 'super_admin' : 'admin', organizationId: outcome === 'scope change' ? 1 : 2 };
+    const rows = Array.from({ length: 29 }, (_, i) => ({
+      id: String(59 - i), requestId: [26, 28].includes(i) ? id : second,
+      intendedRecipient: i === 28 ? 'first@example.org' : address, recipientRestricted: false,
+      organizationId: 2, scopeName: 'Library A', status: 'failed', canRetry: true, deliveryClass: 'business_event',
+      typeLabel: 'Business event', notificationLabel: 'Patron confirmation', recipientAddressKind: null,
+      lastErrorCode: 'mail_not_configured', detailLabel: 'Email transport not configured',
+      detailLabels: ['Email transport not configured'], suppressionReason: null, sentUtc: null,
+      deliveryMode: 'unknown', attemptCount: 1, createdUtc: '2026-11-01T06:30:00.1234567Z',
+      version: Buffer.from([0, 0, 0, 0, 0, 0, 0, i + 1]).toString('base64'), organizationVersion: 'AAAAAAAAACI='
+    }));
+    const activity = [{ id: '57', source: 'email_event', eventType: 'email', actorType: 'system',
+      message: 'Failed before sending', created: '2026-11-01T06:31:00.1234567Z',
+      email: { operationReference: '31', messageKind: 'confirmation', messageType: 'Patron confirmation',
+        outcome: 'failed_no_send', outcomeLabel: 'Failed before sending', reason: 'Email transport not configured',
+        intendedRecipient: 'first@example.org', deliveryMode: 'unknown', isRecordedSummary: false,
+        timestampKind: 'transition', operationsScope: '2' } }];
+    const gates = new Map();
+    function hold(target) {
+      const gate = Promise.withResolvers();
+      gates.set(target, gate);
+      return gate;
+    }
+    async function api({ pathname, parsed, init, url, request }) {
+      const other = { ...request, id: second, title: 'Second title', activity: [] };
+      if (pathname.endsWith('/title-requests/queue')) return response(200, { items: [request, other],
+        scope: parsed.searchParams.get('scope'), organizations: defaultOrganizations.filter(item => item.organizationCodeId === 2) });
+      const target = pathname.split('/').at(-1);
+      if ([id, second].includes(target) && pathname.endsWith('/title-requests/' + target)) {
+        const gate = gates.get(target);
+        if (gate) {
+          gates.delete(target);
+          gate.signal = init.signal;
+          if (await gate.promise === 404) return response(404, {});
+        }
+        return response(200, target === id ? request : other);
+      }
+      if (pathname.endsWith('/email-operations') || pathname.endsWith('/email-operations/search')) {
+        const reference = parsed.searchParams.get('reference'), page = Number(parsed.searchParams.get('page'));
+        const term = init.method === 'POST' && JSON.parse(init.body).search;
+        const matches = rows.filter(row => (!reference || reference === row.id) && (!term || term === row.intendedRecipient) &&
+          ['all', '2'].includes(parsed.searchParams.get('scope')));
+        const data = { count: matches.length, items: matches.slice((page - 1) * 25, page * 25), libraries: [{ id: 2, name: 'Library A' }] };
+        return response(200, term ? emailHistoryPage(data, url) : data);
+      }
+      if (pathname.endsWith('/detail')) {
+        const operation = rows.find(row => row.id === pathname.split('/').at(-2));
+        return response(200, { operation, subject: 'Recorded', preview: 'Message ' + operation.id,
+          fromAddress: 'sender@example.org', fromName: null, lastAttemptUtc: '2026-11-01T06:31:00.1234567Z',
+          nextAttemptUtc: null, suppressedUtc: null, deliveredUtc: null, providerMessageId: null, incompleteHistory: false });
+      }
+    }
+    const nativeController = global.AbortController;
+    return fixture('?stage=suggestion&scope=2&request=' + id, async ui => {
+      const { get, dom } = ui, { history, location, document } = dom.window;
+      // The real request handoff combines the Email and title signals in the same DOM realm.
+      global.AbortController = dom.window.AbortController;
+      const position = () => ({ url: location.pathname + location.search, index: history.state?.asapStaff?.index });
+      const reference = value => get('[data-email-reference="' + value + '"]');
+      const panel = async value => {
+        reference(value).focus(); reference(value).click();
+        await until(() => get('#email-detail-content a'), 'linked request available');
+        assert.match(get('#email-detail-content').textContent, new RegExp('Message ' + value));
+        const link = get('#email-detail-content a');
+        link.focus();
+        return link;
+      };
+      const ready = () => !get('#operations-view').hidden && !get('#email-operations-table').hasAttribute('aria-busy');
+      const checkPage = () => {
+        assert.ok(ready());
+        assert.equal(get('#operations-email-panel').hidden, false);
+        assert.equal(get('#email-status').value, 'failed');
+        assert.equal(get('#email-search').value, address);
+        assert.equal(get('#email-view-scope').value, '2');
+        assert.equal(get('#email-count').textContent, '28 matching operations');
+        assert.match(get('#email-page').textContent, /26–28 of 28 · Page 2/);
+        assert.equal(get('#email-history-status').textContent, '');
+        assert.deepEqual([...document.querySelectorAll('[data-email-reference]')].map(node => node.dataset.emailReference), ['34', '33', '32']);
+        assert.deepEqual([...document.querySelectorAll('[data-email-retry-id]:enabled')].map(node => node.dataset.emailRetryId), ['34', '33', '32']);
+      };
+      await until(() => get('#request-dialog').open, 'A opened');
+      get('#request-' + id + '-activity-tab').click();
+      get('.request-activity-group > summary').click();
+      get('.request-email-operation > summary').click();
+      get('[aria-label="Open email operation 31"]').click();
+      await until(() => ready() && reference('31'), 'exact operation from Activity');
+      if (direction === 'forward') {
+        (await panel('31')).click();
+        await until(() => get('#request-dialog').open, 'A opened for Forward');
+        get('#close-request').click();
+        await until(() => ready() && reference('31'), 'Email restored before Forward');
+      }
+      get('#email-reference-clear').click();
+      get('#email-status').value = 'failed';
+      get('#email-status').dispatchEvent(new dom.window.Event('change'));
+      ui.edit('#email-search', address);
+      get('#email-filters').dispatchEvent(new dom.window.Event('submit', { cancelable: true }));
+      await until(() => ready() && reference('59'), 'filtered first page');
+      async function next() {
+        get('#email-next').click();
+        await until(() => ready() && reference('34'), 'filtered second page');
+        checkPage();
+      }
+      if (outcome !== 'pending edit') await next();
+      const source = position(), same = outcome === 'same request';
+      const linkBefore = outcome === 'close' ? await panel('34') : null;
+      const traversal = direction === 'control' ? null : hold(id);
+      if (traversal) {
+        if (direction === 'forward') history.forward();
+        else history.back();
+        await until(() => traversal.signal, 'provisional A read');
+        assert.equal(ui.params().get('request'), id);
+        if (outcome === 'pending edit') {
+          await next();
+          source.url = source.url.replace('emailPage=1', 'emailPage=2');
+          assert.equal(ui.params().get('request'), id);
+        }
+        if (direction === 'control section') get('#operations-email-tab').click();
+      }
+      checkPage();
+      if (outcome === 'lost marker') history.replaceState(null, '');
+      const link = linkBefore || await panel(same ? '33' : '34');
+      const target = same ? id : second, opening = hold(target);
+      link.click();
+      await until(() => opening.signal, 'explicit linked request read');
+      const during = position();
+      if (traversal) assert.ok(traversal.signal.aborted);
+      assert.equal(link.getAttribute('aria-disabled'), 'true');
+      assert.equal(document.activeElement, link);
+      checkPage();
+      if (outcome === 'session change') {
+        ui.setStaff({ organizationId: 3 });
+        opening.resolve();
+        await until(() => get('#workspace').hidden, 'changed authorization retires the session');
+        assert.equal(get('#email-search').value, '');
+        assert.equal(reference('34'), null);
+      } else if (['missing', 'cancel', 'new selection', 'scope change'].includes(outcome)) {
+        if (outcome === 'missing') {
+          opening.resolve(404);
+          await until(() => get('#email-detail-status').textContent.includes('could not'), 'failed handoff');
+          assert.equal(link.hasAttribute('aria-disabled'), false);
+          assert.equal(document.activeElement, link);
+        }
+        get('#email-detail-close').click();
+        assert.equal(document.activeElement, reference('34'));
+        if (outcome !== 'missing') assert.ok(opening.signal.aborted);
+        if (outcome === 'new selection') await panel('33');
+        if (outcome === 'scope change') {
+          get('#email-view-scope').value = 'system';
+          get('#email-view-scope').dispatchEvent(new dom.window.Event('change'));
+          await until(() => ready() && !reference('34'), 'replacement scope');
+        }
+        opening.resolve();
+      } else {
+        opening.resolve();
+        await until(() => get('#request-dialog').open, 'explicit target opened');
+        assert.equal(ui.params().get('request'), target);
+        assert.equal(get('#email-search').value, '');
+        assert.deepEqual(history.state.asapStaff.detailOrigin, { index: source.index, path: source.url });
+        for (const action of [outcome, 'repeat']) {
+          if (action === 'repeat') {
+            history.forward();
+            await until(() => get('#request-dialog').open, 'Forward to accepted target');
+            assert.equal(ui.params().get('request'), target);
+          }
+          if (action === 'back' || action === 'repeat') history.back();
+          else get('#close-request').click();
+          await until(() => ready() && reference('34'), 'page two restored');
+          assert.equal(document.activeElement, get('#operations-title'));
+          assert.deepEqual(position(), source);
+          checkPage();
+        }
+      }
+      traversal?.resolve(direction === 'back' ? 404 : 200);
+      await settle();
+      assert.equal(get('#request-dialog').open, false);
+      assert.deepEqual(during, source, 'an unaccepted request cannot own the handoff');
+      if (outcome === 'scope change') {
+        assert.equal(get('#email-view-scope').value, 'system');
+        assert.equal(get('#email-count').textContent, '0 matching operations');
+        assert.equal(ui.params().get('emailScope'), 'system');
+      } else {
+        assert.deepEqual(position(), source);
+        if (outcome !== 'session change') checkPage();
+      }
+      if (outcome === 'new selection') {
+        assert.equal(get('#email-detail-content a').textContent, 'Open request #' + id);
+        assert.equal(document.activeElement, get('#email-detail-content a'));
+      } else assert.equal(get('#email-detail').open, false);
+      assert.doesNotMatch(JSON.stringify([location.href, history.state, dom.window.localStorage, dom.window.sessionStorage,
+        ui.calls.map(call => call.url)]), /second@|second%40|emailSearch/);
+      assert.deepEqual(ui.calls.filter(({ url, init }) => init.method !== 'GET' && !(init.method === 'POST' &&
+        ['/api/asap/staff/title-requests/queue', '/api/asap/staff/email-operations/search'].includes(new URL(url, location.href).pathname))), []);
+    }, { staff, request: { activity }, api }).finally(() => { global.AbortController = nativeController; });
+  });
+}
+
 test('email operations navigation guards the original terminal test while Settings rechecks after departure', () =>
   fixture('?stage=settings&settingsScope=system#settings-smtp', async ui => {
     const operationId = '130e5f99-b59c-4e39-9718-bec1e7e5d94d';

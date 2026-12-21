@@ -302,19 +302,26 @@
           </details>
         </fieldset>
           <form id="email-filters" class="audit-filters" role="search" aria-label="Email history filters">
-            <label class="audit-search"><span>Search history</span><input id="email-search" type="search" maxlength="200" placeholder="Exact reference, type, or safe outcome detail"></label>
+            <label class="audit-search"><span>Search history</span><input id="email-search" type="search" maxlength="320" autocomplete="off" spellcheck="false" aria-describedby="email-search-help" placeholder="Recipient email, reference or #request"></label>
             <label id="email-view-scope-field"><span>View scope</span><select id="email-view-scope"></select></label>
             <label><span>Status</span><select id="email-status"><option value="">All statuses</option><option value="pending">Queued</option><option value="sending">Submitting</option><option value="sent">Recorded acceptance or capture</option><option value="failed">Failed or unconfirmed</option><option value="suppressed">Suppressed</option></select></label>
             <label><span>Type</span><select id="email-type"></select></label>
             <label><span>Created From</span><input id="email-from" type="date"></label>
             <label><span>Created Through</span><input id="email-through" type="date"></label>
             <label><span>Sort</span><select id="email-sort"><option value="newest">Newest first</option><option value="oldest">Oldest first</option></select></label>
-            <div class="audit-filter-footer"><button id="email-clear" class="secondary-button" type="button">Clear filters</button><span id="email-timezone" class="operations-meta"></span></div>
+            <div class="audit-filter-footer"><button id="email-clear" class="secondary-button" type="button">Clear filters</button><div class="operations-meta"><div id="email-search-help">Search by full recipient email, reference, request number, type or outcome. Use # before a number to find requests only.</div><div id="email-timezone"></div></div></div>
           </form>
           <div id="email-reference-context" class="status-message" hidden><span id="email-reference-value"></span> <button id="email-reference-clear" class="secondary-button" type="button">Clear reference</button></div>
           <p id="email-history-status" class="status-message" role="status" aria-live="polite"></p>
           <strong id="email-count" aria-live="polite"></strong>
           <div id="email-operations-table" class="operations-table email-operations-table" role="region" aria-label="Email operations log" tabindex="0"></div>
+          <dialog id="email-detail" aria-labelledby="email-detail-title">
+            <div class="dialog-header"><h2 id="email-detail-title">Email details</h2><button id="email-detail-close" type="button" class="secondary-button">Close</button></div>
+            <div class="dialog-body">
+              <div id="email-detail-status" role="status" aria-live="polite"></div>
+              <div id="email-detail-content"></div>
+            </div>
+          </dialog>
           <div class="audit-pagination"><span id="email-page" class="operations-meta"></span><div><button id="email-prev" class="secondary-button" type="button" aria-label="Previous email history page" disabled>Previous</button><button id="email-next" class="secondary-button" type="button" aria-label="Next email history page" disabled>Next</button></div></div>
         </section>
         <section id="operations-audit-panel" role="tabpanel" aria-labelledby="operations-audit-tab" hidden>

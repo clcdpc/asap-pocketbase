@@ -1,5 +1,6 @@
 using System.Globalization;
 using System.Net.Http.Json;
+using System.Text.Json;
 using Asap.Web.Features.Email;
 using Asap.Web.Features.Staff;
 using Asap.Web.Infrastructure.Data;
@@ -500,7 +501,10 @@ public sealed partial class PatronJourneyTests
         try
         {
             await db.StaffUsers.Where(row => row.Id == first.Id)
-                .ExecuteUpdateAsync(update => update.SetProperty(row => row.DisplayName, "Casey Reed"), token);
+                .ExecuteUpdateAsync(update => update.SetProperty(row => row.DisplayName, "Casey Reed")
+                    .SetProperty(row => row.NotificationEmail, "assignee@example.org"), token);
+            await db.StaffUsers.Where(row => row.Id == second.Id)
+                .ExecuteUpdateAsync(update => update.SetProperty(row => row.NotificationEmail, "subscriber@example.org"), token);
             await AddNoticeRuleAsync(db, first.Id);
             var dispatch = new RecordingOutboxDispatcher();
             var service = CreatePostCommitSuggestionService(patron.Provider, dispatch);
@@ -515,8 +519,10 @@ public sealed partial class PatronJourneyTests
             var broadcast = rows.Single(row => row.RecipientStaffUserId == second.Id);
             Assert.AreEqual("automatic_assignment", automatic.MessageKind);
             Assert.AreEqual("automatic_assignment", automatic.RecipientAddressKind);
+            Assert.AreEqual("assignee@example.org", automatic.ToAddress);
             Assert.AreEqual("new_patron_request", broadcast.MessageKind);
             Assert.AreEqual("new_request", broadcast.RecipientAddressKind);
+            Assert.AreEqual("subscriber@example.org", broadcast.ToAddress);
             Assert.AreEqual($"Automatically assigned to you • #{requestId} • {title}", automatic.Subject);
             StringAssert.Contains(automatic.BodyText!, "Hello Casey Reed,\n\nA purchase suggestion has been automatically assigned to you");
             StringAssert.Contains(broadcast.BodyText!, $"\nRequest #{requestId}\nAssignment: Auto-assigned to Casey Reed\n");
@@ -574,7 +580,23 @@ public sealed partial class PatronJourneyTests
                     Assert.AreEqual(status, item.Status);
                     Assert.AreEqual("Staff notification", item.TypeLabel);
                     Assert.AreEqual(expectedLabel, item.NotificationLabel);
-                    Assert.IsFalse(System.Text.Json.JsonSerializer.Serialize(item).Contains(row.ToAddress!, StringComparison.Ordinal));
+                    Assert.AreEqual(requestId.ToString(CultureInfo.InvariantCulture), item.RequestId);
+                    Assert.IsTrue(updates.All(entry => entry.IntendedRecipient == row.ToAddress && entry.OperationsScope == "2"));
+                    Assert.IsFalse(item.RecipientRestricted);
+                    Assert.AreEqual(row.ToAddress, item.IntendedRecipient);
+                    var listed = JsonSerializer.SerializeToElement(item, JsonSerializerOptions.Web);
+                    Assert.IsFalse(listed.GetRawText().Contains(row.RecipientAuthenticationEmail!, StringComparison.OrdinalIgnoreCase));
+                    foreach (var field in new[] { "subject", "bodyText", "bodyHtml", "preview" })
+                    {
+                        Assert.IsFalse(listed.TryGetProperty(field, out _), field);
+                    }
+                    var retained = await operations.DetailAsync(admin, LibraryScope.ForLibrary(2), reference, token);
+                    Assert.AreEqual("ok", retained.Code);
+                    var data = JsonSerializer.SerializeToElement(retained.Data, JsonSerializerOptions.Web);
+                    Assert.AreEqual(listed.GetRawText(), data.GetProperty("operation").GetRawText());
+                    Assert.AreEqual(row.Subject, data.GetProperty("subject").GetString());
+                    Assert.AreEqual(row.BodyText, data.GetProperty("preview").GetString());
+                    Assert.IsFalse(data.GetRawText().Contains(row.RecipientAuthenticationEmail!, StringComparison.OrdinalIgnoreCase));
                 }
             }
             await CheckHistory("pending", "pending");

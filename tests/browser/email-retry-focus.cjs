@@ -9,8 +9,9 @@ const { rejectNativeDialogs } = require('./confirmation.cjs');
 async function main() {
   const [origin, artifacts, scope, targetIds, staffId, tenantId, email] = process.argv.slice(2);
   const ids = targetIds?.split(',');
-  assert.ok(email && ids?.length === 3 && ids.every(id => /^[1-9]\d*$/.test(id)),
-    'Usage: email-retry-focus.cjs origin artifacts scope id,id,id staff tenant email');
+  const movements = ['other-closed', 'other-open', 'stay', 'filter', 'page'];
+  assert.ok(email && ids?.length === movements.length && ids.every(id => /^[1-9]\d*$/.test(id)),
+    'Usage: email-retry-focus.cjs origin artifacts scope id,id,id,id,id staff tenant email');
   assert.equal(new URL(origin).origin, origin);
   await fs.mkdir(artifacts, { recursive: true });
   const browser = await chromium.launch({ headless: true, ...(process.env.ASAP_TEST_CHROMIUM_EXECUTABLE_PATH
@@ -21,7 +22,8 @@ async function main() {
   const report = { externalRequests: 0, pageErrors: [], writes: [], scenarios: [], violations: [] };
   const releases = new Set();
   const axeSource = await fs.readFile(require.resolve('axe-core/axe.min.js'), 'utf8');
-  const list = response => response.request().method() === 'GET' && new URL(response.url()).pathname === '/api/asap/staff/email-operations';
+  const list = response => response.request().method() === 'GET' && new URL(response.url()).pathname === '/api/asap/staff/email-operations' ||
+    response.request().method() === 'POST' && new URL(response.url()).pathname === '/api/asap/staff/email-operations/search';
   try {
     await context.route('**/*', route => {
       if (new URL(route.request().url()).origin === origin) return route.continue();
@@ -31,17 +33,19 @@ async function main() {
     page.setDefaultTimeout(15000); page.setDefaultNavigationTimeout(20000);
     page.on('pageerror', error => report.pageErrors.push(error.message)); rejectNativeDialogs(page, report.pageErrors);
     page.on('request', request => {
-      if (!isReadRequest(request)) report.writes.push({ path: new URL(request.url()).pathname, method: request.method() });
+      if (!isReadRequest(request, origin)) report.writes.push({ path: new URL(request.url()).pathname, method: request.method() });
     });
     const settled = async () => {
       await page.locator('#email-operations-table:not([aria-busy])').waitFor();
       await page.locator('#refresh-operations:not([disabled])').waitFor();
     };
-    for (const [index, movement] of ['stay', 'filter', 'page'].entries()) {
+    for (const [index, movement] of movements.entries()) {
       const id = ids[index], url = new URL('/staff/', origin);
       for (const [key, value] of Object.entries({ stage: 'operations', opSection: 'email', emailScope: scope,
         emailStatus: 'failed', emailTestScope: '1' })) url.searchParams.set(key, value);
+      const initial = page.waitForResponse(list);
       await page.goto(url.toString(), { waitUntil: 'networkidle' }); await settled();
+      const listed = (await (await initial).json()).items.find(item => item.id === id);
       const row = page.locator('#email-operations-table tbody tr').filter({ has: page.getByText(id, { exact: true }) });
       const retry = row.getByRole('button', { name: 'Retry', exact: true });
       assert.equal(await retry.count(), 1, `${movement}: the real SQL row has certified retry permission`);
@@ -67,6 +71,9 @@ async function main() {
         started.finally(() => clearTimeout(timeout));
       })]);
       assert.equal(await page.evaluate(() => document.activeElement?.id), 'email-operations-table', `${movement}: pending retry keeps useful focus`);
+      assert.equal(version, listed.version);
+      assert.equal(report.writes.length, index + 1);
+      assert.deepEqual(report.writes[index], { method: 'POST', path: `/api/asap/staff/email-operations/${id}/retry` });
       assert.equal(await page.locator('#run-workflow-now').isDisabled(), true, 'the existing command guard stays active');
       let expectedFocus = 'email-operations-table';
       if (movement === 'filter') {
@@ -84,21 +91,58 @@ async function main() {
       const violations = await page.evaluate(async () => (await axe.run()).violations.filter(item => ['serious', 'critical'].includes(item.impact)));
       report.violations.push(...violations); assert.deepEqual(violations, []);
       await page.screenshot({ path: path.join(artifacts, `${movement}-pending.png`), fullPage: true });
+      const other = movement.startsWith('other-') ? ids[index + 1] : null;
+      const reloadPattern = '**/api/asap/staff/email-operations?*';
+      const reload = Promise.withResolvers();
+      if (other) {
+        const link = page.locator(`[data-email-reference="${other}"]`);
+        await link.focus(); await link.press('Enter');
+        await page.locator('#email-detail[open]').getByText('Email details loaded.').waitFor();
+        assert.equal(await page.evaluate(() => document.activeElement.id), 'email-detail-close');
+        if (movement === 'other-closed') {
+          await page.keyboard.press('Escape');
+          assert.ok(await link.evaluate(node => node === document.activeElement));
+        }
+        releases.add(reload.resolve);
+        await page.route(reloadPattern, async route => { await reload.promise; await route.continue(); });
+      }
+      let loading, focusAfter;
       const refreshed = page.waitForResponse(list);
       release(); releases.delete(release);
+      if (other) {
+        await page.locator('#email-operations-table[aria-busy="true"]').waitFor();
+        loading = await page.evaluate(() => ({
+          focus: document.activeElement.id || document.activeElement.tagName,
+          dialog: document.querySelector('#email-detail').open,
+          cleared: document.querySelector('#email-detail-content').textContent === ''
+        }));
+        reload.resolve(); releases.delete(reload.resolve);
+      }
       await refreshed; await settled();
-      await page.waitForFunction(expected => document.activeElement?.id === expected, expectedFocus);
-      assert.equal(await page.evaluate(() => document.activeElement?.id), expectedFocus, `${movement}: completion respects the user's current focus owner`);
+      if (other) {
+        await page.unroute(reloadPattern);
+        assert.equal(await page.locator(`[data-email-reference="${other}"]`).count(), 1);
+        focusAfter = await page.evaluate(() => document.activeElement.dataset.emailReference || null);
+      } else {
+        await page.waitForFunction(expected => document.activeElement?.id === expected, expectedFocus);
+        focusAfter = await page.evaluate(() => document.activeElement?.id);
+        assert.equal(focusAfter, expectedFocus, `${movement}: completion respects the user's current focus owner`);
+      }
       if (movement === 'page') assert.equal(new URL(page.url()).searchParams.get('emailPage'), '2');
       assert.equal(await page.locator(`[data-email-retry-id="${id}"]`).count(), 0, 'the accepted pending row no longer supplies a retry action');
       await page.screenshot({ path: path.join(artifacts, `${movement}-completed.png`), fullPage: true });
-      report.scenarios.push({ movement, id, version, status: acknowledged.code, focusPending: 'email-operations-table', focusAfter: expectedFocus });
+      report.scenarios.push({ movement, id, version, status: acknowledged.code, other, loading,
+        focusPending: 'email-operations-table', focusAfter });
       await page.unroute(pattern);
     }
-    assert.equal(report.writes.length, 3);
-    assert.ok(report.writes.every(item => item.method === 'POST' && ids.some(id => item.path === `/api/asap/staff/email-operations/${id}/retry`)),
-      'Only the three explicit fixture retries may mutate the disposable SQL state.');
+    assert.equal(report.writes.length, ids.length);
+    assert.ok(report.writes.every((item, i) => item.method === 'POST' && item.path === `/api/asap/staff/email-operations/${ids[i]}/retry`),
+      'Only the explicit fixture retries may mutate the disposable SQL state.');
     assert.equal(report.externalRequests, 0); assert.deepEqual(report.pageErrors, []);
+    for (const scenario of report.scenarios.filter(item => item.other)) {
+      assert.deepEqual(scenario.loading, { focus: 'email-operations-table', dialog: false, cleared: true }, scenario.movement);
+      assert.equal(scenario.focusAfter, scenario.other, scenario.movement);
+    }
     console.log('Actual SQL-backed Retry preserves keyboard focus while pending, after completion and after filter/page movement');
   } finally {
     for (const release of releases) release();

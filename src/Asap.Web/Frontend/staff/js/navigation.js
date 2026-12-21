@@ -50,13 +50,21 @@ export function createNavigationController({ router, sessionIdentity, detailHost
 
   // Consent is evidence about these owners and drafts, never an early discard.
   // The opaque handle is single-use; even commit re-inspects pending commands.
-  async function prepareDeparture(options = {}) {
+  async function prepareDeparture(options = {}, { origin, searchIsCurrent } = {}) {
     beforeDeparture();
     options = { ...options };
     const source = context, ticket = generation, actor = sessionIdentity.actor(), revision = ++departureRevision;
     const inspections = inspect(options);
     let committed = false;
-    const isCurrent = () => !disposed && !committed && revision === departureRevision && generation === ticket && context === source && sessionIdentity.actor() === actor;
+    const isCurrent = () => !disposed && !committed && revision === departureRevision && generation === ticket &&
+      context === source && sessionIdentity.actor() === actor && (!origin || router.isCurrent(origin)) &&
+      (!searchIsCurrent || searchIsCurrent());
+    if (origin && !router.isCurrent(origin)) {
+      // The mounted view still owns the return entry during Back or Forward.
+      // Recover it before preparing the link, even if opening fails or is cancelled.
+      reads.begin('route').abort();
+      await router.reject();
+    }
     let permission = await gather(inspections, options, isCurrent), accepted = inspections;
     if (!permission || !isCurrent()) return null;
     async function revalidate() {
@@ -295,35 +303,38 @@ export function createNavigationController({ router, sessionIdentity, detailHost
       if (getFeatures().some(feature => feature.inspectDeparture().blocked)) router.reject();
       return false;
     }
-    const requested = router.requested();
+    const requested = router.requested(), entry = router.currentEntry();
     const nextSettingsScope = requested.settingsScope || (owner.role === 'super_admin' ? 'system' : String(owner.organizationId));
     const options = { settings: context.activeView === 'settings' &&
       (requested.stage !== 'settings' || nextSettingsScope !== views.settings.currentScope()) };
     const load = reads.begin('route');
+    // An Operations section push can supersede a traversal without leaving
+    // the current main view or starting another route load.
+    const current = () => load.isCurrent() && sessionIdentity.isCurrent(owner) && entry === router.currentEntry();
     const departure = await prepareDeparture(options);
-    if (!load.isCurrent() || !sessionIdentity.isCurrent(owner)) return false;
+    if (!current()) return false;
     if (!departure) { router.reject(); return false; }
     try {
       const target = await validate(requested, load.signal, owner, departure);
-      if (!load.isCurrent() || !sessionIdentity.isCurrent(owner)) return false;
+      if (!current()) return false;
       if (!target) { router.reject(); return false; }
       if (target.replacement && !target.replacement.isCurrent()) { router.reject(); return false; }
       let detail = null, queue = null;
       if (target.requestId) {
         detail = await views[target.name].prepareDetail(target.requestId, { scope: target.scope });
-        if (!load.isCurrent() || !sessionIdentity.isCurrent(owner)) return false;
+        if (!current()) return false;
         if (!detail?.isCurrent() || !departure.isCurrent()) { router.reject(); return false; }
         if (target.name === 'queue') target.status = detail.request.status;
         else target.copyStatus = detail.request.status;
         queue = await views[target.name].prepare({ ...context, scope: target.scope, status: target.status, additionalCopyStatus: target.copyStatus }, detail.request);
-        if (!load.isCurrent() || !sessionIdentity.isCurrent(owner)) return false;
+        if (!current()) return false;
         if (!queue?.isCurrent() || !detail.isCurrent()) { router.reject(); return false; }
         target.scope = queue.scope;
       }
       // The visible source stays mounted during validation. Newly created drafts
       // or commands must obtain fresh permission before any source is discarded.
       const ready = (detail || await reviewCachedQueue(target.name, target, departure)) && await departure.revalidate();
-      if (!load.isCurrent() || !sessionIdentity.isCurrent(owner)) return false;
+      if (!current()) return false;
       if (!ready || (target.replacement && !target.replacement.isCurrent()) ||
           (queue && !queue.isCurrent()) || (detail && !detail.isCurrent()) || !departure.commit()) { router.reject(); return false; }
       closeTransient();
@@ -350,7 +361,7 @@ export function createNavigationController({ router, sessionIdentity, detailHost
       else { await views[target.name]?.refresh?.({ skipDeepLink: true }); }
       return true;
     } catch (error) {
-      if (load.isCurrent() && sessionIdentity.isCurrent(owner) && !isAbortError(error) && error.status !== 401) {
+      if (current() && !isAbortError(error) && error.status !== 401) {
         router.reject();
         announce(error.status === 404 && requested.requestId ? requested.stage === 'additional_copies'
           ? 'That additional-copy task is no longer available.' : 'That request is no longer available.'
@@ -406,14 +417,13 @@ export function createNavigationController({ router, sessionIdentity, detailHost
     return { refreshed: titles && copies, isCurrent: completion.isCurrent };
   }
 
+  function pushesDetail(options) {
+    return options.history === 'push' || options.fromRecent;
+  }
   async function beforeDetailOpen(options) {
     if (disposed || !sessionIdentity.actor() || router.busy()) return null;
-    const departure = await prepareDeparture(options.authoritativeRefresh ? { request: false, copy: false } : {});
-    if (!departure || options.searchIsCurrent && !options.searchIsCurrent()) return null;
-    const isCurrent = () => departure.isCurrent() && (!options.searchIsCurrent || options.searchIsCurrent());
-    return { isCurrent,
-      revalidate: async () => isCurrent() && await departure.revalidate() && isCurrent(),
-      commit: () => isCurrent() && departure.commit() };
+    return prepareDeparture(options.authoritativeRefresh ? { request: false, copy: false } : {},
+      { origin: pushesDetail(options) ? router.snapshot() : null, searchIsCurrent: options.searchIsCurrent });
   }
   async function alignTitle(request, options, owner, departure) {
     if (!departure?.isCurrent() || !sessionIdentity.isCurrent(owner)) return null;
@@ -452,7 +462,7 @@ export function createNavigationController({ router, sessionIdentity, detailHost
     };
   }
   function detailOpened(request, copy, options) {
-    if (options.history === 'push' || options.fromRecent) router.pushRequest(request.id, copy ? 'additional_copies' : request.status,
+    if (pushesDetail(options)) router.pushRequest(request.id, copy ? 'additional_copies' : request.status,
       { scope: context.scope, copyStatus: context.additionalCopyStatus });
     else router.replaceRequest(request.id, copy, { scope: context.scope, copyStatus: context.additionalCopyStatus }, copy ? 'additional_copies' : context.status);
     router.remember();

@@ -385,11 +385,17 @@ test('read-only mode rejects accidental writes of every method and skips require
 });
 
 test('read-only Search and queue POSTs allow only the exact local read routes', async t => {
-  for (const path of ['/api/asap/staff/search', '/api/asap/staff/title-requests/queue']) {
+  const { isReadRequest } = require('./helpers/staff-queue.cjs');
+  const history = { method: () => 'POST', url: () => 'https://localhost:1345/api/asap/staff/email-operations/search?scope=2' };
+  assert.equal(isReadRequest(history, 'https://localhost:1345'), true);
+  assert.equal(isReadRequest(history, 'https://localhost:1346'), false);
+  assert.equal(isReadRequest(history), false);
+  for (const path of ['/api/asap/staff/search', '/api/asap/staff/title-requests/queue', '/api/asap/staff/email-operations/search']) {
     const read = await dispatchProbe(t, { readOnly: true, path });
     assert.equal(read.dispatched, 1); assert.equal(read.aborted, 0);
     assert.deepEqual(read.metadata, []); assert.equal(read.report.scenarios[0].status, 'PASS');
     for (const input of [{ path: path + '/action' }, { path: path + '/' },
+      { path: '/api/asap/staff/email-operations/test' }, { path: '/api/asap/staff/email-operations/1/retry' },
       { path, method: 'DELETE' }, { path: 'https://example.org' + path }]) {
       const rejected = await dispatchProbe(t, { readOnly: true, ...input });
       assert.equal(rejected.dispatched, 0); assert.equal(rejected.aborted, 1);

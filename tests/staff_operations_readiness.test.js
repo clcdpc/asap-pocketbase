@@ -11,10 +11,13 @@ const libraries = [{ id: 2, name: 'Library Two', organizationCodeId: 2, isActive
     const { createStaffShell } = await load('shell');
     const { createOperationsController } = await load('operations-controller');
     const identity = createSessionIdentity(), owner = identity.accept(staff);
-    const healthChecks = [], savedContextChecks = [], writes = [];
+    const healthChecks = [], savedContextChecks = [], searches = [], writes = [];
     const request = async (path, init = {}) => {
       const url = new URL(path, 'https://localhost');
-      if (init.method === 'POST') { writes.push(path); throw new Error('Browsing must not dispatch.'); }
+      const search = init.method === 'POST' && url.origin === dom.window.location.origin &&
+        url.pathname === '/api/asap/staff/email-operations/search';
+      if (search) searches.push({ body: init.body, query: url.searchParams });
+      else if (init.method && init.method !== 'GET') { writes.push(path); throw new Error('Browsing must not dispatch.'); }
       if (url.pathname.endsWith('/email-readiness')) { healthChecks.push(url.searchParams.get('organizationId') || 'default'); return { state: 'ready' }; }
       if (url.pathname.endsWith('/test-context')) {
         const organizationId = Number(url.searchParams.get('organizationId')); savedContextChecks.push(organizationId);
@@ -23,9 +26,23 @@ const libraries = [{ id: 2, name: 'Library Two', organizationCodeId: 2, isActive
       if (url.pathname.endsWith('/organizations')) return { data: organizationCatalog(libraries) };
       if (url.pathname.endsWith('/workflow/queues')) return queuePage(path);
       if (url.searchParams.has('reference')) return emailHistoryPage({ items: [] }, path);
-      if (url.pathname.endsWith('/email-operations')) return emailHistoryPage({ count: 60, libraries,
-        items: Array.from({ length: 25 }, (_, i) => ({ id: String(25 * Number(url.searchParams.get('page')) + i),
-          status: 'pending', deliveryClass: 'business_event', createdUtc: '2026-11-01T12:00:00Z', canRetry: false })) }, path);
+      if (url.pathname.endsWith('/email-operations') || search) {
+        const offset = 25 * (Number(url.searchParams.get('page')) - 1);
+        const oldest = url.searchParams.get('sort') === 'oldest';
+        const library = libraries.find(item => item.id === Number(url.searchParams.get('scope')));
+        const items = Array.from({ length: Math.min(25, 60 - offset) }, (_, i) => {
+          const id = oldest ? offset + i + 1 : 60 - offset - i;
+          const version = Buffer.alloc(8);
+          version.writeUInt32BE(id, 4);
+          return { id: String(id), status: 'pending', deliveryClass: 'business_event',
+            typeLabel: 'Business event', createdUtc: '2026-11-01T12:00:00Z', canRetry: false,
+            version: version.toString('base64'), organizationVersion: 'AAAAAAAAAGA=', scopeName: library?.name || 'System',
+            notificationLabel: 'Business event', intendedRecipient: null, recipientRestricted: true, requestId: null,
+            recipientAddressKind: null, attemptCount: 0, lastErrorCode: null, suppressionReason: null, sentUtc: null,
+            detailLabel: null, detailLabels: [], deliveryMode: 'unknown' };
+        });
+        return emailHistoryPage({ count: 60, libraries, items }, path);
+      }
       if (url.pathname.endsWith('/audit')) return { data: { items: [], count: 0, page: 1, pageSize: 25, libraries, actors: [] } };
       return { items: [] };
     };
@@ -50,7 +67,16 @@ const libraries = [{ id: 2, name: 'Library Two', organizationCodeId: 2, isActive
     get('#operations-email-tab').click(); await settle();
     for (const [field, value] of [['scope', 'system'], ['search', 'business event'], ['status', 'pending'], ['type', 'business_event'],
       ['from', '2026-11-01'], ['through', '2026-11-02'], ['sort', 'oldest']]) await change(field, value);
-    get('#email-next').click(); await settle(); get('#email-prev').click(); await settle();
+    get('#email-next').click(); await settle();
+    assert.match(get('#email-page').textContent, /Page 2$/);
+    get('#email-prev').click(); await settle();
+    assert.match(get('#email-page').textContent, /Page 1$/);
+    assert.deepEqual(searches.slice(-2).map(read => read.query.get('page')), ['2', '1']);
+    for (const read of searches) {
+      assert.deepEqual(read.body, { search: 'business event' });
+      assert.equal(read.query.has('search'), false);
+      assert.equal(read.query.get('scope'), 'system');
+    }
     get('#email-clear').click(); await settle();
     operations.activate({ section: 'email', runScope: '2', testScope: '3', email: { scope: 'system', reference: '9007199254740993' } });
     await operations.refresh(); get('#email-reference-clear').click(); await settle();

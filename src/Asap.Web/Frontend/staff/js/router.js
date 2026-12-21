@@ -37,8 +37,9 @@ export function staffSignInHref() {
 
 export function readInitialSignInFailure() {
   const location = new URL(window.location.href);
-  if (!location.searchParams.has('signInError')) return null;
+  if (!location.searchParams.has('signInError') && !location.searchParams.has('emailSearch')) return null;
   const category = location.searchParams.get('signInError');
+  location.searchParams.delete('emailSearch');
   location.searchParams.delete('signInError');
   window.history.replaceState(
     window.history.state,
@@ -46,6 +47,11 @@ export function readInitialSignInFailure() {
     `${location.pathname}${location.search}${location.hash}`
   );
   return ['denied', 'cancelled', 'temporary'].includes(category) ? category : null;
+}
+
+function returnsToResults(href) {
+  const stage = requestedStatusFromUrl(href);
+  return stage === 'search' || stage === 'operations' && requestedOperationsContextFromUrl(href).section === 'email';
 }
 
 export function parseStaffRoute(href) {
@@ -58,10 +64,30 @@ export function parseStaffRoute(href) {
 
 export function createRouter() {
   let accepted = null;
-  let restoring = false;
+  let restoring = null;
   let closing = false;
   let closingOrigin = null;
   const events = new window.AbortController();
+  // Private view state can use an entry as a weak key. A replacement keeps
+  // that identity. A push after Back retires every displaced forward entry.
+  const entries = [];
+  const pendingOperations = new WeakMap();
+  let entrySession = null;
+  function entryFor(marker) {
+    if (!marker) return null;
+    if (entrySession !== marker.session) {
+      entries.length = 0;
+      entrySession = marker.session;
+    }
+    const { index } = marker;
+    if (!entries[index]) {
+      const entry = Object.freeze({ isRetained: () => entries[index] === entry });
+      entries[index] = entry;
+    }
+    return entries[index];
+  }
+  function currentEntry() { return entryFor(window.history.state?.asapStaff); }
+
   function initializeStaffHistory() {
     if (!window.history.state?.asapStaff) {
       window.history.replaceState({ asapStaff: { session: window.crypto.randomUUID(), index: 0 } }, '', window.location.href);
@@ -80,7 +106,18 @@ export function createRouter() {
       return true;
     }
     window.history.replaceState(snapshot.state, '', snapshot.href);
+    pendingOperations.delete(currentEntry());
     return false;
+  }
+
+  function reject() {
+    if (!restoring && accepted && restoreStaffHistory(accepted)) restoring = Promise.withResolvers();
+    return restoring?.promise;
+  }
+
+  function finishRestore() {
+    restoring?.resolve();
+    restoring = null;
   }
 
   function writeHistory(path, replace = false, detailOrigin = null) {
@@ -90,13 +127,14 @@ export function createRouter() {
     if (!replace && path === currentPath) return;
     const marker = { session: previous.session, index: previous.index + (replace ? 0 : 1), detailOrigin };
     window.history[replace ? 'replaceState' : 'pushState']({ asapStaff: marker }, '', path);
+    if (!replace) entries.splice(marker.index);
   }
 
   function closeDetailHistory(stage, context = {}) {
     const marker = window.history.state?.asapStaff;
     const path = replaceStageUrl(window.location.href, stage, context);
     if (marker?.detailOrigin && marker.detailOrigin.index === marker.index - 1 &&
-        (marker.detailOrigin.path === path || requestedStatusFromUrl(new URL(marker.detailOrigin.path, window.location.href).href) === 'search')) {
+        (marker.detailOrigin.path === path || returnsToResults(new URL(marker.detailOrigin.path, window.location.href).href))) {
       window.history.back();
       return true;
     }
@@ -159,6 +197,13 @@ export function createRouter() {
   }
 
   function remember() { accepted = Object.freeze(staffHistorySnapshot()); }
+  function atEntry(snapshot) {
+    const current = window.history.state?.asapStaff, prior = snapshot.state?.asapStaff;
+    return current?.session === prior?.session && current?.index === prior?.index;
+  }
+  function isCurrent(snapshot) {
+    return snapshot === accepted && atEntry(snapshot) && window.location.href === snapshot.href;
+  }
   function replaceAcceptedQueue(stage, context) {
     const source = accepted || staffHistorySnapshot();
     const route = parseStaffRoute(source.href);
@@ -167,9 +212,8 @@ export function createRouter() {
       : replaceStageUrl(source.href, stage, context), source.href);
     url.searchParams.set('stage', stage);
     applyQueueContext(url, stage, context);
-    const current = window.history.state?.asapStaff, prior = source.state?.asapStaff;
-    if (current?.session === prior?.session && current?.index === prior?.index) {
-      writeHistory(historyPath(url), true, prior?.detailOrigin); remember();
+    if (atEntry(source)) {
+      writeHistory(historyPath(url), true, source.state?.asapStaff?.detailOrigin); remember();
     } else {
       // A traversal is still validating against this source. Update its accepted
       // entry, then let rejection restore that entry without rewriting the target.
@@ -178,11 +222,12 @@ export function createRouter() {
   }
   return {
     requested: () => parseStaffRoute(window.location.href),
+    currentEntry,
     snapshot: () => accepted,
     remember,
     replaceAcceptedQueue,
-    busy: () => restoring || closing,
-    reject() { if (accepted) restoring = restoreStaffHistory(accepted); },
+    busy: () => Boolean(restoring) || closing,
+    isCurrent, reject,
     closeDetail(stage, context) {
       closingOrigin = window.history.state?.asapStaff?.detailOrigin || null;
       closing = closeDetailHistory(stage, context);
@@ -194,26 +239,36 @@ export function createRouter() {
     pushSettingsPanel: pushSettingsPanelParameter, pushSettingsScope: pushSettingsScopeParameter,
     pushSettingsRoute: pushSettingsRouteParameter,
     pushOperationsRoute(context, { replace = false } = {}) {
-      writeHistory(replaceStageUrl(window.location.href, 'operations', { operations: context }), replace); remember();
+      const source = replace ? accepted : null;
+      const path = replaceStageUrl(source?.href ?? window.location.href, 'operations', { operations: context });
+      if (source?.state?.asapStaff && !atEntry(source)) {
+        // The mounted view still owns its edits while a traversal validates.
+        // Leave the target and its detail origin intact. The source may next
+        // be reached by rejection, Back or closing the accepted request.
+        pendingOperations.set(entryFor(source.state.asapStaff), path);
+        accepted = Object.freeze({ ...source, href: new URL(path, source.href).href });
+        return;
+      }
+      writeHistory(path, replace); remember();
     },
     start(onTraversal) {
       initializeStaffHistory(); remember();
       window.addEventListener('popstate', () => {
+        const entry = currentEntry(), path = pendingOperations.get(entry);
+        if (path) {
+          window.history.replaceState(window.history.state, '', path);
+          pendingOperations.delete(entry);
+        }
         if (restoring) {
-          const current = window.history.state?.asapStaff;
-          const target = accepted?.state?.asapStaff;
-          if (current?.session !== target?.session || current?.index !== target?.index || window.location.href !== accepted?.href) {
-            restoring = restoreStaffHistory(accepted);
-            return;
-          }
-          restoring = false;
+          if (!isCurrent(accepted) && restoreStaffHistory(accepted)) return;
+          finishRestore();
           return;
         }
         if (closing) {
           closing = false;
           if (window.history.state?.asapStaff?.index === closingOrigin?.index &&
               historyPath(readUrl()) === closingOrigin?.path) {
-            if (requestedStatusFromUrl() === 'search') void onTraversal();
+            if (returnsToResults()) void onTraversal();
             else remember();
             return;
           }
@@ -224,6 +279,6 @@ export function createRouter() {
         if (requestedStatusFromUrl() === 'settings' && !restoring && accepted?.href !== window.location.href) void onTraversal();
       }, { signal: events.signal });
     },
-    dispose() { events.abort(); }
+    dispose() { events.abort(); finishRestore(); entries.length = 0; }
   };
 }

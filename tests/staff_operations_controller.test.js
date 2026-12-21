@@ -65,7 +65,7 @@ async function loadOperationsController(load) {
       if (operationId && path.includes('/email-operations/') && result?.data) {
         return { ...result, data: { operationId, ...(init?.method !== 'POST' && { deliveryClass: 'operational_test' }), ...result.data } };
       }
-      return url.pathname.endsWith('/email-operations') ? emailHistoryPage({
+      return url.pathname.endsWith('/email-operations') || url.pathname === '/api/asap/staff/email-operations/search' ? emailHistoryPage({
         libraries: organizationCatalog.filter(item => item.id > 1 && item.organizationCodeId === 2).map(item => ({ id: item.id, name: item.name })), ...result
       }, path) : result;
     } });
@@ -717,6 +717,11 @@ async function loadOperationsController(load) {
     const controller = createOperationsController({ root: get('#operations-view'), sessionIdentity: identity,
       announce() {}, onScopeChange() {}, onReceipt() {}, clearReceipt() {}, request: async (path, init = {}) => {
         const url = new URL(path, 'https://localhost'), exact = url.searchParams.get('organizationId') === '3';
+        if (url.pathname === '/api/asap/staff/email-operations/search' && init.method === 'POST') {
+          assert.deepEqual(init.body, { search: 'changed' });
+          return { items: fault === 'wrong search' ? [{
+            id: '71', organizationId: 1, lastErrorCode: null, suppressionReason: null, detailLabels: ['changed'] }] : [] };
+        }
         if (init.method === 'POST') { posts.push(url); throw new Error('Acknowledgement lost'); }
         if (url.pathname.endsWith('/organizations')) return fault === 'catalog' ? { data: {} } : { data: organizationCatalog };
         if (url.pathname.endsWith('/queues') && fault === (exact ? 'exact queue' : 'visible queue')) {
@@ -735,8 +740,6 @@ async function loadOperationsController(load) {
           if (fault === 'contradictory history labels') return { items: [{ id: '71', typeLabel: 'Operational test',
             lastErrorCode: 'pre_send_cancelled', detailLabel: 'Provider accepted' }] };
         }
-        if (url.searchParams.has('search') && fault === 'wrong search') return { items: [{
-          id: '71', organizationId: 1, lastErrorCode: null, suppressionReason: null, detailLabels: ['changed'] }] };
         return { items: [] };
       } });
     controller.setStaff(owner); controller.activate({ section: 'workflow', runScope: '3' });
@@ -2419,7 +2422,7 @@ async function loadOperationsController(load) {
     const callsBefore = calls.length, scopesBefore = scopeChanges.length;
     const opening = controller.openEmailReference({ operationReference, operationsScope: '2' });
     assert.equal(document.activeElement, get('#email-operations-table'), 'accepted reference entry focuses the stable destination before reads settle');
-    assert.deepEqual(controller.currentRoute().email, { search: '', scope: '2', status: '', type: '', from: '', through: '', sort: 'newest', reference: operationReference, page: 1 });
+    assert.deepEqual(controller.currentRoute().email, { scope: '2', status: '', type: '', from: '', through: '', sort: 'newest', reference: operationReference, page: 1 });
     assert.equal(controller.currentRoute().testScope, '3'); assert.equal(controller.currentRoute().runScope, '2');
     assert.equal(controller.currentScope(), '3', 'reference browsing retains the original action readiness scope');
     assert.equal(scopeChanges.length, scopesBefore);
