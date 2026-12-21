@@ -63,6 +63,7 @@ export function researchUrl(template, values, requiredToken = '') {
   if (invalid || /\{\{|\}\}/.test(result)) return '';
   try {
     const url = new URL(result);
+    if (requiredToken === 'bibid' && (url.hostname.startsWith('.') || url.hostname.includes('..'))) return '';
     return ['http:', 'https:'].includes(url.protocol) && !url.username && !url.password ? url.href : '';
   } catch {
     return '';

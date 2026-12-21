@@ -139,6 +139,8 @@ const { JSDOM } = require('jsdom');
     for (const pattern of ['{{identifier}}', '{{title}}', '{{author}}', '{{patron-id}}', '{{patronId}}',
       '{{unknown}}', '{extra}', '{{extra}', '}'].map(token => 'https://leap.example.test/#bib/{{bibid}}?item=' + token)
       .concat(['', 'https://leap.example.test/no-token', 'https://{{bibid}}.example.test/',
+        'https://leap..example.test/#bib/{{bibid}}', 'https://.example.test/#bib/{{bibid}}',
+        'https://leap.０/#bib/{{bibid}}', 'https://xn--abc.test/#bib/{{bibid}}',
         'https://@leap.example.test/{{bibid}}', 'https://leap.example.test/{{{bibid}}}'])) {
       const config = { leapBibUrlPattern: pattern };
       renderResearchLinks(links, record, config);
@@ -146,6 +148,8 @@ const { JSDOM } = require('jsdom');
       assert.equal(researchRecordUrl(config, 'bib', 75), '', pattern);
     }
     const repeated = { leapBibUrlPattern: 'https://leap.example.test/#bib/{{bibid}}?item={{bibid}}' };
+    assert.equal(researchRecordUrl({ leapBibUrlPattern: 'https://bücher.example./{{bibid}}' }, 'bib', 75),
+      'https://xn--bcher-kva.example./75');
     renderResearchLinks(links, record, repeated);
     assert.equal(links.querySelector('a').href, 'https://leap.example.test/#bib/75?item=75');
     for (const trustedBibId of [null, undefined, 76]) {

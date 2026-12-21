@@ -74,7 +74,7 @@ public sealed partial class AdministrationService
         var pattern = patch.Value.Trim();
         if (!patron)
         {
-            if (StaffSearchProvider.LeapBibUrl(pattern, 123) is null)
+            if (StaffSearchProvider.UsableLeapBibPattern(pattern) is null)
             {
                 throw new AdministrationInputException("The LEAP BIB URL pattern must be an HTTP(S) URL without credentials. Use {{bibid}} one or more times and no other placeholders.");
             }

@@ -84,6 +84,27 @@ public sealed partial class PatronJourneyTests
                 expectedLatePatronId!.Value.ToString(CultureInfo.InvariantCulture), copy.Id.ToString(CultureInfo.InvariantCulture),
                 unverifiedCopy.Id.ToString(CultureInfo.InvariantCulture));
             Assert.AreEqual(0, exitCode, $"{artifacts}{Environment.NewLine}{stdout}{Environment.NewLine}{stderr}");
+
+            var token = TestContext.CancellationToken;
+            foreach (var historical in new[] { "https://leap..example.test/#bib/{{bibid}}", "https://leap.０/#bib/{{bibid}}" })
+            {
+                system.LeapBibUrlPattern = historical;
+                await setup.SaveChangesAsync(token);
+                var configuration = await client.GetFromJsonAsync<JsonElement>(
+                    $"/api/asap/staff/research-configuration?requestId={request.Id}", token);
+                Assert.AreEqual(JsonValueKind.Null, configuration.GetProperty("leapBibUrlPattern").ValueKind);
+                using var response = await client.PostAsJsonAsync("/api/asap/staff/title-requests/queue",
+                    new TitleQueueQuery(Scope: "2", Status: request.Status), token);
+                response.EnsureSuccessStatusCode();
+                var data = await response.Content.ReadFromJsonAsync<JsonElement>(token);
+                var pinned = data.GetProperty("items").EnumerateArray().Single(item =>
+                    item.GetProperty("id").GetString() == request.Id.ToString(CultureInfo.InvariantCulture));
+                Assert.AreEqual(JsonValueKind.Null, pinned.GetProperty("research").GetProperty("leapBibUrlPattern").ValueKind);
+                var preview = await PreviewDraftAsync(client, "system", true, "staff_purchase_reminder",
+                    "Test", "Record: {{leapBibUrl}}\nKeep");
+                Assert.AreEqual("Keep", preview.BodyText);
+                Assert.AreEqual(historical, (await setup.SystemSettings.AsNoTracking().SingleAsync(token)).LeapBibUrlPattern);
+            }
         }
         finally
         {

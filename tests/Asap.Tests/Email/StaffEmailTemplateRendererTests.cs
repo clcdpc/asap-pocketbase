@@ -174,6 +174,9 @@ public sealed class StaffEmailTemplateRendererTests
             item with { LeapBibUrlPattern = "https://test/{{bibid}}?item={{title}}" },
             item with { LeapBibUrlPattern = "https://test/{{bibid}}?item={{identifier}}" },
             item with { LeapBibUrlPattern = "https://test/{{{bibid}}}" },
+            item with { LeapBibUrlPattern = "https://leap..example.test/#bib/{{bibid}}" },
+            item with { LeapBibUrlPattern = "https://leap.０/#bib/{{bibid}}" },
+            item with { LeapBibUrlPattern = "https://xn--abc.test/#bib/{{bibid}}" },
             item with { LeapBibUrlPattern = "https://{{bibid}}.test/" }, item with { LeapBibUrlPattern = "https://user@host/{{bibid}}" },
             item with { LeapBibUrlPattern = "https://host.test/no-token" } })
         {
@@ -181,6 +184,19 @@ public sealed class StaffEmailTemplateRendererTests
             Assert.AreEqual("Edition: Fall <2027>\nISBN: 000123456789\nTask: " + taskUrl, omitted.BodyText);
             Assert.AreEqual("Edition: Fall &lt;2027&gt;<br>ISBN: 000123456789<br>" + htmlLink, omitted.BodyHtml);
         }
+    }
+
+    [TestMethod]
+    public void LeapResearchContextOmitsUnusableStoredPatterns()
+    {
+        foreach (var pattern in new[] { "https://leap..example.test/#bib/{{bibid}}", "https://leap.０/#bib/{{bibid}}",
+            "https://xn--abc.test/#bib/{{bibid}}", "https://test/{{bibid}}?item={{title}}" })
+        {
+            Assert.IsNull(new StaffResearchContext(pattern, null, null).LeapBibUrlPattern);
+        }
+        const string international = "https://bücher.example./{{bibid}}";
+        Assert.AreEqual(international, new StaffResearchContext(international, null, null).LeapBibUrlPattern);
+        Assert.AreEqual("xn--bcher-kva.example.", new Uri(StaffSearchProvider.LeapBibUrl(international, 75)!).IdnHost);
     }
 
     [TestMethod]

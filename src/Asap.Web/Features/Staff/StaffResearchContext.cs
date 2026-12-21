@@ -23,6 +23,9 @@ public sealed partial record StaffSearchProvider(string Key, string Label, strin
         return IsSafeHttpPattern(UrlTemplate, probe);
     }
 
+    internal static string? UsableLeapBibPattern(string? pattern) =>
+        LeapBibUrl(pattern, 1) is null ? null : pattern?.Trim();
+
     internal static string? LeapBibUrl(string? pattern, int? trustedBibId)
     {
         pattern = pattern?.Trim();
@@ -31,7 +34,31 @@ public sealed partial record StaffSearchProvider(string Key, string Label, strin
             return null;
         }
         var url = pattern.Replace("{{bibid}}", trustedBibId.Value.ToString(CultureInfo.InvariantCulture), StringComparison.Ordinal);
-        return IsSafeHttpPattern(pattern, url) ? new Uri(url).AbsoluteUri : null;
+        if (!IsSafeHttpPattern(pattern, url))
+        {
+            return null;
+        }
+        var uri = new Uri(url);
+        // Browsers convert DNS names to ASCII before interpreting numeric suffixes.
+        // Check encoded labels too, since System.Uri accepts malformed Punycode.
+        if (uri.HostNameType == UriHostNameType.Dns)
+        {
+            try
+            {
+                var mapping = new IdnMapping();
+                var host = mapping.GetAscii(uri.Host);
+                _ = mapping.GetUnicode(host);
+                if (NumericHostSuffix().IsMatch(host) && !IPAddress.TryParse(host.TrimEnd('.'), out _))
+                {
+                    return null;
+                }
+            }
+            catch (ArgumentException)
+            {
+                return null;
+            }
+        }
+        return uri.AbsoluteUri;
     }
 
     private static bool IsSafeHttpPattern(string pattern, string probe) =>
@@ -93,5 +120,6 @@ public sealed partial record StaffSearchProvider(string Key, string Label, strin
 // the current verified patron; legacy requests without that identity stay plain text.
 public sealed record StaffResearchContext(string? LeapBibUrlPattern, string? LeapPatronUrlPattern, int? PatronId)
 {
+    public string? LeapBibUrlPattern { get; } = StaffSearchProvider.UsableLeapBibPattern(LeapBibUrlPattern);
     public IReadOnlyList<StaffSearchProvider> ExternalSearchProviders { get; init; } = [];
 }

@@ -45,6 +45,9 @@ public sealed partial class PatronJourneyTests
                 ("leapBibUrlPattern", "https://leap.example.test/{{bibid}}/{other}"),
                 ("leapBibUrlPattern", "https://{{bibid}}.example.test/"),
                 ("leapBibUrlPattern", "https://@leap.example.test/{{bibid}}"),
+                ("leapBibUrlPattern", "https://leap..example.test/#bib/{{bibid}}"),
+                ("leapBibUrlPattern", "https://leap.０/#bib/{{bibid}}"),
+                ("leapBibUrlPattern", "https://xn--abc.test/#bib/{{bibid}}"),
                 ("leapPatronUrlPattern", "https://leap.example.org/{{bibid}}"),
                 ("leapPatronUrlPattern", "data:text/plain,{{patron-id}}"),
                 ("leapPatronUrlPattern", "https://{{patron-id}}" + "\r\n" + "bad")
