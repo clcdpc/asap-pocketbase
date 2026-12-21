@@ -77,16 +77,23 @@ public sealed partial class PatronJourneyTests
             var root = Path.GetDirectoryName(TestArtifactPaths.FindRepositoryFile("Asap.sln"))!;
             var artifacts = Path.Combine(root, ".artifacts", "browser", $"leap-consumers-{suffix}");
             Directory.CreateDirectory(artifacts);
-            var (exitCode, stdout, stderr) = await RunBrowserScriptAsync(root, "leap-consumers.cjs",
-                client.BaseAddress!.GetLeftPart(UriPartial.Authority), artifacts,
-                actor.Id.ToString(CultureInfo.InvariantCulture), actor.EntraTenantId.ToString(), actor.AuthenticationEmail,
-                request.Id.ToString(CultureInfo.InvariantCulture), unpinned.Id.ToString(CultureInfo.InvariantCulture),
-                expectedLatePatronId!.Value.ToString(CultureInfo.InvariantCulture), copy.Id.ToString(CultureInfo.InvariantCulture),
-                unverifiedCopy.Id.ToString(CultureInfo.InvariantCulture));
-            Assert.AreEqual(0, exitCode, $"{artifacts}{Environment.NewLine}{stdout}{Environment.NewLine}{stderr}");
+            async Task CheckBrowserAsync(string scenario)
+            {
+                var (exitCode, stdout, stderr) = await RunBrowserScriptAsync(root, "leap-consumers.cjs",
+                    client.BaseAddress!.GetLeftPart(UriPartial.Authority), artifacts,
+                    actor.Id.ToString(CultureInfo.InvariantCulture), actor.EntraTenantId.ToString(), actor.AuthenticationEmail,
+                    request.Id.ToString(CultureInfo.InvariantCulture), unpinned.Id.ToString(CultureInfo.InvariantCulture),
+                    expectedLatePatronId!.Value.ToString(CultureInfo.InvariantCulture), copy.Id.ToString(CultureInfo.InvariantCulture),
+                    unverifiedCopy.Id.ToString(CultureInfo.InvariantCulture), scenario);
+                Assert.AreEqual(0, exitCode, $"{artifacts}{Environment.NewLine}{stdout}{Environment.NewLine}{stderr}");
+            }
+            await CheckBrowserAsync("valid");
 
             var token = TestContext.CancellationToken;
-            foreach (var historical in new[] { "https://leap..example.test/#bib/{{bibid}}", "https://leap.０/#bib/{{bibid}}" })
+            // URL parsers differ on malformed Punycode. Start with the stored pattern so the
+            // browser consumes real staff projections for the same trusted records as above.
+            const string malformedIdn = "https://xn--abc.test/#bib/{{bibid}}";
+            foreach (var historical in new[] { malformedIdn, "https://leap..example.test/#bib/{{bibid}}", "https://leap.０/#bib/{{bibid}}" })
             {
                 system.LeapBibUrlPattern = historical;
                 await setup.SaveChangesAsync(token);
@@ -104,6 +111,10 @@ public sealed partial class PatronJourneyTests
                     "Test", "Record: {{leapBibUrl}}\nKeep");
                 Assert.AreEqual("Keep", preview.BodyText);
                 Assert.AreEqual(historical, (await setup.SystemSettings.AsNoTracking().SingleAsync(token)).LeapBibUrlPattern);
+                if (historical == malformedIdn)
+                {
+                    await CheckBrowserAsync("malformed-idn");
+                }
             }
         }
         finally
