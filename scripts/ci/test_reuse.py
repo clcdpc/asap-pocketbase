@@ -349,6 +349,11 @@ class GitIdentityTests(unittest.TestCase):
             reuse.plan(directory)
             matching_plan = json.loads((directory / "plan.json").read_bytes())
             self.assertTrue(all(d["reuse"] for d in matching_plan["decisions"].values()), matching_plan)
+            with mock.patch.object(github.return_value, "get", side_effect=OSError("private details")):
+                with self.assertRaisesRegex(test_selection.SelectionError,
+                                            "^Cannot verify required selection: PR metadata unavailable$"):
+                    reuse.verify(directory)
+                self.assertFalse((directory / "verification.json").exists())
             fixture.calls.clear()
             reuse.verify(directory)
             rows = json.loads((directory / "verification.json").read_bytes())

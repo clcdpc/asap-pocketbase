@@ -279,6 +279,60 @@ class GitDiffTests(unittest.TestCase):
             self.assertTrue(selected["fresh"])
             self.assertNotIn("private details", selected["reason"])
 
+    def test_worker_recheck_reports_bounded_reasons_without_accepting_drift(self):
+        event, env = self.integration()
+        pr = event["pull_request"]
+        secret = "Authorization: Bearer private\nhttps://example.test/?token=private" * 50
+        (self.root / "event.json").write_text(json.dumps({**event, "payload": secret}))
+        directory = self.root / ".artifacts/test-selection"
+        suites = {suite: {"expected": 1} for suite in fp.SUITES}
+        with mock.patch.dict(os.environ, {**env, "GH_TOKEN": "private", "ASAP_FORCE_FULL_CI": "false"}), \
+             mock.patch.object(reuse.GitHub, "get", return_value=pr) as get, \
+             mock.patch.object(policy, "population", return_value=(suites, 0, {})) as discover, \
+             mock.patch("sys.stdout"):
+            policy.prepare(self.root, directory)
+            planned = policy.load(self.root)
+            self.assertFalse(planned["decision"]["fresh"])
+            self.assertEqual(policy.load(self.root, verify=True), planned)
+
+            for response, category in (
+                    (OSError(secret), "PR metadata unavailable"),
+                    (json.JSONDecodeError(secret, "", 0), "invalid or incomplete metadata"),
+                    ({**pr, "head": {**pr["head"], "sha": "f" * 40}}, "PR head changed"),
+                    ({**pr, "head": {**pr["head"], "sha": secret}}, "invalid candidate identity"),
+                    ({**pr, "base": {**pr["base"], "sha": secret}}, "invalid candidate identity"),
+                    ({**pr, "draft": True}, "invalid candidate identity"),
+                    ({"payload": secret}, "invalid or incomplete metadata"),
+                    ({}, "invalid or incomplete metadata"),
+                    (None, "invalid or incomplete metadata")):
+                with self.subTest(category=category):
+                    get.side_effect = [response]
+                    with self.assertRaises(policy.SelectionError) as failure:
+                        policy.load(self.root, verify=True)
+                    prefix = ("Cannot verify required selection: " if category == "PR metadata unavailable"
+                              else "Required selection changed after planning: ")
+                    self.assertEqual(reuse.failure_reason(failure.exception), prefix + category)
+
+            get.side_effect = None
+            with mock.patch.object(policy, "changed_paths", return_value=["private/other-file"]):
+                with self.assertRaisesRegex(policy.SelectionError, "^Required selection changed after planning: "
+                                            "different valid path decision$"):
+                    policy.load(self.root, verify=True)
+            with mock.patch.dict(os.environ, GITHUB_SHA=self.initial):
+                with self.assertRaisesRegex(policy.SelectionError, "invalid candidate identity$"):
+                    policy.load(self.root, verify=True)
+            discover.return_value = ({**suites, "browser": {"expected": 2}}, 0, {})
+            with self.assertRaisesRegex(policy.SelectionError, "^Discovered test population changed after planning$"):
+                policy.load(self.root, verify=True)
+            self.assertEqual(policy.load(self.root), planned)
+
+            # Even a fresh execution cannot establish current identity during a continued outage.
+            get.side_effect = OSError(secret)
+            policy.prepare(self.root, directory)
+            self.assertTrue(policy.load(self.root)["decision"]["fresh"])
+            with self.assertRaisesRegex(policy.SelectionError, "PR metadata unavailable$"):
+                policy.load(self.root, verify=True)
+
     def test_main_push_diff_and_missing_or_forced_metadata(self):
         tested = self.commit("src/Asap.Web/Frontend/app.js", "push")
         event = {"before": self.initial, "after": tested, "ref": "refs/heads/main", "deleted": False, "forced": False}
