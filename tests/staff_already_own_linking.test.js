@@ -62,6 +62,61 @@ async function setup(ui, initial = source, configuration = {
 }
 
 (async () => {
+  for (const [key, label] of [['title', 'Title'], ['author', 'Author'], ['identifier', 'Identifier']]) await fixture(async ui => {
+    const initial = { ...source, claimedByStaffUserId: '20' };
+    const t = await setup(ui, initial);
+    try {
+      t.change(label, 'BookOne');
+      const current = { ...initial, version: 'v2', [key]: 'Book\r\nOne' };
+      t.setCurrent(current);
+      t.setMutation(() => { throw failure(409, 'stale_version'); });
+      t.button('Save changes').click(); await settle();
+      assert.equal(t.input('Unsaved ' + key).value, 'BookOne');
+      assert.equal(t.input('Saved ' + key).value, 'Book\nOne');
+      assert.equal(t.button('Use draft for ' + key), undefined,
+        'Applying the new baseline display would silently consume the draft');
+      assert.equal(t.controller.isDirty(), true);
+      t.change('Notes', 'Separate edit');
+      t.setMutation(body => ({ committed: true, request: { ...current, version: 'v3', notes: body.notes } }));
+      t.button('Save changes').click(); await settle();
+      assert.equal(t.posts()[1].init.body.version, 'v2');
+      assert.equal(t.posts()[1].init.body[key], current[key]);
+      assert.equal(t.input('Unsaved ' + key).value, 'BookOne');
+      t.button('Discard draft for ' + key).click();
+      assert.equal(t.controller.isDirty(), false);
+      t.change(label, 'Different draft');
+      t.setCurrent({ ...current, version: 'v4', [key]: 'Another\r\nchange' });
+      t.setMutation(() => { throw failure(409, 'stale_version'); });
+      t.button('Save changes').click(); await settle();
+      t.button('Use draft for ' + key).click();
+      assert.equal(t.input(label).value, 'Different draft');
+      assert.equal(t.input('Unsaved ' + key), undefined);
+      assert.equal(t.button('Save changes').disabled, false);
+    } finally { t.dispose(); }
+  });
+
+  await fixture(async ui => {
+    const initial = { ...source, claimedByStaffUserId: '20', bibid: 9001, bibidStaffVerified: true,
+      title: '\uFEFF\rBook', author: 'Name\n\uFEFF', identifier: '\uFEFF\r\nID99' };
+    const t = await setup(ui, initial);
+    try {
+      assert.equal(t.controller.isDirty(), false);
+      t.change('Notes', 'Only notes');
+      t.setMutation(() => { throw failure(400, 'invalid_notes'); });
+      t.button('Save changes').click(); await settle();
+      for (const key of ['title', 'author', 'identifier']) assert.equal(t.posts()[0].init.body[key], initial[key]);
+      t.change('Identifier', '\u0085ID99\u0085');
+      t.button('Save changes').click(); await settle();
+      assert.equal(t.posts()[1].init.body.identifier, 'ID99');
+      t.change('Identifier', 'ID99');
+      assert.match(t.root.querySelector('.pending-audit-preview').textContent, /identifier, BIB verification/);
+      t.button('Already own').click(); await settle();
+      t.button('Confirm and move to Pending hold').click(); await settle();
+      assert.equal(t.posts().length, 2);
+      assert.match(t.root.querySelector('.action-choice [role=alert]').textContent, /Save or revert the identifier change/);
+    } finally { t.dispose(); }
+  });
+
   for (const separator of ['\r', '\n', '\r\n']) await fixture(async ui => {
     const initial = { ...source, title: 'Book' + separator + 'One', author: 'A' + separator + 'B',
       identifier: 'ID' + separator + '99', claimedByStaffUserId: '20', bibid: 9001, bibidStaffVerified: true };

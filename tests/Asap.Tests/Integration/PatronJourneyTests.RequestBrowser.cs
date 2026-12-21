@@ -321,9 +321,9 @@ public sealed partial class PatronJourneyTests
         {
             LibraryOrganizationId = 2,
             Barcode = $"2{Guid.NewGuid():N}"[..14],
-            Title = "Title\rOne\nTwo\r\nThree",
-            Author = "Author\rOne\nTwo\r\nThree",
-            Identifier = "ID\r1\n2\r\n3",
+            Title = "\uFEFF\rTitle\nTwo\r\nThree",
+            Author = "Author\rOne\nTwo\r\n\uFEFF",
+            Identifier = "\uFEFF\rID\n2\r\n3",
             BibId = 123,
             BibIdStaffVerified = true,
             IsbnCheckStatus = IdentifierCheckState.Found,
