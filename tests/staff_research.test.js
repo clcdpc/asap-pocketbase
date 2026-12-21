@@ -136,6 +136,16 @@ const { JSDOM } = require('jsdom');
       'The lower editor row leaves patron navigation beside patron context.');
 
     const record = { title: 'Book & film', identifier: '000701X', bibid: 75, trustedBibId: 75 };
+    // .NET trims U+0085 but preserves literal U+FEFF. An existing escape must not be encoded twice.
+    for (const suffix of ['\uFEFF', '%EF%BB%BF']) {
+      const config = { leapBibUrlPattern: 'https://leap.example.test/#bib/{{bibid}}' + suffix };
+      renderResearchLinks(links, record, config);
+      assert.equal(links.querySelector('a').href, 'https://leap.example.test/#bib/75%EF%BB%BF');
+      assert.equal(researchRecordUrl(config, 'bib', 75), 'https://leap.example.test/#bib/75%EF%BB%BF');
+    }
+    assert.equal(researchRecordUrl({ leapBibUrlPattern: '\u0085https://leap.example.test/{{bibid}}\u0085' }, 'bib', 75),
+      'https://leap.example.test/75');
+    assert.equal(researchRecordUrl({ leapBibUrlPattern: '\uFEFFhttps://leap.example.test/{{bibid}}' }, 'bib', 75), '');
     for (const pattern of ['{{identifier}}', '{{title}}', '{{author}}', '{{patron-id}}', '{{patronId}}',
       '{{unknown}}', '{extra}', '{{extra}', '}'].map(token => 'https://leap.example.test/#bib/{{bibid}}?item=' + token)
       .concat(['', 'https://leap.example.test/no-token', 'https://{{bibid}}.example.test/',

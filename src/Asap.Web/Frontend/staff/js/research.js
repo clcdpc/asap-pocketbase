@@ -46,14 +46,20 @@ export function selectedStaffBibId(selection, requestId, bibId) {
   return selectedId;
 }
 
+// Match .NET String.Trim, which trims U+0085 and keeps literal U+FEFF.
+function trimResearchText(value) {
+  return String(value ?? '').replace(/^\p{White_Space}+|\p{White_Space}+$/gu, '');
+}
+
 export function researchUrl(template, values, requiredToken = '') {
-  const pattern = String(template || '').trim();
+  const bib = requiredToken === 'bibid';
+  const pattern = bib ? trimResearchText(template) : String(template || '').trim();
+  if (bib && (!fixedHttpAuthority.test(pattern) || /[{}]/.test(pattern.replaceAll('{{bibid}}', '')))) return '';
   if (!/^https?:\/\/[^/\\\s?#]/i.test(pattern) || pattern.includes('\\') || /[\u0000-\u001f\u007f-\u009f]/.test(pattern) ||
       (requiredToken && !pattern.includes(`{{${requiredToken}}}`))) return '';
   let invalid = false;
   const result = pattern.replace(/\{\{([^{}]+)\}\}/g, (_, token) => {
-    // Match .NET String.Trim for lookup values, including Unicode next-line whitespace.
-    const value = String(values[token] ?? '').replace(/^\p{White_Space}+|\p{White_Space}+$/gu, '');
+    const value = trimResearchText(values[token]);
     if (!supportedTokens.has(token) || !value) {
       invalid = true;
       return '';
@@ -63,7 +69,7 @@ export function researchUrl(template, values, requiredToken = '') {
   if (invalid || /\{\{|\}\}/.test(result)) return '';
   try {
     const url = new URL(result);
-    if (requiredToken === 'bibid' && (url.hostname.startsWith('.') || url.hostname.includes('..'))) return '';
+    if (bib && (url.hostname.startsWith('.') || url.hostname.includes('..'))) return '';
     return ['http:', 'https:'].includes(url.protocol) && !url.username && !url.password ? url.href : '';
   } catch {
     return '';
@@ -89,8 +95,7 @@ export function trustedBibId(record) {
 export function researchRecordUrl(research, kind, bibId = null) {
   if (kind === 'bib') {
     const id = positivePolarisId(bibId), pattern = research?.leapBibUrlPattern;
-    if (!id || typeof pattern !== 'string' || !fixedHttpAuthority.test(pattern.trim()) ||
-        /[{}]/.test(pattern.replaceAll('{{bibid}}', ''))) return '';
+    if (!id || typeof pattern !== 'string') return '';
     return researchUrl(pattern, { bibid: id }, 'bibid');
   }
   const id = positivePolarisId(research?.patronId), pattern = research?.leapPatronUrlPattern;

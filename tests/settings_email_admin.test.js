@@ -777,7 +777,7 @@ async function flush() {
     assert.equal(chips.querySelector('button').disabled, true);
     assert.match(document.getElementById('promotion-toms-status').textContent, /unavailable/);
     const relocated = [
-      ['polaris', 'leap-bib-url-pattern', 'leapBibUrlPattern', 'https://leap.example.org/bibs/{{bibid}}'],
+      ['polaris', 'leap-bib-url-pattern', 'leapBibUrlPattern', 'https://leap.example.org/bibs/{{bibid}}\uFEFF'],
       ['polaris', 'leap-patron-url-pattern', 'leapPatronUrlPattern', 'https://leap.example.org/patrons/{{patron-id}}'],
       ['patron', 'patron-embed-allowed-origins', 'patronEmbedAllowedOrigins', ['https://library.example.org', 'https://*.example.org']],
       ['patron', 'ui-system-not-enabled-msg', 'systemNotEnabledMessage', '{{library}} is inactive.'],

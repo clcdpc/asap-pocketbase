@@ -3633,7 +3633,9 @@ export function createSettingsController({
     const result = {};
     for (const [key, id] of SYSTEM_FIELDS) {
       const control = document.getElementById(id);
-      if (!unchangedBibPattern(control)) result[key] = readControl(control);
+      if (unchangedBibPattern(control)) continue;
+      // Let System validation trim BIB patterns. JS trim() would remove literal U+FEFF.
+      result[key] = key === 'leapBibUrlPattern' ? control.value || null : readControl(control);
     }
     result.patronEmbedAllowedOrigins = document.getElementById('patron-embed-allowed-origins').value
       .split(/\r?\n/).map(clean).filter(Boolean);

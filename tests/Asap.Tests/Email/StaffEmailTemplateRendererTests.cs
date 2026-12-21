@@ -168,6 +168,13 @@ public sealed class StaffEmailTemplateRendererTests
         Assert.AreEqual("000123456789", rendered.Subject);
         Assert.AreEqual($"Edition: Fall <2027>\nISBN: 000123456789\nCheck & open: {url}\nTask: {taskUrl}", rendered.BodyText);
         Assert.AreEqual($"Edition: Fall &lt;2027&gt;<br>ISBN: 000123456789<br><a href=\"{url}\">Check &amp; open</a><br>{htmlLink}", rendered.BodyHtml);
+        foreach (var suffix in new[] { "\uFEFF", "%EF%BB%BF" })
+        {
+            var literal = StaffEmailTemplateRenderer.RenderRequest(template,
+                item with { LeapBibUrlPattern = item.LeapBibUrlPattern + suffix });
+            Assert.AreEqual(rendered.BodyText.Replace(url, url + "%EF%BB%BF", StringComparison.Ordinal), literal.BodyText);
+            Assert.AreEqual(rendered.BodyHtml.Replace(url, url + "%EF%BB%BF", StringComparison.Ordinal), literal.BodyHtml);
+        }
         foreach (var invalid in new[] { item with { TrustedBibId = null }, item with { TrustedBibId = 325 },
             item with { BibId = "0", TrustedBibId = 0 }, item with { LeapBibUrlPattern = null },
             item with { LeapBibUrlPattern = "javascript:{{bibid}}" }, item with { LeapBibUrlPattern = "https://test/{{patron-id}}/{{bibid}}" },

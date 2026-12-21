@@ -117,6 +117,18 @@ public sealed partial class PatronJourneyTests
             Assert.AreEqual(replacement, (await legacyRead.SystemSettings.AsNoTracking().SingleAsync(token)).LeapBibUrlPattern);
             var preview = await PreviewDraftAsync(client, "system", true, "staff_purchase_reminder", "Test", body);
             Assert.AreEqual("Record: https://leap.example.test/#bib/123456?item=123456\nKeep", preview.BodyText);
+
+            foreach (var suffix in new[] { "\uFEFF", "%EF%BB%BF" })
+            {
+                const string pattern = "https://leap.example.test/#bib/{{bibid}}";
+                using var current = await ReadSettingsDocumentAsync(client, "system");
+                using var saved = await SaveSettingsDocumentAsync(client, current.RootElement, "system",
+                    new Dictionary<string, object?> { ["systemSettings"] = new { leapBibUrlPattern = pattern + suffix } });
+                var persisted = await legacyRead.SystemSettings.AsNoTracking().SingleAsync(token);
+                Assert.AreEqual(pattern + suffix, persisted.LeapBibUrlPattern);
+                var literal = await PreviewDraftAsync(client, "system", true, "staff_purchase_reminder", "Test", body);
+                Assert.AreEqual("Record: https://leap.example.test/#bib/123456%EF%BB%BF\nKeep", literal.BodyText);
+            }
         }
         finally
         {

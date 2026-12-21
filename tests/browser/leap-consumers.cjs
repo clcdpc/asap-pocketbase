@@ -37,7 +37,7 @@ const [baseURL, artifacts, staffId, tenantId, email, requestId, unverifiedReques
       assert.equal(await anchor.getAttribute('target'), '_blank');
       assert.equal(await anchor.getAttribute('rel'), 'noopener noreferrer');
     };
-    const bib = 'https://leap.example.test/#bib/9001/9001';
+    const bib = 'https://leap.example.test/#bib/9001/9001%EF%BB%BF';
     const patron = 'https://leap.example.test/#patron/7001';
     await page.goto(`${baseURL}/staff/?stage=pending_hold&scope=2`);
     const titleRow = page.locator('#request-grid tr').filter({ has: page.locator(`a[data-request-id="${requestId}"]`) });

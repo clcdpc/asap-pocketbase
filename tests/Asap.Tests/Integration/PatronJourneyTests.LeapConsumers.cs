@@ -26,7 +26,7 @@ public sealed partial class PatronJourneyTests
         var system = await setup.SystemSettings.SingleAsync();
         var originalBib = system.LeapBibUrlPattern;
         var originalPatron = system.LeapPatronUrlPattern;
-        system.LeapBibUrlPattern = "https://leap.example.test/#bib/{{bibid}}/{{bibid}}";
+        system.LeapBibUrlPattern = "https://leap.example.test/#bib/{{bibid}}/{{bibid}}\uFEFF";
         system.LeapPatronUrlPattern = "https://leap.example.test/#patron/{{patronId}}";
         var format = await setup.MaterialFormats.FirstAsync(item => item.OwnerOrganizationId == 1 && item.Code == "book");
         var suffix = Guid.NewGuid().ToString("N");
