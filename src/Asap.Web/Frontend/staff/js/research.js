@@ -16,7 +16,6 @@ export function positivePolarisId(value) {
 }
 
 const supportedTokens = new Set(['title', 'identifier', 'author', 'bibid', 'patron-id', 'patronId']);
-const fixedHttpAuthority = /^https?:\/\/[^/\s\\?#@%{}]+(?:[/#?]|$)/i;
 
 export function mergeCatalogValue(catalogValue, existingValue) {
   const catalog = String(catalogValue ?? '').trim();
@@ -54,8 +53,12 @@ function trimResearchText(value) {
 export function researchUrl(template, values, requiredToken = '') {
   const bib = requiredToken === 'bibid';
   const pattern = bib ? trimResearchText(template) : String(template || '').trim();
-  if (bib && (!fixedHttpAuthority.test(pattern) || /[{}]/.test(pattern.replaceAll('{{bibid}}', '')))) return '';
-  if (!/^https?:\/\/[^/\\\s?#]/i.test(pattern) || pattern.includes('\\') || /[\u0000-\u001f\u007f-\u009f]/.test(pattern) ||
+  if (bib) {
+    // Match .NET whitespace. URL handles IDN mapping of U+FEFF in the host only.
+    if (!/^https?:\/\/[^/\p{White_Space}\\?#@%{}]+(?:[/#?]|$)/iu.test(pattern) ||
+        /[{}]/.test(pattern.replaceAll('{{bibid}}', ''))) return '';
+  } else if (!/^https?:\/\/[^/\\\s?#]/i.test(pattern)) return '';
+  if (pattern.includes('\\') || /[\u0000-\u001f\u007f-\u009f]/.test(pattern) ||
       (requiredToken && !pattern.includes(`{{${requiredToken}}}`))) return '';
   let invalid = false;
   const result = pattern.replace(/\{\{([^{}]+)\}\}/g, (_, token) => {
@@ -124,7 +127,7 @@ export function externalResearchLinks(request, research, draft = {}) {
   for (const provider of providers) {
     if (provider.isEnabled === false || !provider.label?.trim()) continue;
     const template = String(provider.urlTemplate || '').trim();
-    if (!fixedHttpAuthority.test(template) ||
+    if (!/^https?:\/\/[^/\s\\?#@%{}]+(?:[/#?]|$)/i.test(template) ||
         /[{}]/.test(template.replace(/\{\{(?:title|identifier|author)\}\}/g, ''))) continue;
     const url = researchUrl(template, values);
     if (url) links.push({ label: provider.label, url });

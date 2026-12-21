@@ -33,33 +33,39 @@ public sealed partial record StaffSearchProvider(string Key, string Label, strin
         {
             return null;
         }
-        var url = pattern.Replace("{{bibid}}", trustedBibId.Value.ToString(CultureInfo.InvariantCulture), StringComparison.Ordinal);
-        if (!IsSafeHttpPattern(pattern, url))
+        // Read the original host before Uri can discard direction marks or treat text
+        // after an IPv6 literal as a path. Keep the stored pattern and its suffix intact.
+        var host = LeapBibAuthority().Match(pattern).Groups[1];
+        if (!host.Success)
         {
             return null;
         }
-        var uri = new Uri(url);
-        // Browsers convert DNS names to ASCII before interpreting numeric suffixes.
-        // Check encoded labels too, since System.Uri accepts malformed Punycode.
-        if (uri.HostNameType == UriHostNameType.Dns)
+        var template = pattern;
+        if (host.ValueSpan[0] != '[')
         {
             try
             {
                 var mapping = new IdnMapping();
-                var host = mapping.GetAscii(uri.Host);
-                _ = mapping.GetUnicode(host);
-                if (NumericHostSuffix().IsMatch(host) && !IPAddress.TryParse(host.TrimEnd('.'), out _))
+                var ascii = mapping.GetAscii(host.Value);
+                _ = mapping.GetUnicode(ascii); // Validate existing Punycode labels too.
+                // IDN conversion can turn a fullwidth character into a URL delimiter.
+                if (Uri.CheckHostName(ascii) is not (UriHostNameType.Dns or UriHostNameType.IPv4))
                 {
                     return null;
                 }
+                template = string.Concat(pattern.AsSpan(0, host.Index), ascii, pattern.AsSpan(host.Index + host.Length));
             }
             catch (ArgumentException)
             {
                 return null;
             }
         }
-        return uri.AbsoluteUri;
+        var url = template.Replace("{{bibid}}", trustedBibId.Value.ToString(CultureInfo.InvariantCulture), StringComparison.Ordinal);
+        return IsSafeHttpPattern(pattern, url) ? new Uri(url).AbsoluteUri : null;
     }
+
+    [GeneratedRegex(@"^https?://(\[[0-9a-f:.]+\]|[^:/\\?#\[\]]+)(?::[0-9]*)?(?=[/?#])", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant)]
+    private static partial Regex LeapBibAuthority();
 
     private static bool IsSafeHttpPattern(string pattern, string probe) =>
         FixedHttpAuthority().IsMatch(pattern) && !pattern.Any(char.IsControl) &&

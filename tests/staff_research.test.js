@@ -146,11 +146,19 @@ const { JSDOM } = require('jsdom');
     assert.equal(researchRecordUrl({ leapBibUrlPattern: '\u0085https://leap.example.test/{{bibid}}\u0085' }, 'bib', 75),
       'https://leap.example.test/75');
     assert.equal(researchRecordUrl({ leapBibUrlPattern: '\uFEFFhttps://leap.example.test/{{bibid}}' }, 'bib', 75), '');
+    for (const host of ['leap\uFEFF.example.test', '\uFEFFleap.example.test', 'leap.example.test\uFEFF']) {
+      const config = { leapBibUrlPattern: `https://${host}:8443/#bib/{{bibid}}\uFEFF` };
+      renderResearchLinks(links, record, config);
+      const expected = 'https://leap.example.test:8443/#bib/75%EF%BB%BF';
+      assert.equal(researchRecordUrl(config, 'bib', 75), expected);
+      assert.equal(links.querySelector('a').href, expected);
+    }
     for (const pattern of ['{{identifier}}', '{{title}}', '{{author}}', '{{patron-id}}', '{{patronId}}',
       '{{unknown}}', '{extra}', '{{extra}', '}'].map(token => 'https://leap.example.test/#bib/{{bibid}}?item=' + token)
       .concat(['', 'https://leap.example.test/no-token', 'https://{{bibid}}.example.test/',
         'https://leap..example.test/#bib/{{bibid}}', 'https://.example.test/#bib/{{bibid}}',
         'https://leap.０/#bib/{{bibid}}',
+        'https://leap\u200E.example.test/#bib/{{bibid}}', 'https://leap\uFF20.example.test/#bib/{{bibid}}',
         'https://@leap.example.test/{{bibid}}', 'https://leap.example.test/{{{bibid}}}'])) {
       const config = { leapBibUrlPattern: pattern };
       renderResearchLinks(links, record, config);

@@ -26,7 +26,8 @@ public sealed partial class PatronJourneyTests
         var system = await setup.SystemSettings.SingleAsync();
         var originalBib = system.LeapBibUrlPattern;
         var originalPatron = system.LeapPatronUrlPattern;
-        system.LeapBibUrlPattern = "https://leap.example.test/#bib/{{bibid}}/{{bibid}}\uFEFF";
+        // IDN processing ignores U+FEFF in the host. The same character in the fragment is literal.
+        system.LeapBibUrlPattern = "https://leap\uFEFF.example.test/#bib/{{bibid}}/{{bibid}}\uFEFF";
         system.LeapPatronUrlPattern = "https://leap.example.test/#patron/{{patronId}}";
         var format = await setup.MaterialFormats.FirstAsync(item => item.OwnerOrganizationId == 1 && item.Code == "book");
         var suffix = Guid.NewGuid().ToString("N");
@@ -93,7 +94,8 @@ public sealed partial class PatronJourneyTests
             // URL parsers differ on malformed Punycode. Start with the stored pattern so the
             // browser consumes real staff projections for the same trusted records as above.
             const string malformedIdn = "https://xn--abc.test/#bib/{{bibid}}";
-            foreach (var historical in new[] { malformedIdn, "https://leap..example.test/#bib/{{bibid}}", "https://leap.０/#bib/{{bibid}}" })
+            foreach (var historical in new[] { malformedIdn, "https://leap..example.test/#bib/{{bibid}}", "https://leap.０/#bib/{{bibid}}",
+                "https://leap\u200E.example.test/#bib/{{bibid}}", "https://leap\uFF20.example.test/#bib/{{bibid}}" })
             {
                 system.LeapBibUrlPattern = historical;
                 await setup.SaveChangesAsync(token);

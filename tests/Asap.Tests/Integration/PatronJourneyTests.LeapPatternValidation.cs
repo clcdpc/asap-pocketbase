@@ -48,6 +48,10 @@ public sealed partial class PatronJourneyTests
                 ("leapBibUrlPattern", "https://leap..example.test/#bib/{{bibid}}"),
                 ("leapBibUrlPattern", "https://leap.０/#bib/{{bibid}}"),
                 ("leapBibUrlPattern", "https://xn--abc.test/#bib/{{bibid}}"),
+                ("leapBibUrlPattern", "https://leap\u200E.example.test/#bib/{{bibid}}"),
+                ("leapBibUrlPattern", "https://leap\uFF20.example.test/#bib/{{bibid}}"),
+                ("leapBibUrlPattern", "https://leap\uFF0F.example.test/#bib/{{bibid}}"),
+                ("leapBibUrlPattern", "https://[::1]x/#bib/{{bibid}}"),
                 ("leapPatronUrlPattern", "https://leap.example.org/{{bibid}}"),
                 ("leapPatronUrlPattern", "data:text/plain,{{patron-id}}"),
                 ("leapPatronUrlPattern", "https://{{patron-id}}" + "\r\n" + "bad")
@@ -118,9 +122,10 @@ public sealed partial class PatronJourneyTests
             var preview = await PreviewDraftAsync(client, "system", true, "staff_purchase_reminder", "Test", body);
             Assert.AreEqual("Record: https://leap.example.test/#bib/123456?item=123456\nKeep", preview.BodyText);
 
-            foreach (var suffix in new[] { "\uFEFF", "%EF%BB%BF" })
+            foreach (var (host, suffix) in new[] { ("leap.example.test", "\uFEFF"), ("leap.example.test", "%EF%BB%BF"),
+                ("leap\uFEFF.example.test", "\uFEFF") })
             {
-                const string pattern = "https://leap.example.test/#bib/{{bibid}}";
+                var pattern = "https://" + host + "/#bib/{{bibid}}";
                 using var current = await ReadSettingsDocumentAsync(client, "system");
                 using var saved = await SaveSettingsDocumentAsync(client, current.RootElement, "system",
                     new Dictionary<string, object?> { ["systemSettings"] = new { leapBibUrlPattern = pattern + suffix } });
