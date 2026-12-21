@@ -133,6 +133,7 @@ public sealed record TitleRequestDto(
     public RequestWorkflowContext? WorkflowContext { get; init; }
     public PickupOperationSummary? PickupOperation { get; init; }
     public StaffResearchContext? Research { get; init; }
+    public int? TrustedBibId { get; init; }
     public Guid? OperationId { get; init; }
     public string? AdditionalCopyRequestId { get; init; }
     public bool HasOpenAdditionalCopy { get; init; }
@@ -463,6 +464,7 @@ public sealed partial class TitleRequestViewService(IDbContextFactory<AsapDbCont
                 RequestTags = requestTags.Where(tag => !IdentifierLookupTags.InDisplayOrder.Contains(tag.Code))
                     .Select(tag => tag.Label).ToArray(),
                 LastPromoterResult = request.LastPromoterResult,
+                TrustedBibId = request.HasTrustedBib ? request.BibId : null,
                 Research = research with
                 {
                     PatronId = request.PatronIdSnapshot is > 0 ? request.PatronIdSnapshot : null,

@@ -1,7 +1,7 @@
 import { authorizedJson, isAbortError, loadStaffSession } from './http.js';
 import { createLatestLoad } from '../../shared/latest-load.js';
 import { byDisplayLabel } from './display-order.js';
-import { externalResearchLinks, researchRecordUrl } from './research.js';
+import { externalResearchLinks, researchRecordUrl, trustedBibId } from './research.js';
 import { RequestRowActions, eligibleRowActions } from './request-row-actions.js';
 import { element, dateTime, closeReasonLabel, timeoutLabel } from './ui.js';
 
@@ -666,7 +666,7 @@ export function createTitleQueue({ root, sessionIdentity, claimsFilter, getConte
         'aria-label': `Search Polaris for ${mode}: ${value || 'Not recorded'}`, title: `Search Polaris for ${mode}: ${value || 'Not recorded'}`,
         onClick: event => { if (live(event)) searchCatalog(request, mode, event.currentTarget); }
       }, glyph('search'));
-      const bibUrl = researchRecordUrl(request.research, 'bib', request.bibid);
+      const bibUrl = researchRecordUrl(request.research, 'bib', trustedBibId(request));
       const providers = externalResearchLinks(request, request.research);
       const promotionResult = request.status === 'outstanding_purchase' ? request.lastPromoterResult : null;
       const flags = [...new Set(request.requestTags)];
@@ -1062,7 +1062,7 @@ export function createCopyQueue({ root, sessionIdentity, claimsFilter, getContex
         secondary(task.author || 'Author not recorded'),
         task.notes?.trim() ? h('span', { className: 'tag additional-copy-notes' }, 'Notes') : null];
     } else if (column.kind === 'bib') {
-      const url = researchRecordUrl(task.research, 'bib', task.bibid);
+      const url = researchRecordUrl(task.research, 'bib', trustedBibId(task));
       content = [url ? h('a', { href: url, target: '_blank', rel: 'noopener noreferrer',
         onClick: event => { if (!liveCopyRow(model, event.currentTarget)) event.preventDefault(); }
       }, String(task.bibid)) : text(String(task.bibid ?? 'Not recorded')),

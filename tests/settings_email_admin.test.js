@@ -36,7 +36,7 @@ async function flush() {
     let version = 1;
     let fromName = 'System';
     let staffUrl = 'https://staff.example.org';
-    const systemLinks = {};
+    const systemLinks = { leapBibUrlPattern: 'https://leap.example.test/#bib/{{bibid}}?item={{title}}' };
     let hasToken = true;
     let excludedPromotionToms = ['ebk', 'aeb'];
     let tomsUnavailable = false;
@@ -430,6 +430,8 @@ async function flush() {
     assert.strictEqual(saved.length, 1,
       `a duplicate submit must not send a second settings mutation (${document.getElementById('settings-message').textContent})`);
     assert.strictEqual(saved[0].email.postmarkToken, undefined);
+    assert.equal(Object.hasOwn(saved[0].systemSettings, 'leapBibUrlPattern'), false,
+      'An unrelated System save omits a historical pattern that would now be rejected.');
     assert.strictEqual(saved[0].email.clearPostmarkToken, undefined);
     assert.deepStrictEqual(saved[0].templates, []);
     assert.strictEqual(Object.hasOwn(saved[0].systemSettings, 'enabledLibraryOrgIds'), false,
@@ -728,6 +730,7 @@ async function flush() {
     const key = value => search.dispatchEvent(new dom.window.KeyboardEvent('keydown', { key: value, bubbles: true, cancelable: true }));
     controller.activatePanel('workflow');
     excludedPromotionToms.push('dvd');
+    systemLinks.leapBibUrlPattern = 'legacy invalid pattern';
     await controller.load();
     assert.equal(list.hidden, true);
     assert.deepEqual(selectedToms(), ['aeb', 'dvd', 'ebk']);

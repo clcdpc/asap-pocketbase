@@ -4,7 +4,8 @@ const assert = require('node:assert/strict');
 const fs = require('node:fs/promises');
 const path = require('node:path');
 const { chromium } = require('playwright');
-const [baseURL, artifacts, staffId, tenantId, email, requestId, unverifiedRequestId, expectedLatePatronId, copyId] = process.argv.slice(2);
+const [baseURL, artifacts, staffId, tenantId, email, requestId, unverifiedRequestId, expectedLatePatronId, copyId,
+  unverifiedCopyId] = process.argv.slice(2);
 
 (async () => {
   const browser = await chromium.launch({ headless: true });
@@ -66,6 +67,7 @@ const [baseURL, artifacts, staffId, tenantId, email, requestId, unverifiedReques
     await page.locator('[data-status="suggestion"]').click();
     const unverifiedRow = page.locator('#request-grid tr').filter({ has: page.locator(`a[data-request-id="${unverifiedRequestId}"]`) });
     await unverifiedRow.waitFor(); assert.equal(await unverifiedRow.locator('a[href*="#patron/"]').count(), 0);
+    assert.equal(await unverifiedRow.locator('.request-bib-link').count(), 0, 'A positive BIB alone is not trusted.');
     const lateResearchResponse = page.waitForResponse(response => response.url().includes('/api/asap/staff/research-configuration') &&
       response.url().includes(`requestId=${unverifiedRequestId}`) && response.request().method() === 'GET');
     await unverifiedRow.locator('a.grid-open').click();
@@ -78,6 +80,7 @@ const [baseURL, artifacts, staffId, tenantId, email, requestId, unverifiedReques
     const lateBarcode = page.locator('#request-dialog .detail-grid dd').nth(1);
     await checkAnchor(lateName.locator('a'), latePatron);
     await checkAnchor(lateBarcode.locator('a'), latePatron);
+    assert.equal(await page.locator('#request-dialog .polaris-edit-tools a[href*="#bib/"]').count(), 0);
     assert.equal(await page.locator('#request-dialog .polaris-edit-tools a[href*="#patron/"]').count(), 0,
       'Accepted late configuration adds patron navigation beside its details only.');
     assert.equal(await lateName.locator('.grid-new-suggestion').count(), 1);
@@ -87,6 +90,13 @@ const [baseURL, artifacts, staffId, tenantId, email, requestId, unverifiedReques
     await page.locator('[data-view="additional-copies"]').click();
     const copyRow = page.locator('#additional-copy-grid tr').filter({ has: page.locator(`button[data-copy-id="${copyId}"]`) });
     await checkAnchor(copyRow.locator('a[href*="#bib/"]'), bib);
+    const unverifiedCopy = page.locator('#additional-copy-grid tr').filter({ has: page.locator(`button[data-copy-id="${unverifiedCopyId}"]`) });
+    assert.match(await unverifiedCopy.innerText(), /9002/);
+    assert.equal(await unverifiedCopy.locator('a').count(), 0);
+    await unverifiedCopy.locator('button.grid-open').click();
+    await page.locator('#request-dialog[open] dd').filter({ hasText: '9002' }).waitFor();
+    assert.equal(await page.locator('#request-dialog dd a[href*="#bib/"]').count(), 0);
+    await page.keyboard.press('Escape');
     assert.equal(await copyRow.locator('a[href*="#patron/"]').count(), 0, 'copy tasks have no patron identity');
     await copyRow.locator('button.grid-open').click();
     await checkAnchor(page.locator('#request-dialog dd a[href*="#bib/"]'), bib);

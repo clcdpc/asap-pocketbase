@@ -37,7 +37,7 @@ const { fixture } = require('./helpers/staff-controller.cjs');
       claimedByStaffUserId: index % 2 ? '20' : null, claimedByDisplayName: index % 2 ? 'Current staff' : null,
       created: `2026-10-${String(index % 20 + 1).padStart(2, '0')}T13:14:15Z`,
       timeoutContext: index === 1 ? null : { enabled: index !== 0, days: 14 },
-      research: { leapBibUrlPattern: 'https://catalog.example.org/bib/{{bibid}}' }
+      trustedBibId: index + 9, research: { leapBibUrlPattern: 'https://catalog.example.org/bib/{{bibid}}' }
     })).reverse();
     const opened = [], urls = [];
     const queue = createCopyQueue({ root: get('#additional-copy-view'), sessionIdentity: session, claimsFilter: createClaimsFilter({ sessionIdentity: session }), getContext: () => context,

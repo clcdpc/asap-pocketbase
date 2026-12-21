@@ -6,7 +6,7 @@ const capabilities = { canEditIdentifier: true, canChangeBib: true, canChangeWor
   allowedActions: ['purchase', 'alreadyOwn', 'silentClose', 'reject'] };
 const source = { id: '91', version: 'v1', title: 'Title & café', libraryOrgId: 2, libraryOrgName: 'Review Library',
   status: 'suggestion', barcode: 'ACCEPTANCE41007', nameFirst: 'Synthetic', nameLast: 'Reviewer',
-  identifier: 'a/b', bibid: 123, capabilities, activity: [], customFields: {} };
+  identifier: 'a/b', bibid: 123, trustedBibId: 123, capabilities, activity: [], customFields: {} };
 const research = { patronId: 41007, leapBibUrlPattern: 'https://example.org/bib/{{bibid}}',
   leapPatronUrlPattern: 'https://example.org/patron/{{patron-id}}', externalSearchProviders: [
     { label: 'Second', sortOrder: 2, urlTemplate: 'https://example.org/id?q={{identifier}}' },
@@ -766,12 +766,13 @@ async function setup(ui, initial = source, options = {}) {
       assert.doesNotMatch(row.textContent, /Catalog and research links/);
       for (const a of row.querySelectorAll('a')) { assert.equal(a.target, '_blank'); assert.equal(a.rel, 'noopener noreferrer'); }
       for (const [label, value, link] of [['Title', 'New & café', 'title?q=New%20%26%20caf%C3%A9'],
-        ['Identifier', 'x/y', 'id?q=x%2Fy'], ['BIB ID', '456', 'bib/456'],
+        ['Identifier', 'x/y', 'id?q=x%2Fy'], ['BIB ID', '456', null],
         ['Identifier', '012345678X', 'id?q=012345678X'],
         ['Author', " O'Brien & D’Arcy ", '?title=New%20%26%20caf%C3%A9&author=O%27Brien%20%26%20D%E2%80%99Arcy&id=012345678X']]) {
         const input = [...t.root.querySelectorAll('.edit-form label')].find(n => n.firstElementChild.textContent === label).querySelector('input');
         input.value = value; input.dispatchEvent(new ui.dom.window.Event('input', { bubbles: true }));
-        assert.ok([...row.querySelectorAll('a')].some(a => a.href.endsWith(link)));
+        if (link) assert.ok([...row.querySelectorAll('a')].some(a => a.href.endsWith(link)));
+        else assert.equal(row.querySelector('a[href*="/bib/"]'), null, 'Typed IDs require verification.');
       }
       [...t.root.querySelectorAll('button')].find(n => n.textContent.trim() === 'Search Polaris catalog').click();
       assert.equal(t.lookups[0].query, 'New & café');

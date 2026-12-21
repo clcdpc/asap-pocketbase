@@ -1,7 +1,7 @@
 import { authorizedJson, isAbortError } from './http.js';
 import { createLatestLoad } from '../../shared/latest-load.js';
 import { byDisplayLabel } from './display-order.js';
-import { researchRecordValue } from './research.js';
+import { researchRecordValue, trustedBibId } from './research.js';
 import { createDraftScope } from './draft-scope.js';
 import { confirmAction, controlSnapshot } from './confirmation.js';
 import { unconfirmedResponseError, notificationOutcome, isCommittedRequestResponse } from './mutation-outcome.js';
@@ -229,7 +229,7 @@ export function createCopyDetailController({ host, sessionIdentity, announce, be
       buildAdditionalCopyActionBar(request)
     );
     const details = element('dl', { className: 'detail-grid' });
-    addDetail(details, 'BIB ID', request.bibid).replaceChildren(researchRecordValue(request.bibid, request.research, 'bib', request.bibid));
+    addDetail(details, 'BIB ID', request.bibid).replaceChildren(researchRecordValue(request.bibid, request.research, 'bib', trustedBibId(request)));
     addDetail(details, 'Format', request.formatLabel || request.format);
     addDetail(details, 'Author', request.author);
     addDetail(details, 'Identifier', request.identifier);

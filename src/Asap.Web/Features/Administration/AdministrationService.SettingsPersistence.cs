@@ -72,10 +72,15 @@ public sealed partial class AdministrationService
             return;
         }
         var pattern = patch.Value.Trim();
-        var required = patron ? "{{patron-id}} (or {{patronId}})" : "{{bibid}}";
-        var hasToken = patron
-            ? pattern.Contains("{{patron-id}}", StringComparison.Ordinal) || pattern.Contains("{{patronId}}", StringComparison.Ordinal)
-            : pattern.Contains("{{bibid}}", StringComparison.Ordinal);
+        if (!patron)
+        {
+            if (StaffSearchProvider.LeapBibUrl(pattern, 123) is null)
+            {
+                throw new AdministrationInputException("The LEAP BIB URL pattern must be an HTTP(S) URL without credentials. Use {{bibid}} one or more times and no other placeholders.");
+            }
+            return;
+        }
+        var hasToken = pattern.Contains("{{patron-id}}", StringComparison.Ordinal) || pattern.Contains("{{patronId}}", StringComparison.Ordinal);
         var expanded = pattern;
         foreach (var token in new[] { "title", "identifier", "bibid", "patron-id", "patronId" })
         {
@@ -88,7 +93,7 @@ public sealed partial class AdministrationService
             !Uri.TryCreate(expanded, UriKind.Absolute, out var uri) || string.IsNullOrEmpty(uri.Host) ||
             !string.IsNullOrEmpty(uri.UserInfo))
         {
-            throw new AdministrationInputException($"The LEAP {(patron ? "patron" : "BIB")} URL pattern must be an HTTP(S) URL containing {required}, without credentials or unsupported placeholders.");
+            throw new AdministrationInputException("The LEAP patron URL pattern must be an HTTP(S) URL containing {{patron-id}} (or {{patronId}}), without credentials or unsupported placeholders.");
         }
     }
 

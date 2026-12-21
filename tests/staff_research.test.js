@@ -74,7 +74,7 @@ const { JSDOM } = require('jsdom');
     assert.equal(recordLink.querySelector('unsafe'), null); assert.equal(recordLink.target, '_blank');
     assert.equal(recordLink.rel, 'noopener noreferrer');
     assert.equal(researchRecordValue('Patron', { ...recordResearch, leapPatronUrlPattern: 'javascript:{{patronId}}' }, 'patron').tagName, 'SPAN');
-    const request = { title: 'A & B / C', identifier: '978 1', bibid: 9001 };
+    const request = { title: 'A & B / C', identifier: '978 1', bibid: 9001, trustedBibId: 9001 };
     const saved = { title: ' Café & "O\'Brien" / why? 日本 ', identifier: ' à / "1" & ? ' };
     const provider = (label, query, sortOrder = 1) => ({ label, urlTemplate: 'https://search.example.test/?' + query, sortOrder });
     const sources = { externalSearchProviders: [
@@ -134,6 +134,24 @@ const { JSDOM } = require('jsdom');
     assert.equal(links.querySelectorAll('a')[2].href, 'https://search.example.test/?id=978%201');
     assert.equal(links.querySelector('a[href*="patron"]'), null,
       'The lower editor row leaves patron navigation beside patron context.');
+
+    const record = { title: 'Book & film', identifier: '000701X', bibid: 75, trustedBibId: 75 };
+    for (const pattern of ['{{identifier}}', '{{title}}', '{{author}}', '{{patron-id}}', '{{patronId}}',
+      '{{unknown}}', '{extra}', '{{extra}', '}'].map(token => 'https://leap.example.test/#bib/{{bibid}}?item=' + token)
+      .concat(['', 'https://leap.example.test/no-token', 'https://{{bibid}}.example.test/',
+        'https://@leap.example.test/{{bibid}}', 'https://leap.example.test/{{{bibid}}}'])) {
+      const config = { leapBibUrlPattern: pattern };
+      renderResearchLinks(links, record, config);
+      assert.equal(links.querySelector('a'), null, pattern);
+      assert.equal(researchRecordUrl(config, 'bib', 75), '', pattern);
+    }
+    const repeated = { leapBibUrlPattern: 'https://leap.example.test/#bib/{{bibid}}?item={{bibid}}' };
+    renderResearchLinks(links, record, repeated);
+    assert.equal(links.querySelector('a').href, 'https://leap.example.test/#bib/75?item=75');
+    for (const trustedBibId of [null, undefined, 76]) {
+      renderResearchLinks(links, { ...record, trustedBibId }, repeated);
+      assert.equal(links.querySelector('a'), null);
+    }
 
     renderResearchLinks(links, { ...request, bibid: 'not-a-bib' }, {
       leapBibUrlPattern: 'https://leap.example.test/bib/{{bibid}}', externalSearchProviders: []

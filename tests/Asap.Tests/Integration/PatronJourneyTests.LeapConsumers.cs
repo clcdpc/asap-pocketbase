@@ -41,7 +41,7 @@ public sealed partial class PatronJourneyTests
         var unpinned = new TitleRequest
         {
             LibraryOrganizationId = 2, Barcode = "20000000000002", NameFirst = "Late", NameLast = "Resolved",
-            Title = "LEAP unverified " + suffix,
+            Title = "LEAP unverified " + suffix, BibId = 9002,
             MaterialFormatId = format.Id, Status = "suggestion", CreatedUtc = now, UpdatedUtc = now
         };
         var expectedLatePatronId = await factory.Services.GetRequiredService<IPatronProvider>()
@@ -49,11 +49,16 @@ public sealed partial class PatronJourneyTests
         Assert.IsTrue(expectedLatePatronId is > 0, "The deterministic fixture provider must resolve the missing snapshot.");
         var copy = new AdditionalCopyRequest
         {
-            LibraryOrganizationId = 2, BibId = 9001, Title = "LEAP copy " + suffix,
+            LibraryOrganizationId = 2, BibId = 9001, TrustedBibId = 9001, Title = "LEAP copy " + suffix,
+            Status = "open", CreatedUtc = now, UpdatedUtc = now
+        };
+        var unverifiedCopy = new AdditionalCopyRequest
+        {
+            LibraryOrganizationId = 2, BibId = 9002, Title = "Unverified copy " + suffix,
             Status = "open", CreatedUtc = now, UpdatedUtc = now
         };
         setup.TitleRequests.AddRange(request, unpinned);
-        setup.AdditionalCopyRequests.Add(copy);
+        setup.AdditionalCopyRequests.AddRange(copy, unverifiedCopy);
         await setup.SaveChangesAsync();
         try
         {
@@ -76,13 +81,14 @@ public sealed partial class PatronJourneyTests
                 client.BaseAddress!.GetLeftPart(UriPartial.Authority), artifacts,
                 actor.Id.ToString(CultureInfo.InvariantCulture), actor.EntraTenantId.ToString(), actor.AuthenticationEmail,
                 request.Id.ToString(CultureInfo.InvariantCulture), unpinned.Id.ToString(CultureInfo.InvariantCulture),
-                expectedLatePatronId!.Value.ToString(CultureInfo.InvariantCulture), copy.Id.ToString(CultureInfo.InvariantCulture));
+                expectedLatePatronId!.Value.ToString(CultureInfo.InvariantCulture), copy.Id.ToString(CultureInfo.InvariantCulture),
+                unverifiedCopy.Id.ToString(CultureInfo.InvariantCulture));
             Assert.AreEqual(0, exitCode, $"{artifacts}{Environment.NewLine}{stdout}{Environment.NewLine}{stderr}");
         }
         finally
         {
             await using var cleanup = await contexts.CreateDbContextAsync();
-            await cleanup.AdditionalCopyRequests.Where(item => item.Id == copy.Id).ExecuteDeleteAsync();
+            await cleanup.AdditionalCopyRequests.Where(item => item.Id == copy.Id || item.Id == unverifiedCopy.Id).ExecuteDeleteAsync();
             await cleanup.TitleRequests.Where(item => item.Id == request.Id || item.Id == unpinned.Id).ExecuteDeleteAsync();
             var row = await cleanup.SystemSettings.SingleAsync();
             row.LeapBibUrlPattern = originalBib; row.LeapPatronUrlPattern = originalPatron;

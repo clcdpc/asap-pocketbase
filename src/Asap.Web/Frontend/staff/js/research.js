@@ -16,6 +16,7 @@ export function positivePolarisId(value) {
 }
 
 const supportedTokens = new Set(['title', 'identifier', 'author', 'bibid', 'patron-id', 'patronId']);
+const fixedHttpAuthority = /^https?:\/\/[^/\s\\?#@%{}]+(?:[/#?]|$)/i;
 
 export function mergeCatalogValue(catalogValue, existingValue) {
   const catalog = String(catalogValue ?? '').trim();
@@ -80,10 +81,16 @@ function node(tag, attributes = {}, children = []) {
   return result;
 }
 
+export function trustedBibId(record) {
+  return record.bibid === record.trustedBibId ? positivePolarisId(record.bibid) : null;
+}
+
 export function researchRecordUrl(research, kind, bibId = null) {
   if (kind === 'bib') {
-    const id = positivePolarisId(bibId);
-    return id ? researchUrl(research?.leapBibUrlPattern, { bibid: id }, 'bibid') : '';
+    const id = positivePolarisId(bibId), pattern = research?.leapBibUrlPattern;
+    if (!id || typeof pattern !== 'string' || !fixedHttpAuthority.test(pattern.trim()) ||
+        /[{}]/.test(pattern.replaceAll('{{bibid}}', ''))) return '';
+    return researchUrl(pattern, { bibid: id }, 'bibid');
   }
   const id = positivePolarisId(research?.patronId), pattern = research?.leapPatronUrlPattern;
   if (!id || typeof pattern !== 'string' ||
@@ -111,7 +118,7 @@ export function externalResearchLinks(request, research, draft = {}) {
   for (const provider of providers) {
     if (provider.isEnabled === false || !provider.label?.trim()) continue;
     const template = String(provider.urlTemplate || '').trim();
-    if (!/^https?:\/\/[^/\s\\?#@%{}]+(?:[/#?]|$)/i.test(template) ||
+    if (!fixedHttpAuthority.test(template) ||
         /[{}]/.test(template.replace(/\{\{(?:title|identifier|author)\}\}/g, ''))) continue;
     const url = researchUrl(template, values);
     if (url) links.push({ label: provider.label, url });
@@ -121,13 +128,10 @@ export function externalResearchLinks(request, research, draft = {}) {
 
 export function renderResearchLinks(container, request, research, draft = {}) {
   const links = externalResearchLinks(request, research, draft);
-  const bibid = positivePolarisId(draft.bibId ?? request.bibid);
-  if (bibid !== null) {
-    const url = researchUrl(research?.leapBibUrlPattern, {
-      bibid, title: draft.title ?? request.title, identifier: draft.identifier ?? request.identifier
-    }, 'bibid');
-    if (url) links.unshift({ label: 'Open BIB in LEAP', url });
-  }
+  const bibid = draft.verifiedBibId ?? trustedBibId(request);
+  const displayed = Object.hasOwn(draft, 'bibId') ? positivePolarisId(draft.bibId) : request.bibid;
+  const url = displayed === bibid && researchRecordUrl(research, 'bib', bibid);
+  if (url) links.unshift({ label: 'Open BIB in LEAP', url });
   container.replaceChildren();
   container.hidden = links.length === 0;
   if (links.length) {

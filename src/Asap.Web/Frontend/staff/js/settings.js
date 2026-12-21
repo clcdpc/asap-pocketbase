@@ -3624,9 +3624,17 @@ export function createSettingsController({
     return result;
   }
 
+  function unchangedBibPattern(control) {
+    return control.id === 'leap-bib-url-pattern' &&
+      state.baselineSnapshot.find(([id]) => id === control.id)?.[1] === control.value;
+  }
+
   function collectSystem() {
     const result = {};
-    for (const [key, id] of SYSTEM_FIELDS) result[key] = readControl(document.getElementById(id));
+    for (const [key, id] of SYSTEM_FIELDS) {
+      const control = document.getElementById(id);
+      if (!unchangedBibPattern(control)) result[key] = readControl(control);
+    }
     result.patronEmbedAllowedOrigins = document.getElementById('patron-embed-allowed-origins').value
       .split(/\r?\n/).map(clean).filter(Boolean);
     return result;
@@ -3834,7 +3842,7 @@ export function createSettingsController({
 
   function isInvalidSetting(field) {
     // Roster editors validate on their own actions.
-    return field.form === dom.form && field.willValidate && !field.validity.valid &&
+    return field.form === dom.form && field.willValidate && !field.validity.valid && !unchangedBibPattern(field) &&
       !field.closest('[data-settings-ignore="true"], [inert]');
   }
 

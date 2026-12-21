@@ -171,6 +171,9 @@ public sealed class StaffEmailTemplateRendererTests
         foreach (var invalid in new[] { item with { TrustedBibId = null }, item with { TrustedBibId = 325 },
             item with { BibId = "0", TrustedBibId = 0 }, item with { LeapBibUrlPattern = null },
             item with { LeapBibUrlPattern = "javascript:{{bibid}}" }, item with { LeapBibUrlPattern = "https://test/{{patron-id}}/{{bibid}}" },
+            item with { LeapBibUrlPattern = "https://test/{{bibid}}?item={{title}}" },
+            item with { LeapBibUrlPattern = "https://test/{{bibid}}?item={{identifier}}" },
+            item with { LeapBibUrlPattern = "https://test/{{{bibid}}}" },
             item with { LeapBibUrlPattern = "https://{{bibid}}.test/" }, item with { LeapBibUrlPattern = "https://user@host/{{bibid}}" },
             item with { LeapBibUrlPattern = "https://host.test/no-token" } })
         {
