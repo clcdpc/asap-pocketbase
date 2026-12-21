@@ -1081,9 +1081,10 @@ export function createOperationsController({ root, sessionIdentity, announce, on
       state.emailTestScope = String(organizationId); testSnapshot = null; populateTestScopes();
       emailHistory.setRoute({ scope }); selectSection('email', { write: false });
       routeChanged({ replace: true }); emailTest.sync(); acceptReadinessScope(state.emailTestScope);
+      // Settings owns the initial destination only. The list can be used before all reads finish.
+      dom.emailOperationsTable.focus();
       const loaded = await loadOperations();
       if (!active || !sessionIdentity.isCurrent(owner) || emailHistory.route().scope !== scope || state.section !== 'email') return false;
-      dom.emailOperationsTable.focus();
       return loaded;
     },
     async openStaffAuditScope(organizationId) {

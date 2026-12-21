@@ -42,7 +42,7 @@ async function main() {
     const visibleFocus = locator => locator.evaluate(node => node === document.activeElement &&
       node.matches(':focus-visible') && getComputedStyle(node).outlineStyle !== 'none' &&
       parseFloat(getComputedStyle(node).outlineWidth) > 0);
-    async function beforeActivation(url, id, change) {
+    async function beforeActivation(url, id, change, fromSettings = false) {
       const held = Promise.withResolvers(), release = Promise.withResolvers();
       releases.add(release.resolve);
       // Keep this handler registered until fulfillment, including during list route changes.
@@ -52,15 +52,23 @@ async function main() {
         held.resolve(response.status());
         if (await release.promise) await route.fulfill({ response });
       });
-      const initial = page.waitForResponse(list);
-      await page.goto(url);
+      const open = page.locator('#settings-email-test [data-email-test="operations"]:enabled');
+      if (fromSettings) {
+        await page.goto(url);
+        await open.waitFor();
+      }
+      const initial = page.waitForResponse(response => list(response) && new URL(response.url()).searchParams.get('scope') === scope);
+      if (fromSettings) await open.press('Enter');
+      else await page.goto(url);
       assert.equal(await held.promise, 200);
       const data = await (await initial).json(), listed = data.items.find(item => item.id === id);
       assert.ok(listed.canRetry && listed.version);
+      assert.equal(listed.organizationId, Number(scope));
       const retry = page.locator(`[data-email-retry-id="${id}"]:enabled`);
       await retry.waitFor();
       assert.ok(await page.locator('#refresh-operations').isDisabled());
-      await page.locator(`[data-email-reference="${id}"]`).focus();
+      const reference = page.locator(`[data-email-reference="${id}"]`);
+      await reference.focus();
       await page.keyboard.press('Tab');
       assert.ok(await visibleFocus(retry));
       const original = await retry.elementHandle();
@@ -68,6 +76,8 @@ async function main() {
       let expected = retry;
       if (change === 'away') {
         await search.focus(); expected = search;
+      } else if (change === 'reference') {
+        await page.keyboard.press('Shift+Tab'); expected = reference;
       } else if (change === 'search' || change === 'scope') {
         const read = page.waitForResponse(list);
         expected = change === 'search' ? search : scopeControl;
@@ -88,6 +98,8 @@ async function main() {
         expected = page.locator('#email-operations-table');
       }
       await page.locator('#email-operations-table:not([aria-busy])').waitFor();
+      if (fromSettings) assert.ok(await visibleFocus(expected));
+      const query = page.url();
       assert.equal(report.writes.length, 0);
       release.resolve(true); releases.delete(release.resolve);
       await settled();
@@ -98,9 +110,10 @@ async function main() {
       if (change === 'replaced') assert.ok(await page.locator('#email-operations-table tbody button').isEnabled());
       if (change === 'revoked') assert.ok(await page.locator(`[data-email-reference="${id}"]`).isVisible());
       if (change === 'replaced' || change === 'revoked') assert.equal(await retry.count(), 0);
+      if (fromSettings) assert.equal(page.url(), query);
       assert.equal(report.writes.length, 0);
-      assert.ok(await visibleFocus(expected), `${change}: focus landed on ${await page.evaluate(() =>
-        document.activeElement.tagName)} after queue completion (button replaced: ${replaced})`);
+      assert.ok(await visibleFocus(expected), `${fromSettings ? 'Settings' : 'Direct'} ${change}: focus landed on ${await page.evaluate(() =>
+        document.activeElement.id || document.activeElement.tagName)} after queue completion (button replaced: ${replaced})`);
       return listed;
     }
     for (const [index, movement] of movements.entries()) {
@@ -109,9 +122,15 @@ async function main() {
         emailStatus: 'failed', emailTestScope: '1' })) url.searchParams.set(key, value);
       let listed;
       if (index === 0) {
+        const settings = `${origin}/staff/?stage=settings&settingsScope=${scope}#settings-smtp`;
+        const settingsVersions = [];
+        for (const change of ['same', 'reference', 'away']) {
+          settingsVersions.push((await beforeActivation(settings, id, change, true)).version);
+        }
         for (const change of ['away', 'search', 'scope', 'version', 'replaced', 'revoked', 'same']) {
           listed = await beforeActivation(url.toString(), id, change);
         }
+        assert.ok(settingsVersions.every(version => version === listed.version), 'Both routes retained the original SQL version');
       } else {
         const initial = page.waitForResponse(list);
         await page.goto(url.toString(), { waitUntil: 'networkidle' }); await settled();
