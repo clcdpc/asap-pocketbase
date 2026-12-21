@@ -81,12 +81,24 @@ async function createContext(browser, viewport, baseOrigin, identity, browserOpt
   return { context, traffic };
 }
 
+// Persist completed phases even if the owned process expires before the final report.
+// Only fixed scenario names and timings belong here, never URLs, payloads or page text.
+async function timing(root, phase, start, metrics = {}) {
+  const elapsedMs = Math.round(performance.now());
+  await fs.appendFile(path.join(root, 'staff-timings.jsonl'),
+    JSON.stringify({ phase, elapsedMs, durationMs: Math.round(elapsedMs - start), ...metrics }) + '\n');
+}
+
 async function scan(page, axeSource, artifactRoot, report, viewport, state) {
-  await page.evaluate(axeSource);
+  const start = performance.now();
+  // Inject once per document. Every checkpoint still runs all rules on the current DOM.
+  if (!await page.evaluate(() => Boolean(window.axe))) await page.evaluate(axeSource);
+  const injected = performance.now();
   const accessibility = await page.evaluate(async () => {
-    const result = await axe.run();
+    const result = await axe.run({ resultTypes: ['violations'] });
     return result.violations.filter(item => ['serious', 'critical'].includes(item.impact));
   });
+  const scanned = performance.now();
   const layout = await page.evaluate(() => ({
     width: innerWidth,
     scrollWidth: document.documentElement.scrollWidth,
@@ -97,11 +109,21 @@ async function scan(page, axeSource, artifactRoot, report, viewport, state) {
       })
       .every(image => image.complete && image.naturalWidth > 0)
   }));
+  const rendered = performance.now();
   await page.screenshot({ path: path.join(artifactRoot, `${viewport}-${state}.png`), fullPage: true });
+  await timing(artifactRoot, viewport + '-' + state, start, {
+    injectMs: Math.round(injected - start), axeMs: Math.round(scanned - injected),
+    layoutMs: Math.round(rendered - scanned), screenshotMs: Math.round(performance.now() - rendered)
+  });
   report.states.push({ viewport, state, accessibility, layout });
   assert.deepEqual(accessibility, [], `Serious or critical accessibility violation in ${viewport}/${state}`);
   assert.ok(layout.scrollWidth <= layout.width, `Horizontal document overflow in ${viewport}/${state}`);
   assert.equal(layout.visibleImagesLoaded, true, `Visible image failed in ${viewport}/${state}`);
+}
+
+async function waitForTitleGrid(page) {
+  // The workspace is visible before the queue publishes its library choices.
+  await page.waitForFunction(() => document.querySelector('#request-grid[aria-busy="false"] tbody:not([inert])') !== null);
 }
 
 async function assertReadableMobileQueue(page, selector = '#request-grid') {
@@ -305,7 +327,7 @@ async function runAnonymous(browser, args, axeSource, report) {
     const errors = [];
     page.on('pageerror', error => errors.push(error.message)); rejectNativeDialogs(page, errors);
     try {
-      await page.goto(`${args.baseOrigin}/staff/`, { waitUntil: 'networkidle' });
+      await page.goto(`${args.baseOrigin}/staff/`);
       await page.locator('#signed-out').waitFor({ state: 'visible' });
       assert.equal(await page.locator('#workspace').isVisible(), false);
       assert.equal(
@@ -348,7 +370,7 @@ async function runSuperAdmin(browser, args, axeSource, report) {
     }
   });
   try {
-    await page.goto(`${args.baseOrigin}/staff/?request=${encodeURIComponent(args.initialRequestId)}`, { waitUntil: 'networkidle' });
+    await page.goto(`${args.baseOrigin}/staff/?request=${encodeURIComponent(args.initialRequestId)}`);
     await page.locator('#workspace').waitFor({ state: 'visible' });
     await page.locator('#request-dialog[open]').waitFor();
     assert.deepEqual(errors, [], `Request detail raised a browser error: ${errors.join('; ')}`);
@@ -394,7 +416,7 @@ async function runSuperAdmin(browser, args, axeSource, report) {
       await route.fulfill({ response, json: { ...request, bibid: 9001,
         capabilities: { ...request.capabilities, canChangeBib: false } } });
     });
-    await storedBibPage.goto(`${args.baseOrigin}/staff/?request=${args.primaryRequestId}`, { waitUntil: 'networkidle' });
+    await storedBibPage.goto(`${args.baseOrigin}/staff/?request=${args.primaryRequestId}`);
     await storedBibPage.locator('#request-dialog[open]').waitFor();
     await storedBibPage.getByRole('button', { name: 'Purchase', exact: true }).click();
     await storedBibPage.locator('.action-choice button[type="submit"]').click();
@@ -768,7 +790,7 @@ async function runAnalytics(browser, args, axeSource, report) {
       return response.request().method() === 'GET' && url.pathname === '/api/asap/staff/analytics' &&
         url.searchParams.get('scope') === 'all' && url.searchParams.get('range') === 'lastMonth' && response.status() === 200;
     });
-    await superPage.goto(`${args.baseOrigin}/staff/?stage=analytics`, { waitUntil: 'networkidle' });
+    await superPage.goto(`${args.baseOrigin}/staff/?stage=analytics`);
     await superPage.locator('#analytics-container .analytics-shell').waitFor();
     const initialReport = await (await initialReportPromise).json();
     await waitForApplied(superPage);
@@ -1083,7 +1105,7 @@ async function runAnalytics(browser, args, axeSource, report) {
       const url = new URL(request.url());
       if (request.method() === 'GET' && url.pathname === '/api/asap/staff/analytics') mobileAnalyticsRequests.push(url);
     });
-    await staffPage.goto(`${args.baseOrigin}/staff/?stage=analytics`, { waitUntil: 'networkidle' });
+    await staffPage.goto(`${args.baseOrigin}/staff/?stage=analytics`);
     await staffPage.locator('#analytics-container .analytics-shell').waitFor();
     await waitForApplied(staffPage);
     assert.equal(await staffPage.evaluate(() => document.activeElement.id), 'analytics-title');
@@ -1213,7 +1235,7 @@ async function runStaleAssignmentCandidates(browser, args, report) {
     ];
 
     for (const scenario of cases) {
-      await page.goto(scenario.pageUrl, { waitUntil: 'networkidle' });
+      await page.goto(scenario.pageUrl);
       await page.locator('#request-dialog[open]').waitFor();
       await page.locator('#request-dialog-kicker').filter({ hasText: scenario.kicker(scenario.aId) }).waitFor();
       const beforeAResponse = await context.request.get(`${args.baseOrigin}${scenario.apiPath(scenario.aId)}`);
@@ -1294,7 +1316,7 @@ async function runOrdinaryTitleAssignment(browser, args, report) {
     const errors = [];
     page.on('pageerror', error => errors.push(error.message)); rejectNativeDialogs(page, errors);
     try {
-      await page.goto(`${args.baseOrigin}/staff/?request=${args.staleTitleAId}`, { waitUntil: 'networkidle' });
+      await page.goto(`${args.baseOrigin}/staff/?request=${args.staleTitleAId}`);
       await page.locator('#request-dialog[open]').waitFor();
       await page.locator('#request-dialog-kicker').filter({ hasText: `Request ${args.staleTitleAId}` }).waitFor();
 
@@ -1478,7 +1500,7 @@ async function runStaleMutationCompletions(browser, args, report) {
 
     const copyPage = id => `${args.baseOrigin}/staff/?stage=additional_copies&request=${id}`;
 
-    await page.goto(copyPage(args.staleCopyAId), { waitUntil: 'networkidle' });
+    await page.goto(copyPage(args.staleCopyAId));
     await page.locator('#request-dialog-kicker').filter({ hasText: `Additional copy ${args.staleCopyAId}` }).waitFor();
     const staleCopyResponse = await context.request.get(
       `${args.baseOrigin}/api/asap/staff/additional-copies/${args.staleCopyAId}`
@@ -1508,7 +1530,7 @@ async function runStaleMutationCompletions(browser, args, report) {
     assert.equal(conflictedA.version, externallyClaimed.version);
     assert.equal(conflictedA.claimedByStaffUserId, args.superIdentity.staffId);
 
-    await page.goto(copyPage(args.staleCopyAId), { waitUntil: 'networkidle' });
+    await page.goto(copyPage(args.staleCopyAId));
     delayedMutation = await delayNextServerResponse(
       page,
       'POST',
@@ -1523,7 +1545,7 @@ async function runStaleMutationCompletions(browser, args, report) {
     );
     assert.equal((await closedAResponse.json()).status, 'closed');
 
-    await page.goto(copyPage(args.staleCopyAId), { waitUntil: 'networkidle' });
+    await page.goto(copyPage(args.staleCopyAId));
     delayedMutation = await delayNextServerResponse(
       page,
       'DELETE',
@@ -1538,7 +1560,7 @@ async function runStaleMutationCompletions(browser, args, report) {
     );
     assert.equal(deletedAResponse.status(), 404);
 
-    await page.goto(`${args.baseOrigin}/staff/?request=${args.staleTitleAId}`, { waitUntil: 'networkidle' });
+    await page.goto(`${args.baseOrigin}/staff/?request=${args.staleTitleAId}`);
     await revealRequestActions(page);
     await page.getByRole('button', { name: 'Assign', exact: true }).click();
     const titlePicker = page.getByLabel('Assign to staff member');
@@ -1572,7 +1594,7 @@ async function runStaleMutationCompletions(browser, args, report) {
     } finally {
       await ordinaryTitleContext.close();
     }
-    await page.goto(`${args.baseOrigin}/staff/?request=${args.staleTitleAId}`, { waitUntil: 'networkidle' });
+    await page.goto(`${args.baseOrigin}/staff/?request=${args.staleTitleAId}`);
     await revealRequestActions(page);
     const titleClear = page.getByRole('button', { name: 'Clear claim' });
     await titleClear.waitFor();
@@ -1615,7 +1637,8 @@ async function runStaleMutationCompletions(browser, args, report) {
     };
     page.on('request', countStaleCreate);
     for (const exit of ['back', 'top-level']) {
-      await page.goto(`${args.baseOrigin}/staff/?stage=${createSource.status}&scope=all`, { waitUntil: 'networkidle' });
+      await page.goto(`${args.baseOrigin}/staff/?stage=${createSource.status}&scope=all`);
+      await waitForTitleGrid(page);
       await page.locator('#claim-filter').selectOption('all');
       await page.getByRole('link', { name: `Open request ${args.staleCreateSourceId}:`, exact: false }).click();
       await revealRequestActions(page);
@@ -1632,7 +1655,7 @@ async function runStaleMutationCompletions(browser, args, report) {
       assert.equal(staleCreateSubmissions, 0, 'a closed child dialog cannot dispatch a stale creation');
     }
     page.off('request', countStaleCreate);
-    await page.goto(`${args.baseOrigin}/staff/?request=${args.staleCreateSourceId}`, { waitUntil: 'networkidle' });
+    await page.goto(`${args.baseOrigin}/staff/?request=${args.staleCreateSourceId}`);
     const copyRecoveryIdentity = await page.evaluate(async () => {
       const { staff } = await (await fetch('/api/asap/staff/session')).json();
       const { copyCreationStorageKey } = await import('/staff/js/copy-creation.js');
@@ -1735,7 +1758,7 @@ async function runStaleMutationCompletions(browser, args, report) {
     assert.equal(await page.locator('#additional-copy-create-dialog').isVisible(), false,
       'an uncertain create cannot be retried from a fresh dialog before task-list refresh');
     await page.locator('#app-status').filter({ hasText: /Refresh the open additional-copy task list/ }).waitFor();
-    await page.reload({ waitUntil: 'networkidle' });
+    await page.reload();
     await revealRequestActions(page);
     await page.getByRole('button', { name: 'Additional copy', exact: true }).click();
     assert.equal(await page.locator('#additional-copy-create-dialog').isVisible(), false,
@@ -1815,7 +1838,7 @@ async function runStaleMutationCompletions(browser, args, report) {
     assert.deepEqual(matchingTasks.map(item => item.id).sort(), [createdId, earlierTaskId].sort(),
       'a retry after the earlier creation commits cannot create a second task');
 
-    await page.goto(copyPage(createdId), { waitUntil: 'networkidle' });
+    await page.goto(copyPage(createdId));
     delayedMutation = await delayNextServerResponse(
       page,
       'POST',
@@ -1830,7 +1853,7 @@ async function runStaleMutationCompletions(browser, args, report) {
     );
     assert.equal((await reopenedSameResponse.json()).claimedByStaffUserId, args.superIdentity.staffId);
 
-    await page.goto(copyPage(createdId), { waitUntil: 'networkidle' });
+    await page.goto(copyPage(createdId));
     delayedMutation = await delayNextServerResponse(
       page,
       'POST',
@@ -1891,7 +1914,7 @@ async function runStaleOperationErrorCompletion(browser, args, report) {
   let responses = null;
   page.on('pageerror', error => errors.push(error.message)); rejectNativeDialogs(page, errors);
   try {
-    await page.goto(`${args.baseOrigin}/staff/?request=${args.resolutionRequestId}`, { waitUntil: 'networkidle' });
+    await page.goto(`${args.baseOrigin}/staff/?request=${args.resolutionRequestId}`);
     await page.getByText('Hold placement recovery', { exact: true }).waitFor();
     await fillOperatorResolution(page, true);
     responses = await delayRecoveryErrorResponses(page);
@@ -1954,7 +1977,7 @@ async function runAdditionalCopies(browser, args, axeSource, report) {
   const errors = [];
   page.on('pageerror', error => errors.push(error.message)); rejectNativeDialogs(page, errors);
   try {
-    await page.goto(`${args.baseOrigin}/staff/?request=${args.copySourceRequestId}`, { waitUntil: 'networkidle' });
+    await page.goto(`${args.baseOrigin}/staff/?request=${args.copySourceRequestId}`);
     await page.locator('#request-dialog[open]').waitFor();
     const sourceResponse = await context.request.get(
       `${args.baseOrigin}/api/asap/staff/title-requests/${args.copySourceRequestId}`
@@ -2253,7 +2276,7 @@ async function runAdditionalCopies(browser, args, axeSource, report) {
 
     const laterPage = await context.newPage();
     laterPage.on('pageerror', error => errors.push(error.message)); rejectNativeDialogs(laterPage, errors);
-    await laterPage.goto(`${args.baseOrigin}/staff/?stage=additional_copies`, { waitUntil: 'networkidle' });
+    await laterPage.goto(`${args.baseOrigin}/staff/?stage=additional_copies`);
     await laterPage.getByRole('button', { name: `Open additional-copy task ${args.invalidClosedCopyId}` }).click();
     await laterPage.getByRole('button', { name: 'Claim', exact: true }).click();
     await laterPage.getByRole('button', { name: 'Unclaim' }).waitFor();
@@ -2299,7 +2322,7 @@ async function runScopedBlocked(browser, args, axeSource, report) {
   const errors = [];
   page.on('pageerror', error => errors.push(error.message)); rejectNativeDialogs(page, errors);
   try {
-    await page.goto(`${args.baseOrigin}/staff/?request=${args.blockedRequestId}`, { waitUntil: 'networkidle' });
+    await page.goto(`${args.baseOrigin}/staff/?request=${args.blockedRequestId}`);
     await page.locator('#request-dialog[open]').waitFor();
     await page.getByText('Hold placement recovery', { exact: true }).waitFor();
     assert.equal(await page.getByLabel('Identifier', { exact: true }).isDisabled(), true);
@@ -2462,7 +2485,7 @@ async function runOperatorResolution(browser, args, axeSource, report) {
     const errors = [];
     page.on('pageerror', error => errors.push(error.message)); rejectNativeDialogs(page, errors);
     try {
-      await page.goto(`${args.baseOrigin}/staff/?request=${args.resolutionRequestId}`, { waitUntil: 'networkidle' });
+      await page.goto(`${args.baseOrigin}/staff/?request=${args.resolutionRequestId}`);
       await page.locator('#request-dialog[open]').waitFor();
       await page.getByText('Hold placement recovery', { exact: true }).waitFor();
       await page.getByText(/Operation \d+; attempt 2; epoch 3; frozen patron \*+2904; frozen BIB 92904\./).waitFor();
@@ -2527,7 +2550,7 @@ async function runOperatorResolution(browser, args, axeSource, report) {
   const errors = [];
   page.on('pageerror', error => errors.push(error.message)); rejectNativeDialogs(page, errors);
   try {
-    await page.goto(`${args.baseOrigin}/staff/?request=${args.resolutionRequestId}`, { waitUntil: 'networkidle' });
+    await page.goto(`${args.baseOrigin}/staff/?request=${args.resolutionRequestId}`);
     await page.getByText(/Operation \d+; attempt 2; epoch 3; frozen patron \*+2904; frozen BIB 92904\./).waitFor();
     await fillOperatorResolution(page, true);
     const provenIdInput = page.getByLabel('Proven final hold ID', { exact: true });
@@ -2663,7 +2686,7 @@ async function runClosedDeletionControls(browser, args, axeSource, report) {
     await page.route(detailRoutePattern, detailRoute);
     const restoreList = await routeClosedTitleList(page, args.baseOrigin, closedDetail.id);
     await page.route(deletePath, singleDeleteRoute);
-    await page.goto(args.baseOrigin + '/staff/?request=' + args.staleTitleAId, { waitUntil: 'networkidle' });
+    await page.goto(args.baseOrigin + '/staff/?request=' + args.staleTitleAId);
     await revealRequestActions(page);
     await page.getByRole('button', { name: 'Permanently delete request' }).waitFor();
     assert.match(await page.locator('#request-dialog .request-metadata').textContent(),
@@ -2852,7 +2875,7 @@ async function runClosedDeletionControls(browser, args, axeSource, report) {
     await page.locator('#bulk-delete-dialog').waitFor({ state: 'hidden' });
     timeoutFailure = false;
     sessionLoss = true;
-    await page.goto(args.baseOrigin + '/staff/', { waitUntil: 'networkidle' });
+    await page.goto(args.baseOrigin + '/staff/');
     await page.locator('[data-status="closed"]').click();
     await page.getByRole('button', { name: 'Delete closed work...' }).click();
     await page.locator('#bulk-delete-dialog[open]').waitFor();
@@ -2906,8 +2929,9 @@ async function runStaffSuggestion(browser, args, axeSource, report) {
   const scopedErrors = [];
   scopedPage.on('pageerror', error => scopedErrors.push(error.message)); rejectNativeDialogs(scopedPage, scopedErrors);
   try {
-    await scopedPage.goto(`${args.baseOrigin}/staff/`, { waitUntil: 'networkidle' });
+    await scopedPage.goto(`${args.baseOrigin}/staff/`);
     await scopedPage.locator('#workspace').waitFor({ state: 'visible' });
+    await waitForTitleGrid(scopedPage);
     await scopedPage.getByRole('button', { name: 'New suggestion', exact: true }).click();
     await scopedPage.locator('#staff-suggestion-dialog[open]').waitFor();
     const scopedLibrary = scopedPage.getByLabel('Servicing library', { exact: true });
@@ -2964,8 +2988,9 @@ async function runStaffSuggestion(browser, args, axeSource, report) {
   racePage.on('pageerror', error => raceErrors.push(error.message)); rejectNativeDialogs(racePage, raceErrors);
   await racePage.route('**/api/asap/staff/suggestion-configuration?*', delayedConfiguration);
   try {
-    await racePage.goto(`${args.baseOrigin}/staff/`, { waitUntil: 'networkidle' });
+    await racePage.goto(`${args.baseOrigin}/staff/`);
     await racePage.locator('#workspace').waitFor({ state: 'visible' });
+    await waitForTitleGrid(racePage);
     await racePage.getByRole('button', { name: 'New suggestion', exact: true }).click();
     await racePage.locator('#staff-suggestion-dialog[open]').waitFor();
     const raceScope = racePage.getByLabel('Servicing library', { exact: true });
@@ -3006,7 +3031,8 @@ async function runStaffSuggestion(browser, args, axeSource, report) {
     }
   });
   try {
-    await desktopPage.goto(`${args.baseOrigin}/staff/?scope=all`, { waitUntil: 'networkidle' });
+    await desktopPage.goto(`${args.baseOrigin}/staff/?scope=all`);
+    await waitForTitleGrid(desktopPage);
     await desktopPage.locator('#workspace').waitFor({ state: 'visible' });
     assert.equal(await desktopPage.locator('#library-scope').inputValue(), 'all');
     await desktopPage.getByRole('button', { name: 'New suggestion', exact: true }).click();
@@ -3109,7 +3135,8 @@ async function runStaffSuggestion(browser, args, axeSource, report) {
   const mobileErrors = [];
   mobilePage.on('pageerror', error => mobileErrors.push(error.message)); rejectNativeDialogs(mobilePage, mobileErrors);
   try {
-    await mobilePage.goto(`${args.baseOrigin}/staff/?scope=all`, { waitUntil: 'networkidle' });
+    await mobilePage.goto(`${args.baseOrigin}/staff/?scope=all`);
+    await waitForTitleGrid(mobilePage);
     await mobilePage.locator('#workspace').waitFor({ state: 'visible' });
     assert.equal(await mobilePage.locator('#library-scope').inputValue(), 'all');
     await mobilePage.getByRole('button', { name: 'New suggestion', exact: true }).click();
@@ -3173,9 +3200,10 @@ async function runDraftRoutingJourneys(browser, args, axeSource, report) {
     await acting;
   }
   try {
-    await page.goto(`${args.baseOrigin}/staff/?stage=profile`, { waitUntil: 'networkidle' });
+    await page.goto(`${args.baseOrigin}/staff/?stage=profile`);
     await page.locator('#profile-view').waitFor({ state: 'visible' });
-    await page.reload({ waitUntil: 'networkidle' });
+    await page.reload();
+    await page.locator('#profile-view').waitFor();
     assert.equal(await page.locator('#profile-view').isVisible(), true);
     const profileBaseline = await page.locator('#weekly-email').inputValue();
     await page.locator('#weekly-email').fill('unsaved-profile@example.org');
@@ -3220,7 +3248,8 @@ async function runDraftRoutingJourneys(browser, args, axeSource, report) {
     await page.locator('#library-scope').waitFor({ state: 'visible' });
     await page.waitForFunction(() => document.querySelector('#library-scope').value === '2');
     assert.equal(await page.locator('#library-scope').inputValue(), '2');
-    await page.reload({ waitUntil: 'networkidle' });
+    await page.reload();
+    await waitForTitleGrid(page);
     assert.equal(await page.locator('#library-scope').inputValue(), '2');
     await page.locator('#claim-filter').selectOption('all');
     await opener.click(); await page.locator('#request-dialog[open]').waitFor();
@@ -3244,8 +3273,7 @@ async function runDraftRoutingJourneys(browser, args, axeSource, report) {
     await scan(page, axeSource, args.artifactRoot, report, 'desktop', 'dirty-request-navigation');
     await decideDiscard(() => page.getByRole('button', { name: 'Close request details' }).click(), true);
     await page.waitForURL(listUrl);
-    await page.goto(`${args.baseOrigin}/staff/?stage=suggestion&scope=2&request=${args.primaryRequestId}`,
-      { waitUntil: 'networkidle' });
+    await page.goto(`${args.baseOrigin}/staff/?stage=suggestion&scope=2&request=${args.primaryRequestId}`);
     await page.locator('#request-dialog[open]').waitFor();
     await page.getByRole('button', { name: 'Close request details' }).click();
     await page.waitForFunction(() => !new URL(location.href).searchParams.has('request'));
@@ -3253,7 +3281,8 @@ async function runDraftRoutingJourneys(browser, args, axeSource, report) {
 
     await page.locator('[data-view="additional-copies"]').click();
     await page.locator('[data-copy-status="closed"]').click();
-    await page.reload({ waitUntil: 'networkidle' });
+    await page.reload();
+    await page.locator('[data-copy-status="closed"][aria-selected="true"]').waitFor();
     assert.equal(await page.locator('[data-copy-status="closed"]').getAttribute('aria-selected'), 'true');
     await page.locator('[data-copy-status="open"]').click();
     await page.goBack();
@@ -3314,7 +3343,7 @@ async function runOwnershipTransfers(browser, args, axeSource, report) {
   });
   try {
     for (const source of ['profile', 'settings']) {
-      await page.goto(`${args.baseOrigin}/staff/?stage=suggestion&scope=2&request=${args.primaryRequestId}`, { waitUntil: 'networkidle' });
+      await page.goto(`${args.baseOrigin}/staff/?stage=suggestion&scope=2&request=${args.primaryRequestId}`);
       await page.locator('#request-dialog[open]').waitFor();
       await page.getByRole('button', { name: 'Close request details' }).click();
       await page.waitForFunction(() => !new URL(location.href).searchParams.has('request'));
@@ -3537,7 +3566,7 @@ async function runNavigationSupport(browser, args, axeSource, report) {
   const errors = [];
   page.on('pageerror', error => errors.push(error.message)); rejectNativeDialogs(page, errors);
   try {
-    await page.goto(`${args.baseOrigin}/staff/?request=${args.primaryRequestId}`, { waitUntil: 'networkidle' });
+    await page.goto(`${args.baseOrigin}/staff/?request=${args.primaryRequestId}`);
     await page.locator('#request-dialog[open]').waitFor();
     const recent = await page.evaluate(() => Object.keys(sessionStorage)
       .filter(key => key.startsWith('asap.staff.recent.title_request.'))
@@ -3668,14 +3697,12 @@ async function runNavigationSupport(browser, args, axeSource, report) {
       await page.unroute('**/api/asap/config?libraryOrgId=999999', inactiveConfig);
     }
 
-    await page.goto(`${args.baseOrigin}/staff/?stage=settings&settingsScope=system#settings-polaris`,
-      { waitUntil: 'networkidle' });
+    await page.goto(`${args.baseOrigin}/staff/?stage=settings&settingsScope=system#settings-polaris`);
     await page.locator('#leap-bib-url-pattern').waitFor({ state: 'visible' });
     await verifyCrossPanelSettingsValidation(page, () => navigationWrites);
     report.settingsNativeValidation = true;
 
-    await page.goto(`${args.baseOrigin}/staff/?stage=settings&settingsScope=2#settings-smtp`,
-      { waitUntil: 'networkidle' });
+    await page.goto(`${args.baseOrigin}/staff/?stage=settings&settingsScope=2#settings-smtp`);
     await page.locator('#settings-smtp').waitFor({ state: 'visible' });
     assert.equal(await page.locator('#email-postmark-token').isDisabled(), true);
     assert.equal(await page.locator('#email-clear-postmark-token').isDisabled(), true);
@@ -3687,8 +3714,7 @@ async function runNavigationSupport(browser, args, axeSource, report) {
       await page.locator('#email-readiness-warning').waitFor({ state: 'visible' });
     }
 
-    await page.goto(`${args.baseOrigin}/staff/?stage=settings&settingsScope=2#settings-patron`,
-      { waitUntil: 'networkidle' });
+    await page.goto(`${args.baseOrigin}/staff/?stage=settings&settingsScope=2#settings-patron`);
     await page.locator('#settings-patron').waitFor({ state: 'visible' });
     assert.equal(await page.locator('#settings-scope').inputValue(), '2');
     assert.equal(await page.locator('#patron-public-url').inputValue(),
@@ -3872,7 +3898,7 @@ async function runNavigationSupport(browser, args, axeSource, report) {
     };
     await page.route('**/api/asap/staff/settings?orgId=system', missingSystemAlt);
     try {
-      await page.reload({ waitUntil: 'networkidle' });
+      await page.reload();
       await page.locator('#settings-patron').waitFor({ state: 'visible' });
       assert.equal(await page.locator('#branding-alt').inputValue(), 'Library Logo');
     } finally {
@@ -3884,8 +3910,7 @@ async function runNavigationSupport(browser, args, axeSource, report) {
       /Unsaved alternate text draft/);
     assert.equal(await page.locator('#branding-preview').getAttribute('alt'), 'Library Logo');
 
-    await page.goto(`${args.baseOrigin}/staff/?stage=settings#settings-templates`,
-      { waitUntil: 'networkidle' });
+    await page.goto(`${args.baseOrigin}/staff/?stage=settings#settings-templates`);
     await page.locator('#settings-templates').waitFor({ state: 'visible' });
     const originalSubject = await page.locator('#email-submit-subject').inputValue();
     const submissionCard = page.locator('[data-template-key="suggestion_submitted"]');
@@ -3922,8 +3947,7 @@ async function runNavigationSupport(browser, args, axeSource, report) {
     assert.equal(await page.locator('#settings-save').isDisabled(), true);
     assert.equal(await page.locator('#settings-reset-trigger').isHidden(), true);
 
-    await page.goto(`${args.baseOrigin}/staff/?stage=settings&settingsScope=2#settings-workflow`,
-      { waitUntil: 'networkidle' });
+    await page.goto(`${args.baseOrigin}/staff/?stage=settings&settingsScope=2#settings-workflow`);
     await page.locator('#settings-workflow').waitFor({ state: 'visible' });
     assert.equal(await page.locator('#settings-scope').inputValue(), '2');
     await page.locator('[data-view="queue"]').click();
@@ -3932,11 +3956,11 @@ async function runNavigationSupport(browser, args, axeSource, report) {
     await page.locator('#settings-view').waitFor({ state: 'visible' });
     assert.equal(new URL(page.url()).searchParams.get('settingsScope'), '2');
     assert.equal(new URL(page.url()).hash, '#settings-workflow');
-    await page.reload({ waitUntil: 'networkidle' });
+    await page.reload();
     await page.locator('#settings-workflow').waitFor({ state: 'visible' });
     assert.equal(await page.locator('#settings-scope').inputValue(), '2');
 
-    await page.goto(`${args.baseOrigin}/staff/?stage=settings#settings-workflow`, { waitUntil: 'networkidle' });
+    await page.goto(`${args.baseOrigin}/staff/?stage=settings#settings-workflow`);
     await page.locator('#settings-workflow').waitFor({ state: 'visible' });
     assert.equal(await page.locator('#settings-scope').inputValue(), 'system');
     const scopedEmailReadiness = route => route.fulfill({
@@ -4023,7 +4047,8 @@ async function runProfileSessionReplacementCase(browser, args, detectBeforeRespo
   const errors = [];
   page.on('pageerror', error => errors.push(error.message)); rejectNativeDialogs(page, errors);
   try {
-    await page.goto(`${args.baseOrigin}/staff/`, { waitUntil: 'networkidle' });
+    await page.goto(`${args.baseOrigin}/staff/`);
+    await waitForTitleGrid(page);
     const sessionResponse = await context.request.get(`${args.baseOrigin}/api/asap/staff/session`);
     assert.equal(sessionResponse.status(), 200);
     const originalSession = await sessionResponse.json();
@@ -4093,8 +4118,7 @@ async function runSettingsUnconfirmedSessionCase(browser, args) {
   const errors = [];
   page.on('pageerror', error => errors.push(error.message)); rejectNativeDialogs(page, errors);
   try {
-    await page.goto(`${args.baseOrigin}/staff/?stage=settings&settingsScope=2#settings-patron`,
-      { waitUntil: 'networkidle' });
+    await page.goto(`${args.baseOrigin}/staff/?stage=settings&settingsScope=2#settings-patron`);
     await page.locator('#settings-patron').waitFor({ state: 'visible' });
     await page.locator('#branding-logo').setInputFiles({
       name: 'pending.gif', mimeType: 'image/gif',
@@ -4191,7 +4215,7 @@ async function runStaffRoster(browser, args, axeSource, report) {
     const deactivated = await context.request.delete(`${args.baseOrigin}/api/asap/staff/users/${inactive.id}`, { headers,
       data: { version: inactive.version } });
     assert.equal(deactivated.status(), 200, await deactivated.text());
-    await page.goto(`${args.baseOrigin}/staff/?stage=settings&settingsScope=system#settings-staff`, { waitUntil: 'networkidle' });
+    await page.goto(`${args.baseOrigin}/staff/?stage=settings&settingsScope=system#settings-staff`);
     await rowFor(first.id).waitFor(); await settled();
     assert.equal(await page.locator('.settings-staff-summary[aria-expanded="true"]').count(), 0);
     assert.equal(await page.locator('#staff-add-form').isHidden(), true);
@@ -4471,7 +4495,7 @@ async function runCurrentStaffPreferenceRevisions(browser, args, axeSource, repo
     return (await session(external.context, args.baseOrigin)).staff;
   }
   try {
-    await page.goto(`${args.baseOrigin}/staff/?stage=settings&settingsScope=system#settings-staff`, { waitUntil: 'networkidle' });
+    await page.goto(`${args.baseOrigin}/staff/?stage=settings&settingsScope=system#settings-staff`);
     await page.locator('#settings-form').waitFor({ state: 'visible' });
     await page.locator('#settings-nav-staff').click();
     const row = page.locator(`.settings-staff-row[data-staff-id="${original.id}"]`);
@@ -4626,8 +4650,7 @@ async function runSettingsLayout(browser, args, axeSource, report) {
     page.on('pageerror', error => errors.push(error.message)); rejectNativeDialogs(page, errors);
     try {
       for (const section of sections) {
-        await page.goto(`${args.baseOrigin}/staff/?stage=settings&settingsScope=system#settings-${section.name}`,
-          { waitUntil: 'networkidle' });
+        await page.goto(`${args.baseOrigin}/staff/?stage=settings&settingsScope=system#settings-${section.name}`);
         await page.locator(`#settings-${section.name}`).waitFor({ state: 'visible' });
         await page.waitForFunction(() => !document.getElementById('settings-form').hidden);
         if (section.name === 'staff') await page.locator('#staff-add-toggle').click();
@@ -4830,7 +4853,8 @@ async function runOperationalCatalogCommits(browser, args, axeSource, report) {
     assert.equal(copyResponse.status(), 200);
     const copy = (await copyResponse.json()).items[0];
     assert.ok(copy, 'Operational retirement journey requires a real persisted Copy projection');
-    await page.goto(`${args.baseOrigin}/staff/?stage=${title.status}&scope=2`, { waitUntil: 'networkidle' });
+    await page.goto(`${args.baseOrigin}/staff/?stage=${title.status}&scope=2`);
+    await waitForTitleGrid(page);
     await page.locator('#claim-filter').selectOption('all');
     await page.getByRole('link', { name: `Open request ${title.id}:`, exact: false }).waitFor();
     await page.locator('[data-view="additional-copies"]').click();
@@ -4906,13 +4930,14 @@ async function runRejectionNotificationAndReopen(browser, args, axeSource, repor
   const pathname = `/api/asap/staff/title-requests/${args.staleTitleBId}/action`;
   const detailURL = `${args.baseOrigin}/api/asap/staff/title-requests/${args.staleTitleBId}`;
   try {
-    await page.goto(`${args.baseOrigin}/staff/`, { waitUntil: 'networkidle' });
+    await page.goto(`${args.baseOrigin}/staff/`);
+    await waitForTitleGrid(page);
     await page.locator('#claim-filter').selectOption('all');
     const queue = await readTitlePage(context.request, args.baseOrigin, { scope: 'all' });
     assert.equal(queue.status(), 200);
     const suggestions = (await queue.json()).total;
     const count = total => page.locator('#requests-count').filter({ hasText: `(${total})` }).waitFor({ state: 'attached' });
-    await page.goto(`${args.baseOrigin}/staff/?request=${args.staleTitleBId}`, { waitUntil: 'networkidle' });
+    await page.goto(`${args.baseOrigin}/staff/?request=${args.staleTitleBId}`);
     await page.locator('#request-dialog[open]').waitFor();
     const before = await (await context.request.get(detailURL)).json();
     async function chooseRejection() {
@@ -4994,42 +5019,55 @@ async function runRejectionNotificationAndReopen(browser, args, axeSource, repor
 }
 
 async function main() {
+  const segment = process.env.ASAP_TEST_STAFF_SEGMENT;
+  assert.ok(['workspace', 'workflows'].includes(segment), 'Expected a staff journey segment');
   const args = parseArguments(process.argv.slice(2));
   await fs.mkdir(args.artifactRoot, { recursive: true });
   const { chromium, axeSource } = await loadDependencies();
   const browser = await launch(chromium);
   const report = { states: [] };
+  async function run(journey, ...parameters) {
+    const start = performance.now();
+    await journey(browser, args, ...parameters);
+    await timing(args.artifactRoot, journey.name, start);
+  }
   try {
-    await runAnonymous(browser, args, axeSource, report);
-    await runDraftRoutingJourneys(browser, args, axeSource, report);
-    await runNavigationSupport(browser, args, axeSource, report);
-    await runOwnershipTransfers(browser, args, axeSource, report);
-    await runSettingsUnconfirmedSessionCase(browser, args);
-    await runProfileSessionReplacement(browser, args);
-    await runSuperAdmin(browser, args, axeSource, report);
-    await runAnalytics(browser, args, axeSource, report);
-    await runStaleAssignmentCandidates(browser, args, report);
-    await runOrdinaryTitleAssignment(browser, args, report);
-    await runStaleMutationCompletions(browser, args, report);
-    await runStaleOperationErrorCompletion(browser, args, report);
-    await runAdditionalCopies(browser, args, axeSource, report);
-    await runOperatorResolution(browser, args, axeSource, report);
-    await runScopedBlocked(browser, args, axeSource, report);
-    await runStaffSuggestion(browser, args, axeSource, report);
-    await runClosedDeletionControls(browser, args, axeSource, report);
-    await runCurrentStaffPreferenceRevisions(browser, args, axeSource, report);
-    await runStaffRoster(browser, args, axeSource, report);
-    await runSettingsLayout(browser, args, axeSource, report);
-    await runOperationalCatalogCommits(browser, args, axeSource, report);
-    await runRejectionNotificationAndReopen(browser, args, axeSource, report);
-    assert.equal(report.states.length, 83, 'Expected 83 major staff browser states, including Email templates at both widths');
+    await timing(args.artifactRoot, segment + '-startup', 0);
+    if (segment === 'workspace') {
+      await run(runAnonymous, axeSource, report);
+      await run(runDraftRoutingJourneys, axeSource, report);
+      await run(runNavigationSupport, axeSource, report);
+      await run(runOwnershipTransfers, axeSource, report);
+      await run(runSettingsUnconfirmedSessionCase);
+      await run(runProfileSessionReplacement);
+      await run(runSuperAdmin, axeSource, report);
+      await run(runAnalytics, axeSource, report);
+    } else {
+      await run(runStaleAssignmentCandidates, report);
+      await run(runOrdinaryTitleAssignment, report);
+      await run(runStaleMutationCompletions, report);
+      await run(runStaleOperationErrorCompletion, report);
+      await run(runAdditionalCopies, axeSource, report);
+      await run(runOperatorResolution, axeSource, report);
+      await run(runScopedBlocked, axeSource, report);
+      await run(runStaffSuggestion, axeSource, report);
+      await run(runClosedDeletionControls, axeSource, report);
+      await run(runCurrentStaffPreferenceRevisions, axeSource, report);
+      await run(runStaffRoster, axeSource, report);
+      await run(runSettingsLayout, axeSource, report);
+      await run(runOperationalCatalogCommits, axeSource, report);
+      await run(runRejectionNotificationAndReopen, axeSource, report);
+    }
+    assert.equal(report.states.length, segment === 'workspace' ? 24 : 59);
     await fs.writeFile(
-      path.join(args.artifactRoot, 'staff-browser-results.json'),
+      path.join(args.artifactRoot, `staff-${segment}-results.json`),
       JSON.stringify(report, null, 2),
       'utf8'
     );
   } finally {
+    const start = performance.now();
     await browser.close();
+    await timing(args.artifactRoot, 'browserClose', start);
   }
 }
 

@@ -662,18 +662,32 @@ public sealed partial class PatronJourneyTests : PolarisProtocolTestSupport
         startInfo.ArgumentList.Add(seeded.StaleCopyBId.ToString());
         startInfo.ArgumentList.Add(seeded.StaleCreateSourceId.ToString());
 
-        var (exitCode, stdout, stderr) = await OwnedTestProcess.RunAsync(startInfo, TestContext.CancellationToken);
-        Assert.AreEqual(0, exitCode, $"{stdout}{Environment.NewLine}{stderr}");
+        // Each group owns its Chromium lifetime. Keep the same SQL fixture, execution
+        // order and final persistence checks across the two independent browsers.
+        var token = TestContext.CancellationToken;
+        async Task<JsonDocument> RunSegmentAsync(string segment, CancellationToken cancellationToken)
+        {
+            startInfo.Environment["ASAP_TEST_STAFF_SEGMENT"] = segment;
+            using (var child = FixtureTiming.Start(nameof(PatronJourneyTests), $"staff_browser_{segment}", TestContext.TestName))
+            {
+                var (exitCode, stdout, stderr) = await OwnedTestProcess.RunAsync(startInfo, cancellationToken);
+                Assert.AreEqual(0, exitCode, $"{segment}: {stdout}{Environment.NewLine}{stderr}");
+                child?.Complete();
+            }
+            var path = Path.Combine(artifactDirectory, $"staff-{segment}-results.json");
+            return JsonDocument.Parse(await File.ReadAllTextAsync(path, cancellationToken));
+        }
 
         long createdSuggestionId;
-        using (var report = JsonDocument.Parse(
-                   await File.ReadAllTextAsync(Path.Combine(artifactDirectory, "staff-browser-results.json"))))
+        using (var workspace = await RunSegmentAsync("workspace", token))
+        using (var report = await RunSegmentAsync("workflows", token))
         {
             var staffSuggestion = report.RootElement.GetProperty("staffSuggestion");
             Assert.AreEqual("eaudiobook", staffSuggestion.GetProperty("format").GetString());
             createdSuggestionId = long.Parse(staffSuggestion.GetProperty("id").GetString()!,
                 System.Globalization.CultureInfo.InvariantCulture);
-            Assert.HasCount(83, report.RootElement.GetProperty("states").EnumerateArray().ToArray());
+            Assert.HasCount(83, workspace.RootElement.GetProperty("states").EnumerateArray()
+                .Concat(report.RootElement.GetProperty("states").EnumerateArray()).ToArray());
             foreach (var flag in new[] { "disclosures", "independentDrafts", "singleEmail", "atomicSave", "conflictRecovery", "lifecycle", "create", "nativeValidationOwner", "keyboardFocus", "responsiveContainment", "activeFilter", "scopedCounts", "hiddenDrafts", "ownedFeedbackRecovery", "independentSaves", "preservedReviewRecovery" })
             {
                 Assert.IsTrue(report.RootElement.GetProperty("staffRoster").GetProperty(flag).GetBoolean(), flag);
@@ -688,7 +702,7 @@ public sealed partial class PatronJourneyTests : PolarisProtocolTestSupport
                 Assert.IsTrue(state.GetProperty("focus").GetProperty("unobscured").GetBoolean());
             }
             Assert.IsTrue(report.RootElement.GetProperty("rejectionNotificationAndReopen").GetBoolean());
-            var analytics = report.RootElement.GetProperty("analytics");
+            var analytics = workspace.RootElement.GetProperty("analytics");
             Assert.AreEqual("all", analytics.GetProperty("desktopSuperAdminScope").GetString());
             Assert.AreEqual("last90", analytics.GetProperty("desktopRange").GetString());
             Assert.IsTrue(analytics.GetProperty("invalidScopeRecovery").GetBoolean());

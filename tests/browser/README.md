@@ -12,6 +12,13 @@ journeys use the Testing Kestrel fixtures:
   round trips, repeated Operations actions, keyboard workflows, current-actor
   revisions, operational catalog retirement/reactivation after Settings commits,
   and stale rejection, queued notification, reopen and silent close.
+  The same .NET test runs two sequential four-minute processes on its SQL fixture.
+  Workspace navigation through analytics owns 24 states and operational workflows
+  own 59. Each starts and closes its own browser. Both reports are required
+  before the final SQL checks. `staff-timings.jsonl` records completed phases and
+  checkpoint costs with elapsed milliseconds relative to each process start.
+  The optional fixture spans `staff_browser_workspace` and `staff_browser_workflows`
+  include process launch and cleanup.
   Analytics coverage includes unapplied custom drafts, scope retention,
   keyboard date entry and Apply, business-date and DST summaries, retry recovery,
   and a library-only mobile view.
