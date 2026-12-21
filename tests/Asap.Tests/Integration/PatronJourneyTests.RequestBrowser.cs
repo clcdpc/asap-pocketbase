@@ -321,7 +321,18 @@ public sealed partial class PatronJourneyTests
         {
             LibraryOrganizationId = 2,
             Barcode = $"2{Guid.NewGuid():N}"[..14],
-            Title = "Request without retired choice",
+            Title = "Title\rOne\nTwo\r\nThree",
+            Author = "Author\rOne\nTwo\r\nThree",
+            Identifier = "ID\r1\n2\r\n3",
+            BibId = 123,
+            BibIdStaffVerified = true,
+            IsbnCheckStatus = IdentifierCheckState.Found,
+            IsbnCheckResult = "Matched synthetic record",
+            LastCheckedUtc = timeProvider.GetUtcNow().UtcDateTime,
+            ClaimedByStaffUserId = actor.Id,
+            ClaimedByDisplayName = actor.DisplayName ?? actor.AuthenticationEmail,
+            ClaimedAtUtc = timeProvider.GetUtcNow().UtcDateTime,
+            ClaimType = "manual",
             MaterialFormatId = formatId,
             Status = "suggestion",
             AutoHold = true,
@@ -396,10 +407,25 @@ public sealed partial class PatronJourneyTests
                 retiredSelectKey,
                 corruptRequest.Id.ToString(System.Globalization.CultureInfo.InvariantCulture),
                 field.Label,
-                retiredSelect.Label);
+                retiredSelect.Label,
+                requestWithoutRetiredValue.Id.ToString(System.Globalization.CultureInfo.InvariantCulture));
             Assert.AreEqual(0, exitCode, $"{stdout}{Environment.NewLine}{stderr}");
 
             await using var verify = await contexts.CreateDbContextAsync();
+            var token = TestContext.CancellationToken;
+            var saved = await verify.TitleRequests.AsNoTracking().SingleAsync(item => item.Id == requestWithoutRetiredValue.Id, token);
+            Assert.AreEqual(requestWithoutRetiredValue.Title, saved.Title);
+            Assert.AreEqual(requestWithoutRetiredValue.Author, saved.Author);
+            Assert.AreEqual(requestWithoutRetiredValue.Identifier, saved.Identifier);
+            Assert.AreEqual("Only notes changed", saved.Notes);
+            Assert.AreEqual(123, saved.BibId);
+            Assert.IsTrue(saved.BibIdStaffVerified);
+            Assert.AreEqual(IdentifierCheckState.Found, saved.IsbnCheckStatus);
+            Assert.AreEqual(requestWithoutRetiredValue.IsbnCheckResult, saved.IsbnCheckResult);
+            Assert.AreEqual(requestWithoutRetiredValue.LastCheckedUtc, saved.LastCheckedUtc);
+            var editEvent = await verify.TitleRequestEvents.SingleAsync(item =>
+                item.TitleRequestId == saved.Id && item.EventType == "request_edited", token);
+            Assert.AreEqual("Updated notes.", editEvent.Message);
             var persisted = await verify.TitleRequests.AsNoTracking().SingleAsync(item => item.Id == request.Id);
             Assert.AreEqual("Browser saved after clear", persisted.Title);
             Assert.IsFalse(originalVersion.SequenceEqual(persisted.RowVersion));

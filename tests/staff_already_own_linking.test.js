@@ -62,6 +62,54 @@ async function setup(ui, initial = source, configuration = {
 }
 
 (async () => {
+  for (const separator of ['\r', '\n', '\r\n']) await fixture(async ui => {
+    const initial = { ...source, title: 'Book' + separator + 'One', author: 'A' + separator + 'B',
+      identifier: 'ID' + separator + '99', claimedByStaffUserId: '20', bibid: 9001, bibidStaffVerified: true };
+    const t = await setup(ui, initial);
+    try {
+      const preview = () => t.root.querySelector('.pending-audit-preview').textContent;
+      assert.equal(t.controller.isDirty(), false);
+      assert.equal(t.button('Save changes').disabled, true);
+      t.change('Identifier', 'different');
+      assert.equal(preview(), 'Pending changes (not saved): identifier, BIB verification.');
+      t.change('Identifier', 'ID99');
+      assert.equal(t.controller.isDirty(), false);
+      t.change('Title', 'Temporary');
+      t.button('Revert changes').click(); await settle();
+      assert.equal(t.input('Title').value, 'BookOne');
+      assert.equal(t.button('Save changes').disabled, true);
+      t.change('Exact publication date', '2027-01-01');
+      assert.equal(preview(), 'Pending changes (not saved): exact publication date.');
+      t.setMutation(() => { throw failure(400, 'invalid_date'); });
+      t.button('Save changes').click(); await settle();
+      const body = t.posts()[0].init.body;
+      for (const key of ['title', 'author', 'identifier', 'version', 'bibid']) assert.equal(body[key], initial[key]);
+      assert.equal(body.staffSelectedBibId, undefined);
+      t.change('Title', 'New title'); t.change('Author', ''); t.change('Identifier', '');
+      t.button('Save changes').click(); await settle();
+      const edit = t.posts()[1].init.body;
+      assert.equal(edit.title, 'New title');
+      assert.equal(edit.author, '');
+      assert.equal(edit.identifier, null);
+    } finally { t.dispose(); }
+  });
+
+  await fixture(async ui => {
+    const initial = { ...source, identifier: 'Saved\r\nID', status: 'hold_placed', bibid: 9001, bibidStaffVerified: true,
+      capabilities: { ...source.capabilities, canEditIdentifier: false, canChangeBib: false, allowedActions: ['edit'] } };
+    const t = await setup(ui, initial);
+    try {
+      assert.equal(t.input('Identifier').disabled, true);
+      assert.equal(t.controller.isDirty(), false);
+      t.change('Author', 'New author');
+      t.setMutation(() => ({ committed: true, request: { ...initial, author: 'New author', version: 'v2' } }));
+      t.button('Save changes').click(); await settle();
+      assert.equal(t.posts()[0].init.body.identifier, initial.identifier);
+      assert.equal(t.posts()[0].init.body.author, 'New author');
+      assert.equal(t.controller.isDirty(), false);
+    } finally { t.dispose(); }
+  });
+
   for (const [bibid, autohold] of [[9001, false], [null, false], [9001, true], [null, true]]) await fixture(async ui => {
     const initial = { ...source, bibid, bibidStaffVerified: bibid !== null, autohold };
     const t = await setup(ui, initial);
@@ -303,7 +351,7 @@ async function setup(ui, initial = source, configuration = {
   });
 
   for (const useDraft of [true, false]) await fixture(async ui => {
-    const initial = { ...source, bibid: 9001, bibidStaffVerified: true, customFields: {
+    const initial = { ...source, bibid: 9001, bibidStaffVerified: true, title: 'Book\rOne', identifier: 'ID\r\n1', customFields: {
       localNote: 'Saved library note',
       editionNote: { label: 'Edition note', type: 'textarea', value: 'Saved line one\r\nSaved line two' }
     } };
@@ -317,10 +365,11 @@ async function setup(ui, initial = source, configuration = {
     });
     try {
       const initiallyDirty = t.controller.isDirty();
+      t.change('Title', 'My title');
       t.change('Notes', 'My notes\nSecond line');
       t.change('Author', 'Separate draft');
       t.change('Library note', 'My library note');
-      const current = { ...initial, version: 'v2', notes: 'Other staff notes', customFields: {
+      const current = { ...initial, version: 'v2', title: 'BookOne', notes: 'Other staff notes', customFields: {
         localNote: 'Other staff library note',
         editionNote: { ...initial.customFields.editionNote, value: 'Other staff line one\r\nOther staff line two' }
       } };
@@ -329,6 +378,9 @@ async function setup(ui, initial = source, configuration = {
       t.button('Retry current request').click(); await settle();
       assert.equal(t.input('Notes').value, current.notes);
       assert.equal(t.input('Saved notes').value, current.notes);
+      assert.equal(t.input('Saved title').value, current.title, 'A concurrent edit can leave the same single-line display');
+      assert.equal(t.input('Unsaved title').value, 'My title');
+      assert.equal(t.input('Unsaved identifier'), undefined);
       assert.equal(t.input('Unsaved notes').value, 'My notes\nSecond line');
       assert.equal(t.input('Unsaved notes').readOnly, true);
       assert.equal(t.input('Author').value, 'Separate draft');
@@ -347,6 +399,9 @@ async function setup(ui, initial = source, configuration = {
       });
       t.button('Save changes').click(); await settle();
       assert.equal(t.posts()[0].init.body.notes, current.notes);
+      assert.equal(t.posts()[0].init.body.title, current.title);
+      assert.equal(t.posts()[0].init.body.identifier, current.identifier);
+      assert.equal(t.posts()[0].init.body.version, 'v2');
       assert.equal(t.posts()[0].init.body.customFields.localNote.value, 'Other staff library note');
       assert.equal(t.posts()[0].init.body.customFields.editionNote.value, current.customFields.editionNote.value,
         'Saving a separate edit preserves the stored line endings');

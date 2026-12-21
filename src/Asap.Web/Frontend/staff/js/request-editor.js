@@ -12,10 +12,18 @@ export function createRequestEditor({ context, configuration, polarisLookup, ann
   let refreshRequiredMessage = null, saveControl = null, revertControl = null, saveStateControl = null;
   let beginBibLink = () => {}, cancelBibLink = () => false, captureDraft = () => null, showBibLinkError = () => {}, needsBibLinkReload = () => false;
   const isAutomaticHoldDraftChanged = () => Boolean(editControls?.autohold?.checked) !== Boolean(request.autohold);
+  // Single-line inputs strip CR and LF. Returning to the original display
+  // restores the accepted text, including line breaks the control cannot show.
+  const singleLine = key => ['title', 'author', 'identifier'].includes(key);
+  function effectiveText(key) {
+    const displayed = editControls[key].value;
+    return displayed === editControls.baseline[key] ? request[key] ?? '' : displayed;
+  }
+
   function isVerifiedDraft(request) {
     return verifiedBib?.requestId === String(request.id) &&
       verifiedBib.version === request.version &&
-      verifiedBib.identifier === String(editControls?.identifier.value || '').trim() &&
+      verifiedBib.identifier === effectiveText('identifier').trim() &&
       positivePolarisId(editControls?.bib.value) === verifiedBib.bibId;
   }
 
@@ -23,20 +31,17 @@ export function createRequestEditor({ context, configuration, polarisLookup, ann
     return request.bibidStaffVerified === true && positivePolarisId(request.bibid) !== null &&
       isCurrent() &&
       positivePolarisId(editControls?.bib.value) === request.bibid &&
-      String(editControls?.identifier.value || '').trim() === String(request.identifier || '').trim();
+      effectiveText('identifier').trim() === String(request.identifier || '').trim();
   }
 
   function updateResearchLinks() {
     if (!isCurrent()) return;
     const container = root.querySelector('.request-research-links');
     if (!container || !request || !editControls) return;
-    // A single-line input can strip line breaks. Omit unchanged drafts so the
-    // lookup uses the accepted value, even after a field is changed back.
-    const lookupDraft = key => editControls[key].value === editControls.baseline[key] ? undefined : editControls[key].value;
     renderResearchLinks(container, request, research, {
-      title: lookupDraft('title'),
-      author: lookupDraft('author'),
-      identifier: lookupDraft('identifier'),
+      title: effectiveText('title'),
+      author: effectiveText('author'),
+      identifier: effectiveText('identifier'),
       bibId: editControls.bib.value
     });
   }
@@ -198,7 +203,7 @@ export function createRequestEditor({ context, configuration, polarisLookup, ann
           verifiedBib = {
             requestId: String(request.id),
             version: request.version,
-            identifier: String(identifier.value).trim(),
+            identifier: effectiveText('identifier').trim(),
             bibId: selected.bibId,
             detail: verifiedDetail
           };
@@ -262,7 +267,6 @@ export function createRequestEditor({ context, configuration, polarisLookup, ann
           detail.patronHasHold === false ? 'No existing patron hold was found for this BIB.' : ''
       ].filter(Boolean).join(' ');
     }
-    showSelectedContext();
     listen(bib, 'input', () => {
       verifiedBib = null;
       if (lookupContext) polarisLookup.invalidate(lookupContext);
@@ -315,7 +319,8 @@ export function createRequestEditor({ context, configuration, polarisLookup, ann
     };
     const baseline = Object.fromEntries(Object.entries(controls).map(([key, control]) => [key, value(control)]));
     editControls.baseline = baseline;
-    const savedValue = field => field.custom ? customFieldValue(request.customFields?.[field.key]) : baseline[field.key];
+    const savedValue = field => field.custom ? customFieldValue(request.customFields?.[field.key])
+      : singleLine(field.key) ? request[field.key] ?? '' : baseline[field.key];
     const controlFor = field => field.custom ? customFieldControls.get(field.key)?.input : controls[field.key];
     const matches = (field, left, right) => {
       if (field.custom) return sameCustomFieldValue(left, right);
@@ -332,7 +337,8 @@ export function createRequestEditor({ context, configuration, polarisLookup, ann
 
     captureDraft = () => ({
       fields: [
-        ...Object.entries(controls).map(([key, control]) => ({ key, label: labels[key], value: value(control) })),
+        ...Object.entries(controls).map(([key, control]) => ({ key, label: labels[key],
+          value: singleLine(key) ? effectiveText(key) : value(control) })),
         ...[...customFieldControls].filter(([, field]) => field.mode !== 'hidden')
           .map(([key, field]) => ({ key, label: field.label, value: field.input.value, custom: true }))
       ].map(field => ({ ...field, baseline: savedValue(field) }))
@@ -371,7 +377,7 @@ export function createRequestEditor({ context, configuration, polarisLookup, ann
         const control = controlFor(field), usable = canUse(control, field.value);
         const copyable = (label, fieldValue) => {
           const visible = typeof fieldValue === 'boolean' ? (fieldValue ? 'On' : 'Off') : fieldValue;
-          const input = element(control?.tagName === 'TEXTAREA' || visible.includes('\n') ? 'textarea' : 'input', {
+          const input = element(control?.tagName === 'TEXTAREA' || /[\r\n]/.test(visible) ? 'textarea' : 'input', {
             readonly: '', value: visible, placeholder: '(empty)'
           });
           return labeledInput(label, input);
@@ -427,14 +433,14 @@ export function createRequestEditor({ context, configuration, polarisLookup, ann
       ? selectedStaffBibId(verifiedBib, request.id, bib.value) : null;
     function updatePreview() {
       const changed = [];
-      const identifierChanged = !identifier.disabled && identifier.value.trim() !== (request.identifier || '').trim();
+      const identifierChanged = !identifier.disabled && effectiveText('identifier').trim() !== (request.identifier || '').trim();
       const bibChanged = !bib.disabled && positivePolarisId(bib.value) !== positivePolarisId(request.bibid);
       const selectedBib = selectedBibForEdit();
       let bibVerified = request.bibidStaffVerified === true;
       if (identifierChanged || bibChanged) bibVerified = false;
       if (selectedBib) bibVerified = true;
-      if (title.value.trim() !== request.title) changed.push('title');
-      if ((author.value.trim() || null) !== (request.author || null)) changed.push('author');
+      if (effectiveText('title').trim() !== request.title) changed.push('title');
+      if ((effectiveText('author').trim() || null) !== (request.author || null)) changed.push('author');
       if (identifierChanged) changed.push('identifier');
       if (bibChanged) changed.push('BIB ID');
       if (bibVerified !== (request.bibidStaffVerified === true)) changed.push('BIB verification');
@@ -537,9 +543,9 @@ export function createRequestEditor({ context, configuration, polarisLookup, ann
       const outcome = await mutate(`/api/asap/staff/title-requests/${request.id}/action`, {
         version: request.version,
         action: 'edit',
-        title: title.value,
-        author: author.value,
-        identifier: identifier.disabled ? request.identifier : identifier.value.trim() || null,
+        title: effectiveText('title'),
+        author: effectiveText('author'),
+        identifier: identifier.disabled ? request.identifier : effectiveText('identifier').trim() || null,
         bibid: bib.disabled ? request.bibid : positivePolarisId(bib.value),
         ...(selectedBibId
           ? { staffSelectedBibId: selectedBibId }
