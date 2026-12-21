@@ -69,8 +69,8 @@ def sha(value):
     return isinstance(value, str) and re.fullmatch(r"[0-9a-f]{40}", value) and value != "0" * 40
 
 
-def changed_paths(event_name, event, env, root=ROOT, current_pr=None):
-    """Diff the exact tested integration tree, including base changes since fork."""
+def change_base(event_name, event, env, root=ROOT, current_pr=None):
+    """Validate source identity independently of whether a path diff is usable."""
     tested = env.get("GITHUB_SHA")
     require(sha(tested) and git("rev-parse", "HEAD", root=root) == tested, "Tested commit identity is unavailable")
     ref = env.get("GITHUB_REF", "")
@@ -117,7 +117,7 @@ def changed_paths(event_name, event, env, root=ROOT, current_pr=None):
             require(ref == "refs/tags/" + event["release"]["tag_name"], "Release tag metadata changed")
         if event_name in ("deployment", "deployment_status"):
             require(event["deployment"]["sha"] == tested, "Deployment source metadata changed")
-        return []
+        return None
     elif event_name == "push":
         require(ref.startswith("refs/heads/") and event.get("ref") == ref and event.get("after") == tested
                 and event.get("deleted") is False and type(event.get("forced")) is bool,
@@ -125,7 +125,7 @@ def changed_paths(event_name, event, env, root=ROOT, current_pr=None):
         git("check-ref-format", ref, root=root)
         if event.get("before") == "0" * 40:
             require(event.get("created") is True, "Missing new-branch metadata")
-            return []
+            return None
         require(sha(event.get("before")), "Missing previous push source")
         baseline = event["before"]
     else:
@@ -135,6 +135,12 @@ def changed_paths(event_name, event, env, root=ROOT, current_pr=None):
             require(event["deployment"]["sha"] == tested, "Deployment source metadata changed")
         # All suites are mandatory. Other event types need no dependency diff;
         # the exact checkout and complete fingerprint still authorize reuse.
+        return None
+    return baseline
+
+
+def changed_paths(baseline, tested, root):
+    if baseline is None:
         return []
     # Disable rename detection: both deleted and added dependency paths matter.
     raw = subprocess.check_output(["git", "diff", "--no-renames", "--name-only", "-z", baseline, tested],
@@ -171,19 +177,30 @@ def decision(env=None, root=ROOT, *, verify=False):
                 raise
             except Exception as error:
                 raise PRUnavailable("PR metadata unavailable: " + type(error).__name__) from None
-        paths = changed_paths(event_name, event, env, root, current_pr)
+        baseline = change_base(event_name, event, env, root, current_pr)
+    except Exception as error:
+        # Matching fresh plans cannot establish a live PR's identity.
+        if verify and event_name == "pull_request":
+            raise SelectionError("Cannot verify required selection: " + identity_failure(error)) from None
+        return fallback(error)
+    try:
+        paths = changed_paths(baseline, env["GITHUB_SHA"], root)
         selected = paths_policy(paths) if paths else full("Complete current population; inputs independently fingerprinted", fresh=False)
         return {**selected, "base_paths": paths}
     except Exception as error:
-        if verify and isinstance(error, PRUnavailable):
-            raise SelectionError("Cannot verify required selection: PR metadata unavailable") from None
-        reason = str(error) if isinstance(error, SelectionError) else type(error).__name__
-        return full("Change metadata fallback: " + reason)
+        return fallback(error)
 
 
-def change_reason(planned, selected):
-    # Only report fixed categories. Neither the saved decision nor Git paths are log text.
-    reason = selected["reason"].removeprefix("Change metadata fallback: ")
+def fallback(error):
+    reason = str(error) if isinstance(error, SelectionError) else type(error).__name__
+    return full("Change metadata fallback: " + reason)
+
+
+def identity_failure(error):
+    # Only report fixed categories. Neither API responses nor Git paths are log text.
+    if isinstance(error, PRUnavailable):
+        return "PR metadata unavailable"
+    reason = str(error) if isinstance(error, SelectionError) else None
     if reason == "PR head changed after the event":
         return "PR head changed"
     if reason in ("Tested commit identity is unavailable", "PR number changed after the event",
@@ -191,10 +208,14 @@ def change_reason(planned, selected):
                   "PR synthetic merge does not match the tested head", "PR merge parent is outside trusted main history",
                   "Invalid advertised PR base SHA", "PR merge base is ambiguous"):
         return "invalid candidate identity"
-    if selected["reason"].startswith("Change metadata fallback: "):
-        return "invalid or incomplete metadata"
+    return "invalid or incomplete metadata"
+
+
+def change_reason(planned, selected):
     if isinstance(planned, dict) and "base_paths" in planned and "base_paths" in selected:
         return "different valid path decision"
+    if selected["reason"].startswith("Change metadata fallback: "):
+        return "invalid or incomplete metadata"
     return "different selection decision"
 
 
