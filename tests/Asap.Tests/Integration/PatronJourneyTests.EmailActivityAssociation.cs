@@ -523,13 +523,17 @@ public sealed partial class PatronJourneyTests
     [TestMethod]
     public async Task DeletingClosedRequestDetachesLinkAndRetainsExactEmailEvidence()
     {
-        var confirmation = await CreateActivityConfirmationAsync();
         var actor = await ReadConfiguredSuperAdminAsync();
+        var confirmation = await CreateActivityConfirmationAsync();
+        long[] outboxIds = [];
         try
         {
             byte[] requestVersion;
             await using (var context = await ActivityContexts().CreateDbContextAsync())
             {
+                // Deletion detaches staff notices as well as the patron confirmation.
+                outboxIds = await context.EmailOutbox.Where(item => item.TitleRequestId == confirmation.RequestId)
+                    .Select(item => item.Id).ToArrayAsync(TestContext.CancellationToken);
                 var request = await context.TitleRequests.SingleAsync(item => item.Id == confirmation.RequestId);
                 request.Status = "closed";
                 request.CloseReason = "rejected";
@@ -541,6 +545,8 @@ public sealed partial class PatronJourneyTests
                 confirmation.RequestId, new VersionInput(StaffVersion.Encode(requestVersion), StaffVersion.Encode(actor.RowVersion)), CancellationToken.None);
             Assert.AreEqual("deleted", deleted.Code);
             await using var verify = await ActivityContexts().CreateDbContextAsync();
+            Assert.AreEqual(outboxIds.Length, await verify.EmailOutbox.CountAsync(item =>
+                outboxIds.Contains(item.Id) && item.TitleRequestId == null, TestContext.CancellationToken));
             var mail = await verify.EmailOutbox.AsNoTracking().SingleAsync(item => item.Id == confirmation.OutboxId);
             Assert.IsNull(mail.TitleRequestId);
             Assert.AreEqual("confirmation", mail.MessageKind);
@@ -553,9 +559,12 @@ public sealed partial class PatronJourneyTests
         finally
         {
             await using var cleanup = await ActivityContexts().CreateDbContextAsync();
-            await DeleteOwnedEmailFixtureAsync(cleanup, cleanup.EmailOutbox.Where(item => item.Id == confirmation.OutboxId));
-            await DeletePostCommitSuggestionAsync(confirmation.Title, null);
+            await DeleteOwnedEmailFixtureAsync(cleanup, cleanup.EmailOutbox.Where(item =>
+                outboxIds.Contains(item.Id) || item.TitleRequestId == confirmation.RequestId));
+            await DeleteRequestAsync(confirmation.RequestId);
         }
+        await using var remaining = await ActivityContexts().CreateDbContextAsync(TestContext.CancellationToken);
+        Assert.IsFalse(await remaining.EmailOutbox.AnyAsync(item => outboxIds.Contains(item.Id), TestContext.CancellationToken));
     }
 
     private static EmailOutbox LegacyActivityMail(string key, DateTime now) => new()

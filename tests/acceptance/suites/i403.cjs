@@ -5,7 +5,7 @@ const path = require('node:path');
 const { requireFixture } = require('../helpers/environment.cjs');
 const { checkpoint, nativeZoom } = require('../helpers/accessibility.cjs');
 const { json, detail, unchanged, submit, inlineConfirmation } = require('../helpers/assertions.cjs');
-const { readTitlePage } = require('../helpers/staff-queue.cjs');
+const { readTitlePage, titleQueuePath } = require('../helpers/staff-queue.cjs');
 const { settleActions, activateRowAction, actionGeometry, actionColumn } = require('../helpers/request-actions.cjs');
 const rowFor = (page, id) => page.locator(`#request-grid .request-title-link[data-request-id="${id}"]`).locator('xpath=ancestor::tr');
 async function titlePage(t, status, search = '', sort = []) {
@@ -13,17 +13,49 @@ async function titlePage(t, status, search = '', sort = []) {
   assert.equal(response.status(), 200, await response.text());
   return response.json();
 }
+async function fixtureRequest(t, status, barcode) {
+  const { items } = await titlePage(t, status, barcode);
+  const matches = items.filter(item => item.barcode === barcode);
+  assert.equal(matches.length, 1, 'Expected one synthetic request ' + barcode);
+  assert.equal(matches[0].status, status);
+  return matches[0];
+}
 async function start(t, key = 'draft') {
   const f = requireFixture((await t.verify()).evidence, key), before = await detail(t.context, t.origin, f);
-  await queue(t, before.status, before.title);
+  assert.equal(before.id, f.id);
+  await queue(t, before.status, before);
   return { f, before, row: rowFor(t.page, f.id) };
 }
-async function queue(t, status, title = '') {
+const activeBody = '#request-grid[aria-busy="false"] tbody:not([inert])';
+async function queue(t, status, request) {
   await t.page.goto(t.origin + '/staff/?scope=2&stage=' + status);
-  await t.page.waitForFunction(() => !document.querySelector('#refresh-queue').disabled && document.querySelector('#request-grid tbody'));
+  await t.page.locator('#refresh-queue:enabled').waitFor();
+  await t.page.locator(activeBody).waitFor({ state: 'attached' });
   await t.page.locator('#claim-filter').selectOption('all');
-  await t.page.locator('#request-search').fill(title);
-  if (title) await t.page.waitForFunction(title => [...document.querySelectorAll('#request-grid .request-title-link')].some(n => n.textContent === title), title);
+  await t.page.locator(activeBody).waitFor({ state: 'attached' });
+  if (request) await filterQueue(t, status, request.title, request.id);
+}
+async function filterQueue(t, status, title, id) {
+  // The same title and ID may be present on the old, temporarily inert page.
+  const previous = await t.page.locator(activeBody).elementHandle();
+  const [response] = await Promise.all([
+    t.page.waitForResponse(response => {
+      if (response.url() !== t.origin + titleQueuePath || response.request().method() !== 'POST') return false;
+      const query = response.request().postDataJSON();
+      return query.scope === '2' && query.status === status && query.claim === 'all' && query.search === title && query.page === 1;
+    }),
+    t.page.locator('#request-search').fill(title)
+  ]);
+  assert.equal(response.status(), 200);
+  const result = await response.json();
+  assert.equal(result.status, status);
+  assert.equal(result.scope, '2');
+  assert.ok(result.items.some(item => item.id === id && item.title === title));
+  await t.page.waitForFunction(body => !body.isConnected, previous);
+  await previous.dispose();
+  const link = t.page.locator(activeBody + ' .request-title-link[data-request-id="' + id + '"]');
+  await link.waitFor();
+  assert.equal(await link.textContent(), title);
   await settleActions(t.page);
 }
 async function evidence(t, row, name = t.id, capture = {}) {
@@ -61,7 +93,7 @@ const scenarios = [
     const protectedFixture = requireFixture((await t.verify()).evidence, 'd1-protected');
     const protectedBefore = await detail(t.context, t.origin, protectedFixture);
     assert.equal(protectedBefore.capabilities.allowedActions.includes('reopen'), false);
-    await queue(t, 'closed', protectedBefore.title);
+    await queue(t, 'closed', protectedBefore);
     const protectedRow = rowFor(t.page, protectedFixture.id);
     assert.deepEqual((await evidence(t, protectedRow, t.id + '-protected')).keys, []);
     assert.equal(await protectedRow.locator('button.request-row-more, [popover], [data-request-action]').count(), 0);
@@ -79,12 +111,8 @@ const scenarios = [
     await unchanged(t.context, t.origin, f, before); assert.equal(t.mutations.length, 0);
   } },
   { id: 'i403-two-and-many-resize', writes: false, requirements: ['#403: two/many actions; measured container/column changes; promotion/demotion; unique ordered commands; font changes'], run: async t => {
-    const result = await titlePage(t, 'pending_hold', 'ACCEPTANCE-I403-pending-ready');
-    const matches = result.items.filter(item => item.barcode === 'ACCEPTANCE-I403-pending-ready');
-    assert.equal(matches.length, 1, 'Exactly one native synthetic eligible claimed Pending hold exists');
-    const [two] = matches;
-    assert.equal(two.status, 'pending_hold');
-    await queue(t, two.status, two.title);
+    const two = await fixtureRequest(t, 'pending_hold', 'ACCEPTANCE-I403-pending-ready');
+    await queue(t, two.status, two);
     let row = rowFor(t.page, two.id);
     assert.equal(two.capabilities.canPlaceHold, true);
     await actionColumn(t.page, 25);
@@ -125,10 +153,10 @@ const scenarios = [
       ['catalog-close', 'catalogFound', 'Close without hold', 'outstanding_purchase'],
       ['pending-ready', 'place-hold', 'Place hold', 'pending_hold'], ['placed', 'close', 'Close request', 'hold_placed']
     ]) {
-      const { items } = await titlePage(t, status, 'ACCEPTANCE-I403-' + suffix);
-      const matches = items.filter(item => item.barcode === 'ACCEPTANCE-I403-' + suffix); assert.equal(matches.length, 1);
-      const before = await json(t.context, t.origin, '/api/asap/staff/title-requests/' + matches[0].id);
-      await queue(t, before.status, before.title); const row = rowFor(t.page, before.id);
+      const request = await fixtureRequest(t, status, 'ACCEPTANCE-I403-' + suffix);
+      const before = await json(t.context, t.origin, '/api/asap/staff/title-requests/' + request.id);
+      assert.equal(before.id, request.id);
+      await queue(t, status, before); const row = rowFor(t.page, before.id);
       for (const percent of [70, 8]) {
         await actionColumn(t.page, percent);
         const geometry = await evidence(t, row, t.id + '-' + suffix + '-' + percent);
@@ -151,10 +179,12 @@ const scenarios = [
       await actionColumn(t.page);
     }
     for (const suffix of ['1', 'pending-blocked']) {
-      const before = items.find(item => item.barcode === 'ACCEPTANCE-I403-' + suffix); assert.ok(before);
+      const before = await fixtureRequest(t, 'pending_hold', 'ACCEPTANCE-I403-' + suffix);
       assert.equal(before.capabilities.canPlaceHold, false);
-      await queue(t, 'pending_hold', before.title);
-      assert.deepEqual((await evidence(t, rowFor(t.page, before.id), t.id + '-ineligible-' + suffix)).inline, ['assign']);
+      await queue(t, 'pending_hold', before);
+      const geometry = await evidence(t, rowFor(t.page, before.id), t.id + '-ineligible-' + suffix);
+      assert.deepEqual(geometry.inline, ['assign']);
+      assert.deepEqual(geometry.overflow, []);
     }
     assert.equal(t.mutations.length, 0);
   } },
@@ -213,7 +243,8 @@ const scenarios = [
     await t.page.locator('#request-grid button[aria-label="Next"]').click();
     await t.page.waitForFunction(node => !node.isConnected, old);
     await old.evaluate(node => node.click()); assert.equal(await t.page.locator('#request-dialog[open]').count(), 0);
-    await t.page.locator('#request-search').fill('I403 request 02');
+    const second = await fixtureRequest(t, 'suggestion', 'ACCEPTANCE-I403-2');
+    await filterQueue(t, 'suggestion', 'I403 request 02', second.id);
     await t.page.waitForFunction(() => document.querySelectorAll('#request-grid .request-title-link').length === 1 &&
       document.querySelector('#request-grid .request-title-link')?.textContent === 'I403 request 02');
     const row = t.page.locator('#request-grid tbody tr'), retired = await row.locator('.request-row-more').elementHandle();
@@ -235,10 +266,8 @@ const scenarios = [
       ['ACCEPTANCE-I403-pending-ready', 'place-hold', 'pending_hold'], ['ACCEPTANCE-I403-placed', 'close', 'hold_placed'],
       ['ACCEPTANCE41013', 'reopen', 'closed']
     ]) {
-      const { items } = await titlePage(t, status, barcode);
-      const request = items.find(item => item.barcode === barcode);
-      assert.ok(request, 'Expected synthetic request ' + barcode);
-      await queue(t, request.status, request.title);
+      const request = await fixtureRequest(t, status, barcode);
+      await queue(t, request.status, request);
       const sample = rowFor(t.page, request.id);
       for (const [width, height] of [[390, 844], [901, 862], [1280, 900], [1920, 1080], [2560, 1080]]) {
         await t.page.setViewportSize({ width, height }); await settleActions(t.page);
@@ -248,7 +277,7 @@ const scenarios = [
           'Action group is centered within the actual table cell');
       }
     }
-    await queue(t, before.status, before.title);
+    await queue(t, before.status, before);
     for (const [mode, width, zoom] of [['desktop', 1440, 1], ['mobile', 390, 1], ['native-200', 1280, 2]]) {
       await t.page.setViewportSize({ width, height: 900 });
       if (zoom === 2) await nativeZoom(t.context, t.page, 2);

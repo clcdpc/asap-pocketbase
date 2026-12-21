@@ -12,10 +12,20 @@ export function createRequestEditor({ context, configuration, polarisLookup, ann
   let refreshRequiredMessage = null, saveControl = null, revertControl = null, saveStateControl = null;
   let beginBibLink = () => {}, cancelBibLink = () => false, captureDraft = () => null, showBibLinkError = () => {}, needsBibLinkReload = () => false;
   const isAutomaticHoldDraftChanged = () => Boolean(editControls?.autohold?.checked) !== Boolean(request.autohold);
+  // Single-line inputs strip CR and LF. Returning to the original display
+  // restores the accepted text, including line breaks the control cannot show.
+  const singleLine = key => ['title', 'author', 'identifier'].includes(key);
+  // Match String.Trim on the server. JS trim() removes accepted U+FEFF and misses U+0085.
+  const trimText = value => (value ?? '').replace(/^\p{White_Space}+|\p{White_Space}+$/gu, '');
+  function effectiveText(key) {
+    const displayed = editControls[key].value;
+    return displayed === editControls.baseline[key] ? request[key] ?? '' : displayed;
+  }
+
   function isVerifiedDraft(request) {
     return verifiedBib?.requestId === String(request.id) &&
       verifiedBib.version === request.version &&
-      verifiedBib.identifier === String(editControls?.identifier.value || '').trim() &&
+      verifiedBib.identifier === trimText(effectiveText('identifier')) &&
       positivePolarisId(editControls?.bib.value) === verifiedBib.bibId;
   }
 
@@ -23,20 +33,17 @@ export function createRequestEditor({ context, configuration, polarisLookup, ann
     return request.bibidStaffVerified === true && positivePolarisId(request.bibid) !== null &&
       isCurrent() &&
       positivePolarisId(editControls?.bib.value) === request.bibid &&
-      String(editControls?.identifier.value || '').trim() === String(request.identifier || '').trim();
+      trimText(effectiveText('identifier')) === trimText(request.identifier);
   }
 
   function updateResearchLinks() {
     if (!isCurrent()) return;
     const container = root.querySelector('.request-research-links');
     if (!container || !request || !editControls) return;
-    // A single-line input can strip line breaks. Omit unchanged drafts so the
-    // lookup uses the accepted value, even after a field is changed back.
-    const lookupDraft = key => editControls[key].value === editControls.baseline[key] ? undefined : editControls[key].value;
     renderResearchLinks(container, request, research, {
-      title: lookupDraft('title'),
-      author: lookupDraft('author'),
-      identifier: lookupDraft('identifier'),
+      title: effectiveText('title'),
+      author: effectiveText('author'),
+      identifier: effectiveText('identifier'),
       bibId: editControls.bib.value
     });
   }
@@ -198,7 +205,7 @@ export function createRequestEditor({ context, configuration, polarisLookup, ann
           verifiedBib = {
             requestId: String(request.id),
             version: request.version,
-            identifier: String(identifier.value).trim(),
+            identifier: trimText(effectiveText('identifier')),
             bibId: selected.bibId,
             detail: verifiedDetail
           };
@@ -262,7 +269,6 @@ export function createRequestEditor({ context, configuration, polarisLookup, ann
           detail.patronHasHold === false ? 'No existing patron hold was found for this BIB.' : ''
       ].filter(Boolean).join(' ');
     }
-    showSelectedContext();
     listen(bib, 'input', () => {
       verifiedBib = null;
       if (lookupContext) polarisLookup.invalidate(lookupContext);
@@ -315,7 +321,8 @@ export function createRequestEditor({ context, configuration, polarisLookup, ann
     };
     const baseline = Object.fromEntries(Object.entries(controls).map(([key, control]) => [key, value(control)]));
     editControls.baseline = baseline;
-    const savedValue = field => field.custom ? customFieldValue(request.customFields?.[field.key]) : baseline[field.key];
+    const savedValue = field => field.custom ? customFieldValue(request.customFields?.[field.key])
+      : singleLine(field.key) ? request[field.key] ?? '' : baseline[field.key];
     const controlFor = field => field.custom ? customFieldControls.get(field.key)?.input : controls[field.key];
     const matches = (field, left, right) => {
       if (field.custom) return sameCustomFieldValue(left, right);
@@ -323,16 +330,21 @@ export function createRequestEditor({ context, configuration, polarisLookup, ann
         const bibId = positivePolarisId(left);
         return bibId === null ? left === right : bibId === positivePolarisId(right);
       }
-      if (['title', 'author', 'identifier', 'publication'].includes(field.key)) return left.trim() === right.trim();
+      if (singleLine(field.key)) return trimText(left) === trimText(right);
+      if (field.key === 'publication') return left.trim() === right.trim();
       return left === right;
     };
-    const canUse = (control, draftValue) => control && !control.disabled &&
-      (control.tagName !== 'SELECT' || [...control.options].some(option => option.value === draftValue));
+    // A conflicting draft identical to the new display cannot replace its
+    // multiline source through this input. Keep it available for review.
+    const matchesDisplay = field => !field.custom && singleLine(field.key) && field.value === baseline[field.key];
+    const canUse = (control, field) => control && !control.disabled && !matchesDisplay(field) &&
+      (control.tagName !== 'SELECT' || [...control.options].some(option => option.value === field.value));
     const recovered = (retained?.recovered || []).filter(field => !matches(field, field.value, savedValue(field)));
 
     captureDraft = () => ({
       fields: [
-        ...Object.entries(controls).map(([key, control]) => ({ key, label: labels[key], value: value(control) })),
+        ...Object.entries(controls).map(([key, control]) => ({ key, label: labels[key],
+          value: singleLine(key) ? effectiveText(key) : value(control) })),
         ...[...customFieldControls].filter(([, field]) => field.mode !== 'hidden')
           .map(([key, field]) => ({ key, label: field.label, value: field.input.value, custom: true }))
       ].map(field => ({ ...field, baseline: savedValue(field) }))
@@ -345,7 +357,7 @@ export function createRequestEditor({ context, configuration, polarisLookup, ann
     function restoreField(field) {
       const saved = savedValue(field), control = controlFor(field);
       if (matches(field, field.value, saved)) return;
-      if (canUse(control, field.value) && matches(field, field.baseline, saved)) {
+      if (canUse(control, field) && matches(field, field.baseline, saved)) {
         setValue(control, field.value);
       } else if (!recovered.some(item => item.key === field.key && item.custom === field.custom &&
         matches(field, field.value, item.value))) {
@@ -368,10 +380,10 @@ export function createRequestEditor({ context, configuration, polarisLookup, ann
       recoveredPanel.append(element('p', { role: 'alert',
         text: 'Review these unsaved values. You can copy them before leaving this request.' }));
       for (const field of recovered) {
-        const control = controlFor(field), usable = canUse(control, field.value);
+        const control = controlFor(field), usable = canUse(control, field);
         const copyable = (label, fieldValue) => {
           const visible = typeof fieldValue === 'boolean' ? (fieldValue ? 'On' : 'Off') : fieldValue;
-          const input = element(control?.tagName === 'TEXTAREA' || visible.includes('\n') ? 'textarea' : 'input', {
+          const input = element(control?.tagName === 'TEXTAREA' || /[\r\n]/.test(visible) ? 'textarea' : 'input', {
             readonly: '', value: visible, placeholder: '(empty)'
           });
           return labeledInput(label, input);
@@ -379,7 +391,7 @@ export function createRequestEditor({ context, configuration, polarisLookup, ann
         function resolve(useDraft) {
           const index = recovered.indexOf(field);
           if (index === -1 || !form.isConnected || !isCurrent() || isPending() ||
-              (useDraft && (!control?.isConnected || !canUse(control, field.value)))) return;
+              (useDraft && (!control?.isConnected || !canUse(control, field)))) return;
           recovered.splice(index, 1);
           interactionScope.touch();
           if (useDraft) {
@@ -394,7 +406,7 @@ export function createRequestEditor({ context, configuration, polarisLookup, ann
         if (usable) actions.append(commandButton(`Use draft for ${field.label}`, 'check', () => resolve(true)));
         actions.append(commandButton(`Discard draft for ${field.label}`, 'times', () => resolve(false)));
         recoveredPanel.append(element('div', {}, [
-          usable ? copyable(`Saved ${field.label}`, savedValue(field)) : null,
+          usable || matchesDisplay(field) ? copyable(`Saved ${field.label}`, savedValue(field)) : null,
           copyable(`Unsaved ${field.label}`, field.value), actions
         ]));
       }
@@ -427,14 +439,14 @@ export function createRequestEditor({ context, configuration, polarisLookup, ann
       ? selectedStaffBibId(verifiedBib, request.id, bib.value) : null;
     function updatePreview() {
       const changed = [];
-      const identifierChanged = !identifier.disabled && identifier.value.trim() !== (request.identifier || '').trim();
+      const identifierChanged = !identifier.disabled && trimText(effectiveText('identifier')) !== trimText(request.identifier);
       const bibChanged = !bib.disabled && positivePolarisId(bib.value) !== positivePolarisId(request.bibid);
       const selectedBib = selectedBibForEdit();
       let bibVerified = request.bibidStaffVerified === true;
       if (identifierChanged || bibChanged) bibVerified = false;
       if (selectedBib) bibVerified = true;
-      if (title.value.trim() !== request.title) changed.push('title');
-      if ((author.value.trim() || null) !== (request.author || null)) changed.push('author');
+      if (trimText(effectiveText('title')) !== request.title) changed.push('title');
+      if ((trimText(effectiveText('author')) || null) !== (request.author || null)) changed.push('author');
       if (identifierChanged) changed.push('identifier');
       if (bibChanged) changed.push('BIB ID');
       if (bibVerified !== (request.bibidStaffVerified === true)) changed.push('BIB verification');
@@ -537,9 +549,9 @@ export function createRequestEditor({ context, configuration, polarisLookup, ann
       const outcome = await mutate(`/api/asap/staff/title-requests/${request.id}/action`, {
         version: request.version,
         action: 'edit',
-        title: title.value,
-        author: author.value,
-        identifier: identifier.disabled ? request.identifier : identifier.value.trim() || null,
+        title: effectiveText('title'),
+        author: effectiveText('author'),
+        identifier: identifier.disabled ? request.identifier : trimText(effectiveText('identifier')) || null,
         bibid: bib.disabled ? request.bibid : positivePolarisId(bib.value),
         ...(selectedBibId
           ? { staffSelectedBibId: selectedBibId }
@@ -617,7 +629,7 @@ export function createRequestEditor({ context, configuration, polarisLookup, ann
     acceptedVerification(next, body) {
       if (body?.action !== 'edit' || next.bibidStaffVerified !== true || !verifiedBib ||
           verifiedBib.requestId !== next.id || verifiedBib.bibId !== next.bibid ||
-          verifiedBib.identifier !== String(next.identifier || '').trim()) return null;
+          verifiedBib.identifier !== trimText(next.identifier)) return null;
       return Object.freeze({ ...verifiedBib, version: next.version });
     },
     invalidate() { reads.begin('research-configuration').abort(); if (lookupContext) polarisLookup.invalidate(lookupContext); },

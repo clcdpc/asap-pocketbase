@@ -406,10 +406,8 @@ export function createTitleDetailController({ host, sessionIdentity, polarisLook
     const recovered = body.action === 'edit' && editorDraft?.recovered.length ? { recovered: editorDraft.recovered } : null;
     const reviewScrollTop = editReview || recovered
       ? lease?.content.querySelector('.request-middle')?.scrollTop ?? 0 : null;
-    const identifierDraft = (retained && [...retained.fields, ...retained.recovered]
-      .find(field => !field.custom && field.key === 'identifier'))?.value;
-    if (body.action === 'alreadyOwn' &&
-        identifierDraft !== undefined && identifierDraft.trim() !== (snapshot.identifier || '').trim()) {
+    if (body.action === 'alreadyOwn' && retained &&
+        [...retained.fields, ...retained.recovered].some(field => !field.custom && field.key === 'identifier')) {
       return { outcome: 'rejected', message: 'Save or revert the identifier change before confirming Already own.' };
     }
     const attempt = beginAttempt(snapshot, path, body), restore = disableControls(attempt);

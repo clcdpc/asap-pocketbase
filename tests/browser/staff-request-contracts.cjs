@@ -7,8 +7,8 @@ const path = require('node:path');
 const { URL } = require('node:url');
 
 function parseArguments(argv) {
-  if (argv.length !== 11) {
-    throw new Error('Usage: node tests/browser/staff-request-contracts.cjs <baseURL> <artifactDirectory> <staffId> <tenantId> <email> <requestId> <fieldKey> <retiredSelectKey> <corruptRequestId> <fieldLabel> <retiredSelectLabel>');
+  if (argv.length !== 11 && argv.length !== 12) {
+    throw new Error('Usage: node tests/browser/staff-request-contracts.cjs <baseURL> <artifactDirectory> <staffId> <tenantId> <email> <requestId> <fieldKey> <retiredSelectKey> <corruptRequestId> <fieldLabel> <retiredSelectLabel> [multilineId]');
   }
   const parsed = new URL(argv[0]);
   if (!['http:', 'https:'].includes(parsed.protocol) || parsed.username || parsed.password ||
@@ -24,7 +24,8 @@ function parseArguments(argv) {
     retiredSelectKey: argv[7],
     corruptRequestId: argv[8],
     fieldLabel: argv[9],
-    retiredSelectLabel: argv[10]
+    retiredSelectLabel: argv[10],
+    multilineId: argv[11]
   };
 }
 
@@ -81,6 +82,47 @@ async function requestDetail(context, baseOrigin, requestId) {
   const response = await context.request.get(`${baseOrigin}/api/asap/staff/title-requests/${requestId}?scope=all`);
   assert.equal(response.status(), 200, await response.text());
   return response.json();
+}
+
+async function verifyNotesOnlyEdit(page, context, { baseOrigin, multilineId }) {
+  const before = await requestDetail(context, baseOrigin, multilineId);
+  await page.goto(baseOrigin + '/staff/?request=' + multilineId);
+  const dialog = page.locator('#request-dialog[open]');
+  const save = dialog.getByRole('button', { name: 'Save changes', exact: true });
+  await save.waitFor();
+  const clean = await save.isDisabled();
+  for (const label of ['Title', 'Author', 'Identifier']) {
+    const control = dialog.getByLabel(label, { exact: true });
+    const displayed = before[label.toLowerCase()].replace(/[\r\n]/g, '');
+    assert.equal(await control.inputValue(), displayed);
+    await control.fill('Temporary draft');
+    await control.fill(displayed);
+  }
+  await dialog.getByLabel('Notes', { exact: true }).fill('Only notes changed');
+  const preview = await dialog.locator('.pending-audit-preview').textContent();
+  const [response] = await Promise.all([
+    page.waitForResponse(baseOrigin + '/api/asap/staff/title-requests/' + multilineId + '/action'),
+    save.click()
+  ]);
+  assert.equal(response.status(), 200, await response.text());
+  const body = response.request().postDataJSON();
+  const after = await requestDetail(context, baseOrigin, multilineId);
+  assert.notEqual(after.version, before.version);
+  for (const key of ['title', 'author', 'identifier', 'bibid']) {
+    assert.equal(after[key], before[key], 'Stored ' + key);
+    assert.equal(body[key], before[key], 'Submitted ' + key);
+  }
+  assert.equal(body.version, before.version);
+  assert.equal(body.notes, 'Only notes changed');
+  assert.equal(body.staffSelectedBibId, undefined);
+  assert.equal(clean, true);
+  assert.equal(preview, 'Pending changes (not saved): notes.');
+  await page.reload();
+  await save.waitFor();
+  assert.equal(await save.isDisabled(), true);
+  assert.equal(await dialog.getByLabel('Notes', { exact: true }).inputValue(), body.notes);
+  await dialog.getByRole('tab', { name: 'Activity', exact: true }).click();
+  await dialog.getByText('Updated notes.', { exact: true }).waitFor();
 }
 
 async function runDesktop(browser, args, axeSource, report) {
@@ -196,6 +238,8 @@ async function runDesktop(browser, args, axeSource, report) {
     assert.deepEqual(updated.customFields[args.retiredSelectKey], originalRetiredChoice,
       'An unchanged retired select value must preserve its exact stored historical snapshot.');
     await scan(page, axeSource, args.artifactRoot, 'staff-request-editor-after-clear', report);
+    // The journey database owns this extra row. The separate native snapshot has no such fixture.
+    if (args.multilineId) await verifyNotesOnlyEdit(page, context, args);
 
     const corruptDetail = await requestDetail(context, args.baseOrigin, args.corruptRequestId);
     assert.equal(corruptDetail.customFieldsValid, false);
