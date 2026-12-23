@@ -204,9 +204,15 @@ async function verifyScalarResetEdits(page, scope, save, { read, post, reload })
     assert.equal(await title.inputValue(), pageTitle);
     assert.equal(await barcode.inputValue(), patron.barcodeLabel);
     await reset('pageTitle');
+    const pendingTitle = await message.textContent();
+    await title.fill('  ');
+    assert.deepEqual([await message.textContent(), await live.textContent()], [pendingTitle, pendingTitle]);
     await reset('barcodeLabel');
+    const pendingBarcode = await message.textContent();
+    await barcode.fill('\u0085');
+    assert.deepEqual([await message.textContent(), await live.textContent()], [pendingBarcode, pendingBarcode]);
     assert.deepEqual(await save(), { orgId: scope, version: saved.version, workflow: {}, email: {},
-      patron: { pageTitle: null, barcodeLabel: null } });
+      patron: { pageTitle: null, barcodeLabel: '\u0085' } });
     await open();
     assert.equal((await read(scope)).stored.libraryOverride.patron, null);
     assert.equal(await title.inputValue(), later.pageTitle);

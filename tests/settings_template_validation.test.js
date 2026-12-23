@@ -336,9 +336,22 @@ fixture(async ({ load, get }) => {
   const title = get('#patron-page-title'), barcode = get('#patron-barcode-label');
   const resetScalar = key => get('[data-setting-key="' + key + '"] .settings-use-system').click();
   const priorWrites = writes.length;
+  edit(title, '');
+  assert.ok(get('[data-setting-key="pageTitle"] .settings-use-system'),
+    'Clearing an override still allows previewing the inherited title before Save.');
   resetScalar('pageTitle');
   const pendingTitle = message.textContent;
   assert.match(pendingTitle, /Page title: using the System value is pending/);
+  get('#settings-reset-trigger').click();
+  get('#settings-reset-individual').click();
+  get('[data-reset-choice="patron.pageTitle"]').click();
+  const pendingReveal = status.textContent;
+  assert.match(pendingReveal, /Page title.*reset is already pending/);
+  for (const blank of ['', '  ', '\u0085', '\uFEFF']) {
+    edit(title, blank);
+    assert.deepEqual(feedback(), [pendingTitle, pendingReveal]);
+    assert.match(get('[data-setting-key="pageTitle"] .settings-inheritance-status').textContent, /Using system value.*Unsaved/);
+  }
   edit(title, 'Fresh library title');
   assert.deepEqual(feedback(), ['', '']);
   resetScalar('pageTitle');
