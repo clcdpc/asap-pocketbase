@@ -98,24 +98,39 @@ const deferred = () => { let resolve; const promise = new Promise(done => { reso
     if (visible) await visible.scrollIntoViewIfNeeded();
     await page.screenshot({ path: path.join(artifacts, `${name}.png`), fullPage: true });
   };
+  async function waitForRequests(page, status, total, previous = null) {
+    await page.waitForFunction(({ status, total, previous }) => {
+      const grid = document.querySelector('#request-grid[aria-busy="false"]');
+      const rows = Math.min(25, total);
+      return !previous?.isConnected && document.querySelector('#status-tabs [aria-selected="true"]')?.dataset.status === status &&
+        grid?.querySelector('.gridjs-summary')?.textContent === `Showing 1 to ${rows} of ${total} results` &&
+        grid.querySelectorAll('tbody .request-title-link').length === rows;
+    }, { status, total, previous });
+  }
   async function checkHeaders(page, selector, name) {
     const headers = page.locator(selector + ' th[aria-sort]');
     await headers.first().waitFor();
-    const geometry = await headers.evaluateAll(nodes => nodes.map(node => {
+    // Resolve and measure in one browser task so a frame swap cannot detach the sample.
+    const geometry = await page.evaluate(selector => [...document.querySelectorAll(selector + ' th[aria-sort]')].map(node => {
       const label = node.querySelector('.gridjs-th-content'), sort = node.querySelector('.gridjs-sort');
+      if (!label || !sort) throw new Error('Missing sortable header label or button: ' + node.textContent);
       const cell = node.getBoundingClientRect(), text = label.getBoundingClientRect(), button = sort.getBoundingClientRect();
-      return { label: label.textContent, height: cell.height, textHeight: text.height, line: parseFloat(getComputedStyle(label).lineHeight), buttonHeight: button.height,
+      return { label: label.textContent, visible: sort.isConnected && [node, label, sort].every(element =>
+        element.checkVisibility({ visibilityProperty: true, opacityProperty: true })),
+        height: cell.height, textHeight: text.height, line: parseFloat(getComputedStyle(label).lineHeight), buttonHeight: button.height,
         buttonWidth: button.width, centers: Math.abs((text.top + text.bottom - button.top - button.bottom) / 2),
         contained: text.left >= cell.left && button.right <= cell.right + 1 && text.right <= button.left + 1 &&
           text.top >= cell.top && text.bottom <= cell.bottom && button.top >= cell.top && button.bottom <= cell.bottom &&
           label.scrollHeight <= label.clientHeight + 1 && label.scrollWidth <= label.clientWidth + 1 };
-    }));
+    }), selector);
     await fs.writeFile(path.join(artifacts, `${name}-headers.json`), JSON.stringify(geometry));
+    assert.equal(geometry.length, selector === '#request-grid' ? 7 : 5, name + ': every sortable header');
     const contentHeight = Math.max(28, ...geometry.map(cell => cell.textHeight));
     for (const cell of geometry) {
+      assert.ok(cell.visible && cell.textHeight > 0, name + ': visible header ' + cell.label);
       assert.ok(cell.contained && cell.centers <= 1 && cell.height <= contentHeight + 11,
         `${name}: aligned labels, no clipping and compact padding: ${JSON.stringify(cell)}`);
-      assert.ok(cell.buttonHeight >= 24 && cell.buttonWidth >= 24);
+      assert.ok(cell.buttonHeight >= 24 && cell.buttonWidth >= 24, name + ': minimum sort target ' + cell.label);
     }
     if (name === 'desktop-copies') assert.ok(geometry.some(cell => cell.textHeight >= cell.line * 1.9), 'Long label wraps at desktop grid width.');
     const sorted = headers.first(), button = sorted.locator('button');
@@ -332,7 +347,7 @@ const deferred = () => { let resolve; const promise = new Promise(done => { reso
     await page.locator('#queue-empty').waitFor();
     await counts(page, fixture.libraryCounts, 0);
     await page.locator('#request-search').fill('');
-    await page.locator('#request-grid .gridjs-summary').filter({ hasText: 'Showing 1 to 25 of 28 results' }).waitFor();
+    await waitForRequests(page, 'suggestion', fixture.libraryCounts[0]);
     await scan(page, 'counts-desktop');
     await checkCopyWorkspace(page, 'desktop');
     await counts(page, fixture.libraryCounts);
@@ -403,10 +418,24 @@ const deferred = () => { let resolve; const promise = new Promise(done => { reso
     await page.waitForFunction(id => document.activeElement?.dataset.requestId === id &&
       document.activeElement.classList.contains('grid-open'), fixture.mutationId);
     report.modalReturn = await page.evaluate(() => document.activeElement.getAttribute('aria-label'));
-    await page.locator('#status-tabs [data-status="suggestion"]').click();
-    await page.setViewportSize({ width: 390, height: 844 }); await scan(page, 'counts-mobile');
+    await waitForRequests(page, 'outstanding_purchase', updated[1]);
+    const purchases = await page.locator('#request-grid .gridjs-wrapper').elementHandle();
+    const back = holdRead('hold');
+    await suggestion.click();
+    await back.started.promise;
+    await page.setViewportSize({ width: 390, height: 844 });
+    assert.deepEqual(report.reads.at(-1), { scope: fixture.library, status: 'suggestion', search: '',
+      claim: 'all', tag: 'all', similarity: 'all', sort: [], page: 1 });
+    assert.equal(await purchases.evaluate(node => node.isConnected && node.querySelectorAll('.request-title-link').length), updated[1]);
+    back.release.resolve(); await back.completed.promise;
     await counts(page, updated);
+    await waitForRequests(page, 'suggestion', updated[0], purchases);
+    await purchases.dispose();
+    await scan(page, 'counts-mobile');
     await page.emulateMedia({ colorScheme: 'dark' });
+    const undersized = await page.addStyleTag({ content: '#request-grid .gridjs-sort { width: 20px !important; min-width: 0 !important; }' });
+    await assert.rejects(checkHeaders(page, '#request-grid', 'undersized'), /minimum sort target/);
+    await undersized.evaluate(style => style.remove());
     await checkCopyWorkspace(page, 'mobile-dark');
     const ordinaryContext = await browser.newContext({ viewport: { width: 1280, height: 900 }, extraHTTPHeaders: headers(fixture.ordinary) });
     await guard(ordinaryContext);
@@ -419,6 +448,7 @@ const deferred = () => { let resolve; const promise = new Promise(done => { reso
       assert.equal(data.scope, fixture.library); assert.ok(data.items.every(item => String(item.libraryOrgId) === fixture.library));
       assert.deepEqual(stages.map(stage => data.statusCounts[stage] ?? 0), updated);
     }
+    await waitForRequests(ordinaryPage, 'suggestion', updated[0]);
     await scan(ordinaryPage, 'counts-ordinary-authorized'); report.ordinaryScope = true;
     await ordinaryContext.close(); await context.close();
 
@@ -445,6 +475,7 @@ const deferred = () => { let resolve; const promise = new Promise(done => { reso
         await zoomPage.locator('#status-tabs [data-status="suggestion"]').focus(); await zoomPage.keyboard.press('End');
         await zoomPage.waitForFunction(() => document.querySelector('#status-tabs [data-status="closed"]').getAttribute('aria-selected') === 'true');
         await counts(zoomPage, updated);
+        await waitForRequests(zoomPage, 'closed', updated[4]);
         const selected = zoomPage.locator('#status-tabs [aria-selected="true"]');
         const bounds = await selected.boundingBox(), viewportWidth = await zoomPage.evaluate(() => innerWidth);
         const keyboardTab = { bounds, viewportWidth, status: await selected.getAttribute('data-status'),
