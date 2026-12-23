@@ -9,6 +9,24 @@ namespace Asap.Tests.Integration;
 public sealed partial class PatronJourneyTests
 {
     [TestMethod]
+    [DataRow("/api/asap/staff/research-configuration", false)]
+    [DataRow("/api/asap/staff/research-configuration", true)]
+    [DataRow("/api/asap/staff/additional-copies", false)]
+    [DataRow("/api/asap/staff/additional-copies", true)]
+    public async Task AbortedStaffGetSurfacesSql3980WithoutDriverAttention(string path, bool wrapped)
+    {
+        var context = new DefaultHttpContext { RequestAborted = new CancellationToken(canceled: true) };
+        context.Request.Method = HttpMethods.Get;
+        context.Request.Path = path;
+        var sql = SqlReadErrors((3980, 16, 1));
+        Exception error = wrapped ? new InvalidOperationException("Transient SQL failure", sql) : sql;
+        var middleware = new StaffReadCancellationMiddleware(_ => throw error);
+
+        Assert.AreSame(error, await Assert.ThrowsAsync<Exception>(() => middleware.InvokeAsync(context)));
+        Assert.AreEqual(StatusCodes.Status200OK, context.Response.StatusCode);
+    }
+
+    [TestMethod]
     [DataRow("/api/asap/staff/research-configuration")]
     [DataRow("/api/asap/staff/additional-copies")]
     public async Task StaffReadCancellationRequiresAnAbortedGetAndOnlyCancellationErrors(string path)
@@ -45,6 +63,7 @@ public sealed partial class PatronJourneyTests
         await MustSurface(SqlReadErrors((0, 11, 0), (8134, 16, 1)));
         await MustSurface(new InvalidOperationException("Mixed", SqlReadErrors((3980, 16, 1), (8134, 16, 1))));
         await MustSurface(SqlReadErrors((3980, 16, 2)));
+        await MustSurface(SqlReadErrors((0, 11, 0), (3980, 16, 2)));
         await MustSurface(SqlReadErrors((0, 16, 0)));
 
         foreach (var (method, otherPath) in new[]
