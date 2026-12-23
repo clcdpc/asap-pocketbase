@@ -1,4 +1,5 @@
 import { insertPlaceholderText } from './placeholder-editing.js';
+import { hasTemplateText } from './settings-values.js';
 
 // StaffEmailTemplateCatalog uses .NET 10's BMP word characters (L, Mn, Nd, Pc).
 // Keep the ranges fixed to that runtime: JavaScript's Unicode data can differ,
@@ -385,8 +386,8 @@ export function createEmailTemplatePlaceholders({ root, panel, listen, captureCo
         make('strong', '', 'Body'), previewHtml(mail.bodyHtml), make('p', 'settings-template-delivered-text', mail.bodyText));
       showFormat(card);
       const blank = [];
-      if (!/\P{White_Space}/u.test(mail.subject)) blank.push('subject');
-      if (!/\P{White_Space}/u.test(mail.bodyText)) blank.push('body');
+      if (!hasTemplateText(mail.subject)) blank.push('subject');
+      if (!hasTemplateText(mail.bodyText)) blank.push('body');
       card.previewStatus.textContent = blank.length
         ? 'This example has a blank ' + blank.join(' and ') + '. A message needs both a subject and a body.'
         : 'Preview updated.';
@@ -604,10 +605,8 @@ export function createEmailTemplatePlaceholders({ root, panel, listen, captureCo
 
   function contentError(owner, control, allowed) {
     const role = control.dataset.templateField;
-    const value = allowed ? templateValue(owner, role, control.value) : control.value;
-    // .NET IsNullOrWhiteSpace counts U+0085 as whitespace and U+FEFF as content.
-    const blank = allowed ? /^\p{White_Space}*$/u.test(value) : !value.trim();
-    if (blank) {
+    const value = templateValue(owner, role, control.value);
+    if (!hasTemplateText(value)) {
       const label = role === 'body' ? 'Body' : 'Subject';
       return `${identity(owner).name}: ${label} is required.`;
     }

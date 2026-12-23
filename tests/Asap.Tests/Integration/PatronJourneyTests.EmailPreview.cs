@@ -29,6 +29,60 @@ public sealed partial class PatronJourneyTests
     }
 
     [TestMethod]
+    public async Task PatronSubmissionRequiredContentUsesRawTextAndRejectsBlankUpdatesWithoutChangingVersions()
+    {
+        const string key = "suggestion_submitted";
+        var token = TestContext.CancellationToken;
+        using var client = await CreateAuthenticatedStaffClientAsync(factory!, await ReadConfiguredSuperAdminAsync());
+        await using var db = await ActivityContexts().CreateDbContextAsync(token);
+        var templates = db.EmailTemplates.AsNoTracking().Where(row => row.OrganizationId == 1 && row.TemplateKey == key);
+        var original = await templates.SingleAsync(token);
+        var audit = await ReadAuditHighWatermarkAsync();
+        var outbox = await db.EmailOutbox.CountAsync(token);
+        try
+        {
+            foreach (var role in new[] { "subject", "body" })
+            {
+                foreach (var (value, valid) in new[] { ("\u0085", false), ("\uFEFF", true), ("\u00A0", false), ("A", true) })
+                {
+                    var before = await templates.SingleAsync(token);
+                    using var settings = await ReadSettingsDocumentAsync(client, "system");
+                    var subject = role == "subject" ? value : before.SubjectTemplate!;
+                    var body = role == "body" ? value : before.BodyTemplate!;
+                    await PreviewDraftAsync(client, "system", true, key, subject, body);
+                    CollectionAssert.AreEqual(before.RowVersion, (await templates.SingleAsync(token)).RowVersion);
+                    var edit = new Dictionary<string, string> { ["templateKey"] = key, [role] = value };
+                    using var response = await client.PostAsJsonAsync("/api/asap/staff/settings", new
+                    {
+                        orgId = "system",
+                        version = settings.RootElement.GetProperty("version").GetString(),
+                        templates = new[] { edit }
+                    }, token);
+                    var result = await response.Content.ReadAsStringAsync(token);
+                    Assert.AreEqual(valid ? HttpStatusCode.OK : HttpStatusCode.BadRequest, response.StatusCode, result);
+                    if (!valid)
+                    {
+                        StringAssert.Contains(result, "requires both subject and body content");
+                    }
+                    var saved = await templates.SingleAsync(token);
+                    Assert.AreEqual(valid ? subject : before.SubjectTemplate, saved.SubjectTemplate);
+                    Assert.AreEqual(valid ? body : before.BodyTemplate, saved.BodyTemplate);
+                    Assert.AreEqual(!valid, before.RowVersion.SequenceEqual(saved.RowVersion));
+                }
+            }
+            Assert.AreEqual(outbox, await db.EmailOutbox.CountAsync(token));
+            Assert.HasCount(0, dispatcher!.EnqueuedIds);
+        }
+        finally
+        {
+            await ExecuteNonQueryAsync("""
+                UPDATE [asap].[EmailTemplate] SET [SubjectTemplate] = @subject, [BodyTemplate] = @body WHERE [Id] = @id;
+                DELETE FROM [asap].[AdministrativeAudit] WHERE [Id] > @audit;
+                """, ("@subject", original.SubjectTemplate!), ("@body", original.BodyTemplate!), ("@id", original.Id), ("@audit", audit));
+        }
+    }
+
+    [TestMethod]
     public async Task EmailPreviewReadCancellationDoesNotChangeWritesOrHideOtherFailures()
     {
         var aborted = new CancellationToken(canceled: true);

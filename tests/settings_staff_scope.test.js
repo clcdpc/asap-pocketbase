@@ -723,6 +723,12 @@ async function flush() {
     reset(selection);
     assert.equal(rejectionTemplate.value, systemRejection.id);
     assert.equal(selectedLabel(), qualified);
+    const pendingSelection = document.getElementById('settings-message').textContent;
+    assert.match(pendingSelection, /using the System value is pending/);
+    rejectionTemplate.value = '';
+    rejectionTemplate.dispatchEvent(new dom.window.Event('change', { bubbles: true }));
+    assert.equal(document.getElementById('settings-message').textContent, pendingSelection,
+      'Choosing inheritance again keeps the pending reset.');
     libraryTimeoutOverrides[selection] = libraryRejection.id;
     customRejection.displayName = action;
     await controller.load({ silent: true });

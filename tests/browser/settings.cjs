@@ -506,6 +506,53 @@ async function verifyRejectionEmailRecovery(page, library, staffId, ready, origi
   } finally { page.off('request', record); }
 }
 
+async function verifyRequiredPatronContent(page, read, seed, save) {
+  const templateKey = 'suggestion_submitted';
+  const submission = async () => (await read('system')).stored.configuredSystem.templates.find(item => item.templateKey === templateKey);
+  const original = await submission();
+  let writes = 0;
+  const record = request => {
+    if (request.method() === 'POST' && new URL(request.url()).pathname === '/api/asap/staff/settings') {
+      writes++;
+    }
+  };
+  await page.locator('#settings-nav-templates').click();
+  const card = page.locator('[data-template-key="suggestion_submitted"]');
+  const error = card.locator('.settings-template-error');
+  page.on('request', record);
+  try {
+    for (const role of ['subject', 'body']) {
+      const field = card.locator(`[data-template-field="${role}"]`);
+      const help = await field.getAttribute('aria-describedby');
+      for (const [blank, content] of [['\u0085', '\uFEFF'], ['\u00A0', 'A']]) {
+        const before = writes;
+        const toggle = card.locator('[data-template-toggle]');
+        if (await toggle.getAttribute('aria-expanded') === 'false') await toggle.press('Enter');
+        await field.fill(blank);
+        await page.locator('#settings-save').click();
+        assert.equal(await field.getAttribute('aria-invalid'), 'true');
+        assert.equal(await field.getAttribute('aria-describedby'), [help, await error.getAttribute('id')].filter(Boolean).join(' '));
+        assert.match(await error.textContent(), new RegExp(role + ' is required', 'i'));
+        await field.fill('\u0085\u00A0');
+        assert.equal(await field.getAttribute('aria-invalid'), 'true');
+        await field.fill(content);
+        assert.equal(await field.getAttribute('aria-invalid'), null);
+        assert.equal(await field.getAttribute('aria-describedby'), help);
+        for (const notice of [error, page.locator('#settings-message'), page.locator('#app-status')]) {
+          assert.equal(await notice.textContent(), '');
+        }
+        assert.equal(writes, before);
+        assert.deepEqual((await save()).templates, [{ templateKey, [role]: content }]);
+        assert.equal(writes, before + 1);
+        assert.equal((await submission())[role], content);
+      }
+    }
+  } finally {
+    page.off('request', record);
+    await seed('system', { templates: [{ templateKey, subject: original.subject, body: original.body }] });
+  }
+}
+
 async function verifyAcceptedFieldText(page, args, save, ready) {
   const library = args.scopeId;
   const inherited = `audit_inherited_${args.formatCode}`;
@@ -553,6 +600,9 @@ async function verifyAcceptedFieldText(page, args, save, ready) {
     assert.deepEqual(payload, expected);
     return read(orgId);
   };
+  await enter('system');
+  await verifyRequiredPatronContent(page, read, seed, save);
+
   const systemLabel = 'System\r\ncreator';
   const label = 'First or\nlast name';
   await seed('system', { formatRules: [{ code: inherited, author: { mode: 'optional', label: systemLabel } }] });

@@ -1,5 +1,5 @@
 // Presentation only. Each editor owns presence, normalization and save intent.
-export function inheritanceStatus({ owned, value, systemValue, pending = false, onReset, label,
+export function inheritanceStatus({ owned, value, systemValue, pending = false, canReset = owned, onReset, label,
   resetKey, resetLabel = label, showComparison = true, matchesSystem, comparisonOpen = false }) {
   const document = globalThis.document;
   const container = document.createElement('div');
@@ -30,7 +30,7 @@ export function inheritanceStatus({ owned, value, systemValue, pending = false, 
     } else comparison.textContent = `System value: ${text}`;
     container.append(comparison);
   }
-  if (owned) {
+  if (canReset) {
     const reset = document.createElement('button');
     reset.type = 'button';
     reset.className = 'settings-use-system';

@@ -2180,10 +2180,18 @@ export function createSettingsController({
         : kind === 'message' ? (String(value ?? '').trim() ? String(value) : null)
         : typeof value === 'string' ? clean(value) : value ?? null;
       const comparison = kind === 'id' ? input.options[0].textContent : normalize(inherited);
-      field.append(inheritanceStatus({ owned: intent ? intent === 'pin' : hasRawOverride(section, key),
-        value: readControl(input, kind), systemValue: comparison, pending: Boolean(intent), comparisonOpen,
+      const value = readControl(input, kind);
+      // Keep the sparse write intact. Even a non-null string can normalize to
+      // inheritance on the server (for example U+0085).
+      const pinned = intent === 'pin' && value !== null && (typeof value !== 'string' || hasTemplateText(value));
+      // Disabling a timeout can also drop an invalid Days draft entirely.
+      if (!intent || pinned) clearResetFeedback(name);
+      // A cleared draft can still use the reset button to preview the inherited value.
+      const owned = intent ? pinned : hasRawOverride(section, key);
+      field.append(inheritanceStatus({ owned, canReset: owned || intent === 'pin',
+        value, systemValue: comparison, pending: Boolean(intent), comparisonOpen,
         resetKey: name,
-        matchesSystem: kind === 'id' ? readControl(input, kind) === normalize(inherited) : undefined,
+        matchesSystem: kind === 'id' ? value === normalize(inherited) : undefined,
         label: field.querySelector('label, span')?.textContent || key,
         onReset: () => {
           if (!state.data || isSystem() || dom.form.inert || state.awaitingReload || !field.isConnected) return;
@@ -2198,7 +2206,7 @@ export function createSettingsController({
           applyTimeoutDependencies();
           syncCommonAuthorsOptions();
           patronPlaceholders.refresh(); suggestionLimitPlaceholders.refresh(); placeholders.refresh();
-          draftChanged({ target: input, resetLabel: field.querySelector('label, span')?.textContent || key });
+          draftChanged({ target: input, resetKey: name, resetLabel: field.querySelector('label, span')?.textContent || key });
           focusInheritancePreview(input, field.querySelector('.settings-inheritance'));
         } }));
     }

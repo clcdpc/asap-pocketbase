@@ -4,9 +4,9 @@
 current Browser category, discovered by the native test runner. SQL-backed
 journeys use the Testing Kestrel fixtures:
 
-- `patron.cjs` covers 16 desktop/mobile patron states, including separate eBook
-  and eAudiobook scans at both viewport sizes, cross-library denial and acceptance
-  on a narrow screen, and 3 authentication/session race scenarios.
+- `patron.cjs` covers desktop and mobile patron journeys, including separate
+  eBook and eAudiobook scans, narrow-screen cross-library access and sign-out,
+  and authentication races. See the [patron runner](#patron-runner) for its screenshot inventory.
 - `staff.cjs`: 83 desktop/mobile staff states covering scope, recovery,
   queue, analytics, assignment, stale mutations, draft guards, route/history
   round trips, repeated Operations actions, keyboard workflows, current-actor
@@ -187,8 +187,16 @@ publication option `Coming soon`, duplicate submission for the same
 journey patron/title, and successful lookup for identifier `9780000000001`.
 The synthetic `@example.org` recipients use the normal allowed-domain intent.
 
-The artifact directory receives desktop/mobile screenshots for the ten major
-states, three authentication-race screenshots, and
-`browser-results.json`. Keep it under `.artifacts/` for repository
-integration; it is ignored by the repository and is retained only as
-intentional browser-test evidence.
+Use `browser-results.json` from a passing journey as the screenshot inventory.
+The runner writes partial reports as it goes. Check the same directory for
+each file below.
+
+- Each `majorStates` entry has a `<viewport>-<state>.png`. For `signout-delayed-logo`
+  and `expired-late-logo`, also check for `<state>-pending.png`.
+- The separate `authRaces` entries record outcomes by `scenario`. Match
+  `restore-200` to `auth-restore-race-normal.png`, `restore-401-after-revocation`
+  to `auth-restore-race-revoked.png` and `startup-config-held-vs-new-login`
+  to `auth-startup-race.png`.
+
+Keep automated evidence under the ignored `.artifacts/` directory. Human
+visual and screen-reader acceptance remains open under #398.

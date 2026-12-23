@@ -328,6 +328,62 @@ fixture(async ({ load, get }) => {
   assert.match(ownership('subject'), /Using system value.*Unsaved/);
   await saveTemplate({ ...lineage, subject: null, body: draft });
 
+  const scalarData = settings();
+  scalarData.stored.configuredSystem.patron = { pageTitle: 'System', barcodeLabel: 'Barcode' };
+  scalarData.stored.libraryOverride.patron = { pageTitle: 'Local', barcodeLabel: 'Local barcode' };
+  read = () => response(structuredClone(scalarData));
+  assert.equal(await controller.load(), true);
+  const title = get('#patron-page-title'), barcode = get('#patron-barcode-label');
+  const resetScalar = key => get('[data-setting-key="' + key + '"] .settings-use-system').click();
+  const priorWrites = writes.length;
+  edit(title, '');
+  assert.ok(get('[data-setting-key="pageTitle"] .settings-use-system'),
+    'Clearing an override still allows previewing the inherited title before Save.');
+  resetScalar('pageTitle');
+  const pendingTitle = message.textContent;
+  assert.match(pendingTitle, /Page title: using the System value is pending/);
+  get('#settings-reset-trigger').click();
+  get('#settings-reset-individual').click();
+  get('[data-reset-choice="patron.pageTitle"]').click();
+  const pendingReveal = status.textContent;
+  assert.match(pendingReveal, /Page title.*reset is already pending/);
+  for (const blank of ['', '  ', '\u0085', '\uFEFF']) {
+    edit(title, blank);
+    assert.deepEqual(feedback(), [pendingTitle, pendingReveal]);
+    assert.match(get('[data-setting-key="pageTitle"] .settings-inheritance-status').textContent, /Using system value.*Unsaved/);
+  }
+  edit(title, 'Fresh library title');
+  assert.deepEqual(feedback(), ['', '']);
+  resetScalar('pageTitle');
+  edit(title, 'System');
+  title.dispatchEvent(new Event('change', { bubbles: true }));
+  edit(barcode, 'Sibling');
+  assert.deepEqual(feedback(), [pendingTitle, pendingTitle]);
+  resetScalar('barcodeLabel');
+  const pendingBarcode = message.textContent;
+  get('#settings-reset-trigger').click();
+  get('#settings-reset-individual').click();
+  get('[data-reset-choice="patron.pageTitle"]').click();
+  assert.match(status.textContent, /Page title.*reset is already pending/);
+  edit(title, 'Fresh library title');
+  assert.deepEqual(feedback(), [pendingBarcode, '']);
+  edit(title, 'System');
+  announce('New shell feedback');
+  edit(barcode, 'Fresh label');
+  assert.deepEqual(feedback(), ['', 'New shell feedback']);
+  assert.equal(controller.discardDraft(), true);
+  assert.equal(title.value, 'Local');
+  assert.equal(controller.isDirty(), false);
+  resetScalar('pageTitle');
+  edit(body, '{{wrong}}');
+  save();
+  invalid(body, /{{wrong}}/);
+  edit(title, 'New title');
+  invalid(body, /{{wrong}}/);
+  assert.deepEqual(feedback(), [error.textContent, error.textContent]);
+  assert.equal(writes.length, priorWrites);
+  assert.equal(controller.discardDraft(), true);
+
   // Two additional templates share the same name and their source IDs coincide as JS numbers.
   const named = settings();
   const first = { templateKey: 'rejection:first', sourceTemplateId: '9007199254740992' };
@@ -604,6 +660,57 @@ fixture(async ({ load, get }) => {
     await saveTemplate({ templateKey: key, sourceTemplateId: parent.id, subject: 'Only subject' });
   }
 
+  const verifyPatronContent = async (key, custom = false) => {
+    const target = custom ? { templateKey: key, isCustom: true } : { templateKey: key };
+    for (const role of ['subject', 'body']) {
+      for (const [blank, content] of [['\u0085', '\uFEFF'], ['\u00A0', 'A'], [' \u0085\u2029', ' \u0085東京\u00A0 ']]) {
+        assert.equal(await controller.load(), true);
+        const owner = get('[data-template-key="' + key + '"]');
+        const field = owner.querySelector('[data-template-field="' + role + '"]');
+        const inline = owner.querySelector('.settings-template-error');
+        const description = field.getAttribute('aria-describedby');
+        const prior = writes.length;
+        edit(field, blank);
+        save();
+        await new Promise(resolve => setImmediate(resolve));
+        assert.equal(writes.length, prior, key + ' ' + role + ' must block blank Save');
+        assert.match(inline.textContent, new RegExp(role + ' is required', 'i'));
+        const notice = inline.textContent;
+        edit(field, '\u0085\u00A0');
+        assert.deepEqual(feedback(), [notice, notice]);
+        assert.equal(field.getAttribute('aria-invalid'), 'true');
+        assert.ok(field.getAttribute('aria-describedby').split(' ').includes(inline.id));
+        edit(field, content);
+        assert.equal(field.hasAttribute('aria-invalid'), false);
+        assert.equal(field.getAttribute('aria-describedby'), description);
+        assert.equal(inline.textContent, '');
+        assert.deepEqual(feedback(), ['', '']);
+        assert.equal(writes.length, prior);
+        await saveTemplate({ ...target, [role]: content });
+      }
+    }
+  };
+  const requiredRow = { ...source, id: '71', templateKey: 'rejection:required', displayName: 'Required',
+    subject: 'Raw\r\nsubject', body: 'Raw\r\nbody' };
+  const custom = { ...requiredRow, organizationId: '2', isCustom: true };
+  const localSettings = settings();
+  localSettings.stored.libraryOverride.patron = { pageTitle: 'Saved title' };
+  localSettings.stored.configuredSystem.patron = { pageTitle: 'System title' };
+  localSettings.stored.libraryOverride.templates.push(custom);
+  localSettings.stored.templates.push(custom);
+  read = () => response(structuredClone(localSettings));
+  await verifyPatronContent(custom.templateKey, true);
+  assert.equal(await controller.load(), true);
+  const customSubject = get('[data-template-key="rejection:required"] .template-subject');
+  edit(customSubject, '\u0085');
+  save();
+  assert.equal(customSubject.getAttribute('aria-invalid'), 'true');
+  resetScalar('pageTitle');
+  edit(customSubject, '\uFEFF');
+  assert.equal(customSubject.hasAttribute('aria-invalid'), false);
+  assert.deepEqual(feedback(), [pendingTitle, pendingTitle]);
+  assert.equal(controller.discardDraft(), true);
+
   controller.setStaff({ id: '21', tenantId: 'tenant', objectId: 'super', role: 'super_admin', organizationId: 1 });
   read = () => {
     const data = settings();
@@ -635,17 +742,13 @@ fixture(async ({ load, get }) => {
   }
   await verifyStaffContent({ templateKey }, [source]);
 
-  // The staff rule does not change patron template validation.
-  assert.equal(await controller.load(), true);
-  const patron = get('#email-submit-subject');
-  const prior = writes.length;
-  edit(patron, '\uFEFF');
-  edit(get('#email-submit-body'), 'Patron body');
-  save();
-  await new Promise(resolve => setImmediate(resolve));
-  assert.equal(patron.getAttribute('aria-invalid'), 'true');
-  assert.match(message.textContent, /Subject is required/);
-  assert.equal(writes.length, prior);
+  const defaults = await (await read()).json();
+  const submission = { ...requiredRow, id: '72', templateKey: 'suggestion_submitted', subject: '\r\n\uFEFF ' };
+  defaults.stored.templates.push(requiredRow, submission);
+  defaults.stored.configuredSystem.templates.push(requiredRow, submission);
+  read = () => response(structuredClone(defaults));
+  await verifyPatronContent(requiredRow.templateKey);
+  await verifyPatronContent(submission.templateKey);
   controller.dispose();
   console.log('Template corrections follow staff content, inherited resets, current notices and accepted reads');
 }).catch(error => { console.error(error); process.exitCode = 1; });
