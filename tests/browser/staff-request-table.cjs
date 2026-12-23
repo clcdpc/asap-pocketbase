@@ -174,18 +174,39 @@ module.exports = async function verifyRequestTable({ page, context, baseURL, lib
     assert.equal(await page.locator('#polaris-mode').inputValue(), 'author');
     assert.equal(await page.locator('#polaris-query').inputValue(), before.author);
     const found = page.waitForResponse(response => response.url().endsWith('/staff/bib-lookup') && response.request().postDataJSON().mode === 'author');
+    const exact = page.waitForResponse(response => response.url().endsWith('/staff/bib-lookup') && response.request().postDataJSON().mode === 'bib');
     await lookup.getByRole('button', { name: 'Search Polaris', exact: true }).click();
     const response = await found; assert.equal(response.status(), 200, await response.text());
     assert.equal(response.request().postDataJSON().query, before.author);
     await lookup.getByText('Current Author lookup result retained', { exact: true }).waitFor();
+    const detail = await exact;
+    assert.deepEqual(detail.request().postDataJSON(), {
+      requestId: id, libraryOrgId: Number(library), mode: 'bib', bibId: 394302, includePatronHolds: false
+    });
+    assert.equal(detail.status(), 200, await detail.text());
+    const bib = await detail.json();
+    assert.equal(bib.requestId, id);
+    assert.equal(bib.libraryOrgId, Number(library));
+    assert.equal(bib.bibId, 394302);
+    assert.equal(bib.holdingsUnavailable, false);
+    assert.deepEqual(bib.holdingsSummary, {
+      myLibraryCount: 2, otherLibraryCount: 1, consortiumCount: 3, isHoldable: true, hasHoldableAtMyLibrary: true
+    });
+    const result = lookup.locator('.polaris-result');
+    await result.getByText('Owned by you (2)', { exact: true }).waitFor();
+    await result.getByText('Owned by consortium (3)', { exact: true }).waitFor();
+    assert.match(await result.innerText(), /BIB: 394302/);
+    const enriched = await result.innerText();
     release();
     await completion;
+    assert.equal(await result.innerText(), enriched);
     assert.match(await lookup.textContent(), /Current Author lookup result retained/);
     assert.doesNotMatch(await lookup.textContent(), /Stale Title lookup result/);
     assert.equal(await page.locator('#polaris-mode').inputValue(), 'author');
     assert.equal(await lookup.getByRole('button', { name: /^Use BIB \d+ in form/ }).count(), 0,
       'Grid research cannot overwrite an editor draft. Workflow actions use their own confirmation.');
     await page.keyboard.press('Escape');
+    await lookup.waitFor({ state: 'hidden' });
     assert.equal(await page.locator('#request-dialog').isVisible(), false);
     const after = await (await context.request.get(`${baseURL}/api/asap/staff/title-requests/${id}`)).json();
     assert.deepEqual(after, before, 'Catalog shortcuts must not modify the request or append activity.');

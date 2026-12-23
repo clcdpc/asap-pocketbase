@@ -147,6 +147,9 @@ public sealed partial class PatronJourneyTests
             new([new(394301, "Stale Title lookup result must never replace Author results", "Catalog author", null, "book", null)], 1));
         provider.SetBibSearch("author", "Table browser author 00", "", "", library,
             new([new(394302, "Current Author lookup result retained", "Table browser author 00", null, "book", null)], 1));
+        provider.SetBib(394302, library,
+            new(true, "Current Author lookup result retained", "Table browser author 00", Format: "book"),
+            new(2, 1, 3, true, true));
         for (var index = 0; index < 2; index++)
         {
             provider.AddPatron(new PatronSnapshot(394200 + index, $"table-browser-{index:00}", null, "Table", "Browser patron", 1, "Adult",
@@ -273,6 +276,12 @@ public sealed partial class PatronJourneyTests
             Assert.IsTrue(await (from link in verify.TitleRequestWorkflowTags join tag in verify.WorkflowTags on link.WorkflowTagId equals tag.Id
                 where link.TitleRequestId == created.Id && tag.Code == "duplicate_suggestion" select link).AnyAsync());
             Assert.AreEqual(1, provider.Calls.Count(call => call.Operation == TestingPolarisOperation.PickupUpdate));
+            CollectionAssert.AreEqual(new[]
+            {
+                new TestingPolarisCall(TestingPolarisOperation.BibValidation, library, NativeId: 394302),
+                new TestingPolarisCall(TestingPolarisOperation.BibHoldings, library, NativeId: 394302)
+            }, provider.Calls.Where(call => call.Operation is TestingPolarisOperation.BibValidation or
+                TestingPolarisOperation.BibHoldings).ToArray());
             Assert.AreEqual(1, sender.ReadinessCalls);
             Assert.IsFalse(await verify.TitleRequests.AnyAsync(item => item.LibraryOrganizationId == library && item.Barcode == barcode + "-late-denied"));
             var quickCreateNotices = await verify.EmailOutbox.AsNoTracking()
