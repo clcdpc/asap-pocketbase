@@ -10,6 +10,7 @@ const { JSDOM } = require('jsdom');
   const temporary = fs.mkdtempSync(path.join(os.tmpdir(), 'asap-placeholder-'));
   fs.copyFileSync(path.join(frontend, 'staff', 'js', 'email-template-placeholders.js'), path.join(temporary, 'helper.mjs'));
   fs.copyFileSync(path.join(frontend, 'staff', 'js', 'placeholder-editing.js'), path.join(temporary, 'placeholder-editing.js'));
+  fs.copyFileSync(path.join(frontend, 'staff', 'js', 'settings-values.js'), path.join(temporary, 'settings-values.js'));
   fs.writeFileSync(path.join(temporary, 'package.json'), '{"type":"module"}');
   const dom = new JSDOM(fs.readFileSync(path.join(frontend, 'staff', 'index.html'), 'utf8'));
   try {
