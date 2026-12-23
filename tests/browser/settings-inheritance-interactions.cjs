@@ -143,6 +143,7 @@ exports.verifyInheritanceInteractions = async (page, args, report, ready, scan, 
   }
   if (saveSettings) {
     const editor = { read, post, reload, discard };
+    await verifyTimeoutResetFeedback(page, args.scopeId, saveSettings, editor);
     await verifyScalarResetEdits(page, args.scopeId, saveSettings, editor);
     await verifyCustomizationDiscovery(page, args, report, ready, scan, saveSettings, editor);
     await verifyDuplicateTemplateResets(page, args, report, saveSettings, editor);
@@ -167,6 +168,44 @@ function resetChooser(page) {
 }
 
 const active = locator => locator.evaluate(node => node === document.activeElement);
+
+async function verifyTimeoutResetFeedback(page, scope, save, { read, post, reload }) {
+  const workflow = { holdPickupTimeoutEnabled: true, holdPickupTimeoutDays: 9,
+    pendingHoldTimeoutEnabled: true, pendingHoldTimeoutDays: 8 };
+  await post({ workflow }, scope);
+  await reload();
+  await page.locator('#settings-nav-workflow').click();
+  const before = await read(scope);
+  const message = page.locator('#settings-message'), live = page.locator('#app-status');
+  const days = page.locator('#hold-pickup-timeout-days');
+  await page.locator('[data-setting-key="holdPickupTimeoutDays"] .settings-use-system').press('Enter');
+  await resetChooser(page).open();
+  await page.locator('[data-reset-choice="workflow.holdPickupTimeoutDays"]').press('Enter');
+  assert.match(await message.textContent(), /using the System value is pending/);
+  assert.match(await live.textContent(), /reset is already pending/);
+  // Chromium exposes both incomplete numbers and valid empty drafts as value="".
+  await days.press('ControlOrMeta+a');
+  await days.press('-');
+  assert.equal(await days.evaluate(input => input.validity.badInput), true);
+  await page.locator('#hold-pickup-timeout-enabled').uncheck();
+  assert.equal(await days.inputValue(), '9');
+  assert.deepEqual([await message.textContent(), await live.textContent()], ['', '']);
+
+  await page.locator('[data-setting-key="pendingHoldTimeoutDays"] .settings-use-system').press('Enter');
+  const pending = await message.textContent();
+  assert.match(pending, /using the System value is pending/);
+  await page.locator('#pending-hold-timeout-days').fill('');
+  await page.locator('#pending-hold-timeout-enabled').uncheck();
+  assert.deepEqual([await message.textContent(), await live.textContent()], [pending, pending]);
+  assert.deepEqual(await save(), { orgId: scope, version: before.version, patron: {}, email: {},
+    workflow: { holdPickupTimeoutEnabled: false, pendingHoldTimeoutEnabled: false, pendingHoldTimeoutDays: null } });
+  const saved = (await read(scope)).stored.libraryOverride.workflow;
+  assert.equal(saved.holdPickupTimeoutDays, 9);
+  assert.equal(saved.pendingHoldTimeoutDays, null);
+  await reload();
+  assert.equal(await days.inputValue(), '9');
+  await post({ workflow: Object.fromEntries(Object.keys(workflow).map(key => [key, null])) }, scope);
+}
 
 async function verifyScalarResetEdits(page, scope, save, { read, post, reload }) {
   const title = page.locator('#patron-page-title');

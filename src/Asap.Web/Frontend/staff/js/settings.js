@@ -2184,7 +2184,8 @@ export function createSettingsController({
       // Keep the sparse write intact. Even a non-null string can normalize to
       // inheritance on the server (for example U+0085).
       const pinned = intent === 'pin' && value !== null && (typeof value !== 'string' || hasTemplateText(value));
-      if (pinned) clearResetFeedback(name);
+      // Disabling a timeout can also drop an invalid Days draft entirely.
+      if (!intent || pinned) clearResetFeedback(name);
       // A cleared draft can still use the reset button to preview the inherited value.
       const owned = intent ? pinned : hasRawOverride(section, key);
       field.append(inheritanceStatus({ owned, canReset: owned || intent === 'pin',
