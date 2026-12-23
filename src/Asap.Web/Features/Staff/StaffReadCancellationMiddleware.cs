@@ -11,7 +11,8 @@ public sealed class StaffReadCancellationMiddleware(RequestDelegate next)
         // Queue navigation can abandon these reads when the selected projection changes.
         var queueRead = HttpMethods.IsGet(request.Method) &&
             (path.StartsWithSegments("/api/asap/staff/title-requests") || path == "/api/asap/staff/session" ||
-             path == "/api/asap/staff/organizations" || path == "/api/asap/staff/email-readiness") ||
+             path == "/api/asap/staff/organizations" || path == "/api/asap/staff/email-readiness" ||
+             path == "/api/asap/staff/research-configuration" || path == "/api/asap/staff/additional-copies") ||
             HttpMethods.IsPost(request.Method) &&
             (path == "/api/asap/staff/title-requests/queue" || path == "/api/asap/staff/search" ||
              path == "/api/asap/staff/bib-lookup");

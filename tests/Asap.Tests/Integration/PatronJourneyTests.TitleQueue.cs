@@ -274,6 +274,15 @@ public sealed partial class PatronJourneyTests
     {
         const string path = "/api/asap/staff/title-requests/queue";
         await using var fixture = await SeedPolarisQueueAsync();
+        await using (var setup = await fixture.Contexts.CreateDbContextAsync(TestContext.CancellationToken))
+        {
+            setup.AdditionalCopyRequests.Add(new AdditionalCopyRequest
+            {
+                SourceTitleRequestId = fixture.Source.Id, LibraryOrganizationId = 2, BibId = 9001,
+                Title = "Canceled list read", Status = "open", CreatedUtc = DateTime.UtcNow, UpdatedUtc = DateTime.UtcNow
+            });
+            await setup.SaveChangesAsync(TestContext.CancellationToken);
+        }
         var accessor = new HttpContextAccessor();
         var probe = new QueueCancellationProbe(accessor);
         await using var scoped = factory!.WithWebHostBuilder(builder => builder.ConfigureServices(services =>
@@ -291,6 +300,8 @@ public sealed partial class PatronJourneyTests
         await observer.OpenAsync(deadline.Token);
         foreach (var (boundary, search, newestStage) in new[]
         {
+            ("research", fixture.Source.Title, RequestStatus.Suggestion),
+            ("copies", fixture.Source.Title, RequestStatus.Suggestion),
             ("readiness", fixture.Source.Title, RequestStatus.Closed),
             ("staff", fixture.Source.Author!, RequestStatus.OutstandingPurchase),
             ("page", fixture.Source.Title, RequestStatus.Closed),
@@ -304,6 +315,8 @@ public sealed partial class PatronJourneyTests
             using var cancellation = CancellationTokenSource.CreateLinkedTokenSource(deadline.Token);
             var (route, payload) = boundary switch
             {
+                "research" => ("/api/asap/staff/research-configuration?libraryOrgId=2", null),
+                "copies" => ("/api/asap/staff/additional-copies?scope=2&status=open", null),
                 "catalog" => ("/api/asap/staff/bib-lookup", JsonContent.Create(new { requestId = $"{fixture.Source.Id}", bibId = 9001, mode = "bib" })),
                 "preview-staff" or "preview-settings" => (PreviewEndpoint, JsonContent.Create(new
                 {
@@ -311,7 +324,7 @@ public sealed partial class PatronJourneyTests
                 })),
                 _ => (path, JsonContent.Create(new TitleQueueQuery(Search: search)))
             };
-            using var request = new HttpRequestMessage(HttpMethod.Post, route) { Content = payload };
+            using var request = new HttpRequestMessage(payload is null ? HttpMethod.Get : HttpMethod.Post, route) { Content = payload };
             request.Headers.Add(QueueCancellationProbe.Header, boundary);
             var pending = (route == PreviewEndpoint ? administrator : staff).SendAsync(request, cancellation.Token);
             var session = await probe.Waiting.Reader.ReadAsync(deadline.Token);
@@ -325,7 +338,11 @@ public sealed partial class PatronJourneyTests
             var overlapping = staff.PostAsJsonAsync(path, new TitleQueueQuery(Status: newestStage, Search: fixture.Source.Barcode), deadline.Token);
             await cancellation.CancelAsync();
             await Assert.ThrowsAsync<OperationCanceledException>(() => pending);
-            Assert.AreEqual(StatusCodes.Status499ClientClosedRequest, await probe.Completed.Reader.ReadAsync(deadline.Token), boundary);
+            var completed = await probe.Completed.Reader.ReadAsync(deadline.Token);
+            Assert.IsNull(completed.Error, boundary);
+            Assert.IsTrue(completed.Aborted, boundary);
+            Assert.IsFalse(completed.Started, boundary);
+            Assert.AreEqual(StatusCodes.Status499ClientClosedRequest, completed.Status, boundary);
             await using var transactions = new SqlCommand("""
                 SELECT COUNT(*) FROM sys.dm_tran_session_transactions WHERE [session_id] = @session AND [is_user_transaction] = 1;
                 """, observer);
@@ -334,6 +351,11 @@ public sealed partial class PatronJourneyTests
 
             using var next = await overlapping;
             Assert.AreEqual(HttpStatusCode.OK, next.StatusCode, await next.Content.ReadAsStringAsync(deadline.Token));
+            if (payload is null)
+            {
+                using var retry = await staff.GetAsync(route, deadline.Token);
+                Assert.AreEqual(HttpStatusCode.OK, retry.StatusCode, await retry.Content.ReadAsStringAsync(deadline.Token));
+            }
             Assert.AreEqual(newestStage, (await next.Content.ReadFromJsonAsync<TitleQueueResult>(deadline.Token))!.Status);
             using var detail = await staff.GetAsync($"/api/asap/staff/title-requests/{fixture.Source.Id}", deadline.Token);
             Assert.AreEqual(HttpStatusCode.OK, detail.StatusCode, await detail.Content.ReadAsStringAsync(deadline.Token));
@@ -349,7 +371,8 @@ public sealed partial class PatronJourneyTests
     {
         public const string Header = "X-ASAP-Test-Queue-Cancel";
         public Channel<int> Waiting { get; } = Channel.CreateUnbounded<int>();
-        public Channel<int> Completed { get; } = Channel.CreateUnbounded<int>();
+        public Channel<(int Status, bool Aborted, bool Started, Exception? Error)> Completed { get; } =
+            Channel.CreateUnbounded<(int, bool, bool, Exception?)>();
 
         public override ValueTask<InterceptionResult<DbDataReader>> ReaderExecutingAsync(DbCommand command,
             CommandEventData eventData, InterceptionResult<DbDataReader> result, CancellationToken cancellationToken = default)
@@ -357,6 +380,9 @@ public sealed partial class PatronJourneyTests
             var boundary = accessor.HttpContext?.Request.Headers[Header].ToString();
             var selected = boundary switch
             {
+                "research" => command.CommandText.Contains("FROM [asap].[Organization]", StringComparison.Ordinal) &&
+                    command.CommandText.Contains("EXISTS", StringComparison.Ordinal),
+                "copies" => command.CommandText.Contains("FROM [asap].[WorkflowSettings]", StringComparison.Ordinal),
                 "readiness" => command.CommandText.Contains("[asap].[SchemaVersion]", StringComparison.Ordinal),
                 "staff" or "catalog" or "preview-staff" => command.CommandText.Contains("[asap].[StaffUser]", StringComparison.Ordinal),
                 "preview-settings" => command.CommandText.Contains("[asap].[SystemSettings]", StringComparison.Ordinal),
@@ -375,15 +401,22 @@ public sealed partial class PatronJourneyTests
         {
             app.Use(async (context, invoke) =>
             {
+                Exception? failure = null;
                 try
                 {
                     await invoke(context);
+                }
+                catch (Exception error)
+                {
+                    failure = error;
+                    throw;
                 }
                 finally
                 {
                     if (context.Request.Headers.ContainsKey(Header))
                     {
-                        Completed.Writer.TryWrite(context.Response.StatusCode);
+                        Completed.Writer.TryWrite((context.Response.StatusCode, context.RequestAborted.IsCancellationRequested,
+                            context.Response.HasStarted, failure));
                     }
                 }
             });

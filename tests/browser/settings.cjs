@@ -1604,44 +1604,55 @@ async function runCampaign2Editor(page, axeSource, args, report, saveSettings, r
     const card = page.locator('#email-templates-editor [data-domain-row]').nth(await rowIndex(key));
     await openCard(card); return card;
   };
-  const titleButton = () => page.locator('.template-placeholder-picker:popover-open [data-placeholder-key="title"]');
+  const titleButton = control => control.locator('xpath=..').locator('.template-placeholder-picker:popover-open [data-placeholder-key="title"]');
   const { rejected: rejectionKeys, hold_placed: holdKeys } = patronPlaceholders;
-  const tokenKeys = () => page.locator('.template-placeholder-picker:popover-open [data-placeholder-key]')
-    .evaluateAll(buttons => buttons.map(button => button.dataset.placeholderKey));
-  const openPicker = async control => {
+  const openPicker = async (control, expectedKeys) => {
     await openCard(control);
+    // Earlier expanded cards can grow when their previews arrive. Scroll anchoring
+    // then moves the Settings pane and legitimately dismisses an open picker.
+    await page.waitForFunction(() => ![...document.querySelectorAll('#settings-template-editor .settings-template-preview-status')]
+      .some(status => status.textContent === 'Updating preview…'));
     const trigger = control.locator('xpath=..').locator('.template-placeholder-trigger');
     await trigger.scrollIntoViewIfNeeded();
-    await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
+    const editor = await control.elementHandle();
+    const observe = () => editor.evaluate(async node => {
+      await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+      const field = node.closest('.settings-template-field');
+      const button = field?.querySelector('.template-placeholder-trigger');
+      const id = button?.getAttribute('aria-controls');
+      const popup = document.getElementById(id);
+      const active = document.activeElement;
+      return {
+        key: node.closest('.settings-template-card')?.dataset.templateKey, field: node.dataset.templateField,
+        control: node.id, controls: id, connected: node.isConnected && button?.isConnected && popup?.isConnected,
+        owned: popup === field?.querySelector('.template-placeholder-picker') && id === node.id + '-placeholders',
+        expanded: button?.getAttribute('aria-expanded'), open: popup?.matches(':popover-open'),
+        openPickers: [...document.querySelectorAll('.template-placeholder-picker:popover-open')].map(item => item.id),
+        keys: [...(popup?.querySelectorAll('[data-placeholder-key]') || [])].map(item => item.dataset.placeholderKey),
+        focus: active?.dataset.placeholderKey || active?.id || active?.className, focused: popup?.contains(active),
+        viewport: [innerWidth, innerHeight, scrollX, scrollY], settingsTop: document.getElementById('settings-scroll').scrollTop,
+        fieldTop: node.scrollTop, triggerTop: button?.getBoundingClientRect().top
+      };
+    });
+    const before = await observe();
     await trigger.click();
-    const popupId = await trigger.getAttribute('aria-controls');
-    try {
-      await page.waitForFunction(id => document.getElementById(id)?.matches(':popover-open') === true,
-        popupId, { timeout: 5000 });
-    } catch (error) {
-      const diagnostic = await trigger.evaluate(node => {
-        const card = node.closest('.settings-template-card');
-        const popup = document.getElementById(node.getAttribute('aria-controls'));
-        const control = node.closest('.settings-template-field').querySelector('input, textarea');
-        return { scope: document.getElementById('settings-scope').value, version: document.getElementById('settings-version').value,
-          formInert: document.getElementById('settings-form').inert, key: card.dataset.templateKey,
-          kind: card.dataset.templateKind, expanded: card.querySelector('[data-template-toggle]').getAttribute('aria-expanded'),
-          override: card.querySelector('.settings-template-override')?.checked, triggerDisabled: node.disabled,
-          triggerExpanded: node.getAttribute('aria-expanded'), fieldDisabled: control.disabled, fieldReadOnly: control.readOnly,
-          nativeOpen: popup.matches(':popover-open'), activeElement: document.activeElement?.id || document.activeElement?.localName,
-          viewport: { width: innerWidth, height: innerHeight, scrollY }, bounds: node.getBoundingClientRect().toJSON() };
-      });
-      throw new Error(`The contextual email picker did not stay open: ${JSON.stringify(diagnostic)}. ${error.message}`);
-    }
+    const after = await observe();
+    await editor.dispose();
+    const evidence = JSON.stringify({ before, after });
+    assert.ok(before.owned && after.connected && after.owned && before.controls === after.controls &&
+      before.key === after.key && before.field === after.field && after.expanded === 'true' &&
+      after.open && after.focused, evidence);
+    assert.deepEqual(after.openPickers, [after.controls], evidence);
+    if (expectedKeys) assert.deepEqual(after.keys, expectedKeys, evidence);
   };
-  const selectRange = async (control, start, end = start) => {
+  const selectRange = async (control, start, end = start, expectedKeys) => {
     await openCard(control);
     await control.focus();
     await control.evaluate((element, range) => {
       element.setSelectionRange(range.start, range.end);
       element.dispatchEvent(new Event('select', { bubbles: true }));
     }, { start, end });
-    await openPicker(control);
+    await openPicker(control, expectedKeys);
   };
   const assertLibraryContext = async () => {
     assert.match(await page.locator('#settings-save-scope').textContent(), /Campaign 2 library/);
@@ -1881,8 +1892,7 @@ async function runCampaign2Editor(page, axeSource, args, report, saveSettings, r
     }
     assert.equal(await page.locator('#settings-template-editor section[aria-labelledby="patron-email-templates-title"] [data-template-toggle][aria-expanded="false"]').count(), 8,
       'The six Patron built-in and two existing Additional cards start collapsed.');
-    await openPicker(page.locator('#email-submit-subject'));
-    assert.deepEqual(await tokenKeys(), patronPlaceholders.suggestion_submitted);
+    await openPicker(page.locator('#email-submit-subject'), patronPlaceholders.suggestion_submitted);
     for (const key of ['rejection:template_1', 'rejection:template_3']) {
       assert.equal(await (await row(key)).locator('.template-key').count(), 0);
     }
@@ -1895,9 +1905,8 @@ async function runCampaign2Editor(page, axeSource, args, report, saveSettings, r
     await added.locator('.template-display-name').fill('Campaign 2 added template');
     await added.locator('.template-subject').fill('É & title: ');
     await added.locator('.template-body').fill('First\nselected & last');
-    await selectRange(added.locator('.template-body'), 6, 14);
-    assert.deepEqual(await tokenKeys(), rejectionKeys);
-    await titleButton().focus();
+    await selectRange(added.locator('.template-body'), 6, 14, rejectionKeys);
+    await titleButton(added.locator('.template-body')).focus();
     report.campaign2InsertionFocus = await page.evaluate(() => ({
       active: document.activeElement?.className,
       expanded: document.querySelector('.template-placeholder-trigger[aria-expanded="true"]')?.getAttribute('aria-label')
@@ -1999,16 +2008,15 @@ async function runCampaign2Editor(page, axeSource, args, report, saveSettings, r
     await selectRange(purchase, 0);
     await submission.dispatchEvent('select');
     await submission.dispatchEvent('keyup');
-    await titleButton().focus();
-    const staleTitle = await titleButton().elementHandle();
+    await titleButton(purchase).focus();
+    const staleTitle = await titleButton(purchase).elementHandle();
     await page.keyboard.press('Space');
     assert.equal(await submission.inputValue(), submissionBefore, 'Late events cannot reclaim the prior editor.');
     assert.equal(await purchase.inputValue(), `{{title}}${purchaseBefore}`);
     await page.getByRole('button', { name: 'Edit sender identity' }).focus();
     await staleTitle.evaluate(button => button.click());
     assert.equal(await purchase.inputValue(), `{{title}}${purchaseBefore}`, 'An unrelated field clears insertion ownership.');
-    await openPicker(page.locator('#email-hold-subject'));
-    assert.deepEqual(await tokenKeys(), holdKeys);
+    await openPicker(page.locator('#email-hold-subject'), holdKeys);
     await page.keyboard.press('Escape');
     assert.doesNotMatch(await page.locator('[data-template-key="hold_placed"] .settings-template-preview-note').textContent(), /Editing preview only/);
     await purchase.fill(Array.from({ length: 50 }, (_, index) => `Line ${index} & é`).join('\n'));
@@ -2023,7 +2031,7 @@ async function runCampaign2Editor(page, axeSource, args, report, saveSettings, r
       'Field-scroll dismissal restores the trigger focus.');
     assert.equal(await purchase.inputValue(), draftBeforeScroll, 'Field scrolling never inserts into the draft.');
     await openPicker(purchase);
-    await titleButton().focus();
+    await titleButton(purchase).focus();
     const scrollBefore = await purchase.evaluate(element => ({
       page: scrollY, settings: element.closest('#settings-scroll').scrollTop, field: element.scrollTop
     }));
@@ -2120,7 +2128,7 @@ async function runCampaign2Editor(page, axeSource, args, report, saveSettings, r
 
     await inherited.locator('.template-body').fill('Library body: ');
     await selectRange(inherited.locator('.template-body'), 14);
-    await titleButton().click();
+    await titleButton(inherited.locator('.template-body')).click();
     const overridePayload = await saveSettings();
     const submitted = overridePayload.templates.find(item => item.sourceTemplateId === created.id);
     assert.equal(Object.hasOwn(submitted, 'subject'), false, 'An unchanged inherited subject must be omitted from the sparse override.');
@@ -2223,10 +2231,9 @@ async function runCampaign2Editor(page, axeSource, args, report, saveSettings, r
   await upper.locator('.template-display-name').fill('Named rejection');
   await upper.locator('.template-subject').fill('Uppercase rejection {{title}}');
   await upper.locator('.template-body').fill('Upper & ');
-  await selectRange(upper.locator('.template-body'), 8);
-  assert.deepEqual(await tokenKeys(), rejectionKeys);
+  await selectRange(upper.locator('.template-body'), 8, 8, rejectionKeys);
   assert.match(await upper.locator('.settings-template-preview-note').textContent(), /including timeouts/);
-  await titleButton().focus();
+  await titleButton(upper.locator('.template-body')).focus();
   await page.keyboard.press('Enter');
   customBodies.set(rejectionKey, 'Upper & {{title}}');
   assert.equal(await upper.locator('.template-body').inputValue(), customBodies.get(rejectionKey));
@@ -2270,8 +2277,7 @@ async function runCampaign2Editor(page, axeSource, args, report, saveSettings, r
     assert.equal(await custom.locator('.template-key').count(), 0);
     assert.equal(await custom.getAttribute('data-template-key'), key);
     if (key === rejectionKey) {
-      await openPicker(custom.locator('.template-body'));
-      assert.deepEqual(await tokenKeys(), rejectionKeys);
+      await openPicker(custom.locator('.template-body'), rejectionKeys);
       await page.keyboard.press('Escape');
     } else {
       assert.equal(await custom.locator('.template-placeholder-trigger').first().isDisabled(), true,

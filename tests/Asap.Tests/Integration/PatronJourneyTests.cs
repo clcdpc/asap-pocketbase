@@ -13,6 +13,7 @@ using Asap.Web.Features.Email;
 using Asap.Web.Features.Patron;
 using Asap.Web.Features.Staff;
 using Asap.Web.Infrastructure.Data;
+using Asap.Web.Infrastructure.Development;
 using Asap.Web.Infrastructure.Jobs;
 using Asap.Web.Infrastructure.Security;
 using Asap.Web.Infrastructure.Testing;
@@ -127,6 +128,19 @@ public sealed partial class PatronJourneyTests : PolarisProtocolTestSupport
         configuration.Application.DataProtectionKeysPath = Path.Combine(temporaryDirectory, "keys");
         configuration.Application.LogPath = Path.Combine(temporaryDirectory, "logs");
         configuration.Application.DataProtectionKeyEncryptionCertificateThumbprint = certificateThumbprint;
+
+        // SQL-only journeys can insert staff before any lazy test host starts.
+        // Run the normal empty-table bootstrap while the shared fixture still owns that boundary.
+        await using var services = new ServiceCollection()
+            .AddDbContextFactory<AsapDbContext>(options => options.UseSqlServer(databaseConnectionString))
+            .BuildServiceProvider();
+        var contexts = services.GetRequiredService<IDbContextFactory<AsapDbContext>>();
+        var state = new RuntimeInitializationState();
+        var bootstrap = new StaffBootstrapHostedService(contexts, configuration,
+            new StaffEligibilityService(contexts, configuration), state, NullLogger<StaffBootstrapHostedService>.Instance);
+        await bootstrap.StartAsync(context.CancellationToken);
+        Assert.IsTrue(state.IsHealthy, state.ErrorCode);
+
         configurationPath = Path.Combine(temporaryDirectory, "asap.settings.json");
         await File.WriteAllTextAsync(
             configurationPath,
