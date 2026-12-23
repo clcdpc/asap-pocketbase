@@ -58,6 +58,7 @@ public sealed record AdditionalCopyDto(
 {
     public AdditionalCopyTimeoutContext? TimeoutContext { get; init; }
     public StaffResearchContext? Research { get; init; }
+    public int? TrustedBibId { get; init; }
 }
 
 public sealed record AdditionalCopyScopeResult(
@@ -1140,6 +1141,7 @@ public sealed class AdditionalCopyService(
                 TimeoutContext = new AdditionalCopyTimeoutContext(
                     libraryWorkflow?.AdditionalCopyTimeoutEnabled ?? systemWorkflow?.AdditionalCopyTimeoutEnabled == true,
                     libraryWorkflow?.AdditionalCopyTimeoutDays ?? systemWorkflow?.AdditionalCopyTimeoutDays),
+                TrustedBibId = request.TrustedBibId,
                 Research = research
             };
         }).ToList();

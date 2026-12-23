@@ -25,6 +25,10 @@ class SelectionError(ValueError):
     pass
 
 
+class PRUnavailable(SelectionError):
+    pass
+
+
 def require(condition, message):
     if not condition:
         raise SelectionError(message)
@@ -65,14 +69,16 @@ def sha(value):
     return isinstance(value, str) and re.fullmatch(r"[0-9a-f]{40}", value) and value != "0" * 40
 
 
-def changed_paths(event_name, event, env, root=ROOT, current_pr=None):
-    """Diff the exact tested integration tree, including base changes since fork."""
+def change_base(event_name, event, env, root=ROOT, current_pr=None):
+    """Validate source identity independently of whether a path diff is usable."""
     tested = env.get("GITHUB_SHA")
     require(sha(tested) and git("rev-parse", "HEAD", root=root) == tested, "Tested commit identity is unavailable")
     ref = env.get("GITHUB_REF", "")
     if event_name == "pull_request":
         pr = event["pull_request"]
-        current = current_pr or pr
+        current = current_pr
+        require(isinstance(current, dict) and type(current.get("number")) is int, "Incomplete PR metadata")
+        require(current["number"] == pr["number"], "PR number changed after the event")
         repository = env.get("GITHUB_REPOSITORY")
         for candidate in (pr, current):
             require(candidate["state"] == "open" and candidate["draft"] is False
@@ -82,7 +88,8 @@ def changed_paths(event_name, event, env, root=ROOT, current_pr=None):
                     and candidate["author_association"] in ("OWNER", "MEMBER", "COLLABORATOR"),
                     "PR change metadata is not trusted ready validation")
         head = pr["head"]["sha"]
-        require(sha(head) and current["head"]["sha"] == head, "PR head changed after the event")
+        require(sha(head) and sha(current["head"]["sha"]), "Invalid PR head SHA")
+        require(current["head"]["sha"] == head, "PR head changed after the event")
         parents = git("rev-list", "--parents", "-n", "1", tested, root=root).split()
         require(len(parents) == 3 and parents[0] == tested and parents[2] == head,
                 "PR synthetic merge does not match the tested head")
@@ -110,7 +117,7 @@ def changed_paths(event_name, event, env, root=ROOT, current_pr=None):
             require(ref == "refs/tags/" + event["release"]["tag_name"], "Release tag metadata changed")
         if event_name in ("deployment", "deployment_status"):
             require(event["deployment"]["sha"] == tested, "Deployment source metadata changed")
-        return []
+        return None
     elif event_name == "push":
         require(ref.startswith("refs/heads/") and event.get("ref") == ref and event.get("after") == tested
                 and event.get("deleted") is False and type(event.get("forced")) is bool,
@@ -118,7 +125,7 @@ def changed_paths(event_name, event, env, root=ROOT, current_pr=None):
         git("check-ref-format", ref, root=root)
         if event.get("before") == "0" * 40:
             require(event.get("created") is True, "Missing new-branch metadata")
-            return []
+            return None
         require(sha(event.get("before")), "Missing previous push source")
         baseline = event["before"]
     else:
@@ -128,6 +135,12 @@ def changed_paths(event_name, event, env, root=ROOT, current_pr=None):
             require(event["deployment"]["sha"] == tested, "Deployment source metadata changed")
         # All suites are mandatory. Other event types need no dependency diff;
         # the exact checkout and complete fingerprint still authorize reuse.
+        return None
+    return baseline
+
+
+def changed_paths(baseline, tested, root):
+    if baseline is None:
         return []
     # Disable rename detection: both deleted and added dependency paths matter.
     raw = subprocess.check_output(["git", "diff", "--no-renames", "--name-only", "-z", baseline, tested],
@@ -136,7 +149,7 @@ def changed_paths(event_name, event, env, root=ROOT, current_pr=None):
     return raw[:-1].decode("utf-8").split("\0") if raw else []
 
 
-def decision(env=None, root=ROOT):
+def decision(env=None, root=ROOT, *, verify=False):
     env = os.environ if env is None else env
     event_name = env.get("GITHUB_EVENT_NAME")
     if env.get("ASAP_FORCE_FULL_CI") == "true":
@@ -153,16 +166,57 @@ def decision(env=None, root=ROOT):
         if event_name == "pull_request":
             # Reuse the existing read-only, bounded client. Hosted trust preflight still runs first.
             import reuse
-            require(bool(env.get("GH_TOKEN")), "Current PR change metadata is unavailable")
+            if not env.get("GH_TOKEN"):
+                raise PRUnavailable("Missing PR lookup token")
             number = event["pull_request"]["number"]
             require(type(number) is int and number > 0, "Invalid PR number")
-            current_pr = reuse.GitHub(env["GITHUB_REPOSITORY"], env["GH_TOKEN"]).get(f"/pulls/{number}")
-        paths = changed_paths(event_name, event, env, root, current_pr)
+            client = reuse.GitHub(env["GITHUB_REPOSITORY"], env["GH_TOKEN"])
+            try:
+                current_pr = client.get(f"/pulls/{number}")
+            except (json.JSONDecodeError, UnicodeDecodeError):
+                raise
+            except Exception as error:
+                raise PRUnavailable("PR metadata unavailable: " + type(error).__name__) from None
+        baseline = change_base(event_name, event, env, root, current_pr)
+    except Exception as error:
+        # Matching fresh plans cannot establish a live PR's identity.
+        if verify and event_name == "pull_request":
+            raise SelectionError("Cannot verify required selection: " + identity_failure(error)) from None
+        return fallback(error)
+    try:
+        paths = changed_paths(baseline, env["GITHUB_SHA"], root)
         selected = paths_policy(paths) if paths else full("Complete current population; inputs independently fingerprinted", fresh=False)
         return {**selected, "base_paths": paths}
     except Exception as error:
-        reason = str(error) if isinstance(error, SelectionError) else type(error).__name__
-        return full("Change metadata fallback: " + reason)
+        return fallback(error)
+
+
+def fallback(error):
+    reason = str(error) if isinstance(error, SelectionError) else type(error).__name__
+    return full("Change metadata fallback: " + reason)
+
+
+def identity_failure(error):
+    # Only report fixed categories. Neither API responses nor Git paths are log text.
+    if isinstance(error, PRUnavailable):
+        return "PR metadata unavailable"
+    reason = str(error) if isinstance(error, SelectionError) else None
+    if reason == "PR head changed after the event":
+        return "PR head changed"
+    if reason in ("Tested commit identity is unavailable", "PR number changed after the event",
+                  "PR change metadata is not trusted ready validation", "Invalid PR head SHA",
+                  "PR synthetic merge does not match the tested head", "PR merge parent is outside trusted main history",
+                  "Invalid advertised PR base SHA", "PR merge base is ambiguous"):
+        return "invalid candidate identity"
+    return "invalid or incomplete metadata"
+
+
+def change_reason(planned, selected):
+    if isinstance(planned, dict) and "base_paths" in planned and "base_paths" in selected:
+        return "different valid path decision"
+    if selected["reason"].startswith("Change metadata fallback: "):
+        return "invalid or incomplete metadata"
+    return "different selection decision"
 
 
 def discover(filter_expression=None, root=ROOT):
@@ -256,7 +310,8 @@ def prepare(root=ROOT, directory=DIRECTORY):
     (directory / "selection.json").write_bytes(canonical(result) + b"\n")
     # Human-readable case inventory; authorization still re-discovers the population.
     (directory / "catalog.json").write_bytes(canonical({"commit": result["commit"], "partitions": members}) + b"\n")
-    print(json.dumps({"decision": selected, "counts": {key: len(value) for key, value in members.items()},
+    print(json.dumps({"decision": {k: v for k, v in selected.items() if k != "base_paths"},
+                      "counts": {key: len(value) for key, value in members.items()},
                       "selected": suites["dotnet"]["expected"], "discovery_seconds": seconds}, indent=2))
 
 
@@ -266,8 +321,9 @@ def load(root=ROOT, verify=False, directory=None):
     require(value.get("schema") == 2 and value.get("kind") == "qualification"
             and value["commit"] == git("rev-parse", "HEAD", root=root), "Missing current-commit qualification population")
     if verify:
-        selected = decision(root=root)
-        require(selected == value["decision"], "Required selection changed after planning; rerun current base/head")
+        selected = decision(root=root, verify=True)
+        if selected != value["decision"]:
+            raise SelectionError("Required selection changed after planning: " + change_reason(value["decision"], selected))
         suites, _, _ = population(selected, root)
         require(suites == value["suites"], "Discovered test population changed after planning")
     return value

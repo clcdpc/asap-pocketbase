@@ -45,14 +45,24 @@ export function selectedStaffBibId(selection, requestId, bibId) {
   return selectedId;
 }
 
+// Match .NET String.Trim, which trims U+0085 and keeps literal U+FEFF.
+function trimResearchText(value) {
+  return String(value ?? '').replace(/^\p{White_Space}+|\p{White_Space}+$/gu, '');
+}
+
 export function researchUrl(template, values, requiredToken = '') {
-  const pattern = String(template || '').trim();
-  if (!/^https?:\/\/[^/\\\s?#]/i.test(pattern) || pattern.includes('\\') || /[\u0000-\u001f\u007f-\u009f]/.test(pattern) ||
+  const bib = requiredToken === 'bibid';
+  const pattern = bib ? trimResearchText(template) : String(template || '').trim();
+  if (bib) {
+    // Match .NET whitespace. URL handles IDN mapping of U+FEFF in the host only.
+    if (!/^https?:\/\/[^/\p{White_Space}\\?#@%{}]+(?:[/#?]|$)/iu.test(pattern) ||
+        /[{}]/.test(pattern.replaceAll('{{bibid}}', ''))) return '';
+  } else if (!/^https?:\/\/[^/\\\s?#]/i.test(pattern)) return '';
+  if (pattern.includes('\\') || /[\u0000-\u001f\u007f-\u009f]/.test(pattern) ||
       (requiredToken && !pattern.includes(`{{${requiredToken}}}`))) return '';
   let invalid = false;
   const result = pattern.replace(/\{\{([^{}]+)\}\}/g, (_, token) => {
-    // Match .NET String.Trim for lookup values, including Unicode next-line whitespace.
-    const value = String(values[token] ?? '').replace(/^\p{White_Space}+|\p{White_Space}+$/gu, '');
+    const value = trimResearchText(values[token]);
     if (!supportedTokens.has(token) || !value) {
       invalid = true;
       return '';
@@ -62,6 +72,7 @@ export function researchUrl(template, values, requiredToken = '') {
   if (invalid || /\{\{|\}\}/.test(result)) return '';
   try {
     const url = new URL(result);
+    if (bib && (url.hostname.startsWith('.') || url.hostname.includes('..'))) return '';
     return ['http:', 'https:'].includes(url.protocol) && !url.username && !url.password ? url.href : '';
   } catch {
     return '';
@@ -80,10 +91,15 @@ function node(tag, attributes = {}, children = []) {
   return result;
 }
 
+export function trustedBibId(record) {
+  return record.bibid === record.trustedBibId ? positivePolarisId(record.bibid) : null;
+}
+
 export function researchRecordUrl(research, kind, bibId = null) {
   if (kind === 'bib') {
-    const id = positivePolarisId(bibId);
-    return id ? researchUrl(research?.leapBibUrlPattern, { bibid: id }, 'bibid') : '';
+    const id = positivePolarisId(bibId), pattern = research?.leapBibUrlPattern;
+    if (!id || typeof pattern !== 'string') return '';
+    return researchUrl(pattern, { bibid: id }, 'bibid');
   }
   const id = positivePolarisId(research?.patronId), pattern = research?.leapPatronUrlPattern;
   if (!id || typeof pattern !== 'string' ||
@@ -121,13 +137,10 @@ export function externalResearchLinks(request, research, draft = {}) {
 
 export function renderResearchLinks(container, request, research, draft = {}) {
   const links = externalResearchLinks(request, research, draft);
-  const bibid = positivePolarisId(draft.bibId ?? request.bibid);
-  if (bibid !== null) {
-    const url = researchUrl(research?.leapBibUrlPattern, {
-      bibid, title: draft.title ?? request.title, identifier: draft.identifier ?? request.identifier
-    }, 'bibid');
-    if (url) links.unshift({ label: 'Open BIB in LEAP', url });
-  }
+  const bibid = draft.verifiedBibId ?? trustedBibId(request);
+  const displayed = Object.hasOwn(draft, 'bibId') ? positivePolarisId(draft.bibId) : request.bibid;
+  const url = displayed === bibid && researchRecordUrl(research, 'bib', bibid);
+  if (url) links.unshift({ label: 'Open BIB in LEAP', url });
   container.replaceChildren();
   container.hidden = links.length === 0;
   if (links.length) {

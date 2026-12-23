@@ -171,6 +171,7 @@ async function until(predicate, message) {
     data[3].identifier = null;
     data[3].research.externalSearchProviders = [data[3].research.externalSearchProviders[0]];
     data[0].bibid = 123;
+    data[0].trustedBibId = 123;
     data[0].research.leapBibUrlPattern = 'https://catalog.example.org/bib/{{bibid}}';
     const queue = createTitleQueue({ root: get('#queue-view'), sessionIdentity: session, claimsFilter: createClaimsFilter({ sessionIdentity: session }), getContext: () => context,
       announce() {}, onOpen: (...args) => opened.push(args), onNewSuggestion: (...args) => created.push(args),

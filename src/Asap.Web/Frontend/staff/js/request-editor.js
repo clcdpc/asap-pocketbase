@@ -40,11 +40,16 @@ export function createRequestEditor({ context, configuration, polarisLookup, ann
     if (!isCurrent()) return;
     const container = root.querySelector('.request-research-links');
     if (!container || !request || !editControls) return;
+    renderEditorLinks(container);
+  }
+
+  function renderEditorLinks(container) {
     renderResearchLinks(container, request, research, {
       title: effectiveText('title'),
       author: effectiveText('author'),
       identifier: effectiveText('identifier'),
-      bibId: editControls.bib.value
+      bibId: editControls.bib.value,
+      verifiedBibId: isVerifiedDraft(request) ? verifiedBib.bibId : null
     });
   }
 
@@ -573,7 +578,7 @@ export function createRequestEditor({ context, configuration, polarisLookup, ann
     });
     // Revert replaces this mount too; repopulate from the retained configuration
     // and the new controls without waiting for another configuration request.
-    renderResearchLinks(form.querySelector('.request-research-links'), request, research);
+    renderEditorLinks(form.querySelector('.request-research-links'));
     return form;
   }
 

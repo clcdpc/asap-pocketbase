@@ -257,12 +257,9 @@ public static partial class TitleRequestEndpoints
                     .LogWarning(exception, "Patron ID was unavailable for request research links");
             }
         }
-        return Results.Json(new
+        return Results.Json(new StaffResearchContext(system.LeapBibUrlPattern, system.LeapPatronUrlPattern, patronId)
         {
-            system.LeapBibUrlPattern,
-            system.LeapPatronUrlPattern,
-            patronId,
-            externalSearchProviders = providers
+            ExternalSearchProviders = providers
         });
     }
 

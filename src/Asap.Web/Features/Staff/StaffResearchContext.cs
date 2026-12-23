@@ -23,6 +23,9 @@ public sealed partial record StaffSearchProvider(string Key, string Label, strin
         return IsSafeHttpPattern(UrlTemplate, probe);
     }
 
+    internal static string? UsableLeapBibPattern(string? pattern) =>
+        LeapBibUrl(pattern, 1) is null ? null : pattern?.Trim();
+
     internal static string? LeapBibUrl(string? pattern, int? trustedBibId)
     {
         pattern = pattern?.Trim();
@@ -30,9 +33,49 @@ public sealed partial record StaffSearchProvider(string Key, string Label, strin
         {
             return null;
         }
-        var url = pattern.Replace("{{bibid}}", trustedBibId.Value.ToString(CultureInfo.InvariantCulture), StringComparison.Ordinal);
+        // Read the original host before Uri can discard direction marks or treat text
+        // after an IPv6 literal as a path. Keep the stored pattern and its suffix intact.
+        var host = LeapBibAuthority().Match(pattern).Groups[1];
+        if (!host.Success)
+        {
+            return null;
+        }
+        var template = pattern;
+        if (host.ValueSpan[0] == '[')
+        {
+            // Uri reads padded embedded IPv4 octets as decimal. Browsers can read them
+            // as octal or reject them, so require the dotted tail to round-trip exactly.
+            var tail = host.ValueSpan[(host.ValueSpan.LastIndexOf(':') + 1)..^1];
+            if (tail.Contains('.') && (!IPAddress.TryParse(tail, out var ipv4) || !tail.SequenceEqual(ipv4.ToString())))
+            {
+                return null;
+            }
+        }
+        else
+        {
+            try
+            {
+                var mapping = new IdnMapping();
+                var ascii = mapping.GetAscii(host.Value);
+                _ = mapping.GetUnicode(ascii); // Validate existing Punycode labels too.
+                // IDN conversion can turn a fullwidth character into a URL delimiter.
+                if (Uri.CheckHostName(ascii) is not (UriHostNameType.Dns or UriHostNameType.IPv4))
+                {
+                    return null;
+                }
+                template = string.Concat(pattern.AsSpan(0, host.Index), ascii, pattern.AsSpan(host.Index + host.Length));
+            }
+            catch (ArgumentException)
+            {
+                return null;
+            }
+        }
+        var url = template.Replace("{{bibid}}", trustedBibId.Value.ToString(CultureInfo.InvariantCulture), StringComparison.Ordinal);
         return IsSafeHttpPattern(pattern, url) ? new Uri(url).AbsoluteUri : null;
     }
+
+    [GeneratedRegex(@"^https?://(\[[0-9a-f:.]+\]|[^:/\\?#\[\]]+)(?::[0-9]*)?(?=[/?#])", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant)]
+    private static partial Regex LeapBibAuthority();
 
     private static bool IsSafeHttpPattern(string pattern, string probe) =>
         FixedHttpAuthority().IsMatch(pattern) && !pattern.Any(char.IsControl) &&
@@ -93,5 +136,6 @@ public sealed partial record StaffSearchProvider(string Key, string Label, strin
 // the current verified patron; legacy requests without that identity stay plain text.
 public sealed record StaffResearchContext(string? LeapBibUrlPattern, string? LeapPatronUrlPattern, int? PatronId)
 {
+    public string? LeapBibUrlPattern { get; } = StaffSearchProvider.UsableLeapBibPattern(LeapBibUrlPattern);
     public IReadOnlyList<StaffSearchProvider> ExternalSearchProviders { get; init; } = [];
 }

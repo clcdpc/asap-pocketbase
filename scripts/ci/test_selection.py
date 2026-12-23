@@ -127,9 +127,13 @@ class GitDiffTests(unittest.TestCase):
               "head": {"sha": head, "repo": repo}, "base": {"sha": base, "ref": "main", "repo": repo}}
         return {"pull_request": pr}, self.env(tested)
 
+    def paths(self, event, env, current=None):
+        base = policy.change_base(env["GITHUB_EVENT_NAME"], event, env, self.root, current)
+        return policy.changed_paths(base, env["GITHUB_SHA"], self.root)
+
     def test_exact_pr_merge_selects_only_changed_dependencies(self):
         event, env = self.integration()
-        paths = policy.changed_paths("pull_request", event, env, self.root, event["pull_request"])
+        paths = self.paths(event, env, event["pull_request"])
         self.assertEqual(paths, ["src/Asap.Web/Frontend/app.js"])
         self.assertEqual(policy.paths_policy(paths)["categories"], ["core"])
 
@@ -194,7 +198,7 @@ class GitDiffTests(unittest.TestCase):
 
     def test_base_changes_since_fork_are_included(self):
         event, env = self.integration(advance_base=True)
-        paths = policy.changed_paths("pull_request", event, env, self.root, event["pull_request"])
+        paths = self.paths(event, env, event["pull_request"])
         self.assertIn("database/Asap.Database/Tables/New.sql", paths)
         self.assertEqual(policy.paths_policy(paths)["categories"], policy.ALL)
 
@@ -202,7 +206,7 @@ class GitDiffTests(unittest.TestCase):
         event, env = self.integration(advance_base=True)
         event["pull_request"]["base"]["sha"] = self.initial
         current = copy.deepcopy(event["pull_request"])
-        paths = policy.changed_paths("pull_request", event, env, self.root, current)
+        paths = self.paths(event, env, current)
         self.assertIn("database/Asap.Database/Tables/New.sql", paths)
         (self.root / "event.json").write_text(json.dumps(event))
         with mock.patch.object(reuse.GitHub, "get", return_value=current):
@@ -212,7 +216,7 @@ class GitDiffTests(unittest.TestCase):
         event, env = self.integration(advance_base=True)
         self.git("update-ref", "refs/remotes/origin/main", self.initial)
         with self.assertRaises(policy.SelectionError):
-            policy.changed_paths("pull_request", event, env, self.root, event["pull_request"])
+            self.paths(event, env, event["pull_request"])
 
     def test_unfetched_new_advertised_base_does_not_change_planning_or_final_verification(self):
         event, _ = self.integration(advance_base=True)
@@ -262,10 +266,10 @@ class GitDiffTests(unittest.TestCase):
             else:
                 current["state"] = "closed"
             with self.subTest(field=field), self.assertRaises(policy.SelectionError):
-                policy.changed_paths("pull_request", event, env, self.root, current)
+                self.paths(event, env, current)
         env["GITHUB_SHA"] = event["pull_request"]["head"]["sha"]
         with self.assertRaises(policy.SelectionError):
-            policy.changed_paths("pull_request", event, env, self.root)
+            self.paths(event, env)
 
     def test_actual_decision_checks_live_pr_metadata_and_falls_back_on_failure(self):
         event, env = self.integration()
@@ -278,6 +282,75 @@ class GitDiffTests(unittest.TestCase):
             self.assertEqual(selected["categories"], policy.ALL)
             self.assertTrue(selected["fresh"])
             self.assertNotIn("private details", selected["reason"])
+
+    def test_worker_recheck_reports_bounded_reasons_without_accepting_drift(self):
+        event, env = self.integration()
+        pr = event["pull_request"]
+        secret = "Authorization: Bearer private\nhttps://example.test/?token=private" * 50
+        (self.root / "event.json").write_text(json.dumps({**event, "payload": secret}))
+        directory = self.root / ".artifacts/test-selection"
+        suites = {suite: {"expected": 1} for suite in fp.SUITES}
+        with mock.patch.dict(os.environ, {**env, "GH_TOKEN": "private", "ASAP_FORCE_FULL_CI": "false"}), \
+             mock.patch.object(reuse.GitHub, "get", return_value=pr) as get, \
+             mock.patch.object(policy, "population", return_value=(suites, 0, {})) as discover, \
+             mock.patch("sys.stdout"):
+            policy.prepare(self.root, directory)
+            planned = policy.load(self.root)
+            self.assertFalse(planned["decision"]["fresh"])
+            self.assertEqual(policy.load(self.root, verify=True), planned)
+
+            for response, category in (
+                    (OSError(secret), "PR metadata unavailable"),
+                    (json.JSONDecodeError(secret, "", 0), "invalid or incomplete metadata"),
+                    ({**pr, "head": {**pr["head"], "sha": "f" * 40}}, "PR head changed"),
+                    ({**pr, "head": {**pr["head"], "sha": secret}}, "invalid candidate identity"),
+                    ({**pr, "base": {**pr["base"], "sha": secret}}, "invalid candidate identity"),
+                    ({**pr, "draft": True}, "invalid candidate identity"),
+                    ({"payload": secret}, "invalid or incomplete metadata"),
+                    ({}, "invalid or incomplete metadata"),
+                    (None, "invalid or incomplete metadata")):
+                with self.subTest(category=category):
+                    get.side_effect = [response]
+                    with self.assertRaises(policy.SelectionError) as failure:
+                        policy.load(self.root, verify=True)
+                    self.assertEqual(reuse.failure_reason(failure.exception), "Cannot verify required selection: " + category)
+
+            get.side_effect = None
+            with mock.patch.object(policy, "changed_paths", return_value=["private/other-file"]):
+                with self.assertRaisesRegex(policy.SelectionError, "^Required selection changed after planning: "
+                                            "different valid path decision$"):
+                    policy.load(self.root, verify=True)
+            with mock.patch.dict(os.environ, GITHUB_SHA=self.initial):
+                with self.assertRaisesRegex(policy.SelectionError, "invalid candidate identity$"):
+                    policy.load(self.root, verify=True)
+            discover.return_value = ({**suites, "browser": {"expected": 2}}, 0, {})
+            with self.assertRaisesRegex(policy.SelectionError, "^Discovered test population changed after planning$"):
+                policy.load(self.root, verify=True)
+            self.assertEqual(policy.load(self.root), planned)
+
+            # Equal fallback decisions never prove current PR identity.
+            discover.return_value = (suites, 0, {})
+            for first, second, category in (
+                    (OSError(secret), OSError(secret), "PR metadata unavailable"),
+                    ({}, {"state": "open"}, "invalid or incomplete metadata"),
+                    (None, None, "invalid or incomplete metadata"),
+                    (json.JSONDecodeError(secret, "", 0), json.JSONDecodeError(secret, "", 0),
+                     "invalid or incomplete metadata"),
+                    ({**pr, "draft": True}, {**pr, "state": "closed"}, "invalid candidate identity"),
+                    ({**pr, "head": {**pr["head"], "sha": "f" * 40}},
+                     {**pr, "head": {**pr["head"], "sha": "a" * 40}}, "PR head changed")):
+                with self.subTest(category=category):
+                    get.side_effect = [first, second]
+                    policy.prepare(self.root, directory)
+                    self.assertTrue(policy.load(self.root)["decision"]["fresh"])
+                    with self.assertRaisesRegex(policy.SelectionError, "^Cannot verify required selection: " + category + "$"):
+                        policy.load(self.root, verify=True)
+
+            # A valid current identity can still require fresh tests for an unusable path list.
+            get.side_effect = None
+            with mock.patch.object(policy, "changed_paths", return_value=["../private"]):
+                policy.prepare(self.root, directory)
+                self.assertTrue(policy.load(self.root, verify=True)["decision"]["fresh"])
 
     def test_main_push_diff_and_missing_or_forced_metadata(self):
         tested = self.commit("src/Asap.Web/Frontend/app.js", "push")
@@ -300,7 +373,7 @@ class GitDiffTests(unittest.TestCase):
         self.git("commit", "-qm", "rename")
         tested = self.git("rev-parse", "HEAD")
         event = {"before": before, "after": tested, "ref": "refs/heads/main", "deleted": False, "forced": False}
-        paths = policy.changed_paths("push", event, self.env(tested, "push"), self.root)
+        paths = self.paths(event, self.env(tested, "push"))
         self.assertIn("src/Unreviewed/Source.cs", paths)
         self.assertFalse(policy.paths_policy(paths)["fresh"])
 

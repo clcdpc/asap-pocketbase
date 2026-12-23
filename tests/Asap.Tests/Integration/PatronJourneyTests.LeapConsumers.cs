@@ -26,7 +26,8 @@ public sealed partial class PatronJourneyTests
         var system = await setup.SystemSettings.SingleAsync();
         var originalBib = system.LeapBibUrlPattern;
         var originalPatron = system.LeapPatronUrlPattern;
-        system.LeapBibUrlPattern = "https://leap.example.test/#bib/{{bibid}}/{{bibid}}";
+        // IDN processing ignores U+FEFF in the host. The same character in the fragment is literal.
+        system.LeapBibUrlPattern = "https://leap\uFEFF.example.test/#bib/{{bibid}}/{{bibid}}\uFEFF";
         system.LeapPatronUrlPattern = "https://leap.example.test/#patron/{{patronId}}";
         var format = await setup.MaterialFormats.FirstAsync(item => item.OwnerOrganizationId == 1 && item.Code == "book");
         var suffix = Guid.NewGuid().ToString("N");
@@ -41,7 +42,7 @@ public sealed partial class PatronJourneyTests
         var unpinned = new TitleRequest
         {
             LibraryOrganizationId = 2, Barcode = "20000000000002", NameFirst = "Late", NameLast = "Resolved",
-            Title = "LEAP unverified " + suffix,
+            Title = "LEAP unverified " + suffix, BibId = 9002,
             MaterialFormatId = format.Id, Status = "suggestion", CreatedUtc = now, UpdatedUtc = now
         };
         var expectedLatePatronId = await factory.Services.GetRequiredService<IPatronProvider>()
@@ -49,11 +50,16 @@ public sealed partial class PatronJourneyTests
         Assert.IsTrue(expectedLatePatronId is > 0, "The deterministic fixture provider must resolve the missing snapshot.");
         var copy = new AdditionalCopyRequest
         {
-            LibraryOrganizationId = 2, BibId = 9001, Title = "LEAP copy " + suffix,
+            LibraryOrganizationId = 2, BibId = 9001, TrustedBibId = 9001, Title = "LEAP copy " + suffix,
+            Status = "open", CreatedUtc = now, UpdatedUtc = now
+        };
+        var unverifiedCopy = new AdditionalCopyRequest
+        {
+            LibraryOrganizationId = 2, BibId = 9002, Title = "Unverified copy " + suffix,
             Status = "open", CreatedUtc = now, UpdatedUtc = now
         };
         setup.TitleRequests.AddRange(request, unpinned);
-        setup.AdditionalCopyRequests.Add(copy);
+        setup.AdditionalCopyRequests.AddRange(copy, unverifiedCopy);
         await setup.SaveChangesAsync();
         try
         {
@@ -72,17 +78,53 @@ public sealed partial class PatronJourneyTests
             var root = Path.GetDirectoryName(TestArtifactPaths.FindRepositoryFile("Asap.sln"))!;
             var artifacts = Path.Combine(root, ".artifacts", "browser", $"leap-consumers-{suffix}");
             Directory.CreateDirectory(artifacts);
-            var (exitCode, stdout, stderr) = await RunBrowserScriptAsync(root, "leap-consumers.cjs",
-                client.BaseAddress!.GetLeftPart(UriPartial.Authority), artifacts,
-                actor.Id.ToString(CultureInfo.InvariantCulture), actor.EntraTenantId.ToString(), actor.AuthenticationEmail,
-                request.Id.ToString(CultureInfo.InvariantCulture), unpinned.Id.ToString(CultureInfo.InvariantCulture),
-                expectedLatePatronId!.Value.ToString(CultureInfo.InvariantCulture), copy.Id.ToString(CultureInfo.InvariantCulture));
-            Assert.AreEqual(0, exitCode, $"{artifacts}{Environment.NewLine}{stdout}{Environment.NewLine}{stderr}");
+            async Task CheckBrowserAsync(string scenario)
+            {
+                var (exitCode, stdout, stderr) = await RunBrowserScriptAsync(root, "leap-consumers.cjs",
+                    client.BaseAddress!.GetLeftPart(UriPartial.Authority), artifacts,
+                    actor.Id.ToString(CultureInfo.InvariantCulture), actor.EntraTenantId.ToString(), actor.AuthenticationEmail,
+                    request.Id.ToString(CultureInfo.InvariantCulture), unpinned.Id.ToString(CultureInfo.InvariantCulture),
+                    expectedLatePatronId!.Value.ToString(CultureInfo.InvariantCulture), copy.Id.ToString(CultureInfo.InvariantCulture),
+                    unverifiedCopy.Id.ToString(CultureInfo.InvariantCulture), scenario);
+                Assert.AreEqual(0, exitCode, $"{artifacts}{Environment.NewLine}{stdout}{Environment.NewLine}{stderr}");
+            }
+            await CheckBrowserAsync("valid");
+
+            var token = TestContext.CancellationToken;
+            // URL parsers differ on malformed hosts. Start with the stored pattern so the
+            // browser consumes real staff projections for the same trusted records as above.
+            const string malformedIdn = "https://xn--abc.test/#bib/{{bibid}}";
+            const string ambiguousIp = "https://[::ffff:192.0.2.012]/#bib/{{bibid}}";
+            foreach (var historical in new[] { malformedIdn, "https://leap..example.test/#bib/{{bibid}}", "https://leap.０/#bib/{{bibid}}",
+                ambiguousIp, "https://[::ffff:192.0.2.09]/#bib/{{bibid}}",
+                "https://leap\u200E.example.test/#bib/{{bibid}}", "https://leap\uFF20.example.test/#bib/{{bibid}}" })
+            {
+                system.LeapBibUrlPattern = historical;
+                await setup.SaveChangesAsync(token);
+                var configuration = await client.GetFromJsonAsync<JsonElement>(
+                    $"/api/asap/staff/research-configuration?requestId={request.Id}", token);
+                Assert.AreEqual(JsonValueKind.Null, configuration.GetProperty("leapBibUrlPattern").ValueKind);
+                using var response = await client.PostAsJsonAsync("/api/asap/staff/title-requests/queue",
+                    new TitleQueueQuery(Scope: "2", Status: request.Status), token);
+                response.EnsureSuccessStatusCode();
+                var data = await response.Content.ReadFromJsonAsync<JsonElement>(token);
+                var pinned = data.GetProperty("items").EnumerateArray().Single(item =>
+                    item.GetProperty("id").GetString() == request.Id.ToString(CultureInfo.InvariantCulture));
+                Assert.AreEqual(JsonValueKind.Null, pinned.GetProperty("research").GetProperty("leapBibUrlPattern").ValueKind);
+                var preview = await PreviewDraftAsync(client, "system", true, "staff_purchase_reminder",
+                    "Test", "Record: {{leapBibUrl}}\nKeep");
+                Assert.AreEqual("Keep", preview.BodyText);
+                Assert.AreEqual(historical, (await setup.SystemSettings.AsNoTracking().SingleAsync(token)).LeapBibUrlPattern);
+                if (historical is malformedIdn or ambiguousIp)
+                {
+                    await CheckBrowserAsync(historical == malformedIdn ? "malformed-idn" : "ambiguous-ip");
+                }
+            }
         }
         finally
         {
             await using var cleanup = await contexts.CreateDbContextAsync();
-            await cleanup.AdditionalCopyRequests.Where(item => item.Id == copy.Id).ExecuteDeleteAsync();
+            await cleanup.AdditionalCopyRequests.Where(item => item.Id == copy.Id || item.Id == unverifiedCopy.Id).ExecuteDeleteAsync();
             await cleanup.TitleRequests.Where(item => item.Id == request.Id || item.Id == unpinned.Id).ExecuteDeleteAsync();
             var row = await cleanup.SystemSettings.SingleAsync();
             row.LeapBibUrlPattern = originalBib; row.LeapPatronUrlPattern = originalPatron;

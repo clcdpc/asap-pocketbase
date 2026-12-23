@@ -659,6 +659,7 @@ const pageOf25 = url => page(url, Array.from({ length: 25 }, (_, i) =>
       selectSnapshot: value => exact || value, onRetry: value => retries.push(value), request: async url => page(url, [listed]) });
     history.setStaff(owner); history.activate(); await history.refresh();
     const staleButton = get('#email-operations-table button'); assert.ok(staleButton);
+    staleButton.focus();
     exact = { id: listed.id, organizationId: 2, status: 'sent', deliveryClass: 'operational_test', typeLabel: 'Operational test',
       createdUtc: listed.createdUtc, deliveryMode: 'postmark', version: 'AAAAAAAAAAI=', canRetry: false };
     staleButton.click();
@@ -666,6 +667,8 @@ const pageOf25 = url => page(url, Array.from({ length: 25 }, (_, i) =>
     assert.match(get('#email-operations-table').textContent, /Provider accepted/);
     assert.doesNotMatch(get('#email-operations-table').textContent, /mail_not_configured/, 'newer complete evidence does not retain old detail');
     assert.equal(get('#email-operations-table button'), null);
+    assert.equal(get('#email-operations-table').ownerDocument.activeElement, get('#email-operations-table'),
+      'A revoked Retry hands keyboard focus to the results region.');
     history.dispose();
   });
 

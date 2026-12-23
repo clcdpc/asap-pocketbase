@@ -336,6 +336,19 @@ class GitIdentityTests(unittest.TestCase):
                               GITHUB_RUN_ATTEMPT="1", GITHUB_EVENT_PATH=str(event_path), ASAP_FORCE_FULL_CI="false",
                               GITHUB_REF="refs/pull/1/merge", GITHUB_REF_TYPE="branch",
                               **{s.upper() + "_OUTCOME": "skipped" for s in fp.SUITES})
+            # A complete fresh test receipt cannot compensate for missing current PR identity.
+            trx = self.root / ".artifacts/ci-performance/test-results.trx"
+            trx.parent.mkdir(parents=True)
+            trx.write_text(NativeResultsTests.report(ids=tuple(partitions["core"])))
+            with mock.patch.dict(os.environ, DOTNET_OUTCOME="success"), \
+                 mock.patch.object(github.return_value, "get", side_effect=[{}, {"state": "open"}]):
+                test_selection.prepare(self.root, selection_directory)
+                reuse.plan(directory)
+                self.assertFalse(json.loads((directory / "plan.json").read_bytes())["decisions"]["dotnet"]["reuse"])
+                with self.assertRaisesRegex(test_selection.SelectionError, "invalid or incomplete metadata$"):
+                    reuse.verify(directory)
+                self.assertFalse((directory / "verification.json").exists())
+                self.assertNotIn("verified_dotnet=true", Path(env["GITHUB_OUTPUT"]).read_text())
             test_selection.prepare(self.root, selection_directory)
             selected = load(self.root, verify=True, directory=selection_directory)
             self.assertFalse(selected["decision"]["fresh"])
@@ -349,6 +362,11 @@ class GitIdentityTests(unittest.TestCase):
             reuse.plan(directory)
             matching_plan = json.loads((directory / "plan.json").read_bytes())
             self.assertTrue(all(d["reuse"] for d in matching_plan["decisions"].values()), matching_plan)
+            with mock.patch.object(github.return_value, "get", side_effect=OSError("private details")):
+                with self.assertRaisesRegex(test_selection.SelectionError,
+                                            "^Cannot verify required selection: PR metadata unavailable$"):
+                    reuse.verify(directory)
+                self.assertFalse((directory / "verification.json").exists())
             fixture.calls.clear()
             reuse.verify(directory)
             rows = json.loads((directory / "verification.json").read_bytes())
@@ -422,7 +440,8 @@ class GitIdentityTests(unittest.TestCase):
                         self.assertEqual(fixture.calls, [])
                     # A previously valid plan must not mask the later failure.
                     reuse.write_json(directory / "plan.json", matching_plan)
-                    with self.assertRaises(reuse.EvidenceError):
+                    expected = test_selection.SelectionError if change == "invalid-metadata" else reuse.EvidenceError
+                    with self.assertRaises(expected):
                         reuse.verify(directory)
 
 
@@ -1532,11 +1551,12 @@ class GateTests(unittest.TestCase):
 
 
 class NativeResultsTests(unittest.TestCase):
-    def report(self, outcome="Passed", counts=None):
+    @staticmethod
+    def report(outcome="Passed", counts=None, ids=("one", "two")):
         counts = counts or 'total="2" executed="2" passed="2" failed="0" notExecuted="0"'
         return (f'<TestRun xmlns="http://microsoft.com/schemas/VisualStudio/TeamTest/2010"><Results>'
-                f'<UnitTestResult executionId="one" testId="one" outcome="{outcome}"/>'
-                '<UnitTestResult executionId="two" testId="two" outcome="Passed"/></Results>'
+                f'<UnitTestResult executionId="one" testId="{ids[0]}" outcome="{outcome}"/>'
+                f'<UnitTestResult executionId="two" testId="{ids[1]}" outcome="Passed"/></Results>'
                 f'<ResultSummary outcome="Completed"><Counters {counts}/></ResultSummary></TestRun>')
 
     def test_native_reports_need_complete_successful_counts_and_outcomes(self):

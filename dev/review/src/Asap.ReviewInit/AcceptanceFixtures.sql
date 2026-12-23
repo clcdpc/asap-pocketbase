@@ -75,9 +75,9 @@ END;
 
 IF NOT EXISTS (SELECT 1 FROM asap.AdditionalCopyRequest WHERE BibId = 941012)
     INSERT INTO asap.AdditionalCopyRequest
-        (LibraryOrganizationId, LibraryNameSnapshot, BibId, Title, Author,
+        (LibraryOrganizationId, LibraryNameSnapshot, BibId, TrustedBibId, Title, Author,
          MaterialFormatId, FormatSnapshot, Status, CreatedByDisplayName, CreatedUtc, UpdatedUtc)
-    VALUES (2, N'Review Library', 941012, N'Acceptance additional copy',
+    VALUES (2, N'Review Library', 941012, 941012, N'Acceptance additional copy',
         N'Synthetic author', @book, N'Book', N'open', N'Acceptance seed', @now, @now);
 
 IF NOT EXISTS (SELECT 1 FROM asap.EmailTemplate

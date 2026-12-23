@@ -63,6 +63,8 @@ const [baseURL, artifacts, staffId, tenantId, email, sourceId, library, barcode,
       assert.match(await dialog.locator('#staff-suggestion-pickup-help').textContent(), /Unfilled requests use the live preference when each hold is placed/i);
     };
     await page.goto(`${baseURL}/staff/?stage=queue&scope=${library}&status=suggestion`);
+    // The fixture's session read shares this fresh context's cookies with asynchronous page startup.
+    await page.locator('#request-grid[aria-busy="false"] tbody:not([inert]) .request-title-link').first().waitFor();
     report.statusTransitions = await statusTransitions.verify({ page, context, baseURL, library, scan });
     report.listActions = await verifyRequestTable({ page, context, baseURL, library, scan });
     await page.locator('#request-search').fill(barcode);
