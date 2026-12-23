@@ -2198,7 +2198,7 @@ export function createSettingsController({
           applyTimeoutDependencies();
           syncCommonAuthorsOptions();
           patronPlaceholders.refresh(); suggestionLimitPlaceholders.refresh(); placeholders.refresh();
-          draftChanged({ target: input, resetLabel: field.querySelector('label, span')?.textContent || key });
+          draftChanged({ target: input, resetKey: name, resetLabel: field.querySelector('label, span')?.textContent || key });
           focusInheritancePreview(input, field.querySelector('.settings-inheritance'));
         } }));
     }
@@ -4547,7 +4547,9 @@ export function createSettingsController({
       if (!field || field.dataset.systemOnly === 'true') return;
       const section = field.dataset.settingSection, key = field.dataset.settingKey;
       const resetSelection = key === 'outstandingTimeoutRejectionTemplateId' && !value;
-      state.scalarIntents.set(`${section}.${key}`, resetSelection ? 'reset' : 'pin');
+      const name = `${section}.${key}`;
+      state.scalarIntents.set(name, resetSelection ? 'reset' : 'pin');
+      if (!resetSelection) clearResetFeedback(name);
       refreshScalarStatus(section, key);
     };
     listen(dom.form, 'input', trackInheritanceEdit, true);

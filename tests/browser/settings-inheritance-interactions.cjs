@@ -143,6 +143,7 @@ exports.verifyInheritanceInteractions = async (page, args, report, ready, scan, 
   }
   if (saveSettings) {
     const editor = { read, post, reload, discard };
+    await verifyScalarResetEdits(page, args.scopeId, saveSettings, editor);
     await verifyCustomizationDiscovery(page, args, report, ready, scan, saveSettings, editor);
     await verifyDuplicateTemplateResets(page, args, report, saveSettings, editor);
     await verifyLogoReset(page, args, report, ready, saveSettings, editor);
@@ -166,6 +167,54 @@ function resetChooser(page) {
 }
 
 const active = locator => locator.evaluate(node => node === document.activeElement);
+
+async function verifyScalarResetEdits(page, scope, save, { read, post, reload }) {
+  const title = page.locator('#patron-page-title');
+  const barcode = page.locator('#patron-barcode-label');
+  const message = page.locator('#settings-message'), live = page.locator('#app-status');
+  const reset = key => page.locator(`[data-setting-key="${key}"] .settings-use-system`).press('Enter');
+  const open = async () => { await reload(); await page.locator('#settings-nav-patron').click(); };
+  await post({ patron: { pageTitle: 'Saved local title', barcodeLabel: 'Local barcode' } }, scope);
+  await open();
+  const before = await read(scope), system = before.systemValues.patron;
+  assert.equal(await title.inputValue(), 'Saved local title');
+  await reset('pageTitle');
+  assert.equal(await title.inputValue(), system.pageTitle);
+  assert.equal(await active(title), true);
+  assert.match(await message.textContent(), /Page title: using the System value is pending/);
+  assert.equal(await live.textContent(), await message.textContent());
+  const pageTitle = 'Fresh library title';
+  await title.fill(pageTitle);
+  assert.match(await page.locator('[data-setting-key="pageTitle"] .settings-inheritance-status').textContent(), /Library setting.*Unsaved/);
+  assert.deepEqual([await message.textContent(), await live.textContent()], ['', '']);
+  await reset('barcodeLabel');
+  await barcode.fill('Temporary');
+  await barcode.fill(system.barcodeLabel);
+  assert.deepEqual([await message.textContent(), await live.textContent()], ['', '']);
+  assert.equal((await read(scope)).version, before.version);
+  const patron = { pageTitle, barcodeLabel: system.barcodeLabel };
+  assert.deepEqual(await save(), { orgId: scope, version: before.version, workflow: {}, patron, email: {} });
+  const original = before.stored.configuredSystem.patron;
+  const later = { pageTitle: 'Later System title', barcodeLabel: 'Later System barcode' };
+  try {
+    await post({ patron: later });
+    await open();
+    const saved = await read(scope);
+    for (const [key, value] of Object.entries(patron)) assert.equal(saved.stored.libraryOverride.patron[key], value);
+    assert.equal(await title.inputValue(), pageTitle);
+    assert.equal(await barcode.inputValue(), patron.barcodeLabel);
+    await reset('pageTitle');
+    await reset('barcodeLabel');
+    assert.deepEqual(await save(), { orgId: scope, version: saved.version, workflow: {}, email: {},
+      patron: { pageTitle: null, barcodeLabel: null } });
+    await open();
+    assert.equal((await read(scope)).stored.libraryOverride.patron, null);
+    assert.equal(await title.inputValue(), later.pageTitle);
+    assert.equal(await barcode.inputValue(), later.barcodeLabel);
+  } finally {
+    await post({ patron: { pageTitle: original.pageTitle, barcodeLabel: original.barcodeLabel } });
+  }
+}
 
 async function verifyCustomizationDiscovery(page, args, report, ready, scan, saveSettings, { read, post, reload, discard }) {
   const key = 'staff_purchase_reminder', scope = args.scopeId;
