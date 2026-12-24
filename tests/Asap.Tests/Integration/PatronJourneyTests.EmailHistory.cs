@@ -492,7 +492,7 @@ public sealed partial class PatronJourneyTests
                     factory.Services.GetRequiredService<RecipientDomainPolicy>(), timeProvider!, factory.Services.GetRequiredService<StaffEligibilityService>());
                 reading = service.ListAsync(actor, new EmailOperationsQuery(LibraryScope.ForLibrary(EmailHistoryLibrary)), cancellation.Token);
                 var readerSession = await probe.CountSession.Task.WaitAsync(TimeSpan.FromSeconds(5), deadline.Token);
-                await WaitForEmailHistoryCountBlockAsync(observer, readerSession, blocker.ServerProcessId, deadline.Token);
+                var readerTransaction = await WaitForEmailHistoryCountBlockAsync(observer, readerSession, blocker.ServerProcessId, deadline.Token);
 
                 var elapsed = Stopwatch.StartNew();
                 cancellation.Cancel();
@@ -501,10 +501,9 @@ public sealed partial class PatronJourneyTests
                 TestContext.WriteLine($"DMV-confirmed history reader {readerSession} blocked by {blocker.ServerProcessId} cancelled in {elapsed.Elapsed.TotalMilliseconds:F1} ms; inner exception: {cancelled.InnerException?.GetType().Name ?? "none"}.");
 
                 await using var readerTransactions = new SqlCommand("""
-                    SELECT COUNT(*) FROM sys.dm_tran_session_transactions
-                    WHERE [session_id] = @reader AND [is_user_transaction] = 1;
+                    SELECT COUNT(*) FROM sys.dm_tran_active_transactions WHERE transaction_id = @transaction;
                     """, observer);
-                readerTransactions.Parameters.AddWithValue("@reader", readerSession);
+                readerTransactions.Parameters.AddWithValue("@transaction", readerTransaction);
                 Assert.AreEqual(0, Convert.ToInt32(await readerTransactions.ExecuteScalarAsync(deadline.Token)),
                     "The cancelled history read must release its serializable transaction before the blocker is released.");
                 await using var blockerTransaction = new SqlCommand("SELECT @@TRANCOUNT;", blocker, transaction);
@@ -766,14 +765,14 @@ public sealed partial class PatronJourneyTests
         ExecuteNonQueryAsync("DELETE FROM [asap].[EmailOutbox] WHERE [BusinessKey] LIKE @prefix;\n" + RestoreEmailHistoryIdentitySql,
             ("@prefix", $"{EmailHistoryMarker}:%"));
 
-    private static async Task WaitForEmailHistoryCountBlockAsync(
+    private static async Task<long> WaitForEmailHistoryCountBlockAsync(
         SqlConnection observer, int readerSession, int blockerSession, CancellationToken cancellationToken)
     {
         var elapsed = Stopwatch.StartNew();
         while (elapsed.Elapsed < TimeSpan.FromSeconds(10))
         {
             await using var request = new SqlCommand("""
-                SELECT COUNT(*) FROM sys.dm_exec_requests AS request
+                SELECT request.transaction_id FROM sys.dm_exec_requests AS request
                 CROSS APPLY sys.dm_exec_sql_text(request.[sql_handle]) AS statement
                 WHERE request.[session_id] = @reader AND request.[blocking_session_id] = @blocker
                     AND request.[database_id] = DB_ID() AND request.[wait_type] LIKE N'LCK_M_%'
@@ -782,13 +781,13 @@ public sealed partial class PatronJourneyTests
                 """, observer) { CommandTimeout = 5 };
             request.Parameters.AddWithValue("@reader", readerSession);
             request.Parameters.AddWithValue("@blocker", blockerSession);
-            if (Convert.ToInt32(await request.ExecuteScalarAsync(cancellationToken)) == 1)
+            if (await request.ExecuteScalarAsync(cancellationToken) is long transaction && transaction > 0)
             {
-                return;
+                return transaction;
             }
             await Task.Delay(20, cancellationToken);
         }
-        Assert.Fail($"Expected history count session {readerSession} to be blocked by owned session {blockerSession}.");
+        throw new AssertFailedException($"Expected history count session {readerSession} to be blocked by owned session {blockerSession}.");
     }
 
     private sealed class EmailHistoryContextFactory(string connectionString, IInterceptor probe) : IDbContextFactory<AsapDbContext>
