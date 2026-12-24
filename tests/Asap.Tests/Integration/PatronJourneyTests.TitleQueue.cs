@@ -295,13 +295,15 @@ public sealed partial class PatronJourneyTests
         scoped.UseKestrel(options => options.Listen(IPAddress.Loopback, 0));
         using var staff = await PolarisQueueClientAsync(fixture.Actor, scoped);
         using var administrator = await PolarisQueueClientAsync(await ReadConfiguredSuperAdminAsync(), scoped);
-        using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(35));
+        using var deadline = CancellationTokenSource.CreateLinkedTokenSource(TestContext.CancellationToken);
+        deadline.CancelAfter(TimeSpan.FromSeconds(35));
         await using var observer = new SqlConnection(databaseConnectionString);
         await observer.OpenAsync(deadline.Token);
         foreach (var (boundary, search, newestStage) in new[]
         {
             ("research", fixture.Source.Title, RequestStatus.Suggestion),
             ("copies", fixture.Source.Title, RequestStatus.Suggestion),
+            ("counts", fixture.Source.Title, RequestStatus.Suggestion),
             ("readiness", fixture.Source.Title, RequestStatus.Closed),
             ("staff", fixture.Source.Author!, RequestStatus.OutstandingPurchase),
             ("page", fixture.Source.Title, RequestStatus.Closed),
@@ -317,6 +319,7 @@ public sealed partial class PatronJourneyTests
             {
                 "research" => ("/api/asap/staff/research-configuration?libraryOrgId=2", null),
                 "copies" => ("/api/asap/staff/additional-copies?scope=2&status=open", null),
+                "counts" => ("/api/asap/staff/additional-copies/counts?scope=2", null),
                 "catalog" => ("/api/asap/staff/bib-lookup", JsonContent.Create(new { requestId = $"{fixture.Source.Id}", bibId = 9001, mode = "bib" })),
                 "preview-staff" or "preview-settings" => (PreviewEndpoint, JsonContent.Create(new
                 {
@@ -326,28 +329,24 @@ public sealed partial class PatronJourneyTests
             };
             using var request = new HttpRequestMessage(payload is null ? HttpMethod.Get : HttpMethod.Post, route) { Content = payload };
             request.Headers.Add(QueueCancellationProbe.Header, boundary);
+            // Bound the whole observation from before dispatch, well below the injected 20-second delay.
+            using var release = CancellationTokenSource.CreateLinkedTokenSource(deadline.Token);
+            release.CancelAfter(TimeSpan.FromSeconds(10));
             var pending = (route == PreviewEndpoint ? administrator : staff).SendAsync(request, cancellation.Token);
-            var session = await probe.Waiting.Reader.ReadAsync(deadline.Token);
-            await using var waiting = new SqlCommand("SELECT [wait_type] FROM sys.dm_exec_requests WHERE [session_id] = @session;", observer);
-            waiting.Parameters.AddWithValue("@session", session);
-            while (await waiting.ExecuteScalarAsync(deadline.Token) is not "WAITFOR")
-            {
-                await Task.Delay(15, deadline.Token);
-            }
+            var read = await probe.Waiting.Reader.ReadAsync(release.Token);
+            var transaction = await read.ConfirmWaitAsync(observer, release.Token);
 
             var overlapping = staff.PostAsJsonAsync(path, new TitleQueueQuery(Status: newestStage, Search: fixture.Source.Barcode), deadline.Token);
             await cancellation.CancelAsync();
             await Assert.ThrowsAsync<OperationCanceledException>(() => pending);
-            var completed = await probe.Completed.Reader.ReadAsync(deadline.Token);
+            var completed = await probe.Completed.Reader.ReadAsync(release.Token);
+            TestContext.WriteLine($"{boundary} session {read.Session}, transaction {transaction}, aborted={completed.Aborted}, started={completed.Started}, status={completed.Status}.");
             Assert.IsNull(completed.Error, boundary);
             Assert.IsTrue(completed.Aborted, boundary);
             Assert.IsFalse(completed.Started, boundary);
             Assert.AreEqual(StatusCodes.Status499ClientClosedRequest, completed.Status, boundary);
-            await using var transactions = new SqlCommand("""
-                SELECT COUNT(*) FROM sys.dm_tran_session_transactions WHERE [session_id] = @session AND [is_user_transaction] = 1;
-                """, observer);
-            transactions.Parameters.AddWithValue("@session", session);
-            Assert.AreEqual(0, Convert.ToInt32(await transactions.ExecuteScalarAsync(deadline.Token)), boundary);
+            Assert.IsTrue(await read.ReleasedAsync(observer, transaction, release.Token), boundary);
+            release.Token.ThrowIfCancellationRequested();
 
             using var next = await overlapping;
             Assert.AreEqual(HttpStatusCode.OK, next.StatusCode, await next.Content.ReadAsStringAsync(deadline.Token));
@@ -367,10 +366,103 @@ public sealed partial class PatronJourneyTests
         Assert.AreEqual($"{fixture.Source.Id}", (await refreshed.Content.ReadFromJsonAsync<TitleQueueResult>(deadline.Token))!.Items.Single().Id);
     }
 
+    [TestMethod]
+    [DataRow(false)]
+    [DataRow(true)]
+    public async Task CancelledReadReleaseDistinguishesPooledSessionReuse(bool transactional)
+    {
+        using var deadline = CancellationTokenSource.CreateLinkedTokenSource(TestContext.CancellationToken);
+        deadline.CancelAfter(TimeSpan.FromSeconds(10));
+        var token = deadline.Token;
+        await using var observer = new SqlConnection(databaseConnectionString);
+        await observer.OpenAsync(token);
+        var pool = new SqlConnectionStringBuilder(databaseConnectionString)
+        {
+            ApplicationName = nameof(CancelledReadReleaseDistinguishesPooledSessionReuse),
+            MaxPoolSize = 1
+        }.ConnectionString;
+        DelayedRead read;
+        long original;
+        await using (var first = new SqlConnection(pool))
+        {
+            await first.OpenAsync(token);
+            read = new DelayedRead(first.ServerProcessId, transactional);
+            await using var transaction = transactional ? (SqlTransaction)await first.BeginTransactionAsync(token) : null;
+            await using var command = new SqlCommand(read.Delay + "SELECT 1;", first, transaction);
+            var pending = command.ExecuteScalarAsync(token);
+            original = await read.ConfirmWaitAsync(observer, token);
+            Assert.IsFalse(await read.ReleasedAsync(observer, original, token), "The command is still waiting.");
+            command.Cancel();
+            var cancelled = await Assert.ThrowsExactlyAsync<SqlException>(() => pending);
+            Assert.AreEqual(0, cancelled.Number);
+            if (transaction is not null)
+            {
+                Assert.IsFalse(await read.ReleasedAsync(observer, original, token), "The original transaction is still open.");
+                await transaction.RollbackAsync(token);
+            }
+        }
+
+        await using var second = new SqlConnection(pool);
+        await second.OpenAsync(token);
+        Assert.AreEqual(read.Session, second.ServerProcessId);
+        await using var replacement = await second.BeginTransactionAsync(token);
+        await using var active = new SqlCommand("""
+            SELECT transaction_id FROM sys.dm_tran_session_transactions WHERE session_id = @session AND is_user_transaction = 1;
+            """, observer);
+        active.Parameters.AddWithValue("@session", read.Session);
+        var current = (long)(await active.ExecuteScalarAsync(token))!;
+        Assert.AreNotEqual(original, current);
+        TestContext.WriteLine($"Reused session {read.Session}, original {original}, replacement {current}.");
+        Assert.IsTrue(await read.ReleasedAsync(observer, original, token));
+        await replacement.RollbackAsync(token);
+    }
+
+    private sealed record DelayedRead(int Session, bool Transactional)
+    {
+        // Session and request IDs can both be reused. Tag just this execution.
+        private readonly string marker = Guid.NewGuid().ToString("N");
+        public string Delay => $"/* {marker} */ WAITFOR DELAY '00:00:20';\n";
+
+        public async Task<long> ConfirmWaitAsync(SqlConnection observer, CancellationToken token)
+        {
+            await using var waiting = new SqlCommand("""
+                SELECT COALESCE(t.transaction_id, 0) FROM sys.dm_exec_requests r
+                CROSS APPLY sys.dm_exec_sql_text(r.sql_handle) s
+                LEFT JOIN sys.dm_tran_session_transactions t ON t.session_id = r.session_id AND t.is_user_transaction = 1
+                WHERE r.session_id = @session AND r.wait_type = 'WAITFOR' AND CHARINDEX(@marker, s.text) > 0;
+                """, observer);
+            waiting.Parameters.AddWithValue("@session", Session);
+            waiting.Parameters.AddWithValue("@marker", marker);
+            while (true)
+            {
+                if (await waiting.ExecuteScalarAsync(token) is long transaction)
+                {
+                    Assert.AreEqual(Transactional, transaction > 0, $"Session {Session}, transaction {transaction}");
+                    return transaction;
+                }
+                await Task.Delay(15, token);
+            }
+        }
+
+        public async Task<bool> ReleasedAsync(SqlConnection observer, long transaction, CancellationToken token)
+        {
+            await using var active = new SqlCommand("""
+                SELECT 1 FROM sys.dm_exec_requests r CROSS APPLY sys.dm_exec_sql_text(r.sql_handle) s
+                WHERE r.session_id = @session AND CHARINDEX(@marker, s.text) > 0
+                UNION ALL
+                SELECT 1 FROM sys.dm_tran_active_transactions WHERE transaction_id = @transaction;
+                """, observer);
+            active.Parameters.AddWithValue("@session", Session);
+            active.Parameters.AddWithValue("@marker", marker);
+            active.Parameters.AddWithValue("@transaction", transaction);
+            return await active.ExecuteScalarAsync(token) is null;
+        }
+    }
+
     private sealed class QueueCancellationProbe(IHttpContextAccessor accessor) : DbCommandInterceptor, IStartupFilter
     {
         public const string Header = "X-ASAP-Test-Queue-Cancel";
-        public Channel<int> Waiting { get; } = Channel.CreateUnbounded<int>();
+        public Channel<DelayedRead> Waiting { get; } = Channel.CreateUnbounded<DelayedRead>();
         public Channel<(int Status, bool Aborted, bool Started, Exception? Error)> Completed { get; } =
             Channel.CreateUnbounded<(int, bool, bool, Exception?)>();
 
@@ -383,6 +475,9 @@ public sealed partial class PatronJourneyTests
                 "research" => command.CommandText.Contains("FROM [asap].[Organization]", StringComparison.Ordinal) &&
                     command.CommandText.Contains("EXISTS", StringComparison.Ordinal),
                 "copies" => command.CommandText.Contains("FROM [asap].[WorkflowSettings]", StringComparison.Ordinal),
+                "counts" => command.CommandText.Contains("FROM [asap].[AdditionalCopyRequest]", StringComparison.Ordinal) &&
+                    command.CommandText.Contains("COUNT(*)", StringComparison.Ordinal) &&
+                    command.CommandText.Contains("GROUP BY", StringComparison.Ordinal),
                 "readiness" => command.CommandText.Contains("[asap].[SchemaVersion]", StringComparison.Ordinal),
                 "staff" or "catalog" or "preview-staff" => command.CommandText.Contains("[asap].[StaffUser]", StringComparison.Ordinal),
                 "preview-settings" => command.CommandText.Contains("[asap].[SystemSettings]", StringComparison.Ordinal),
@@ -391,8 +486,9 @@ public sealed partial class PatronJourneyTests
             };
             if (selected)
             {
-                command.CommandText = "WAITFOR DELAY '00:00:20';\n" + command.CommandText;
-                Waiting.Writer.TryWrite(((SqlConnection)command.Connection!).ServerProcessId);
+                var read = new DelayedRead(((SqlConnection)command.Connection!).ServerProcessId, command.Transaction is not null);
+                command.CommandText = read.Delay + command.CommandText;
+                Waiting.Writer.TryWrite(read);
             }
             return ValueTask.FromResult(result);
         }

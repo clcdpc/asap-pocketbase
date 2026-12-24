@@ -13,6 +13,8 @@ public sealed partial class PatronJourneyTests
     [DataRow("/api/asap/staff/research-configuration", true)]
     [DataRow("/api/asap/staff/additional-copies", false)]
     [DataRow("/api/asap/staff/additional-copies", true)]
+    [DataRow("/api/asap/staff/additional-copies/counts", false)]
+    [DataRow("/api/asap/staff/additional-copies/counts", true)]
     public async Task AbortedStaffGetSurfacesSql3980WithoutDriverAttention(string path, bool wrapped)
     {
         var context = new DefaultHttpContext { RequestAborted = new CancellationToken(canceled: true) };
@@ -29,6 +31,7 @@ public sealed partial class PatronJourneyTests
     [TestMethod]
     [DataRow("/api/asap/staff/research-configuration")]
     [DataRow("/api/asap/staff/additional-copies")]
+    [DataRow("/api/asap/staff/additional-copies/counts")]
     public async Task StaffReadCancellationRequiresAnAbortedGetAndOnlyCancellationErrors(string path)
     {
         var aborted = new CancellationToken(canceled: true);
@@ -69,7 +72,7 @@ public sealed partial class PatronJourneyTests
         foreach (var (method, otherPath) in new[]
         {
             ("POST", path), ("DELETE", path), ("HEAD", path), ("GET", path + "/"), ("GET", path + "-other"),
-            ("GET", "/api/asap/staff/additional-copies/counts"), ("GET", "/api/asap/staff/additional-copies/1"),
+            ("GET", "/api/asap/staff/additional-copies/1"),
             ("POST", "/api/asap/staff/additional-copies/1/close"), ("POST", "/api/asap/staff/title-requests/1/additional-copy")
         })
         {

@@ -5,7 +5,7 @@ const assert = require('node:assert/strict');
 const fs = require('node:fs/promises');
 const path = require('node:path');
 const { URL } = require('node:url');
-const { isReadRequest } = require('../acceptance/helpers/staff-queue.cjs');
+const { isEmailPreview, isReadRequest } = require('../acceptance/helpers/staff-queue.cjs');
 const { openPatronCodeConfiguration } = require('../acceptance/helpers/workflow-settings.cjs');
 const { runLibraryFormatRuleDrafts } = require('./settings-format-rule-drafts.cjs');
 const { verifyDistinctTemplateSummaries, verifyEmailTemplateCards, verifyTemplateSummary } = require('./email-template-cards.cjs');
@@ -1683,9 +1683,11 @@ async function runCampaign2Editor(page, axeSource, args, report, saveSettings, r
   const errorId = await correction.getAttribute('id');
   const save = page.locator('#settings-save');
   const posts = [];
-  let requests = 0;
+  const otherRequests = [];
   const recordRequest = request => {
-    requests++;
+    if (isEmailPreview(request, args.baseOrigin) ||
+        (request.method() === 'GET' && request.url() === args.baseOrigin + '/api/asap/staff/session')) return;
+    otherRequests.push(`${request.method()} ${new URL(request.url()).pathname}`);
     if (request.method() === 'POST' && new URL(request.url()).pathname === '/api/asap/staff/settings') {
       posts.push(request.postDataJSON());
     }
@@ -1819,18 +1821,22 @@ async function runCampaign2Editor(page, axeSource, args, report, saveSettings, r
       assert.equal((await readOverride()).subject, null);
       assert.equal(posts.length, 5);
     }
-    const current = (await read(scope)).stored.configuredSystem.templates.find(item => item.id === weeklySource.id);
+    const beforeRequired = (await read(scope)).stored;
+    const current = beforeRequired.configuredSystem.templates.find(item => item.id === weeklySource.id);
     assert.equal(current.subject, weeklySource.subject);
     assert.equal(current.body, scope === 'system' ? validBody : weeklySource.body);
 
-    // Editing and correcting a required staff field must not send a request.
+    // Observe attempts, including failed or aborted saves, throughout validation and correction.
     const beforeContent = posts.length;
-    const beforeEdits = requests;
+    const beforeEdits = otherRequests.length;
     await openCard(weeklySubject);
+    // Each edit clears the delivered preview until both session checks and the preview finish.
+    const preview = weekly.locator('.settings-template-preview-subject');
     for (const [field, help, label] of [[weeklySubject, subjectHelp, 'Subject'], [weeklyBody, bodyHelp, 'Body']]) {
       const required = `Weekly action summary: ${label} is required.`;
       for (const [blank, content] of [['\u00A0', '\uFEFF'], ['\u0085', 'A']]) {
         await field.fill(blank);
+        await preview.waitFor({ state: 'attached' });
         await save.click();
         assert.equal(await field.evaluate(element => element === document.activeElement), true);
         assert.equal(await field.getAttribute('aria-invalid'), 'true');
@@ -1844,11 +1850,15 @@ async function runCampaign2Editor(page, axeSource, args, report, saveSettings, r
         assert.equal(await correction.textContent(), '');
         assert.equal(await page.locator('#settings-message').textContent(), '');
         assert.equal(await page.locator('#app-status').textContent(), '');
-        assert.equal(requests, beforeEdits, 'Blank saves and corrections must not dispatch.');
+        await preview.waitFor({ state: 'attached' });
+        assert.deepEqual(otherRequests.slice(beforeEdits), [], 'Unexpected requests during blank saves and corrections.');
       }
     }
     await decideConfirmation(page, () => page.locator('#settings-discard').click(), dialog => dialog.accept());
     await page.locator('#settings-discard').waitFor({ state: 'hidden' });
+    const afterRequired = (await read(scope)).stored;
+    assert.deepEqual(afterRequired.configuredSystem.templates, beforeRequired.configuredSystem.templates);
+    assert.deepEqual(afterRequired.libraryOverride?.templates, beforeRequired.libraryOverride?.templates);
     const target = scope === 'system' ? { templateKey: weeklyKey } : lineage;
     for (const body of ['\uFEFF', validBody]) {
       await openCard(weeklyBody);
