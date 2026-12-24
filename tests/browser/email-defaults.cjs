@@ -34,6 +34,9 @@ async function main() {
   const page = await context.newPage();
   page.on('pageerror', error => report.pageErrors.push(error.message)); rejectNativeDialogs(page, report.pageErrors);
   const field = key => page.locator(`[data-template-key="${key}"]`);
+  // Any expanded card can move the pane and dismiss an open picker when its preview arrives.
+  const waitForPreviews = () => Promise.all(expected.map(item =>
+    field(item.key).locator('.settings-template-delivered-html').waitFor({ state: 'attached' })));
   const snapshot = scope => page.evaluate(async scope => {
     const response = await fetch(`/api/asap/staff/settings?orgId=${scope}`);
     assertResponse(response);
@@ -48,6 +51,7 @@ async function main() {
     assert.equal(await page.locator('#settings-template-editor [data-template-toggle][aria-expanded="false"]').count(), expected.length,
       'All built-in cards start collapsed on every accepted scope population.');
     for (const item of expected) await field(item.key).locator('[data-template-toggle]').click();
+    await waitForPreviews();
     assert.equal(await field('staff_weekly_summary').locator('.settings-template-event').innerText(),
       'Sent weekly to staff who sign up. The summary covers one library or all libraries, depending on access.');
     const weekly = field('staff_weekly_summary');
@@ -441,6 +445,7 @@ async function main() {
         assert.equal(sparse.includes('without placing a hold'), !pending);
         assert.doesNotMatch(sparse, /ISBN\/UPC:|Example creator|Library card:|{{/);
         await scenario.selectOption('complete');
+        await card.locator('.settings-template-delivered-html').waitFor();
       }
     }
   }
@@ -500,6 +505,7 @@ async function main() {
       const option = picker.locator('[data-placeholder-key="researchLinks"]');
       const focused = node => node === document.activeElement;
       async function openResearch() {
+        await trigger.scrollIntoViewIfNeeded();
         await trigger.press('Enter');
         const index = await picker.locator('button').evaluateAll(buttons =>
           buttons.findIndex(button => button.dataset.placeholderKey === 'researchLinks'));
@@ -507,7 +513,6 @@ async function main() {
         for (let i = 0; i < index; i++) await page.keyboard.press('Tab');
         assert.equal(await option.evaluate(focused), true);
       }
-      await trigger.scrollIntoViewIfNeeded();
       await openResearch();
       const description = await option.locator('small').textContent();
       assert.ok(description.includes('Title and author: https://example.com/search?title=Example%20title&author=O%27Brien%20%26%20D%E2%80%99Arcy'));
@@ -525,6 +530,7 @@ async function main() {
       assert.equal(await body.evaluate(focused), true);
       assert.equal(await body.inputValue(), before + '{{researchLinks}}');
       await body.fill(before);
+      await card.locator('.settings-template-delivered-html').waitFor();
     }
   }
   async function checkStaffItemPickers() {
@@ -556,21 +562,48 @@ async function main() {
   }
   async function insertAssignmentStatus() {
     const card = field('staff_new_patron_request');
-    for (const [index, selector] of ['input[type=text]', 'textarea'].entries()) {
-      const input = card.locator(selector);
+    const keys = ['recipientName', 'libraryName', 'requestId', 'title', 'author', 'format', 'identifier',
+      'publication', 'submissionDate', 'researchLinks', 'requestUrl', 'autoHold', 'assignmentStatus'];
+    for (const role of ['subject', 'body']) {
+      const input = card.locator(`[data-template-field="${role}"]`);
+      const trigger = input.locator('..').locator('.template-placeholder-trigger');
+      const observe = () => input.evaluate(node => {
+        const field = node.closest('.settings-template-field');
+        const trigger = field.querySelector('.template-placeholder-trigger');
+        const controls = trigger.getAttribute('aria-controls');
+        const popup = field.querySelector('.template-placeholder-picker');
+        const buttons = [...popup.querySelectorAll('button')];
+        const active = document.activeElement;
+        return {
+          field: node.dataset.templateField, id: node.id, controls, picker: popup.id,
+          expanded: trigger.getAttribute('aria-expanded'), open: popup.matches(':popover-open'),
+          owner: active.closest('.template-placeholder-picker')?.id,
+          focus: active.dataset.placeholderKey || active.getAttribute('aria-controls') || active.id || active.localName,
+          target: buttons.findIndex(button => button.dataset.placeholderKey === 'assignmentStatus'),
+          position: buttons.indexOf(active), pane: document.getElementById('settings-scroll').scrollTop,
+          scroll: [scrollY, node.scrollLeft, node.scrollTop, popup.scrollTop],
+          pending: [...document.querySelectorAll('.settings-template-preview-status')]
+            .filter(status => status.textContent === 'Updating preview…')
+            .map(status => status.closest('.settings-template-card').dataset.templateKey)
+        };
+      });
       const before = await input.inputValue();
       await input.evaluate(node => node.setSelectionRange(node.value.length, node.value.length));
-      await card.locator('.template-placeholder-trigger').nth(index).press('Enter');
-      const picker = card.locator('.template-placeholder-picker:popover-open');
-      const steps = await picker.locator('button').evaluateAll(buttons =>
-        buttons.findIndex(button => button.dataset.placeholderKey === 'assignmentStatus'));
-      assert.ok(steps >= 0);
-      for (let i = 0; i < steps; i++) await page.keyboard.press('Tab');
-      assert.equal(await picker.locator('[data-placeholder-key="assignmentStatus"]').evaluate(node => node === document.activeElement), true);
+      await trigger.scrollIntoViewIfNeeded();
+      await trigger.press('Enter');
+      const initial = await observe();
+      for (const [position, key] of keys.entries()) {
+        if (position) await page.keyboard.press('Tab');
+        const actual = position ? await observe() : initial;
+        assert.ok(actual.open && actual.expanded === 'true' && actual.controls === actual.picker &&
+          actual.owner === initial.picker && actual.picker === initial.id + '-placeholders' && actual.target === keys.length - 1 &&
+          actual.position === position && actual.focus === key, JSON.stringify({ initial, position, key, actual }));
+      }
       await page.keyboard.press('Enter');
       assert.equal(await input.inputValue(), before + '{{assignmentStatus}}');
       assert.equal(await input.evaluate(node => node === document.activeElement), true);
       await input.fill(before);
+      await card.locator('.settings-template-delivered-html').waitFor();
     }
   }
   try {
@@ -619,6 +652,7 @@ async function main() {
       assert.match(await assignment.locator('.settings-template-preview-note').textContent(), /No email is sent/);
       const body = assignment.locator('textarea');
       const insertion = assignment.locator('.template-placeholder-trigger').nth(1);
+      await waitForPreviews();
       await insertion.focus();
       await insertion.press('Enter');
       const picker = assignment.locator('.template-placeholder-picker:popover-open');

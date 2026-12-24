@@ -8,6 +8,7 @@ using Asap.Web.Features.Email;
 using Asap.Web.Features.Staff;
 using Asap.Web.Infrastructure.Data;
 using Asap.Web.Infrastructure.Security;
+using Microsoft.AspNetCore.Http;
 using Microsoft.Data.SqlClient;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.EntityFrameworkCore.Diagnostics;
@@ -464,6 +465,96 @@ public sealed partial class PatronJourneyTests
     }
 
     [TestMethod]
+    [DataRow(false)]
+    [DataRow(true)]
+    public async Task EmailHistoryCancellationReleasesEligibilityReadAndTransaction(bool search)
+    {
+        using var startup = factory!.CreateClient();
+        var actor = await ReadConfiguredSuperAdminAsync();
+        await using var setup = await ActivityContexts().CreateDbContextAsync(TestContext.CancellationToken);
+        var row = EmailHistoryRow(2, 2, timeProvider!.GetUtcNow().UtcDateTime, actor);
+        setup.EmailOutbox.Add(row);
+        await setup.SaveChangesAsync(TestContext.CancellationToken);
+        try
+        {
+            var before = JsonSerializer.Serialize(await ReadEmailHistoryAsync(2));
+            await using var scoped = CreateCancellationHost(out var probe);
+            using var client = await PolarisQueueClientAsync(actor, scoped);
+            using var deadline = CancellationTokenSource.CreateLinkedTokenSource(TestContext.CancellationToken);
+            deadline.CancelAfter(TimeSpan.FromSeconds(30));
+            await using var observer = new SqlConnection(databaseConnectionString);
+            await observer.OpenAsync(deadline.Token);
+            const string history = "/api/asap/staff/email-operations";
+            const string scope = "?scope=2";
+            var reference = row.Id.ToString(CultureInfo.InvariantCulture);
+            HttpRequestMessage Request(string query) => search
+                ? new HttpRequestMessage(HttpMethod.Post, history + "/search" + query)
+                    { Content = JsonContent.Create(new { search = reference }) }
+                : new HttpRequestMessage(HttpMethod.Get, history + query);
+
+            using var request = Request(scope);
+            request.Headers.Add(QueueCancellationProbe.Header, "history");
+            using var cancellation = CancellationTokenSource.CreateLinkedTokenSource(deadline.Token);
+            // Include dispatch and SQL confirmation in the bound, well below the 20-second delay.
+            using var release = CancellationTokenSource.CreateLinkedTokenSource(deadline.Token);
+            release.CancelAfter(TimeSpan.FromSeconds(10));
+            var pending = client.SendAsync(request, cancellation.Token);
+            var read = await probe.Waiting.Reader.ReadAsync(release.Token);
+            var transaction = await read.ConfirmWaitAsync(observer, release.Token);
+            var overlapping = client.GetAsync(history + scope, deadline.Token);
+            // The next list must reach the same organization locks before we abort the first read.
+            await using var blocked = new SqlCommand("""
+                SELECT 1 FROM sys.dm_exec_requests r CROSS APPLY sys.dm_exec_sql_text(r.sql_handle) s
+                WHERE r.blocking_session_id = @session AND r.database_id = DB_ID()
+                    AND CHARINDEX('[asap].[Organization] WITH (UPDLOCK,HOLDLOCK)', s.text) > 0;
+                """, observer);
+            blocked.Parameters.AddWithValue("@session", read.Session);
+            while (await blocked.ExecuteScalarAsync(release.Token) is null)
+            {
+                await Task.Delay(15, release.Token);
+            }
+            await cancellation.CancelAsync();
+            await Assert.ThrowsAsync<OperationCanceledException>(() => pending.WaitAsync(release.Token));
+            var completed = await probe.Completed.Reader.ReadAsync(release.Token);
+            TestContext.WriteLine($"{request.Method} {request.RequestUri!.AbsolutePath} session={read.Session} transaction={transaction} " +
+                $"aborted={completed.Aborted} started={completed.Started} status={completed.Status}");
+            for (var error = completed.Error; error is not null; error = error.InnerException)
+            {
+                TestContext.WriteLine(error.GetType().FullName!);
+                if (error is SqlException sql)
+                {
+                    foreach (SqlError item in sql.Errors)
+                    {
+                        TestContext.WriteLine($"SQL {item.Number}/{item.Class}/{item.State}");
+                    }
+                }
+            }
+            Assert.IsGreaterThan(0L, transaction);
+            Assert.IsTrue(await read.ReleasedAsync(observer, transaction, release.Token));
+            release.Token.ThrowIfCancellationRequested();
+            using var next = await overlapping;
+            Assert.AreEqual(HttpStatusCode.OK, next.StatusCode);
+            // Other fixtures can push this row off the first page of the shared library.
+            using var retry = Request(scope + "&reference=" + reference);
+            using var response = await client.SendAsync(retry, deadline.Token);
+            Assert.AreEqual(HttpStatusCode.OK, response.StatusCode);
+            using var page = await response.Content.ReadFromJsonAsync<JsonDocument>(deadline.Token);
+            Assert.AreEqual(reference, page!.RootElement.GetProperty("items").EnumerateArray().Single().GetProperty("id").GetString());
+            Assert.IsTrue(before == JsonSerializer.Serialize(await ReadEmailHistoryAsync(2)), "History changed the outbox.");
+            AssertEmailHistoryReadOnly(scoped.Services);
+            Assert.IsTrue(completed.Aborted);
+            Assert.IsFalse(completed.Started);
+            Assert.IsTrue(completed.Error is null, "The aborted read escaped to Kestrel.");
+            Assert.AreEqual(StatusCodes.Status499ClientClosedRequest, completed.Status);
+        }
+        finally
+        {
+            setup.Remove(row);
+            await setup.SaveChangesAsync(TestContext.CancellationToken);
+        }
+    }
+
+    [TestMethod]
     public async Task EmailHistoryCancelsDmvConfirmedBlockedCountAndRollsBackReadTransaction()
     {
         var actor = await ReadConfiguredSuperAdminAsync();
@@ -664,10 +755,11 @@ public sealed partial class PatronJourneyTests
         return JsonDocument.Parse(body);
     }
 
-    private void AssertEmailHistoryReadOnly()
+    private void AssertEmailHistoryReadOnly(IServiceProvider? services = null)
     {
         Assert.HasCount(0, dispatcher!.EnqueuedIds);
-        Assert.HasCount(0, ((RecordingEmailSender)factory!.Services.GetRequiredService<IEmailSender>()).Envelopes);
+        var sender = (RecordingEmailSender)(services ?? factory!.Services).GetRequiredService<IEmailSender>();
+        Assert.HasCount(0, sender.Envelopes);
     }
 
     private async Task<EmailOutbox[]> ReadEmailHistoryAsync(int organizationId)

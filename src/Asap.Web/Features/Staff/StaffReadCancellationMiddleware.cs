@@ -20,7 +20,9 @@ public sealed class StaffReadCancellationMiddleware(RequestDelegate next)
         // Editing can retire a preview during authentication or its settings read.
         var previewRead = request.Method == HttpMethods.Post && path.Value == "/api/asap/staff/settings/email-preview" &&
             !request.QueryString.HasValue;
-        if (!queueRead && !previewRead)
+        var historyRead = HttpMethods.IsGet(request.Method) && path == "/api/asap/staff/email-operations" ||
+            HttpMethods.IsPost(request.Method) && path == "/api/asap/staff/email-operations/search";
+        if (!queueRead && !previewRead && !historyRead)
         {
             await next(context);
             return;

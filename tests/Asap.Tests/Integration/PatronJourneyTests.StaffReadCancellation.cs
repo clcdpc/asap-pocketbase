@@ -9,16 +9,20 @@ namespace Asap.Tests.Integration;
 public sealed partial class PatronJourneyTests
 {
     [TestMethod]
-    [DataRow("/api/asap/staff/research-configuration", false)]
-    [DataRow("/api/asap/staff/research-configuration", true)]
-    [DataRow("/api/asap/staff/additional-copies", false)]
-    [DataRow("/api/asap/staff/additional-copies", true)]
-    [DataRow("/api/asap/staff/additional-copies/counts", false)]
-    [DataRow("/api/asap/staff/additional-copies/counts", true)]
-    public async Task AbortedStaffGetSurfacesSql3980WithoutDriverAttention(string path, bool wrapped)
+    [DataRow("GET", "/api/asap/staff/research-configuration", false)]
+    [DataRow("GET", "/api/asap/staff/research-configuration", true)]
+    [DataRow("GET", "/api/asap/staff/additional-copies", false)]
+    [DataRow("GET", "/api/asap/staff/additional-copies", true)]
+    [DataRow("GET", "/api/asap/staff/additional-copies/counts", false)]
+    [DataRow("GET", "/api/asap/staff/additional-copies/counts", true)]
+    [DataRow("GET", "/api/asap/staff/email-operations", false)]
+    [DataRow("GET", "/api/asap/staff/email-operations", true)]
+    [DataRow("POST", "/api/asap/staff/email-operations/search", false)]
+    [DataRow("POST", "/api/asap/staff/email-operations/search", true)]
+    public async Task AbortedStaffReadSurfacesSql3980WithoutDriverAttention(string verb, string path, bool wrapped)
     {
         var context = new DefaultHttpContext { RequestAborted = new CancellationToken(canceled: true) };
-        context.Request.Method = HttpMethods.Get;
+        context.Request.Method = verb;
         context.Request.Path = path;
         var sql = SqlReadErrors((3980, 16, 1));
         Exception error = wrapped ? new InvalidOperationException("Transient SQL failure", sql) : sql;
@@ -29,10 +33,12 @@ public sealed partial class PatronJourneyTests
     }
 
     [TestMethod]
-    [DataRow("/api/asap/staff/research-configuration")]
-    [DataRow("/api/asap/staff/additional-copies")]
-    [DataRow("/api/asap/staff/additional-copies/counts")]
-    public async Task StaffReadCancellationRequiresAnAbortedGetAndOnlyCancellationErrors(string path)
+    [DataRow("GET", "/api/asap/staff/research-configuration")]
+    [DataRow("GET", "/api/asap/staff/additional-copies")]
+    [DataRow("GET", "/api/asap/staff/additional-copies/counts")]
+    [DataRow("GET", "/api/asap/staff/email-operations")]
+    [DataRow("POST", "/api/asap/staff/email-operations/search")]
+    public async Task StaffReadCancellationRequiresAnAbortedRequestAndOnlyCancellationErrors(string verb, string path)
     {
         var aborted = new CancellationToken(canceled: true);
         await using var connection = new SqlConnection(databaseConnectionString);
@@ -42,7 +48,7 @@ public sealed partial class PatronJourneyTests
         Assert.AreEqual(8134, fault.Number);
 
         var context = new DefaultHttpContext();
-        context.Request.Method = HttpMethods.Get;
+        context.Request.Method = verb;
         context.Request.Path = path;
         async Task MustSurface(Exception error)
         {
@@ -65,13 +71,18 @@ public sealed partial class PatronJourneyTests
         await MustSurface(new InvalidOperationException("Unexpected provider call"));
         await MustSurface(SqlReadErrors((0, 11, 0), (8134, 16, 1)));
         await MustSurface(new InvalidOperationException("Mixed", SqlReadErrors((3980, 16, 1), (8134, 16, 1))));
+        await MustSurface(new InvalidOperationException("Mixed", SqlReadErrors((3980, 16, 1), (0, 11, 0), (8134, 16, 1))));
         await MustSurface(SqlReadErrors((3980, 16, 2)));
         await MustSurface(SqlReadErrors((0, 11, 0), (3980, 16, 2)));
         await MustSurface(SqlReadErrors((0, 16, 0)));
 
         foreach (var (method, otherPath) in new[]
         {
-            ("POST", path), ("DELETE", path), ("HEAD", path), ("GET", path + "/"), ("GET", path + "-other"),
+            (verb == "GET" ? "POST" : "GET", path), ("DELETE", path), ("HEAD", path),
+            (verb, path + "/"), (verb, path + "-other"),
+            ("GET", "/api/asap/staff/email-operations/1"), ("GET", "/api/asap/staff/email-operations/1/detail"),
+            ("GET", "/api/asap/staff/email-operations/test-context"), ("GET", "/api/asap/staff/email-operations/test"),
+            ("POST", "/api/asap/staff/email-operations/test"), ("POST", "/api/asap/staff/email-operations/1/retry"),
             ("GET", "/api/asap/staff/additional-copies/1"),
             ("POST", "/api/asap/staff/additional-copies/1/close"), ("POST", "/api/asap/staff/title-requests/1/additional-copy")
         })
@@ -82,7 +93,7 @@ public sealed partial class PatronJourneyTests
             await MustSurface(new OperationCanceledException(aborted));
         }
 
-        context.Request.Method = HttpMethods.Get;
+        context.Request.Method = verb;
         context.Request.Path = path;
         foreach (var error in new Exception[] { new OperationCanceledException(aborted), attention, transient, wrapped })
         {
