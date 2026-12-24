@@ -303,6 +303,7 @@ public sealed partial class PatronJourneyTests
         {
             ("research", fixture.Source.Title, RequestStatus.Suggestion),
             ("copies", fixture.Source.Title, RequestStatus.Suggestion),
+            ("counts", fixture.Source.Title, RequestStatus.Suggestion),
             ("readiness", fixture.Source.Title, RequestStatus.Closed),
             ("staff", fixture.Source.Author!, RequestStatus.OutstandingPurchase),
             ("page", fixture.Source.Title, RequestStatus.Closed),
@@ -318,6 +319,7 @@ public sealed partial class PatronJourneyTests
             {
                 "research" => ("/api/asap/staff/research-configuration?libraryOrgId=2", null),
                 "copies" => ("/api/asap/staff/additional-copies?scope=2&status=open", null),
+                "counts" => ("/api/asap/staff/additional-copies/counts?scope=2", null),
                 "catalog" => ("/api/asap/staff/bib-lookup", JsonContent.Create(new { requestId = $"{fixture.Source.Id}", bibId = 9001, mode = "bib" })),
                 "preview-staff" or "preview-settings" => (PreviewEndpoint, JsonContent.Create(new
                 {
@@ -338,6 +340,7 @@ public sealed partial class PatronJourneyTests
             await cancellation.CancelAsync();
             await Assert.ThrowsAsync<OperationCanceledException>(() => pending);
             var completed = await probe.Completed.Reader.ReadAsync(release.Token);
+            TestContext.WriteLine($"{boundary} session {read.Session}, transaction {transaction}, aborted={completed.Aborted}, started={completed.Started}, status={completed.Status}.");
             Assert.IsNull(completed.Error, boundary);
             Assert.IsTrue(completed.Aborted, boundary);
             Assert.IsFalse(completed.Started, boundary);
@@ -472,6 +475,9 @@ public sealed partial class PatronJourneyTests
                 "research" => command.CommandText.Contains("FROM [asap].[Organization]", StringComparison.Ordinal) &&
                     command.CommandText.Contains("EXISTS", StringComparison.Ordinal),
                 "copies" => command.CommandText.Contains("FROM [asap].[WorkflowSettings]", StringComparison.Ordinal),
+                "counts" => command.CommandText.Contains("FROM [asap].[AdditionalCopyRequest]", StringComparison.Ordinal) &&
+                    command.CommandText.Contains("COUNT(*)", StringComparison.Ordinal) &&
+                    command.CommandText.Contains("GROUP BY", StringComparison.Ordinal),
                 "readiness" => command.CommandText.Contains("[asap].[SchemaVersion]", StringComparison.Ordinal),
                 "staff" or "catalog" or "preview-staff" => command.CommandText.Contains("[asap].[StaffUser]", StringComparison.Ordinal),
                 "preview-settings" => command.CommandText.Contains("[asap].[SystemSettings]", StringComparison.Ordinal),
