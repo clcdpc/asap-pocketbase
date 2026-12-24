@@ -484,13 +484,15 @@ public sealed partial class PatronJourneyTests
             deadline.CancelAfter(TimeSpan.FromSeconds(30));
             await using var observer = new SqlConnection(databaseConnectionString);
             await observer.OpenAsync(deadline.Token);
-            const string list = "/api/asap/staff/email-operations?scope=2";
-            HttpRequestMessage Request() => search
-                ? new HttpRequestMessage(HttpMethod.Post, "/api/asap/staff/email-operations/search?scope=2")
-                    { Content = JsonContent.Create(new { search = row.Id.ToString(CultureInfo.InvariantCulture) }) }
-                : new HttpRequestMessage(HttpMethod.Get, list);
+            const string history = "/api/asap/staff/email-operations";
+            const string scope = "?scope=2";
+            var reference = row.Id.ToString(CultureInfo.InvariantCulture);
+            HttpRequestMessage Request(string query) => search
+                ? new HttpRequestMessage(HttpMethod.Post, history + "/search" + query)
+                    { Content = JsonContent.Create(new { search = reference }) }
+                : new HttpRequestMessage(HttpMethod.Get, history + query);
 
-            using var request = Request();
+            using var request = Request(scope);
             request.Headers.Add(QueueCancellationProbe.Header, "history");
             using var cancellation = CancellationTokenSource.CreateLinkedTokenSource(deadline.Token);
             // Include dispatch and SQL confirmation in the bound, well below the 20-second delay.
@@ -499,7 +501,7 @@ public sealed partial class PatronJourneyTests
             var pending = client.SendAsync(request, cancellation.Token);
             var read = await probe.Waiting.Reader.ReadAsync(release.Token);
             var transaction = await read.ConfirmWaitAsync(observer, release.Token);
-            var overlapping = client.GetAsync(list, deadline.Token);
+            var overlapping = client.GetAsync(history + scope, deadline.Token);
             // The next list must reach the same organization locks before we abort the first read.
             await using var blocked = new SqlCommand("""
                 SELECT 1 FROM sys.dm_exec_requests r CROSS APPLY sys.dm_exec_sql_text(r.sql_handle) s
@@ -532,12 +534,12 @@ public sealed partial class PatronJourneyTests
             release.Token.ThrowIfCancellationRequested();
             using var next = await overlapping;
             Assert.AreEqual(HttpStatusCode.OK, next.StatusCode);
-            using var retry = Request();
+            // Other fixtures can push this row off the first page of the shared library.
+            using var retry = Request(scope + "&reference=" + reference);
             using var response = await client.SendAsync(retry, deadline.Token);
             Assert.AreEqual(HttpStatusCode.OK, response.StatusCode);
             using var page = await response.Content.ReadFromJsonAsync<JsonDocument>(deadline.Token);
-            Assert.IsTrue(page!.RootElement.GetProperty("items").EnumerateArray().Any(item =>
-                item.GetProperty("id").GetString() == row.Id.ToString(CultureInfo.InvariantCulture)));
+            Assert.AreEqual(reference, page!.RootElement.GetProperty("items").EnumerateArray().Single().GetProperty("id").GetString());
             Assert.IsTrue(before == JsonSerializer.Serialize(await ReadEmailHistoryAsync(2)), "History changed the outbox.");
             AssertEmailHistoryReadOnly(scoped.Services);
             Assert.IsTrue(completed.Aborted);
