@@ -10,6 +10,7 @@ using Asap.Web.Infrastructure.Data;
 using Microsoft.AspNetCore.Builder;
 using Microsoft.AspNetCore.Hosting;
 using Microsoft.AspNetCore.Http;
+using Microsoft.AspNetCore.Mvc.Testing;
 using Microsoft.Data.SqlClient;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.EntityFrameworkCore.Diagnostics;
@@ -283,16 +284,7 @@ public sealed partial class PatronJourneyTests
             });
             await setup.SaveChangesAsync(TestContext.CancellationToken);
         }
-        var accessor = new HttpContextAccessor();
-        var probe = new QueueCancellationProbe(accessor);
-        await using var scoped = factory!.WithWebHostBuilder(builder => builder.ConfigureServices(services =>
-        {
-            services.RemoveAll<IHttpContextAccessor>();
-            services.AddSingleton<IHttpContextAccessor>(accessor);
-            services.AddSingleton<IStartupFilter>(probe);
-            services.AddDbContextFactory<AsapDbContext>(options => options.AddInterceptors(probe));
-        }));
-        scoped.UseKestrel(options => options.Listen(IPAddress.Loopback, 0));
+        await using var scoped = CreateCancellationHost(out var probe);
         using var staff = await PolarisQueueClientAsync(fixture.Actor, scoped);
         using var administrator = await PolarisQueueClientAsync(await ReadConfiguredSuperAdminAsync(), scoped);
         using var deadline = CancellationTokenSource.CreateLinkedTokenSource(TestContext.CancellationToken);
@@ -459,6 +451,22 @@ public sealed partial class PatronJourneyTests
         }
     }
 
+    private WebApplicationFactory<Program> CreateCancellationHost(out QueueCancellationProbe probe)
+    {
+        var accessor = new HttpContextAccessor();
+        var interceptor = new QueueCancellationProbe(accessor);
+        var scoped = factory!.WithWebHostBuilder(builder => builder.ConfigureServices(services =>
+        {
+            services.RemoveAll<IHttpContextAccessor>();
+            services.AddSingleton<IHttpContextAccessor>(accessor);
+            services.AddSingleton<IStartupFilter>(interceptor);
+            services.AddDbContextFactory<AsapDbContext>(options => options.AddInterceptors(interceptor));
+        }));
+        scoped.UseKestrel(options => options.Listen(IPAddress.Loopback, 0));
+        probe = interceptor;
+        return scoped;
+    }
+
     private sealed class QueueCancellationProbe(IHttpContextAccessor accessor) : DbCommandInterceptor, IStartupFilter
     {
         public const string Header = "X-ASAP-Test-Queue-Cancel";
@@ -472,6 +480,10 @@ public sealed partial class PatronJourneyTests
             var boundary = accessor.HttpContext?.Request.Headers[Header].ToString();
             var selected = boundary switch
             {
+                "history" => command.Transaction?.IsolationLevel == IsolationLevel.Serializable &&
+                    command.CommandText.Contains("FROM [asap].[Organization]", StringComparison.Ordinal) &&
+                    command.CommandText.Contains("EXISTS", StringComparison.Ordinal) &&
+                    !command.CommandText.Contains("[asap].[EmailOutbox]", StringComparison.Ordinal),
                 "research" => command.CommandText.Contains("FROM [asap].[Organization]", StringComparison.Ordinal) &&
                     command.CommandText.Contains("EXISTS", StringComparison.Ordinal),
                 "copies" => command.CommandText.Contains("FROM [asap].[WorkflowSettings]", StringComparison.Ordinal),

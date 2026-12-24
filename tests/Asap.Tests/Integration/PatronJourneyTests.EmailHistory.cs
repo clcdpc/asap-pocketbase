@@ -8,6 +8,7 @@ using Asap.Web.Features.Email;
 using Asap.Web.Features.Staff;
 using Asap.Web.Infrastructure.Data;
 using Asap.Web.Infrastructure.Security;
+using Microsoft.AspNetCore.Http;
 using Microsoft.Data.SqlClient;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.EntityFrameworkCore.Diagnostics;
@@ -461,6 +462,94 @@ public sealed partial class PatronJourneyTests
         await Assert.ThrowsExactlyAsync<OperationCanceledException>(() => service.ListAsync(actor,
             new EmailOperationsQuery(LibraryScope.System), cancellation.Token));
         AssertEmailHistoryReadOnly();
+    }
+
+    [TestMethod]
+    [DataRow(false)]
+    [DataRow(true)]
+    public async Task EmailHistoryCancellationReleasesEligibilityReadAndTransaction(bool search)
+    {
+        using var startup = factory!.CreateClient();
+        var actor = await ReadConfiguredSuperAdminAsync();
+        await using var setup = await ActivityContexts().CreateDbContextAsync(TestContext.CancellationToken);
+        var row = EmailHistoryRow(2, 2, timeProvider!.GetUtcNow().UtcDateTime, actor);
+        setup.EmailOutbox.Add(row);
+        await setup.SaveChangesAsync(TestContext.CancellationToken);
+        try
+        {
+            var before = JsonSerializer.Serialize(await ReadEmailHistoryAsync(2));
+            await using var scoped = CreateCancellationHost(out var probe);
+            using var client = await PolarisQueueClientAsync(actor, scoped);
+            using var deadline = CancellationTokenSource.CreateLinkedTokenSource(TestContext.CancellationToken);
+            deadline.CancelAfter(TimeSpan.FromSeconds(30));
+            await using var observer = new SqlConnection(databaseConnectionString);
+            await observer.OpenAsync(deadline.Token);
+            const string list = "/api/asap/staff/email-operations?scope=2";
+            HttpRequestMessage Request() => search
+                ? new HttpRequestMessage(HttpMethod.Post, "/api/asap/staff/email-operations/search?scope=2")
+                    { Content = JsonContent.Create(new { search = row.Id.ToString(CultureInfo.InvariantCulture) }) }
+                : new HttpRequestMessage(HttpMethod.Get, list);
+
+            using var request = Request();
+            request.Headers.Add(QueueCancellationProbe.Header, "history");
+            using var cancellation = CancellationTokenSource.CreateLinkedTokenSource(deadline.Token);
+            // Include dispatch and SQL confirmation in the bound, well below the 20-second delay.
+            using var release = CancellationTokenSource.CreateLinkedTokenSource(deadline.Token);
+            release.CancelAfter(TimeSpan.FromSeconds(10));
+            var pending = client.SendAsync(request, cancellation.Token);
+            var read = await probe.Waiting.Reader.ReadAsync(release.Token);
+            var transaction = await read.ConfirmWaitAsync(observer, release.Token);
+            var overlapping = client.GetAsync(list, deadline.Token);
+            // The next list must reach the same organization locks before we abort the first read.
+            await using var blocked = new SqlCommand("""
+                SELECT 1 FROM sys.dm_exec_requests r CROSS APPLY sys.dm_exec_sql_text(r.sql_handle) s
+                WHERE r.blocking_session_id = @session AND r.database_id = DB_ID()
+                    AND CHARINDEX('[asap].[Organization] WITH (UPDLOCK,HOLDLOCK)', s.text) > 0;
+                """, observer);
+            blocked.Parameters.AddWithValue("@session", read.Session);
+            while (await blocked.ExecuteScalarAsync(release.Token) is null)
+            {
+                await Task.Delay(15, release.Token);
+            }
+            await cancellation.CancelAsync();
+            await Assert.ThrowsAsync<OperationCanceledException>(() => pending.WaitAsync(release.Token));
+            var completed = await probe.Completed.Reader.ReadAsync(release.Token);
+            TestContext.WriteLine($"{request.Method} {request.RequestUri!.AbsolutePath} session={read.Session} transaction={transaction} " +
+                $"aborted={completed.Aborted} started={completed.Started} status={completed.Status}");
+            for (var error = completed.Error; error is not null; error = error.InnerException)
+            {
+                TestContext.WriteLine(error.GetType().FullName!);
+                if (error is SqlException sql)
+                {
+                    foreach (SqlError item in sql.Errors)
+                    {
+                        TestContext.WriteLine($"SQL {item.Number}/{item.Class}/{item.State}");
+                    }
+                }
+            }
+            Assert.IsGreaterThan(0L, transaction);
+            Assert.IsTrue(await read.ReleasedAsync(observer, transaction, release.Token));
+            release.Token.ThrowIfCancellationRequested();
+            using var next = await overlapping;
+            Assert.AreEqual(HttpStatusCode.OK, next.StatusCode);
+            using var retry = Request();
+            using var response = await client.SendAsync(retry, deadline.Token);
+            Assert.AreEqual(HttpStatusCode.OK, response.StatusCode);
+            using var page = await response.Content.ReadFromJsonAsync<JsonDocument>(deadline.Token);
+            Assert.IsTrue(page!.RootElement.GetProperty("items").EnumerateArray().Any(item =>
+                item.GetProperty("id").GetString() == row.Id.ToString(CultureInfo.InvariantCulture)));
+            Assert.IsTrue(before == JsonSerializer.Serialize(await ReadEmailHistoryAsync(2)), "History changed the outbox.");
+            AssertEmailHistoryReadOnly();
+            Assert.IsTrue(completed.Aborted);
+            Assert.IsFalse(completed.Started);
+            Assert.IsTrue(completed.Error is null, "The aborted read escaped to Kestrel.");
+            Assert.AreEqual(StatusCodes.Status499ClientClosedRequest, completed.Status);
+        }
+        finally
+        {
+            setup.Remove(row);
+            await setup.SaveChangesAsync(TestContext.CancellationToken);
+        }
     }
 
     [TestMethod]
