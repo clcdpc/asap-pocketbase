@@ -539,7 +539,7 @@ public sealed partial class PatronJourneyTests
             Assert.IsTrue(page!.RootElement.GetProperty("items").EnumerateArray().Any(item =>
                 item.GetProperty("id").GetString() == row.Id.ToString(CultureInfo.InvariantCulture)));
             Assert.IsTrue(before == JsonSerializer.Serialize(await ReadEmailHistoryAsync(2)), "History changed the outbox.");
-            AssertEmailHistoryReadOnly();
+            AssertEmailHistoryReadOnly(scoped.Services);
             Assert.IsTrue(completed.Aborted);
             Assert.IsFalse(completed.Started);
             Assert.IsTrue(completed.Error is null, "The aborted read escaped to Kestrel.");
@@ -753,10 +753,11 @@ public sealed partial class PatronJourneyTests
         return JsonDocument.Parse(body);
     }
 
-    private void AssertEmailHistoryReadOnly()
+    private void AssertEmailHistoryReadOnly(IServiceProvider? services = null)
     {
         Assert.HasCount(0, dispatcher!.EnqueuedIds);
-        Assert.HasCount(0, ((RecordingEmailSender)factory!.Services.GetRequiredService<IEmailSender>()).Envelopes);
+        var sender = (RecordingEmailSender)(services ?? factory!.Services).GetRequiredService<IEmailSender>();
+        Assert.HasCount(0, sender.Envelopes);
     }
 
     private async Task<EmailOutbox[]> ReadEmailHistoryAsync(int organizationId)

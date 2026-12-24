@@ -34,6 +34,9 @@ async function main() {
   const page = await context.newPage();
   page.on('pageerror', error => report.pageErrors.push(error.message)); rejectNativeDialogs(page, report.pageErrors);
   const field = key => page.locator(`[data-template-key="${key}"]`);
+  // Any expanded card can move the pane and dismiss an open picker when its preview arrives.
+  const waitForPreviews = () => Promise.all(expected.map(item =>
+    field(item.key).locator('.settings-template-delivered-html').waitFor({ state: 'attached' })));
   const snapshot = scope => page.evaluate(async scope => {
     const response = await fetch(`/api/asap/staff/settings?orgId=${scope}`);
     assertResponse(response);
@@ -48,6 +51,7 @@ async function main() {
     assert.equal(await page.locator('#settings-template-editor [data-template-toggle][aria-expanded="false"]').count(), expected.length,
       'All built-in cards start collapsed on every accepted scope population.');
     for (const item of expected) await field(item.key).locator('[data-template-toggle]').click();
+    await waitForPreviews();
     assert.equal(await field('staff_weekly_summary').locator('.settings-template-event').innerText(),
       'Sent weekly to staff who sign up. The summary covers one library or all libraries, depending on access.');
     const weekly = field('staff_weekly_summary');
@@ -441,7 +445,6 @@ async function main() {
         assert.equal(sparse.includes('without placing a hold'), !pending);
         assert.doesNotMatch(sparse, /ISBN\/UPC:|Example creator|Library card:|{{/);
         await scenario.selectOption('complete');
-        // Restoring the earlier card can scroll the pane and dismiss a later picker.
         await card.locator('.settings-template-delivered-html').waitFor();
       }
     }
@@ -649,6 +652,7 @@ async function main() {
       assert.match(await assignment.locator('.settings-template-preview-note').textContent(), /No email is sent/);
       const body = assignment.locator('textarea');
       const insertion = assignment.locator('.template-placeholder-trigger').nth(1);
+      await waitForPreviews();
       await insertion.focus();
       await insertion.press('Enter');
       const picker = assignment.locator('.template-placeholder-picker:popover-open');
