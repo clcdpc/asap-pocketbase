@@ -27,6 +27,26 @@ clearer. Make cancellation explicit across async boundaries: thread the
 `CancellationToken` through calls, honor it promptly, and do not swallow or
 misreport cancellation as an ordinary failure.
 
+## Implementation and delivery
+
+- For new implementation work, fetch the current remote `main` and create a
+  short-lived branch from its tip. Never implement directly on `main`. Use
+  `codex/i<issue-number>-<short-description>` for issue work, using the primary
+  issue number for a batch. Use `codex/<short-description>` for unnumbered work.
+  Continue follow-ups on the existing branch and PR without renaming either.
+- Read the linked issues and approved decisions. For substantive work, map
+  requirements and prohibited outcomes to evidence. Resolve material conflicts
+  before changing the affected behavior.
+- Handle batches sequentially in one implementation checkout and one PR unless
+  directed otherwise. Follow the requested or dependency order. Verify affected
+  paths as you go and interactions across the batch before delivery. Use parallel
+  implementation agents or additional implementation worktrees only on explicit
+  request. Preserve the independent review and hosted CI requirements below.
+- Review the combined diff, correct defects and verify the final result. Commit
+  and push the work, then open or update the PR against `main` by default.
+  Report what was verified, skipped or blocked. Leave the PR open. Merge,
+  close issues, tag, publish or deploy only with explicit authorization.
+
 ## Repository ownership
 
 - `src/Asap.Web` owns the HTTP host, Entra authentication, authorization,
